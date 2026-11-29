@@ -28,6 +28,8 @@ import { buildTheme } from './theme'
 
 // 密码页（本机保险库 + 同步 + 浏览器扩展）先隐藏：后端、页面、扩展都还在，要恢复把它改成 true
 const SHOW_VAULT = false
+// 图书馆页（检索 + 服务器取 PDF）先关闭：页面还在，要恢复把它改成 true
+const SHOW_LIBRARY = false
 
 const NAV = [
   { key: 'ssh', label: 'SSH管理', icon: <NavIcon k="ssh" />, Page: memo(SshPage), files: 'files:ssh' },
@@ -36,7 +38,7 @@ const NAV = [
   { key: 'convert', label: '格式转换', icon: <NavIcon k="convert" />, Page: memo(ConvertPage), files: 'files:convert' },
   { key: 'security', label: '设备安全', icon: <NavIcon k="security" />, Page: memo(SecurityPage), files: '' },
   ...(SHOW_VAULT ? [{ key: 'vault', label: '密码', icon: <NavIcon k="vault" />, Page: memo(VaultPage), files: '' }] : []),
-  { key: 'library', label: '图书馆', icon: <NavIcon k="library" />, Page: memo(LibraryPage), files: '' },
+  ...(SHOW_LIBRARY ? [{ key: 'library', label: '图书馆', icon: <NavIcon k="library" />, Page: memo(LibraryPage), files: '' }] : []),
   { key: 'online', label: '在线工具', icon: <NavIcon k="online" />, Page: memo(OnlinePage), files: '' },
   { key: 'settings', label: '设置', icon: <NavIcon k="settings" />, Page: memo(SettingsPage), files: '' },
 ]

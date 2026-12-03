@@ -118,7 +118,12 @@ export default function SecurityPage({ active }: { active?: boolean }) {
 
   const set = (id: string, state: St, text: string, sub?: string) => setItems((m) => ({ ...m, [id]: { state, text, sub } }))
   const ensureIps = (): Promise<any> => {
-    if (!ctx.current.ipsP) ctx.current.ipsP = api.devsec_exit_ips().then((ex: any) => (ex?.ok ? ex.data : {}))
+    if (!ctx.current.ipsP) {
+      const p: Promise<any> = api.devsec_exit_ips().then((ex: any) => (ex?.ok ? ex.data : {}))
+      ctx.current.ipsP = p
+      // 没取到 Claude 出口 IP（失败/超时）就别留着这份结果，下次重测要重新取，不然会一直拿着空结果“发不出去”
+      p.then((ips) => { if (!ips?.claude?.ip && ctx.current.ipsP === p) ctx.current.ipsP = null }, () => { if (ctx.current.ipsP === p) ctx.current.ipsP = null })
+    }
     return ctx.current.ipsP
   }
   const ccOf = (ips: any) => ctx.current.cc || String(ips?.claude?.loc || '').toUpperCase()
@@ -220,21 +225,27 @@ export default function SecurityPage({ active }: { active?: boolean }) {
 
   const syncRunning = () => setRunningKeys([...runningRef.current])
   // 跑一个分组（单项重测和整体检测共用）
-  const runGroup = async (key: GKey) => {
+  // fresh=true：单独重测一组时，出口 IP 也重新取（用户多半是换了节点才来重测，沿用旧 IP 等于没测）；整体检测由 runAll 统一重取，传 false
+  const runGroup = async (key: GKey, fresh = true) => {
     if (runningRef.current.has(key)) return
     runningRef.current.add(key); syncRunning()
+    if (fresh && key !== 'exit' && key !== 'env') ctx.current.ipsP = null
     const g = GROUPS.find((x) => x.key === key)!
     setItems((m) => ({ ...m, ...Object.fromEntries(g.ids.map((id) => [id, { state: 'run' as St, text: '' }])) }))
-    try { await GROUP_RUN[key]() } catch (e: any) {
+    // 一组最多等 60 秒：某个请求卡住时也要把“检测中”状态放掉，否则按钮一直灰着，再也发不出去
+    let timer: any
+    const limit = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('检测超时')), 60000) })
+    try { await Promise.race([GROUP_RUN[key](), limit]) } catch (e: any) {
       api.log_js('error', `设备安全检测出错（${key}）：` + (e?.stack || e))
-      setItems((m) => ({ ...m, ...Object.fromEntries(g.ids.filter((id) => m[id].state === 'run').map((id) => [id, { state: 'unknown' as St, text: '检测出错' }])) }))
-    } finally { runningRef.current.delete(key); syncRunning(); setAt(Date.now()) }
+      const msg = e?.message === '检测超时' ? '检测超时，请重试' : '检测出错'
+      setItems((m) => ({ ...m, ...Object.fromEntries(g.ids.filter((id) => m[id].state === 'run').map((id) => [id, { state: 'unknown' as St, text: msg }])) }))
+    } finally { clearTimeout(timer); runningRef.current.delete(key); syncRunning(); setAt(Date.now()) }
   }
   const runAll = async () => {
     if (runningRef.current.size) return
     ctx.current = { ipsP: null, qP: null, cc: '', tz: '' }
     setFixMsg({})
-    await Promise.all(GKEYS.map(runGroup))
+    await Promise.all(GKEYS.map((k) => runGroup(k, false)))
   }
   const fix = async (id: 'dns' | 'webrtc') => {
     setFixing(id)

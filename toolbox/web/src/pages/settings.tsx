@@ -5,6 +5,8 @@ import DownloadOutlined from '@mui/icons-material/DownloadOutlined'
 import FolderOutlined from '@mui/icons-material/FolderOutlined'
 import VpnKeyOutlined from '@mui/icons-material/VpnKeyOutlined'
 import InfoOutlined from '@mui/icons-material/InfoOutlined'
+import BugReportOutlined from '@mui/icons-material/BugReportOutlined'
+import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined'
 import OpenInNew from '@mui/icons-material/OpenInNew'
 import EditOutlined from '@mui/icons-material/EditOutlined'
 import { Avatar, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, TextField, Typography } from '@mui/material'
@@ -181,6 +183,37 @@ function DownloadCard() {
   )
 }
 
+// 日志：档位（关闭 / 日志 / 调试）+ 一键上传到码境服务器 + 打开日志文件夹。上传要登录码境账号，点按钮才会传
+const LOG_LEVELS = ['off', 'info', 'debug']
+function LogCard() {
+  const [d, setD] = useState<{ level: string; path: string; size: number } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null)
+  useEffect(() => { api.log_info().then(setD) }, [])
+  const mb = (n: number) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB')
+  const setLevel = async (i: number) => { const r = await api.log_set_level(LOG_LEVELS[i]); if (r?.ok) setD(r) }
+  const upload = async () => {
+    setBusy(true); setMsg(null)
+    const r = await api.log_upload()
+    setBusy(false)
+    setMsg(r?.ok ? { ok: true, t: `已上传（编号 ${r.id}）。` } : { ok: false, t: r?.error || '上传失败。' })
+  }
+  const idx = Math.max(0, LOG_LEVELS.indexOf(d?.level || 'info'))
+  return (
+    <EnhancedCard title={<Box sx={{ display: 'flex', alignItems: 'center' }}><Typography variant="h6" sx={{ fontWeight: 'medium', fontSize: 16 }}>日志</Typography>
+      <InfoTip text="日志：记录启动、SSH 连接成败和各处报错，默认就是这一档。调试：再记下每一步操作和连接细节，文件会大一些，排查问题时才开。密码、密钥不会写进日志。" /></Box>} icon={<BugReportOutlined />}>
+      <Row label="记录档位"><Segment value={idx} options={['关闭', '日志', '调试']} onChange={setLevel} /></Row>
+      <Typography variant="caption" color="text.secondary" component="div" sx={{ wordBreak: 'break-all', userSelect: 'text', mb: 1 }}>{d?.path}{d ? `（共 ${mb(d.size)}）` : ''}</Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+        <Button size="small" variant="outlined" startIcon={busy ? <CircularProgress size={14} /> : <CloudUploadOutlined />} sx={rounded} disabled={busy || d?.size === 0} onClick={upload}>{busy ? '上传中…' : '上传日志'}</Button>
+        <Button size="small" variant="outlined" sx={rounded} onClick={() => api.log_open()}>打开位置</Button>
+        {msg && <Typography variant="caption" color={msg.ok ? 'success.main' : 'error.main'}>{msg.t}</Typography>}
+      </Box>
+      <Typography variant="caption" color="text.disabled" component="div" sx={{ mt: 1 }}>上传只在你点按钮时发生，会把最近的日志（已抹掉密码）传到码境服务器；日志里可能有主机地址和用户名。</Typography>
+    </EnhancedCard>
+  )
+}
+
 function KeyCard() {
   const [k, setK] = useState<any>(null)
   const [msg, setMsg] = useState('')
@@ -223,6 +256,7 @@ export default function SettingsPage({ pref, setPref, version, top, setTop }: { 
           </EnhancedCard>
           <DownloadCard />
           <KeyCard />
+          <LogCard />
           <EnhancedCard title="关于" icon={<InfoOutlined />}>
             <Row label="码境工具箱"><Typography color="text.secondary">v{version}</Typography></Row>
             <Button variant="outlined" size="small" sx={{ ...rounded, alignSelf: 'flex-start', mt: 0.5 }} onClick={() => { waiting.current = true; setUpd('正在检查…'); api.update_check() }}>检查更新</Button>

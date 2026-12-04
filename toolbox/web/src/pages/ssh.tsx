@@ -134,7 +134,24 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
     setF((o) => ({ ...o, user: r.user || o.user, identity: r.identity || o.identity }))
     setAddrs((l) => [{ host: r.host, port: String(r.port) }, ...l.slice(1)])
     setRes(null)
-    setCmdHint(`已识别：${r.user ? r.user + '@' : ''}${r.host}  端口 ${r.port}${r.identity ? '  私钥 ' + r.identity : ''}。需要密码的话，下一步里填。`)
+    setCmdHint('')
+  }
+  // 第一步的唯一按钮：命令留空 = 跳过，进入手填；有命令就直接发起连接——连上了就保存，连不上（多半是没密码/没密钥）再进第二步让用户补
+  const go1 = async () => {
+    if (busy) return
+    if (!cmd.trim()) { setStep(2); return }
+    if (!parseSshCmd(cmd)) { setCmdHint('没认出主机，格式像：ssh -p 2222 用户名@主机'); return }
+    setBusy('test'); setErr(''); setRes(null)
+    const r = await api.ssh_test(payload())
+    if (r.ok) {
+      const s = await api.ssh_save(payload(), undefined)
+      setBusy('')
+      if (s.ok) { onSaved(s.host, s.note || ''); onClose(); return }
+      setErr(s.error); setStep(2); return
+    }
+    setBusy('')
+    setRes({ ok: false, rows: r.rows || [], text: r.error || '没连上，请补充密码或私钥。' })
+    setStep(2)
   }
   const moveAddr = (from: number, to: number) => { if (from < 0 || from === to) return; setAddrs((l) => { const x = [...l]; const [it] = x.splice(from, 1); x.splice(to, 0, it); return x }); setRes(null) }
   const startDrag = (i: number) => (e: React.MouseEvent) => {
@@ -191,12 +208,10 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
         <Box sx={{ pt: 1 }}>
           {step === 1 ? (
             <>
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1.8 }}>粘贴一条 ssh 命令，再选好私钥，下一步就能直接测试连接。没有的话点“跳过”，自己填 IP、账号和密码。</Typography>
-              <TextField {...field} label="SSH 命令" placeholder="如 ssh -p 2222 用户名@主机" value={cmd} onChange={onCmd} autoFocus
+              <TextField {...field} label="SSH 命令" placeholder="如 ssh -p 2222 用户名@主机" value={cmd} onChange={onCmd} autoFocus disabled={!!busy}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); go1() } }}
                 inputProps={{ spellCheck: false, style: { fontFamily: 'Consolas, monospace', fontSize: 13 } }} sx={{ ...field.sx, mb: cmdHint ? 0.3 : 1.2 }} />
-              {cmdHint && <Typography variant="caption" color={cmdHint.startsWith('没认出') ? 'error' : 'text.secondary'} component="div" sx={{ mb: 1.2, ml: 0.5 }}>{cmdHint}</Typography>}
-              <TextField {...field} label="私钥文件（可选）" placeholder="命令里带了 -i 会自动填；用密码就留空" value={f.identity} onChange={set('identity')}
-                InputProps={{ endAdornment: <InputAdornment position="end"><Button size="small" onClick={pickKey}>选择</Button></InputAdornment> }} />
+              {cmdHint && <Typography variant="caption" color="error" component="div" sx={{ mb: 1.2, ml: 0.5 }}>{cmdHint}</Typography>}
             </>
           ) : (
             <>
@@ -254,9 +269,8 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
       {step === 1 ? (
         <DialogActions sx={{ px: 3, pb: 2 }}>
           <Box sx={{ flex: 1 }} />
-          <Button onClick={onClose} sx={rounded}>取消</Button>
-          <Button onClick={() => setStep(2)} sx={rounded}>跳过</Button>
-          <Button variant="contained" onClick={() => setStep(2)} sx={rounded} disabled={!parseSshCmd(cmd)}>下一步</Button>
+          <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
+          <Button variant="contained" onClick={go1} sx={rounded} disabled={!!busy}>{busy ? '连接中…' : cmd.trim() ? '连接' : '跳过'}</Button>
         </DialogActions>
       ) : (
         <DialogActions sx={{ px: 3, pb: 2 }}>

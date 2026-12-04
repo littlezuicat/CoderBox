@@ -260,7 +260,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
           )}
           <TextField {...field} label="用户名" placeholder="留空默认 root" value={f.user} onChange={set('user')}
             InputProps={{ endAdornment: <InputAdornment position="end"><InfoTip text="目标服务器的用户名（账号名），不是算力平台网站的登录名。留空默认用 root。" /></InputAdornment> }} />
-          <TextField {...field} label="密码" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
+          <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="密码" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
             placeholder={edit && host!.has_password ? '已保存，不改就留空' : ''}
             InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityOffRounded fontSize="small" /> : <VisibilityRounded fontSize="small" />}</IconButton></InputAdornment> }} />
           {adv && (

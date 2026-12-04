@@ -47,7 +47,7 @@ import { groupSessions } from '../components/share-people'
 import { human, useEvent } from '../hooks'
 
 type Addr = { host: string; port: number; internal?: boolean | null }
-type Host = { common_key?: boolean; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
+type Host = { jump?: string; common_key?: boolean; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
 const isPrivate = (h: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h.trim())
 const field = { size: 'small' as const, fullWidth: true, sx: { mb: 1.2, '& .MuiOutlinedInput-root': { borderRadius: 2 } } }
 const fmtDate = (t: number) => (t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false, year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '')
@@ -94,9 +94,13 @@ function parseSshCmd(text: string): { host: string; port: number; user: string; 
   return host ? { host, port: port || 22, user, identity } : null
 }
 
-function HostDialog({ open, host, onClose, onSaved }: { open: boolean; host: Host | null; onClose: () => void; onSaved: (h: Host, note: string) => void }) {
+function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; host: Host | null; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void }) {
   const edit = !!host
   const [f, setF] = useState({ alias: '', user: '', password: '', identity: '' })
+  const [jump, setJump] = useState('')                       // 跳板主机的别名（空 = 直连）
+  const [showJump, setShowJump] = useState(false)
+  const jumpOpts = hosts.filter((h) => h.alias !== host?.alias)
+  const jumpValid = !jump || jumpOpts.some((h) => h.alias === jump)       // ssh config 里手写的 ProxyJump 不是别名时（如 user@host:port），不在这里改它
   const [addrs, setAddrs] = useState<{ host: string; port: string }[]>([{ host: '', port: '22' }])
   const [adv, setAdv] = useState(false)
   const [over, setOver] = useState(-1)
@@ -112,6 +116,7 @@ function HostDialog({ open, host, onClose, onSaved }: { open: boolean; host: Hos
   useEffect(() => {
     if (!open) return
     setCmd(''); setCmdHint('')
+    setJump(host?.jump || ''); setShowJump(!!host?.jump)
     setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
     const list = host ? (host.addrs?.length ? host.addrs : [{ host: host.host, port: host.port }]) : [{ host: '', port: 22 }]
     setAddrs(list.map((a) => ({ host: a.host, port: String(a.port) }))); setAdv(list.length > 1)
@@ -149,7 +154,7 @@ function HostDialog({ open, host, onClose, onSaved }: { open: boolean; host: Hos
   }
   const filled = addrs.filter((a) => a.host.trim())
   const defAlias = () => { const h = filled[0]?.host.trim() || ''; const pt = Number(filled[0]?.port) || 22; return (pt === 22 ? h : `${h}-${pt}`).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64) }      // 别名没填就用主机地址（非 22 端口加上端口号）
-  const payload = () => ({ ...f, alias: f.alias.trim() || defAlias(), addrs: filled.map((a) => ({ host: a.host.trim(), port: Number(a.port) || 22 })), old_alias: host?.alias })
+  const payload = () => ({ ...f, alias: f.alias.trim() || defAlias(), addrs: filled.map((a) => ({ host: a.host.trim(), port: Number(a.port) || 22 })), old_alias: host?.alias, ...(jumpValid ? { jump } : { jump: host?.jump || '', keep_jump: true }) })
 
   const test = async () => {
     setBusy('test'); setErr(''); setRes(null)
@@ -221,7 +226,15 @@ function HostDialog({ open, host, onClose, onSaved }: { open: boolean; host: Hos
             InputProps={{ endAdornment: <InputAdornment position="end"><Button size="small" onClick={() => setShow(!show)}>{show ? '隐藏' : '显示'}</Button></InputAdornment> }} />
           <TextField {...field} label="私钥文件（可选）" placeholder="用密码就不用填" value={f.identity} onChange={set('identity')}
             InputProps={{ endAdornment: <InputAdornment position="end"><Button size="small" onClick={pickKey}>选择</Button></InputAdornment> }} />
+          {showJump && (
+            <TextField {...field} select label="跳板主机（可选）" value={jumpValid ? jump : '__raw'} disabled={!jumpValid}
+              onChange={(e) => { setJump(e.target.value); setRes(null) }}
+              helperText={jumpValid ? '先连到这台主机，再由它转发到目标（相当于 ssh -J）。目标只允许跳板的 IP 访问时用；密码和私钥只留在本机。' : `ssh config 里写的是“${host?.jump}”，在配置文件里改。`}>
+              {jumpValid ? [<MenuItem key="" value="">不用，直接连</MenuItem>, ...jumpOpts.map((h) => <MenuItem key={h.alias} value={h.alias}>{h.alias}</MenuItem>)] : [<MenuItem key="__raw" value="__raw">{host?.jump}</MenuItem>]}
+            </TextField>
+          )}
           {!adv && <Button size="small" sx={{ alignSelf: 'flex-start', ml: -1, mb: 0.5 }} onClick={() => setAdv(true)}>高级：IP 池（添加备用地址）</Button>}
+          {!showJump && <Button size="small" sx={{ alignSelf: 'flex-start', ml: -1, mb: 0.5 }} onClick={() => setShowJump(true)}>高级：经跳板主机中转</Button>}
           {res && <Alert severity={res.ok ? 'success' : 'error'} sx={{ borderRadius: 2, mb: 1 }}>{res.text}</Alert>}
           {err && <Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert>}
         </Box>
@@ -973,7 +986,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                         }
                       : { py: 0.9, px: 0.8, borderRadius: 1.5, cursor: 'pointer', bgcolor: sel === h.alias ? 'action.selected' : 'transparent', '&:hover': { bgcolor: sel === h.alias ? 'action.selected' : 'action.hover' } }}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                    <Tooltip title={!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}>
+                    <Tooltip title={!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}>
                       <Box sx={{ width: 9, height: 9, borderRadius: '50%', flexShrink: 0, mr: 0.8, bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled', opacity: c?.st === 'bad' ? 0.55 : 1, animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } } }} />
                     </Tooltip>
                     <Box sx={{ flex: 1, minWidth: 0 }}>
@@ -1031,7 +1044,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
   )
   const dialogs = (
     <>
-      <HostDialog open={!!dlg} host={dlg?.host || null} onClose={() => setDlg(null)} onSaved={onSaved} />
+      <HostDialog open={!!dlg} host={dlg?.host || null} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} />
       <ShareDialog open={shareOpen} st={share} onClose={() => setShareOpen(false)} />
     </>
   )

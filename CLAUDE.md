@@ -105,6 +105,12 @@ cd web; npx tsc --noEmit -p .                                           # 类型
 
 - **订阅 + 邮件通知、账号编辑（2026-11-28）**：实验表最右一列是铃铛，点开确认框（「订阅这个实验？」）→ `api.exp_subscribe(id,on)`，订阅时先查码境账号有已验证邮箱（没有就提示去设置绑定）。实验结束（`_finish`）时若 `rec["sub"]`，排进 `_mail_loop` 调 `account.notify_experiment` → 码境服务器 `POST /api/notify/experiment` 给账号已验证邮箱发固定模板邮件；记录里 `mail`=pending/sent/failed、`mail_err`，已结束的行铃铛位置显示邮件状态；`no_email/email_unverified/unbound/unsupported/...` 不重试，网络/限频/服务器错误按 1/5/15/30/60/120 分钟重试最多 6 次；工具箱重启后 pending 的会接着发（服务器按实验 id 去重，不会重复）。只有工具箱在运行（含托盘）时才会发。设置页码境账号卡片多了「编辑」：头像（本机裁成 256 正方形压到 300KB）、用户名、签名、邮箱（发验证码→输入验证码），全部用 CoderLand 现成接口（`account.py` 的 `detail/set_username/set_bio/set_avatar/email_send/email_verify`）。**服务器侧只新增了 `/api/notify/experiment`**（`/opt/coderland/server.py`，补丁、接口约定和回滚见 `deployccount-api\`；2026-11-28 经用户授权直接在服务器上改并重启了 coderland 服务，备份 `server.py.bak-expnotify`，git 工作区在改动前是干净的、改动没提交到服务器 git）。真验证过：真账号读详情、真发一封测试邮件、重复 id 去重、非法参数 400；订阅流程用桩测了 成功/不可重试/可重试/重启补发。**没验证**：真实实验结束触发邮件（要等一个订阅的实验真的跑完）、头像上传、改用户名/邮箱的真服务器调用、打包版 exe。
 
+## 日志档位 + 上传日志（2026-12-05，2.0.112）
+- 设置 → 日志：档位 关闭/日志/调试（设置项 `log_level`，立即生效不用重启；`majing\log.py` 的 `apply_level`）。**打包版默认「日志」(INFO)，源码版默认调试**；写 `%APPDATA%\MajingToolbox\app.log`（3MB×2 份旧的），源码版写 `toolbox\logs\debug.log`。`wrap_api` 现在打包版也套：调试档记每次接口调用，任何档位下 ok:false 和异常都记。SSH 握手被掐断这类偶发错误（banner/negotiation/WinError）在「日志」档就记（带第几次尝试、是否经跳板）。
+- 上传：`py\majing\core\logupload.py`（点按钮才传；取最近约 2MB → 再打码一遍 password/token/私钥块 → gzip+base64 ≤190KB → `account._call POST /api/toolbox/log`，要登录码境账号）。API：`log_info / log_set_level / log_upload / log_open`。
+- **服务器侧（2026-12-05 经用户授权，已部署并重启 coderland）**：`deploy\account-api\patch_logs.py`（备份 `/opt/coderland/server.py.bak-toolboxlog`；回滚=放回备份重启）。日志存 `/opt/coderland/data/toolbox-logs/<用户名>-<账号id>/<时间>-v<版本>-<档位>.log.gz`（0600，每账号留最近 40 份，限频每小时 12 次）。**看日志**：`ssh worker 'zcat /opt/coderland/data/toolbox-logs/*/<文件>'`。真联调通过（用户真账号上传一条测试内容、服务器核对后已删）；**没验证**：打包版 exe 里的实际写日志/上传、真实 SSH 握手被掐断时日志里的样子。
+- 注意：新增了 gzip/glob/platform 等标准库导入，运行时 id 变了，2.0.112 是连整包一起发的（37MB）。
+
 ## 一键装 VS Code Server（2026-11-24，未发布）
 SSH管理右上角 `</>` 按钮 → `py\majing\corescserver.py`：读本机 `code --version` 的提交号 → 本机下载 `update.code.visualstudio.com/commit:<提交>/server-linux-<架构>/stable`（缓存在 %APPDATA%\MajingToolboxscode-server）→ SFTP 上传 → 服务器解压到 `~/.vscode-server/bin/<提交>/` 并清掉卡住的安装锁。只支持 Linux 主机。事件 `vsc:progress` / `vsc:done`。测试用 `MAJING_VSC_URL` 指到本地 http 服务 + WSL。真微软下载、真服务器未验证。本机 VS Code 更新后提交号会变，要再点一次。
 

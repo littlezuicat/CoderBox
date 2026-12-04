@@ -480,6 +480,35 @@ class Api:
         settings.set(key, value)
         return True
 
+    # ------------------------------------------------------------------ 日志（设置 → 日志）
+    def log_info(self):
+        from majing import log as mlog
+        from majing.core import logupload
+        try:
+            n = logupload.size()
+        except OSError:
+            n = 0
+        return {"level": mlog.current_level(), "path": mlog.log_path(), "size": n}
+
+    def log_set_level(self, level):
+        """切换日志档位：off / info / debug，立即生效。"""
+        from majing import log as mlog
+        if level not in mlog.LEVELS:
+            return {"ok": False, "error": "不认识的档位。"}
+        logging.getLogger("majing").info("日志档位：%s → %s", mlog.current_level(), level)
+        settings.set("log_level", level)
+        mlog.apply_level(level)
+        return {"ok": True, **self.log_info()}
+
+    def log_upload(self):
+        """把最近的日志（已打码）上传到码境服务器。需要登录码境账号；点按钮才上传。"""
+        from majing.core import logupload
+        return logupload.upload(APP_VERSION)
+
+    def log_open(self):
+        from majing import log as mlog
+        return self.open_path(os.path.dirname(mlog.log_path()))
+
     def pick_files(self, kind="any"):
         import webview
         types = {"ppt": ("演示文稿 (*.pptx;*.ppt;*.pptm;*.ppsx;*.pps;*.potx;*.pot;*.odp;*.dps;*.dpt)", "所有文件 (*.*)"),

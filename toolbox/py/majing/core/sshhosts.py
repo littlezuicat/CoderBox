@@ -687,9 +687,11 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True):
                 if isinstance(e, JumpError):
                     raise
                 last = e
-                log.debug("  %s:%s %s登录%s失败：%s: %s", host, port, via, ("(%s)" % os.path.basename(kp)) if kp else "", type(e).__name__, e)
                 msg = str(e).lower()
                 transient = (isinstance(e, paramiko.SSHException) and ("banner" in msg or "negotiation" in msg)) or _winerr(e) in (10013, 10048, 10053, 10054)
+                # 握手被掐断这类偶发错误要留在“日志”档（排查“等一会儿/重启就好了”的问题靠它）：第几次尝试、经没经跳板、具体异常
+                log.log(logging.INFO if transient else logging.DEBUG, "  %s:%s %s登录%s失败（第%d次%s）：%s: %s", host, port, via,
+                        ("(%s)" % os.path.basename(kp)) if kp else "", tries + 1, "，经跳板 " + jump if jump else "", type(e).__name__, e)
                 if tries < 2 and transient:
                     # 中转（frp 等）偶尔在握手时掐掉连接；Windows 的 10013/10048 多半是防火墙/代理软件（TUN、aTrust…）或临时端口一时被占，隔一会儿再来
                     time.sleep(0.8 * (tries + 1))

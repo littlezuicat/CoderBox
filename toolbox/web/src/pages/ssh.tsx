@@ -100,7 +100,6 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   const edit = !!host
   const [f, setF] = useState({ alias: '', user: '', password: '', identity: '' })
   const [jump, setJump] = useState('')                       // 跳板主机的别名（空 = 直连）
-  const [step, setStep] = useState<1 | 2>(2)                // 添加主机分两步：1 粘贴 ssh 命令 + 私钥（可跳过），2 确认/手填账号、密码、IP、端口、私钥；编辑直接是第 2 步
   const jumpOpts = hosts.filter((h) => h.alias !== host?.alias)
   const jumpValid = !jump || jumpOpts.some((h) => h.alias === jump)       // ssh config 里手写的 ProxyJump 不是别名时（如 user@host:port），不在这里改它
   const [addrs, setAddrs] = useState<{ host: string; port: string }[]>([{ host: '', port: '22' }])
@@ -118,7 +117,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   useEffect(() => {
     if (!open) return
     setCmd(''); setCmdHint('')
-    setJump(host?.jump || ''); setStep(host ? 2 : 1)
+    setJump(host?.jump || '')
     setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
     const list = host ? (host.addrs?.length ? host.addrs : [{ host: host.host, port: host.port }]) : [{ host: '', port: 22 }]
     setAddrs(list.map((a) => ({ host: a.host, port: String(a.port) }))); setAdv(list.length > 1 || !!host?.jump || !!host?.identity)
@@ -137,24 +136,6 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
     setAddrs((l) => [{ host: r.host, port: String(r.port) }, ...l.slice(1)])
     setRes(null)
     setCmdHint('')
-  }
-  // 第一步的唯一按钮：命令留空 = 跳过，进入手填；有命令就直接发起连接——连上了就保存，连不上（多半是没密码/没密钥）再进第二步让用户补
-  const go1 = async () => {
-    if (busy) return
-    if (!cmd.trim()) { setStep(2); return }
-    if (!parseSshCmd(cmd)) { setCmdHint('没认出主机，格式像：ssh -p 2222 用户名@主机'); return }
-    setBusy('test'); setErr(''); setRes(null)
-    const r = await api.ssh_test(payload())
-    if (r.ok) {
-      const s = await api.ssh_save(payload(), undefined)
-      setBusy('')
-      if (s.ok) { onSaved(s.host, s.note || ''); onClose(); return }
-      setErr(s.error); setStep(2); return
-    }
-    setBusy('')
-    setRes({ ok: false, rows: r.rows || [], text: r.error || '没连上，请补充密码或私钥。' })
-    if (f.identity) setAdv(true)                           // 命令里带了私钥：第二步把私钥框展开，方便改
-    setStep(2)
   }
   const moveAddr = (from: number, to: number) => { if (from < 0 || from === to) return; setAddrs((l) => { const x = [...l]; const [it] = x.splice(from, 1); x.splice(to, 0, it); return x }); setRes(null) }
   const startDrag = (i: number) => (e: React.MouseEvent) => {
@@ -178,6 +159,8 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
 
   // 添加主机的主按钮：先连接，连上了才保存；连不上留在这里显示原因（想存个暂时不在线的主机，点“仍然保存”）
   const connectSave = async () => {
+    if (cmd.trim() && !parseSshCmd(cmd)) { setCmdHint('没认出主机，格式像：ssh -p 2222 用户名@主机'); return }
+    if (f.identity && !adv) setAdv(true)                   // 命令里带了私钥：展开高级模式，失败时好改
     setBusy('test'); setErr(''); setRes(null)
     const r = await api.ssh_test(payload())
     if (!r.ok) {
@@ -207,25 +190,26 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   return (
     <Dialog open={open} onClose={() => !busy && onClose()} PaperProps={{ sx: { borderRadius: 3, width: 460 } }}>
       <DialogTitle sx={{ fontWeight: 700, display: 'flex', alignItems: 'center' }}>
-        {edit ? '编辑主机' : step === 1 ? '添加主机' : '填写主机信息'}
+        {edit ? '编辑主机' : '添加主机'}
         <Box sx={{ flex: 1 }} />
-        {step === 2 && (
-          <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 0.8, cursor: 'pointer', fontSize: 13, fontWeight: 500, color: 'text.secondary', userSelect: 'none' }}>
-            高级模式<Switch size="small" checked={adv} onChange={(_, v) => setAdv(v)} />
-          </Box>
-        )}
+        <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 0.8, cursor: 'pointer', fontSize: 13, fontWeight: 500, color: 'text.secondary', userSelect: 'none' }}>
+          高级模式<Switch size="small" checked={adv} onChange={(_, v) => setAdv(v)} />
+        </Box>
       </DialogTitle>
       <DialogContent>
         <Box sx={{ pt: 1 }}>
-          {step === 1 ? (
+          {!edit && (
             <>
-              <TextField {...field} label="SSH 命令" placeholder="如 ssh -p 2222 用户名@主机" value={cmd} onChange={onCmd} autoFocus disabled={!!busy}
-                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); go1() } }}
+              <TextField {...field} label="SSH 命令" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={onCmd} autoFocus disabled={!!busy}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && filled.length) { e.preventDefault(); connectSave() } }}
                 inputProps={{ spellCheck: false, style: { fontFamily: 'Consolas, monospace', fontSize: 13 } }} sx={{ ...field.sx, mb: cmdHint ? 0.3 : 1.2 }} />
               {cmdHint && <Typography variant="caption" color="error" component="div" sx={{ mb: 1.2, ml: 0.5 }}>{cmdHint}</Typography>}
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1.6, color: 'text.disabled', fontSize: 12, userSelect: 'none' }}>
+                <Divider sx={{ flex: 1 }} />或者<Divider sx={{ flex: 1 }} />
+              </Box>
             </>
-          ) : (
-            <>
+          )}
+          <>
           {edit && <TextField {...field} label="别名" placeholder="比如 nas、公司服务器" value={f.alias} onChange={set('alias')} />}
           {!(adv && edit) ? (
             <Box sx={{ display: 'flex', gap: 1.5 }}>
@@ -276,28 +260,18 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
           )}
           {res && <Alert severity={res.ok ? 'success' : 'error'} sx={{ borderRadius: 2, mb: 1 }}>{res.text}</Alert>}
           {err && <Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert>}
-            </>
-          )}
+          </>
         </Box>
       </DialogContent>
-      {step === 1 ? (
-        <DialogActions sx={{ px: 3, pb: 2 }}>
-          <Box sx={{ flex: 1 }} />
-          <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
-          <Button variant="contained" onClick={go1} sx={rounded} disabled={!!busy}>{busy ? '连接中…' : cmd.trim() ? '连接' : '跳过'}</Button>
-        </DialogActions>
-      ) : (
-        <DialogActions sx={{ px: 3, pb: 2 }}>
-          {edit && <Button color="error" onClick={del} sx={{ ...rounded, mr: 'auto' }}>删除</Button>}
-          {!edit && <Button onClick={() => { setStep(1); setRes(null); setErr('') }} sx={{ ...rounded, mr: 'auto' }} disabled={!!busy}>上一步</Button>}
-          <Box sx={{ flex: 1 }} />
-          <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
-          {!edit && res && !res.ok && <Button onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
-          <Button variant="contained" onClick={edit ? save : connectSave} sx={rounded} disabled={!!busy || filled.length === 0}>
-            {busy ? (busy === 'test' ? '连接中…' : '保存中…') : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
-          </Button>
-        </DialogActions>
-      )}
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        {edit && <Button color="error" onClick={del} sx={{ ...rounded, mr: 'auto' }}>删除</Button>}
+        <Box sx={{ flex: 1 }} />
+        <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
+        {!edit && res && !res.ok && <Button onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
+        <Button variant="contained" onClick={edit ? save : connectSave} sx={rounded} disabled={!!busy || filled.length === 0}>
+          {busy ? (busy === 'test' ? '连接中…' : '保存中…') : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
+        </Button>
+      </DialogActions>
     </Dialog>
   )
 }

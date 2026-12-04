@@ -98,7 +98,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   const edit = !!host
   const [f, setF] = useState({ alias: '', user: '', password: '', identity: '' })
   const [jump, setJump] = useState('')                       // 跳板主机的别名（空 = 直连）
-  const [showJump, setShowJump] = useState(false)
+  const [step, setStep] = useState<1 | 2>(2)                // 添加主机分两步：1 粘贴 ssh 命令 + 私钥（可跳过），2 确认/手填账号、密码、IP、端口、私钥；编辑直接是第 2 步
   const jumpOpts = hosts.filter((h) => h.alias !== host?.alias)
   const jumpValid = !jump || jumpOpts.some((h) => h.alias === jump)       // ssh config 里手写的 ProxyJump 不是别名时（如 user@host:port），不在这里改它
   const [addrs, setAddrs] = useState<{ host: string; port: string }[]>([{ host: '', port: '22' }])
@@ -116,10 +116,10 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   useEffect(() => {
     if (!open) return
     setCmd(''); setCmdHint('')
-    setJump(host?.jump || ''); setShowJump(!!host?.jump)
+    setJump(host?.jump || ''); setStep(host ? 2 : 1)
     setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
     const list = host ? (host.addrs?.length ? host.addrs : [{ host: host.host, port: host.port }]) : [{ host: '', port: 22 }]
-    setAddrs(list.map((a) => ({ host: a.host, port: String(a.port) }))); setAdv(list.length > 1)
+    setAddrs(list.map((a) => ({ host: a.host, port: String(a.port) }))); setAdv(list.length > 1 || !!host?.jump)
     setRes(null); setErr(''); setShow(false)
   }, [open, host])
   const set = (k: string) => (e: any) => { setF({ ...f, [k]: e.target.value }); setRes(null) }
@@ -134,7 +134,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
     setF((o) => ({ ...o, user: r.user || o.user, identity: r.identity || o.identity }))
     setAddrs((l) => [{ host: r.host, port: String(r.port) }, ...l.slice(1)])
     setRes(null)
-    setCmdHint(`已识别：${r.user ? r.user + '@' : ''}${r.host}  端口 ${r.port}${r.identity ? '  私钥 ' + r.identity : ''}。密码在下面填。`)
+    setCmdHint(`已识别：${r.user ? r.user + '@' : ''}${r.host}  端口 ${r.port}${r.identity ? '  私钥 ' + r.identity : ''}。需要密码的话，下一步里填。`)
   }
   const moveAddr = (from: number, to: number) => { if (from < 0 || from === to) return; setAddrs((l) => { const x = [...l]; const [it] = x.splice(from, 1); x.splice(to, 0, it); return x }); setRes(null) }
   const startDrag = (i: number) => (e: React.MouseEvent) => {
@@ -178,16 +178,28 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
 
   return (
     <Dialog open={open} onClose={() => !busy && onClose()} PaperProps={{ sx: { borderRadius: 3, width: 460 } }}>
-      <DialogTitle sx={{ fontWeight: 700 }}>{edit ? '编辑主机' : '添加主机'}</DialogTitle>
+      <DialogTitle sx={{ fontWeight: 700, display: 'flex', alignItems: 'center' }}>
+        {edit ? '编辑主机' : step === 1 ? '添加主机' : '填写主机信息'}
+        <Box sx={{ flex: 1 }} />
+        {step === 2 && (
+          <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 0.8, cursor: 'pointer', fontSize: 13, fontWeight: 500, color: 'text.secondary', userSelect: 'none' }}>
+            高级模式<Switch size="small" checked={adv} onChange={(_, v) => setAdv(v)} />
+          </Box>
+        )}
+      </DialogTitle>
       <DialogContent>
         <Box sx={{ pt: 1 }}>
-          {!edit && (
+          {step === 1 ? (
             <>
-              <TextField {...field} label="使用SSH命令添加（可选）" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={onCmd} autoFocus
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1.8 }}>粘贴一条 ssh 命令，再选好私钥，下一步就能直接测试连接。没有的话点“跳过”，自己填 IP、账号和密码。</Typography>
+              <TextField {...field} label="SSH 命令" placeholder="如 ssh -p 2222 用户名@主机" value={cmd} onChange={onCmd} autoFocus
                 inputProps={{ spellCheck: false, style: { fontFamily: 'Consolas, monospace', fontSize: 13 } }} sx={{ ...field.sx, mb: cmdHint ? 0.3 : 1.2 }} />
               {cmdHint && <Typography variant="caption" color={cmdHint.startsWith('没认出') ? 'error' : 'text.secondary'} component="div" sx={{ mb: 1.2, ml: 0.5 }}>{cmdHint}</Typography>}
+              <TextField {...field} label="私钥文件（可选）" placeholder="命令里带了 -i 会自动填；用密码就留空" value={f.identity} onChange={set('identity')}
+                InputProps={{ endAdornment: <InputAdornment position="end"><Button size="small" onClick={pickKey}>选择</Button></InputAdornment> }} />
             </>
-          )}
+          ) : (
+            <>
           {edit && <TextField {...field} label="别名" placeholder="比如 nas、公司服务器" value={f.alias} onChange={set('alias')} />}
           {!adv ? (
             <Box sx={{ display: 'flex', gap: 1.5 }}>
@@ -226,26 +238,36 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
             InputProps={{ endAdornment: <InputAdornment position="end"><Button size="small" onClick={() => setShow(!show)}>{show ? '隐藏' : '显示'}</Button></InputAdornment> }} />
           <TextField {...field} label="私钥文件（可选）" placeholder="用密码就不用填" value={f.identity} onChange={set('identity')}
             InputProps={{ endAdornment: <InputAdornment position="end"><Button size="small" onClick={pickKey}>选择</Button></InputAdornment> }} />
-          {showJump && (
+          {adv && (
             <TextField {...field} select label="跳板主机（可选）" value={jumpValid ? jump : '__raw'} disabled={!jumpValid}
               onChange={(e) => { setJump(e.target.value); setRes(null) }}
               helperText={jumpValid ? '先连到这台主机，再由它转发到目标（相当于 ssh -J）。目标只允许跳板的 IP 访问时用；密码和私钥只留在本机。' : `ssh config 里写的是“${host?.jump}”，在配置文件里改。`}>
               {jumpValid ? [<MenuItem key="" value="">不用，直接连</MenuItem>, ...jumpOpts.map((h) => <MenuItem key={h.alias} value={h.alias}>{h.alias}</MenuItem>)] : [<MenuItem key="__raw" value="__raw">{host?.jump}</MenuItem>]}
             </TextField>
           )}
-          {!adv && <Button size="small" sx={{ alignSelf: 'flex-start', ml: -1, mb: 0.5 }} onClick={() => setAdv(true)}>高级：IP 池（添加备用地址）</Button>}
-          {!showJump && <Button size="small" sx={{ alignSelf: 'flex-start', ml: -1, mb: 0.5 }} onClick={() => setShowJump(true)}>高级：经跳板主机中转</Button>}
           {res && <Alert severity={res.ok ? 'success' : 'error'} sx={{ borderRadius: 2, mb: 1 }}>{res.text}</Alert>}
           {err && <Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert>}
+            </>
+          )}
         </Box>
       </DialogContent>
-      <DialogActions sx={{ px: 3, pb: 2 }}>
-        {edit && <Button color="error" onClick={del} sx={{ ...rounded, mr: 'auto' }}>删除</Button>}
-        <Box sx={{ flex: 1 }} />
-        <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
-        <Button variant="outlined" onClick={test} sx={rounded} disabled={!!busy || filled.length === 0}>{busy === 'test' ? '测试中…' : '测试连接'}</Button>
-        <Button variant="contained" onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>保存</Button>
-      </DialogActions>
+      {step === 1 ? (
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Box sx={{ flex: 1 }} />
+          <Button onClick={onClose} sx={rounded}>取消</Button>
+          <Button onClick={() => setStep(2)} sx={rounded}>跳过</Button>
+          <Button variant="contained" onClick={() => setStep(2)} sx={rounded} disabled={!parseSshCmd(cmd)}>下一步</Button>
+        </DialogActions>
+      ) : (
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          {edit && <Button color="error" onClick={del} sx={{ ...rounded, mr: 'auto' }}>删除</Button>}
+          {!edit && <Button onClick={() => { setStep(1); setRes(null); setErr('') }} sx={{ ...rounded, mr: 'auto' }} disabled={!!busy}>上一步</Button>}
+          <Box sx={{ flex: 1 }} />
+          <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
+          <Button variant="outlined" onClick={test} sx={rounded} disabled={!!busy || filled.length === 0}>{busy === 'test' ? '测试中…' : '测试连接'}</Button>
+          <Button variant="contained" onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>保存</Button>
+        </DialogActions>
+      )}
     </Dialog>
   )
 }

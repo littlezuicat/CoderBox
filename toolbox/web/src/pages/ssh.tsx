@@ -262,7 +262,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
             InputProps={{ endAdornment: <InputAdornment position="end"><InfoTip text="目标服务器的用户名（账号名），不是算力平台网站的登录名。留空默认用 root。" /></InputAdornment> }} />
           <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="密码" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
             placeholder={edit && host!.has_password ? '已保存，不改就留空' : ''}
-            InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityOffRounded fontSize="small" /> : <VisibilityRounded fontSize="small" />}</IconButton></InputAdornment> }} />
+            InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
           {adv && (
             <TextField {...field} label="私钥文件（可选）" placeholder="用密码就不用填" value={f.identity} onChange={set('identity')}
               InputProps={{ endAdornment: <InputAdornment position="end"><Button size="small" onClick={pickKey}>选择</Button></InputAdornment> }} />

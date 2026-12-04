@@ -19,6 +19,8 @@ import TerminalOutlined from '@mui/icons-material/TerminalOutlined'
 import UploadFileOutlined from '@mui/icons-material/UploadFileOutlined'
 import VpnKeyOutlined from '@mui/icons-material/VpnKeyOutlined'
 import DnsOutlined from '@mui/icons-material/DnsOutlined'
+import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
+import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import ContentCutOutlined from '@mui/icons-material/ContentCutOutlined'
 import ContentPasteOutlined from '@mui/icons-material/ContentPasteOutlined'
@@ -119,7 +121,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
     setJump(host?.jump || ''); setStep(host ? 2 : 1)
     setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
     const list = host ? (host.addrs?.length ? host.addrs : [{ host: host.host, port: host.port }]) : [{ host: '', port: 22 }]
-    setAddrs(list.map((a) => ({ host: a.host, port: String(a.port) }))); setAdv(list.length > 1 || !!host?.jump)
+    setAddrs(list.map((a) => ({ host: a.host, port: String(a.port) }))); setAdv(list.length > 1 || !!host?.jump || !!host?.identity)
     setRes(null); setErr(''); setShow(false)
   }, [open, host])
   const set = (k: string) => (e: any) => { setF({ ...f, [k]: e.target.value }); setRes(null) }
@@ -151,6 +153,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
     }
     setBusy('')
     setRes({ ok: false, rows: r.rows || [], text: r.error || '没连上，请补充密码或私钥。' })
+    if (f.identity) setAdv(true)                           // 命令里带了私钥：第二步把私钥框展开，方便改
     setStep(2)
   }
   const moveAddr = (from: number, to: number) => { if (from < 0 || from === to) return; setAddrs((l) => { const x = [...l]; const [it] = x.splice(from, 1); x.splice(to, 0, it); return x }); setRes(null) }
@@ -171,16 +174,24 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   }
   const filled = addrs.filter((a) => a.host.trim())
   const defAlias = () => { const h = filled[0]?.host.trim() || ''; const pt = Number(filled[0]?.port) || 22; return (pt === 22 ? h : `${h}-${pt}`).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64) }      // 别名没填就用主机地址（非 22 端口加上端口号）
-  const payload = () => ({ ...f, alias: f.alias.trim() || defAlias(), addrs: filled.map((a) => ({ host: a.host.trim(), port: Number(a.port) || 22 })), old_alias: host?.alias, ...(jumpValid ? { jump } : { jump: host?.jump || '', keep_jump: true }) })
+  const payload = () => ({ ...f, user: f.user.trim() || 'root', alias: f.alias.trim() || defAlias(), addrs: filled.map((a) => ({ host: a.host.trim(), port: Number(a.port) || 22 })), old_alias: host?.alias, ...(jumpValid ? { jump } : { jump: host?.jump || '', keep_jump: true }) })
 
-  const test = async () => {
+  // 添加主机的主按钮：先连接，连上了才保存；连不上留在这里显示原因（想存个暂时不在线的主机，点“仍然保存”）
+  const connectSave = async () => {
     setBusy('test'); setErr(''); setRes(null)
     const r = await api.ssh_test(payload())
+    if (!r.ok) {
+      setBusy('')
+      const rows: any[] = r.rows || []
+      setRes({ ok: false, rows, text: rows.length > 1 ? '所有地址都没连上，看每一行右边的原因。' : r.error })
+      return
+    }
+    setBusy('save')
+    const s = await api.ssh_save(payload(), undefined)
     setBusy('')
-    const rows: any[] = r.rows || []
-    setRes(r.ok
-      ? { ok: true, via: r.via, rows, text: `连接成功（${r.via === 'key' ? '密钥' : '密码'}登录${r.addr && filled.length > 1 ? ' · 走 ' + r.addr.host + (r.internal ? '（内网）' : '') : ''}${r.os ? ' · ' + r.os : ''}）` }
-      : { ok: false, rows, text: rows.length > 1 ? '所有地址都没连上，看每一行右边的原因。' : r.error })
+    if (!s.ok) return setErr(s.error)
+    onSaved(s.host, s.note || '')
+    onClose()
   }
   const save = async () => {
     setBusy('save'); setErr('')
@@ -216,7 +227,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
           ) : (
             <>
           {edit && <TextField {...field} label="别名" placeholder="比如 nas、公司服务器" value={f.alias} onChange={set('alias')} />}
-          {!adv ? (
+          {!(adv && edit) ? (
             <Box sx={{ display: 'flex', gap: 1.5 }}>
               <TextField {...field} label="IP / 域名" value={addrs[0].host} onChange={setAddr(0, 'host')} />
               <TextField {...field} label="端口" value={addrs[0].port} onChange={setAddr(0, 'port')} sx={{ ...field.sx, width: 110 }} />
@@ -247,12 +258,15 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
               <Button size="small" startIcon={<AddRounded />} onClick={() => setAddrs((l) => [...l, { host: '', port: '22' }])}>添加地址</Button>
             </Box>
           )}
-          <TextField {...field} label="用户名" placeholder={'留空则用本机用户名'} value={f.user} onChange={set('user')} />
+          <TextField {...field} label="用户名" placeholder="留空默认 root" value={f.user} onChange={set('user')}
+            InputProps={{ endAdornment: <InputAdornment position="end"><InfoTip text="目标服务器的用户名（账号名），不是算力平台网站的登录名。留空默认用 root。" /></InputAdornment> }} />
           <TextField {...field} label="密码" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
             placeholder={edit && host!.has_password ? '已保存，不改就留空' : ''}
-            InputProps={{ endAdornment: <InputAdornment position="end"><Button size="small" onClick={() => setShow(!show)}>{show ? '隐藏' : '显示'}</Button></InputAdornment> }} />
-          <TextField {...field} label="私钥文件（可选）" placeholder="用密码就不用填" value={f.identity} onChange={set('identity')}
-            InputProps={{ endAdornment: <InputAdornment position="end"><Button size="small" onClick={pickKey}>选择</Button></InputAdornment> }} />
+            InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityOffRounded fontSize="small" /> : <VisibilityRounded fontSize="small" />}</IconButton></InputAdornment> }} />
+          {adv && (
+            <TextField {...field} label="私钥文件（可选）" placeholder="用密码就不用填" value={f.identity} onChange={set('identity')}
+              InputProps={{ endAdornment: <InputAdornment position="end"><Button size="small" onClick={pickKey}>选择</Button></InputAdornment> }} />
+          )}
           {adv && (
             <TextField {...field} select label="跳板主机（可选）" value={jumpValid ? jump : '__raw'} disabled={!jumpValid}
               onChange={(e) => { setJump(e.target.value); setRes(null) }}
@@ -278,8 +292,10 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
           {!edit && <Button onClick={() => { setStep(1); setRes(null); setErr('') }} sx={{ ...rounded, mr: 'auto' }} disabled={!!busy}>上一步</Button>}
           <Box sx={{ flex: 1 }} />
           <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
-          <Button variant="outlined" onClick={test} sx={rounded} disabled={!!busy || filled.length === 0}>{busy === 'test' ? '测试中…' : '测试连接'}</Button>
-          <Button variant="contained" onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>保存</Button>
+          {!edit && res && !res.ok && <Button onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
+          <Button variant="contained" onClick={edit ? save : connectSave} sx={rounded} disabled={!!busy || filled.length === 0}>
+            {busy ? (busy === 'test' ? '连接中…' : '保存中…') : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
+          </Button>
         </DialogActions>
       )}
     </Dialog>

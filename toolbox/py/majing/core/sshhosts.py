@@ -232,8 +232,11 @@ def list_hosts():
         addrs = _addrs_for(alias, host, port)
         ident = f.get("identityfile", "")
         common = bool(ident) and os.path.normcase(os.path.normpath(_expand(ident))) == os.path.normcase(os.path.normpath(key_path()))      # 这台主机的 IdentityFile 是不是通用密钥
+        jump = f.get("proxyjump", "").strip()
+        if jump.lower() == "none":
+            jump = ""
         hosts.append({
-            "alias": alias, "host": host, "user": f.get("user", ""), "port": port,
+            "alias": alias, "host": host, "user": f.get("user", ""), "port": port, "jump": jump,
             "addrs": [{**a, "internal": is_internal(a["host"])} for a in addrs],
             "identity": ident, "has_password": alias in pw, "common_key": common,
             "managed": s > 0 and lines[s - 1].strip() == MARK,
@@ -302,6 +305,23 @@ def save_host(h, old_alias=None):
             target = next(b for b in blocks if b[2] == [alias])
             old = alias
         want = [("HostName", host), ("User", user), ("Port", str(port) if port != 22 else ""), ("IdentityFile", ident)]
+        if "jump" in h and not h.get("keep_jump"):               # 没带这一项（旧界面/别处调用）就不动 ssh config 里原有的 ProxyJump
+            jump = (h.get("jump") or "").strip()
+            if jump:
+                if not _ALIAS.match(jump) or jump == alias or jump == old:
+                    raise ValueError("跳板主机要选另一台已有的主机。")
+                if not any(b[2] == [jump] for b in blocks):
+                    raise ValueError("跳板主机“%s”不在主机列表里。" % jump)
+                nxt, seen = jump, {alias, old}
+                while nxt:                                        # 顺着跳板一路查下去，不能绕回自己
+                    if nxt in seen:
+                        raise ValueError("跳板主机的设置绕成了一圈，请换一台。")
+                    seen.add(nxt)
+                    nb = next((b for b in blocks if b[2] == [nxt]), None)
+                    nxt = _fields(lines[nb[0]:nb[1]]).get("proxyjump", "").strip() if nb else ""
+                    if nxt.lower() == "none":
+                        nxt = ""
+            want.append(("ProxyJump", jump))
         if target:
             s, e, _ = target
             blk = lines[s:e]
@@ -467,6 +487,9 @@ def _tag(c, a, via, prio):
     c.tb_addr = a
     c.tb_via = via
     c.tb_prio = prio                    # 在地址池里的序号，越小优先级越高
+    if getattr(c, "tb_jump", None):                     # 经跳板：对端是跳板转发出来的，目标的地址对本机来说不算“内网”
+        c.tb_ip, c.tb_internal = a["host"], False
+        return
     try:
         c.tb_ip = c.get_transport().getpeername()[0]
         c.tb_internal = is_internal(c.tb_ip) is True
@@ -567,8 +590,46 @@ def _relay_user(user, host, port):
     return "%s+%s" % (user, _MYNAME["v"]) if _MYNAME["v"] else user
 
 
+class JumpError(ConnectionError):
+    """跳板主机这一段出了问题（连不上跳板 / 跳板不让转发 / 配置写错）：换密钥、换密码都没用，直接报错。"""
+
+
+_JUMPING = threading.local()                                     # 本线程正在经过的跳板别名，防止 A→B→A 的循环设置把自己卡死
+
+
+def _jump_channel(p, host, port, timeout):
+    """经 p["jump"]（另一台主机的别名）开一条到 host:port 的转发通道（等同 ssh -J / ProxyJump），当作 socket 交给 paramiko。
+    私钥/密码都只在本机用，跳板上看到的只是加密后的 SSH 流量（direct-tcpip 转发，没有 agent 转发）。"""
+    jump = (p.get("jump") or "").strip()
+    stack = getattr(_JUMPING, "s", None)
+    if stack is None:
+        stack = _JUMPING.s = []
+    if jump in stack or jump == p.get("alias") or len(stack) >= 4:
+        raise JumpError("跳板主机的设置绕成了一圈（%s），请检查各主机的“跳板主机”。" % " → ".join(stack + [jump]))
+    if not any(h["alias"] == jump for h in list_hosts()):
+        raise JumpError("跳板主机“%s”不在主机列表里（ssh config 的 ProxyJump 目前只支持写另一台主机的别名）。" % jump)
+    stack.append(jump)
+    try:
+        try:
+            jc = exec_client(jump)
+        except Exception as e:                                   # noqa: BLE001
+            raise JumpError("连不上跳板主机“%s”：%s" % (jump, e))
+        try:
+            return jc.get_transport().open_channel("direct-tcpip", (host, port), ("127.0.0.1", 0), timeout=timeout)
+        except Exception as e:                                   # noqa: BLE001
+            if isinstance(e, paramiko.ChannelException):
+                raise JumpError("跳板主机“%s”没能转发到 %s:%d（对方端口没开、不通，或跳板的 sshd 禁止了端口转发 AllowTcpForwarding）。" % (jump, host, port))
+            raise JumpError("经跳板主机“%s”转发到 %s:%d 失败：%s" % (jump, host, port, e))
+    finally:
+        stack.pop()
+
+
 def _connect_one(p, timeout=10, use_password=True, use_key=True):
     host, port = p["host"], int(p.get("port") or 22)
+    jump = (p.get("jump") or "").strip()
+    if jump.lower() == "none":
+        jump = ""
+        p = {**p, "jump": ""}
     user = _relay_user(p.get("user") or getpass.getuser(), host, port)
     attempts = []
     if use_key:
@@ -589,9 +650,13 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True):
                 except Exception:
                     pass
             c.set_missing_host_key_policy(_TOFU())
+            chan = None
             try:
                 kw = dict(hostname=host, port=port, username=user, timeout=timeout, banner_timeout=timeout, auth_timeout=timeout,
                           allow_agent=False, look_for_keys=False)
+                if jump:
+                    chan = _jump_channel(p, host, port, timeout)       # 每次登录尝试要一条新通道（通道只能用一次）
+                    kw["sock"] = chan
                 if via == "key":
                     kw["pkey"] = _load_key(kp)
                 else:
@@ -603,6 +668,8 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True):
                     pass
                 tr = c.get_transport()
                 tr.set_keepalive(20)
+                if jump:
+                    c.tb_jump = jump                                   # _tag / probe_all 据此不把“跳板的 IP”当成这台主机的对端 IP
                 try:
                     # Windows 默认的 TCP 发送缓冲很小，上传（本机→服务器）只能到 ~28MB/s（CPU 不忙、在等对端）；
                     # 放大到 8MB 后内网可达 ~95MB/s（实测 622：28 → 94）。只影响发送，几乎不占内存
@@ -612,6 +679,13 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True):
                 return c, via
             except Exception as e:
                 c.close()
+                if chan is not None:
+                    try:
+                        chan.close()
+                    except Exception:                                # noqa: BLE001
+                        pass
+                if isinstance(e, JumpError):
+                    raise
                 last = e
                 log.debug("  %s:%s %s登录%s失败：%s: %s", host, port, via, ("(%s)" % os.path.basename(kp)) if kp else "", type(e).__name__, e)
                 msg = str(e).lower()
@@ -816,11 +890,14 @@ def probe_all(p, timeout=6):
         except Exception as e:
             rows[i] = {**a, "ok": False, "reachable": False, "error": str(e)}
             return
-        try:
-            ip = c.get_transport().getpeername()[0]
-            internal = is_internal(ip) is True
-        except Exception:
-            internal = bool(is_internal(a["host"]))
+        if getattr(c, "tb_jump", None):
+            internal = False
+        else:
+            try:
+                ip = c.get_transport().getpeername()[0]
+                internal = is_internal(ip) is True
+            except Exception:
+                internal = bool(is_internal(a["host"]))
         c.tb_internal, c.tb_addr = internal, a
         clients[i] = c
         rows[i] = {**a, "ok": True, "via": via, "ms": int((time.time() - t0) * 1000), "internal": internal}

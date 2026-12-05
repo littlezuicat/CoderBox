@@ -59,6 +59,10 @@ coderland 是码境工具箱的命令行。装了安装版的码境工具箱就�
 4. **出错时看 `hint`（建议）**：每个错误都带“下一步怎么办”，照着做通常就好。
 5. **删除类操作必须 `--yes`**：不加会返回退出码 3 和说明，不会误删。`fs rm` 默认还只是“移进回收目录”，可以恢复。
 6. **不懂就 `--help`**：`coderland --help`（总览）、`coderland hosts --help`（一组）、`coderland hosts add --help`（一个命令，含示例和 --json 字段）。
+7. **在 Git Bash 里调用**（Claude Code 在 Windows 上默认就是它）：Git Bash 会把 `/xxx` 形式的参数自动改写成 `C:/Program Files/Git/xxx` 再传给 Windows 程序。
+   coderland 会自动把**远端路径**（fs 的路径参数、`exec --cwd/--env`、`exec` 后面的命令词）还原回去，一般不用管；
+   本地路径不受影响。如果某个路径仍然找不到，提示里出现了 `C:/...` 形式的远端路径，就在命令前加 `MSYS_NO_PATHCONV=1`，或把远端路径写成 `//media/data`（双斜杠）。
+   PowerShell / cmd 里没有这个问题。
 
 ## 2. 主机：所有远程命令都靠“别名”指定主机
 

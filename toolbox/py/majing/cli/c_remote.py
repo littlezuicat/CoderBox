@@ -439,7 +439,8 @@ def register(sub, parent, Fmt):
     fs = sub.add_parser("fs", help="远程文件：ls / cat / write / upload / download / rm / find / grep …", formatter_class=Fmt, parents=[parent],
                         description="操作主机上的文件（SFTP）。路径都写远端的绝对路径（相对路径从登录目录算）。\n"
                                     "  浏览   ls  stat  cat  find  grep\n  修改   write  mkdir  mv  cp  rm  restore\n  传输   upload（本机→主机）  download（主机→本机）\n  压缩   archive  extract（在主机上做，不经过本机）\n"
-                                    "删除默认是“软删除”：100MB 以内移进对方的回收目录（~/.local/share/Trash），可以 fs restore 恢复；加 --permanent 才真删。",
+                                    "删除默认是“软删除”：100MB 以内移进对方的回收目录（~/.local/share/Trash），可以 fs restore 恢复；加 --permanent 才真删。\n"
+                                    "在 Git Bash 里 /xxx 会被系统改写成 C:/Program Files/Git/xxx，coderland 会自动还原远端路径；万一不行：命令前加 MSYS_NO_PATHCONV=1，或写成 //xxx。",
                         epilog="示例：\n  coderland fs ls gpu4 /data/proj\n  coderland fs cat gpu4 /data/proj/train.log --tail 100\n  coderland fs upload gpu4 ./model.pt /data/models\n  coderland fs download gpu4 /data/out/result.csv --to .\n")
     fs.set_defaults(_group=fs)
     f = fs.add_subparsers(dest="sub", metavar="<子命令>", parser_class=type(fs))

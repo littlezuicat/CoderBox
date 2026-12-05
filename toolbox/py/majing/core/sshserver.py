@@ -231,6 +231,38 @@ class _Recode:
         return self.oem.decode(b).encode("utf-8")
 
 
+class _Limiter:
+    """同时服务的连接数上限：总数封顶 + 单个来源 IP 封顶。回环地址（127.0.0.1，经公网中转进来的访客都是这个来源）只计入总数，不受单 IP 限制。
+    思路借自 LocalSend（Apache-2.0）packages/core/src/http/server/connection_limit.rs，这里是自己重写的 Python 版。"""
+
+    def __init__(self, max_total, max_per_ip):
+        self.max_total, self.max_per_ip = max_total, max_per_ip
+        self.total = 0
+        self.per_ip = {}
+        self._lock = threading.Lock()
+
+    def acquire(self, ip):
+        loop = ip in ("127.0.0.1", "::1")
+        with self._lock:
+            if self.total >= self.max_total or (not loop and self.per_ip.get(ip, 0) >= self.max_per_ip):
+                return False
+            self.total += 1
+            if not loop:
+                self.per_ip[ip] = self.per_ip.get(ip, 0) + 1
+            return True
+
+    def release(self, ip):
+        loop = ip in ("127.0.0.1", "::1")
+        with self._lock:
+            self.total = max(0, self.total - 1)
+            if not loop:
+                n = self.per_ip.get(ip, 0) - 1
+                if n > 0:
+                    self.per_ip[ip] = n
+                else:
+                    self.per_ip.pop(ip, None)
+
+
 class _Iface(paramiko.ServerInterface):
     def __init__(self, srv, ip, sid):
         self.srv, self.ip, self.sid = srv, ip, sid
@@ -274,6 +306,8 @@ class _Iface(paramiko.ServerInterface):
 
 class ShareServer:
     MAX_FAILS = 5
+    MAX_CONNECTIONS = 64                         # 同时服务的连接总数
+    MAX_PER_IP = 8                               # 同一个来源最多同时几个（VS Code Remote-SSH、Termius 这类客户端一个人会开好几条）；回环地址（中转）只算总数
     LOCK_SECS = 600
 
     def __init__(self, on_change=None):
@@ -294,6 +328,7 @@ class ShareServer:
         self._sid = 0
         self._pend_kinds = {}
         self._pend_who = {}
+        self._limiter = _Limiter(self.MAX_CONNECTIONS, self.MAX_PER_IP)
         self.tunnel = sharetunnel.ShareTunnel(lambda: self._changed())      # 公网入口（反向隧道到 code.zuicat.cn）；没有隧道密钥的电脑上不启用
 
     # ------------------------------------------------------------ 状态
@@ -440,8 +475,20 @@ class ShareServer:
                     return
                 time.sleep(0.05)
                 continue
+            if not self._limiter.acquire(addr[0]):          # 连接数超限：直接断开（思路借自 LocalSend 的 connection_limit：总数封顶 + 单个来源封顶）
+                try:
+                    cl.close()
+                except OSError:
+                    pass
+                continue
             cl.settimeout(None)
-            threading.Thread(target=self._serve, args=(cl, addr[0]), daemon=True).start()
+            threading.Thread(target=self._serve_limited, args=(cl, addr[0]), daemon=True).start()
+
+    def _serve_limited(self, cl, ip):
+        try:
+            self._serve(cl, ip)
+        finally:
+            self._limiter.release(ip)
 
     def _serve(self, cl, ip):
         with self._lock:

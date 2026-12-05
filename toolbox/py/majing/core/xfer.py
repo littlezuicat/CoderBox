@@ -16,6 +16,7 @@ import re
 import socket
 import threading
 import time
+import unicodedata
 
 import paramiko
 
@@ -427,12 +428,28 @@ _BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.I)
 
 
+_MAX_NAME = 255 - len(PART)       # 文件名最长 255 字节（ext4 的限制，NTFS 的限制是 255 个字符，字节数不超就都不超）；临时文件要加 .cl-part，所以再留出余量
+
+
+def _fix_trailing(s):
+    """结尾的点和空格 Windows 会悄悄吃掉：换成一个 _（不是直接删，免得 'a.' 和 'a' 撞名）。"""
+    t = s.rstrip(" .")
+    return s if t == s else t + "_"
+
+
 def _safe_name(n):
-    """远端文件名 → Windows 能用的本地文件名（非法字符换成 _，去掉结尾的点和空格，避开保留名）。"""
-    out = _BAD.sub("_", n).rstrip(" .") or "_"
+    """远端文件名 → 本地（Windows）能用的文件名。规则借自 LocalSend 的 util/filename.rs（Apache-2.0，自己重写）：
+    先做 Unicode NFC 归一（macOS 远端的文件名是分解形式，在 Windows 上会和别处的同名文件对不上）；非法字符和所有控制字符换成 _；
+    结尾的点/空格换成 _；Windows 保留名（CON、NUL、COM1…）前面加 _；超过 255 字节按字符边界截断；空名、. 和 .. 用 untitled。"""
+    out = unicodedata.normalize("NFC", n)
+    out = "".join("_" if (ch in '<>:"/\\|?*' or unicodedata.category(ch) == "Cc") else ch for ch in out)
+    out = _fix_trailing(out)
     if _RESERVED.match(out):
         out = "_" + out
-    return out
+    b = out.encode("utf-8")
+    if len(b) > _MAX_NAME:
+        out = _fix_trailing(b[:_MAX_NAME].decode("utf-8", "ignore"))
+    return out if out not in ("", ".", "..") else "untitled"
 
 
 def _remote_tree(c, sftp, path):

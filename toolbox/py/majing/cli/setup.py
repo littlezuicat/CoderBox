@@ -132,6 +132,7 @@ def uninstall(d=None):
     if d:
         out["shim_removed"] = unlink_shim(os.path.join(d, EXE))      # 先摘链接（要和真文件比对是不是同一个）
         out["profile_removed"] = remove_profile()
+        out["cmd_shim_removed"] = shim_cmd_remove()
         for n in (EXE, EXE + ".old", EXE + ".part", STAMP):
             p = os.path.join(d, n)
             try:
@@ -364,3 +365,51 @@ def remove_profile():
         except Exception as e:                               # noqa: BLE001
             log.warning("清理 PowerShell 配置文件失败 %s：%s", f, e)
     return done
+
+
+# ---------------------------------------------------------------- 管理员修复：在 Windows 目录放 coderland.cmd 转发文件
+# 这台机器上资源管理器的环境停在旧的，Win+R / 开始菜单开的终端既看不到用户 PATH 里的安装目录，也没有 WindowsApps。
+# 但 C:\\Windows 在任何终端的 PATH 里；在那里放一个很小的 coderland.cmd，转调安装目录里的 coderland.exe，PowerShell / cmd / Win+R 立刻能用，
+# 不用重启、不用重新登录，也不会因为工具箱更新而过期（它指向的是安装目录，不是某个版本的拷贝）。写 C:\\Windows 需要管理员权限，由设置页的按钮拉起 UAC。
+def shim_cmd_path():
+    return os.path.join(os.environ.get("SystemRoot") or r"C:\\Windows", "coderland.cmd")
+
+
+def shim_cmd_text(d):
+    from majing import installer
+    default = os.path.join(r"%LOCALAPPDATA%", "Programs", os.path.basename(installer.default_dir()))
+    target = default + "\\" + EXE if _norm(d) == _norm(installer.default_dir()) else os.path.join(d, EXE)     # 装在默认位置用 %LOCALAPPDATA%（多用户各用各的），否则写死
+    return ("@echo off\r\nrem coderland: forwarder created by Majing Toolbox (settings page). Safe to delete.\r\n"
+            'if not exist "%s" (\r\n  echo coderland.exe not found: %s 1>&2\r\n  exit /b 9009\r\n)\r\n"%s" %%*\r\nexit /b %%errorlevel%%\r\n' % (target, target, target))
+
+
+def shim_cmd_status(d=None):
+    """{exists, current}：current = 内容和现在应该写的一致。"""
+    p = shim_cmd_path()
+    d = d or install_dir()
+    try:
+        have = open(p, "rb").read().decode("ascii", "replace") if os.path.exists(p) else None
+    except OSError:
+        have = None
+    return {"exists": have is not None, "current": bool(d and have == shim_cmd_text(d)), "path": p}
+
+
+def shim_cmd_install(d=None):
+    """写 C:\\Windows\\coderland.cmd。没权限抛 PermissionError。"""
+    d = d or install_dir()
+    if not d:
+        raise OSError("不是安装版")
+    with open(shim_cmd_path(), "wb") as f:
+        f.write(shim_cmd_text(d).encode("ascii"))
+    log.info("已写入 %s", shim_cmd_path())
+
+
+def shim_cmd_remove():
+    p = shim_cmd_path()
+    try:
+        if os.path.exists(p):
+            os.remove(p)
+            return True
+    except OSError:
+        pass
+    return False

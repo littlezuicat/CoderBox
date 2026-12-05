@@ -6,6 +6,8 @@ import FolderOutlined from '@mui/icons-material/FolderOutlined'
 import VpnKeyOutlined from '@mui/icons-material/VpnKeyOutlined'
 import InfoOutlined from '@mui/icons-material/InfoOutlined'
 import BugReportOutlined from '@mui/icons-material/BugReportOutlined'
+import TerminalOutlined from '@mui/icons-material/TerminalOutlined'
+import BuildOutlined from '@mui/icons-material/BuildOutlined'
 import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined'
 import OpenInNew from '@mui/icons-material/OpenInNew'
 import EditOutlined from '@mui/icons-material/EditOutlined'
@@ -214,6 +216,31 @@ function LogCard() {
   )
 }
 
+function CliCard() {
+  const [st, setSt] = useState<{ supported: boolean; current?: boolean } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null)
+  useEffect(() => { api.cli_shell_status().then(setSt) }, [])
+  const fix = async () => {
+    setBusy(true); setMsg(null)
+    const r = await api.cli_fix_shell()
+    setBusy(false)
+    if (r?.ok) { setMsg({ ok: true, t: '已修复，现在打开任何终端都能直接用 coderland。' }); api.cli_shell_status().then(setSt) }
+    else setMsg({ ok: false, t: r?.cancelled ? '已取消。' : r?.error || '修复失败。' })
+  }
+  return (
+    <EnhancedCard title={<Box sx={{ display: 'flex', alignItems: 'center' }}><Typography variant="h6" sx={{ fontWeight: 'medium', fontSize: 16 }}>命令行工具</Typography>
+      <InfoTip text="coderland：给 Agent 和终端用的命令行（coderland guide 看教程）。装好后新开的终端直接敲 coderland。如果某个终端提示找不到命令，点「修复」：会弹出管理员确认，然后在 Windows 目录放一个很小的转发文件，所有终端立刻可用，不用重启。" /></Box>} icon={<TerminalOutlined />}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+        <Button size="small" variant="outlined" startIcon={busy ? <CircularProgress size={14} /> : <BuildOutlined />} sx={rounded} disabled={busy || !st?.supported} onClick={fix}>{busy ? '修复中…' : '修复终端命令'}</Button>
+        {st && !st.supported && <Typography variant="caption" color="text.secondary">只有安装版可用。</Typography>}
+        {st?.supported && st.current && !msg && <Typography variant="caption" color="success.main">已修复</Typography>}
+        {msg && <Typography variant="caption" color={msg.ok ? 'success.main' : 'error.main'}>{msg.t}</Typography>}
+      </Box>
+    </EnhancedCard>
+  )
+}
+
 function KeyCard() {
   const [k, setK] = useState<any>(null)
   const [msg, setMsg] = useState('')
@@ -256,6 +283,7 @@ export default function SettingsPage({ pref, setPref, version, top, setTop }: { 
           </EnhancedCard>
           <DownloadCard />
           <KeyCard />
+          <CliCard />
           <LogCard />
           <EnhancedCard title="关于" icon={<InfoOutlined />}>
             <Row label="码境工具箱"><Typography color="text.secondary">v{version}</Typography></Row>

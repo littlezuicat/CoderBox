@@ -243,6 +243,24 @@ def cmd_self_install(ctx, a):
     ctx.out({"installed": True, **r}, "已安装：%s%s。新开的终端里直接敲 coderland 就行（已打开的终端要重开才认 PATH）。" % (r["exe"], "（刚刚更新）" if r.get("changed") else "（已是最新）"))
 
 
+def cmd_self_admin_shim(ctx, a):
+    from majing.cli import setup
+    if a.remove:
+        try:
+            ok = setup.shim_cmd_remove()
+        except Exception as e:                                # noqa: BLE001
+            raise CliError("E_PERMISSION", "删除失败：%s" % e, "需要管理员权限：用“以管理员身份运行”的终端再试。", exit_code=1)
+        ctx.out({"removed": ok}, "已删除 %s。" % setup.shim_cmd_path() if ok else "没有可删的转发文件。")
+        return 0
+    if not setup.install_dir():
+        raise CliError("E_UNSUPPORTED", "不是安装版，没有安装目录可转发。", "只有安装版需要这一步。", exit_code=1)
+    try:
+        setup.shim_cmd_install()
+    except PermissionError:
+        raise CliError("E_PERMISSION", "没有权限写入 %s。" % setup.shim_cmd_path(), "要管理员权限：在工具箱设置页点「修复」按钮，或用“以管理员身份运行”的终端重试。", exit_code=1)
+    ctx.out({"installed": True, "path": setup.shim_cmd_path()}, "已写入 %s；现在任何终端（包括已打开的）都能直接敲 coderland。" % setup.shim_cmd_path())
+
+
 def cmd_self_uninstall(ctx, a):
     from majing.cli import setup
     from majing.settings import settings
@@ -330,7 +348,7 @@ def register(sub, parent, Fmt):
     q = s.add_parser("check", help="有没有新版本", formatter_class=Fmt, parents=[parent], description="联网查看最新版本。", epilog="--json 输出：{\"ok\":true,\"current\",\"latest\",\"update_available\",\"notes\"}\n")
     q.set_defaults(func=cmd_update_check)
 
-    p = sub.add_parser("self", help="管理 coderland 命令本身：status / install / uninstall", formatter_class=Fmt, parents=[parent],
+    p = sub.add_parser("self", help="管理 coderland 命令本身：status / install / admin-shim / uninstall", formatter_class=Fmt, parents=[parent],
                        description="coderland 命令随安装版工具箱自动安装（安装目录里的 coderland.exe + 用户 PATH）。这里可以查看状态、重装、卸载。\n只有安装版有；源码版直接 python py\\coderland.py。",
                        epilog="示例：coderland self status\n")
     p.set_defaults(_group=p)
@@ -340,6 +358,11 @@ def register(sub, parent, Fmt):
     q = s.add_parser("install", help="（重新）安装", formatter_class=Fmt, parents=[parent], description="装好或刷新 coderland.exe 并加进 PATH。", epilog="--json 输出：{\"ok\":true,\"installed\":true,\"changed\",\"path_added\",\"exe\"}\n")
     q.add_argument("--force", action="store_true", help="即使已是最新也重做")
     q.set_defaults(func=cmd_self_install)
+    q = s.add_parser("admin-shim", help="（需管理员）在 Windows 目录放转发文件，让任何终端都找得到 coderland", formatter_class=Fmt, parents=[parent],
+                     description="在 C:\\Windows 里放一个很小的 coderland.cmd，转调安装目录里的 coderland.exe。用于“新开的终端仍提示找不到 coderland”（资源管理器环境过旧）。\n写 Windows 目录要管理员权限；工具箱设置页的「修复」按钮会自动弹出管理员确认并调用它。",
+                     epilog="示例：coderland self admin-shim            # 写入\n      coderland self admin-shim --remove   # 删除\n--json 输出：{\"ok\":true,\"installed\":true,\"path\"}\n")
+    q.add_argument("--remove", action="store_true", help="删除转发文件")
+    q.set_defaults(func=cmd_self_admin_shim)
     q = s.add_parser("uninstall", help="卸载 coderland 命令", formatter_class=Fmt, parents=[parent], description="删除 coderland.exe，从用户 PATH 去掉，并让工具箱以后不再自动安装。需要 --yes。", epilog="示例：coderland self uninstall --yes\n")
     q.set_defaults(func=cmd_self_uninstall)
 

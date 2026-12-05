@@ -11,7 +11,7 @@ import sys
 import traceback
 
 from majing import APP_VERSION
-from majing.cli.base import CliError, Ctx, EXIT
+from majing.cli.base import CliError, Ctx, EXIT, drive_like_remote, fix_msys_args
 
 log = logging.getLogger("majing.cli")
 
@@ -138,6 +138,7 @@ def _parse(parser, argv):
         cur.usage = cur.format_usage()[len("用法："):].strip()
     ns = cur.parse_intermixed_args(rest)
     ns.cmd = names[0]
+    fix_msys_args(names[0], ns)                              # Git Bash 会把 /xxx 改写成 C:/Program Files/Git/xxx，在这里还原远端路径
     for k, v in (("json", False), ("quiet", False), ("yes", False), ("debug", False)):
         if not hasattr(ns, k):
             setattr(ns, k, v)
@@ -156,22 +157,31 @@ def _emit_error(ctx, e):
             print("建议：%s" % e.hint, file=sys.stderr)
 
 
+def _is_console(stream):
+    """这个流是不是真正的 Windows 控制台（是的话 Python 自己用 Unicode 接口写，不用管编码）。"""
+    try:
+        if sys.platform != "win32":
+            return stream.isatty()
+        import ctypes
+        import msvcrt
+        mode = ctypes.c_ulong()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(msvcrt.get_osfhandle(stream.fileno()), ctypes.byref(mode)))
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
 def _setup_stdio():
-    """管道/重定向时统一用 UTF-8（Agent 抓输出按 UTF-8 解码）；直接在控制台里就保持系统默认（Python 会按 Unicode 写控制台）。"""
-    for name in ("stdout", "stderr"):
+    """不是真控制台（管道、重定向、Git Bash 的 mintty/winpty）时统一用 UTF-8：Agent 抓输出按 UTF-8 解码；
+    这些情况下 Python 默认按系统代码页（中文 Windows 是 GBK）编码，中文会变成乱码。真控制台保持默认。"""
+    for name in ("stdout", "stderr", "stdin"):
         s = getattr(sys, name, None)
         if s is None:
             continue
         try:
-            if not s.isatty():
+            if not _is_console(s):
                 s.reconfigure(encoding="utf-8", errors="replace")
         except Exception:                                    # noqa: BLE001
             pass
-    try:
-        if sys.stdin is not None and not sys.stdin.isatty():
-            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:                                        # noqa: BLE001
-        pass
 
 
 def main(argv=None):
@@ -184,6 +194,7 @@ def main(argv=None):
         pass
     parser = build_parser()
     ctx = Ctx(argparse.Namespace(json=("--json" in argv), quiet=("-q" in argv or "--quiet" in argv)))   # 解析失败时也能按 --json 输出错误
+    args = None
     try:
         args = _parse(parser, argv)
         ctx = Ctx(args)
@@ -199,6 +210,14 @@ def main(argv=None):
         r = func(ctx, args)
         return int(r or 0)
     except CliError as e:
+        try:                                                 # 文件找不到：把实际用的远端路径写进报错；路径仍是盘符形式就提示可能被 Git Bash 改写
+            if e.code == "E_FILE_NOT_FOUND" and getattr(args, "cmd", None) in ("fs", "exec"):
+                bad = drive_like_remote(args)
+                if bad:
+                    e.message += "（收到的远端路径：%s）" % bad[0]
+                    e.hint = "这个路径像 Windows 路径，如果主机是 Linux，很可能被 Git Bash 改写了。解决：命令前加 MSYS_NO_PATHCONV=1，或把远端路径写成 //media/xxx（双斜杠）。" + (("\n" + e.hint) if e.hint else "")
+        except Exception:                                    # noqa: BLE001
+            pass
         log.warning("命令失败 [%s] %s", e.code, e.message)
         _emit_error(ctx, e)
         return e.exit_code

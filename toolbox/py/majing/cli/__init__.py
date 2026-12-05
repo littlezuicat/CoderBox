@@ -179,7 +179,10 @@ def _setup_stdio():
             continue
         try:
             if not _is_console(s):
-                s.reconfigure(encoding="utf-8", errors="replace")
+                if name == "stdin":
+                    s.reconfigure(encoding="utf-8", errors="replace")
+                else:                                        # 输出行尾用 \n（Windows 默认写 \r\n，管道给 cut/awk 这类工具会多出 ^M）
+                    s.reconfigure(encoding="utf-8", errors="replace", newline="\n")
         except Exception:                                    # noqa: BLE001
             pass
 

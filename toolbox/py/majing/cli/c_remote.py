@@ -10,7 +10,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from majing.cli.base import CliError, decode_bytes, dur_h, kv, need_host, read_stdin_bytes, size_h, table, time_h, unwrap
+from majing.cli.base import CliError, clean_line, decode_bytes, dur_h, kv, need_host, read_stdin_bytes, size_h, table, time_h, unwrap
 
 
 def client(alias):
@@ -353,7 +353,7 @@ def cmd_find(ctx, a):
     if a.name:
         files = [f for f in files if fnmatch.fnmatch(posixpath.basename(f), a.name)]
     ctx.out({"host": a.host, "root": a.root, "count": len(files), "limit_hit": bool(r.get("limitHit")), "files": files},
-            lambda: "\n".join(files) + ("\n\n共 %d 个%s。" % (len(files), "（已达上限，缩小范围或加 --name）" if r.get("limitHit") else "")))
+            lambda: "\n".join(clean_line(f) for f in files) + ("\n\n共 %d 个%s。" % (len(files), "（已达上限，缩小范围或加 --name）" if r.get("limitHit") else "")))
 
 
 def cmd_grep(ctx, a):
@@ -362,7 +362,7 @@ def cmd_grep(ctx, a):
     r = unwrap(sshhosts.fs_search_text(a.host, a.root, a.pattern, a.regex, a.case, a.word, a.include or [], a.exclude or [], a.limit), "搜索")
     ms = r["matches"]
     ctx.out({"host": a.host, "root": a.root, "count": len(ms), "limit_hit": bool(r.get("limitHit")), "matches": ms},
-            lambda: "\n".join("%s:%d:%s" % (m["path"], m["line"], m["text"].strip()[:200]) for m in ms) + "\n\n共 %d 处%s。" % (len(ms), "（已达上限）" if r.get("limitHit") else ""))
+            lambda: "\n".join("%s:%d:%s" % (clean_line(m["path"]), m["line"], clean_line(m["text"].strip()[:200])) for m in ms) + "\n\n共 %d 处%s。" % (len(ms), "（已达上限）" if r.get("limitHit") else ""))
 
 
 def cmd_archive(ctx, a):

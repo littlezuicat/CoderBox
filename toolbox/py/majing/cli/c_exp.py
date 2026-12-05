@@ -3,7 +3,7 @@
 为什么只读：这份记录同时被运行中的工具箱界面读写，命令行再去改会互相覆盖；订阅邮件、删除记录请在界面里点。"""
 import time
 
-from majing.cli.base import CliError, dur_h, kv, table, time_h
+from majing.cli.base import CliError, clean_text, dur_h, kv, table, time_h
 
 
 def _items():
@@ -80,7 +80,7 @@ def cmd_log(ctx, a):
     res = expmon.monitor.tail_log(r["id"], a.lines)
     if not res.get("ok"):
         raise CliError("E_CONNECT" if "连不上" in str(res.get("error")) else "E_REMOTE", str(res.get("error")), "运行 coderland hosts check %s 看主机在不在线。" % r.get("alias"))
-    ctx.out({"id": r["id"], "host": r.get("alias"), "path": res["path"], "text": res["text"]}, res["text"])
+    ctx.out({"id": r["id"], "host": r.get("alias"), "path": res["path"], "text": res["text"]}, clean_text(res["text"]))
 
 
 def register(sub, parent, Fmt):

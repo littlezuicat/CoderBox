@@ -85,11 +85,25 @@ def _w(s):
     return n
 
 
+def clean_line(s):
+    """远端来的字符串要打到终端时清一遍：换行/制表符换成空格，其它控制字符（含 ESC、DEL、C1）删掉，免得文件名、日志、命令行里夹带的转义序列
+    改写终端内容（改标题、清屏、伪造输出）。思路借自 LocalSend 命令行的 cli/src/sanitize.rs（Apache-2.0），这里是自己重写的 Python 版。--json 输出不受影响（JSON 自带转义）。"""
+    import unicodedata
+    return "".join(" " if c in "\t\n\r" else ("" if unicodedata.category(c) == "Cc" else c) for c in str(s))
+
+
+def clean_text(s):
+    """多行版：保留换行和制表符（\\r\\n、单独的 \\r 都按换行），其它控制字符删掉。"""
+    import unicodedata
+    s = str(s).replace("\r\n", "\n").replace("\r", "\n")
+    return "".join(c for c in s if c in "\n\t" or unicodedata.category(c) != "Cc")
+
+
 def table(rows, cols):
-    """rows: [dict]；cols: [(key, 表头)]。返回对齐好的文本。"""
+    """rows: [dict]；cols: [(key, 表头)]。返回对齐好的文本（单元格里的控制字符会被清掉）。"""
     if not rows:
         return "（空）"
-    data = [[str(r.get(k, "") if r.get(k, "") is not None else "") for k, _ in cols] for r in rows]
+    data = [[clean_line(r.get(k, "") if r.get(k, "") is not None else "") for k, _ in cols] for r in rows]
     widths = [max([_w(h)] + [_w(row[i]) for row in data]) for i, (_, h) in enumerate(cols)]
 
     def line(cells):
@@ -103,7 +117,7 @@ def kv(pairs, indent=0):
     if not pairs:
         return ""
     w = max(_w(k) for k, _ in pairs)
-    return "\n".join(" " * indent + k + " " * (w - _w(k)) + "：" + str(v) for k, v in pairs)
+    return "\n".join(" " * indent + k + " " * (w - _w(k)) + "：" + clean_line(v) for k, v in pairs)
 
 
 def size_h(n):

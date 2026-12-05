@@ -99,6 +99,7 @@ def main():
         def _cli_ensure():                                   # 安装版：装好/刷新 coderland 命令（更新后换了新 exe，拷贝跟着重做）
             from majing.cli import setup as cli_setup
             cli_setup.ensure()
+            cli_setup.auto_fix_shell()                       # 终端环境是旧的且还没转发文件：弹一次管理员确认去放
         threading.Thread(target=_cli_ensure, daemon=True).start()
     api = Api()
     api.mode = mode

@@ -481,54 +481,6 @@ class Api:
         return True
 
     # ------------------------------------------------------------------ 日志（设置 → 日志）
-    # ------------------------------------------------------------------ coderland 命令行：设置页的「修复」（管理员权限）
-    def cli_shell_status(self):
-        from majing.cli import setup
-        if not setup.install_dir():
-            return {"supported": False}
-        return {"supported": True, **setup.shim_cmd_status()}
-
-    def cli_fix_shell(self):
-        """拉起 UAC，以管理员身份运行本程序的命令行入口，在 Windows 目录放 coderland.cmd。返回 {ok, cancelled?, error?}。"""
-        import ctypes
-        from ctypes import wintypes as wt
-        from majing.cli import setup
-        log = logging.getLogger("majing.cli")
-        if sys.platform != "win32":
-            return {"ok": False, "error": "只支持 Windows。"}
-        if not setup.install_dir():
-            return {"ok": False, "error": "只有安装版需要修复。"}
-        if getattr(sys, "frozen", False):
-            exe, params = sys.executable, "--cli self admin-shim"
-        else:
-            exe, params = sys.executable, '"%s" self admin-shim' % os.path.join(os.path.dirname(os.path.abspath(__file__)), "coderland.py")
-
-        class SEI(ctypes.Structure):
-            _fields_ = [("cbSize", wt.DWORD), ("fMask", wt.ULONG), ("hwnd", wt.HWND), ("lpVerb", wt.LPCWSTR), ("lpFile", wt.LPCWSTR), ("lpParameters", wt.LPCWSTR),
-                        ("lpDirectory", wt.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wt.HINSTANCE), ("lpIDList", ctypes.c_void_p), ("lpClass", wt.LPCWSTR),
-                        ("hkeyClass", wt.HKEY), ("dwHotKey", wt.DWORD), ("hIcon", wt.HANDLE), ("hProcess", wt.HANDLE)]
-        sh, k = ctypes.WinDLL("shell32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
-        sh.ShellExecuteExW.argtypes = [ctypes.POINTER(SEI)]
-        k.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
-        k.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
-        k.CloseHandle.argtypes = [wt.HANDLE]
-        e = SEI()
-        e.cbSize = ctypes.sizeof(SEI)
-        e.fMask = 0x00000040                                 # SEE_MASK_NOCLOSEPROCESS
-        e.lpVerb, e.lpFile, e.lpParameters, e.nShow = "runas", exe, params, 0
-        e.lpDirectory = os.path.dirname(exe)
-        if not sh.ShellExecuteExW(ctypes.byref(e)):
-            err = ctypes.get_last_error()
-            log.info("修复终端命令：拉起管理员失败 %s", err)
-            return {"ok": False, "cancelled": True} if err == 1223 else {"ok": False, "error": "没能拉起管理员权限（错误码 %s）。" % err}
-        k.WaitForSingleObject(e.hProcess, 90_000)
-        code = wt.DWORD(1)
-        k.GetExitCodeProcess(e.hProcess, ctypes.byref(code))
-        k.CloseHandle(e.hProcess)
-        st = setup.shim_cmd_status()
-        log.info("修复终端命令：退出码 %s，转发文件 %s", code.value, "已就位" if st["current"] else "未就位")
-        return {"ok": True} if st["current"] else {"ok": False, "error": "没有写成功（退出码 %s）。" % code.value}
-
     def log_info(self):
         from majing import log as mlog
         from majing.core import logupload

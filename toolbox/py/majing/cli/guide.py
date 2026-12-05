@@ -108,6 +108,7 @@ coderland fs ls gpu4 /data/proj --json
 coderland fs cat gpu4 /data/proj/train.log --tail 100
 coderland fs write gpu4 /tmp/hello.txt --text "hi"            # 也可 --file 本地文件 / 管道
 coderland fs upload gpu4 ./model.py ./data /data/inbox       # 最后一个参数是远端目录；同名不覆盖，自动加序号
+coderland fs upload gpu4 ./dataset /data --resume --parallel 6   # 大批量：6 个文件同时传；中断后原样重跑同一条命令 = 续传
 coderland fs download gpu4 /data/out/result.csv --to .        # 默认当前目录
 coderland fs find gpu4 /data/proj --name "*.ckpt"
 coderland fs grep gpu4 /data/proj "CUDA out of memory" --include "*.log"
@@ -118,6 +119,14 @@ coderland fs archive gpu4 /data/out --tgz     coderland fs extract gpu4 /data/in
 - 路径写**远端的路径**；相对路径从登录目录算。含空格的路径要加引号。
 - `find` / `grep` / `cp` / `mkdir -p` 依赖 Linux/macOS 的命令；Windows 主机用 `exec` 跑 PowerShell。
 - 对方没开 SFTP 时会提示 `E_NO_SFTP`：工具箱界面里首次访问会自动修；或改用 `exec`。
+
+大批量上传（几十 GB、上万个文件）怎么用：
+- `--parallel N`（默认 4，最多 8）同时传 N 个文件；很多小文件时加速最明显（实测 600 个 0.5MB 文件：单路 45 MB/s、4 路 71、8 路 81）；一个大文件不受影响。
+- `--resume`：断点续传。传输中的文件叫 `原名.cl-part`，传完核对大小才改成正式名字，所以**正式名字的文件一定是完整的**。中断（断网、Ctrl+C、进程被杀）后**原样再跑同一条命令加 `--resume`**：
+  传完的跳过（远端同名、大小一样、且不比本地旧）；没传完的比对断点前最后 1MB 一致就接着传，对不上从头传；大小不同的覆盖重传。文件夹合并进远端同名文件夹。
+- `--skip-existing`：远端已有同名就跳过（不比大小）。`--overwrite`：同名覆盖。都不加 = 同名自动加序号（旧行为）。
+- 连接断了自动重连，失败的文件自动重试最多 4 次；最后统一报告失败列表（`--json` 时在 `error.failed` 里），退出码 1。再加 `--resume` 重跑就只补失败的。
+- `--connections N`（默认 1，最多 4）：用几条 SSH 连接；单条连接跑不满带宽时再加（实测提升不明显，别一上来就加）。
 
 ## 5. 看主机状态：sysinfo / gpu / exp
 

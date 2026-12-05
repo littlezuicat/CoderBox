@@ -118,7 +118,8 @@ def ensure(d=None, force=False):
         except OSError:
             pass
         added = add_path(d)
-        return {"ok": True, "changed": changed, "path_added": added, "exe": dst}
+        linked = link_shim(dst)
+        return {"ok": True, "changed": changed, "path_added": added, "shim": linked, "exe": dst}
     except Exception as e:                                   # noqa: BLE001
         log.warning("安装 coderland 命令失败：%s", e)
         return {"ok": False, "reason": str(e)}
@@ -128,6 +129,7 @@ def uninstall(d=None):
     d = d or install_dir()
     out = {"ok": True, "removed": []}
     if d:
+        out["shim_removed"] = unlink_shim(os.path.join(d, EXE))      # 先摘链接（要和真文件比对是不是同一个）
         for n in (EXE, EXE + ".old", EXE + ".part", STAMP):
             p = os.path.join(d, n)
             try:
@@ -138,6 +140,68 @@ def uninstall(d=None):
                 out["removed"].append("%s（删不掉：%s；正在运行的话，退出后再删）" % (n, e))
         out["path_removed"] = remove_path(d)
     return out
+
+
+# ---------------------------------------------------------------- WindowsApps 里的硬链接（让“环境变量没刷新”的终端也能直接用）
+# 改了用户 PATH 后，已经在运行的程序（资源管理器、VS Code、各种终端宿主）要重新登录/重启才会看到；Win+R、开始菜单新开的终端是资源管理器的子进程，
+# 所以也看不到。%LOCALAPPDATA%\Microsoft\WindowsApps 是 Windows 默认就在用户 PATH 里的目录（python.exe 的商店别名也放那里），
+# 在那里放一个指向 coderland.exe 的硬链接（同一个文件，不占空间），任何终端、任何 Agent 都立刻能敲 coderland。
+def shim_path():
+    base = os.environ.get("LOCALAPPDATA")
+    if sys.platform != "win32" or not base:
+        return None
+    d = os.path.join(base, "Microsoft", "WindowsApps")
+    return os.path.join(d, EXE) if os.path.isdir(d) else None
+
+
+def _same(a, b):
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def link_shim(real):
+    """让 WindowsApps\coderland.exe 指向 real（硬链接）。已经是同一个文件就不动。返回链接路径或 None（失败不影响别的）。"""
+    try:
+        lnk = shim_path()
+        if not lnk or not os.path.exists(real):
+            return None
+        if os.path.exists(lnk) and _same(lnk, real):
+            return lnk
+        if os.path.exists(lnk):
+            try:
+                os.remove(lnk)
+            except OSError:                                  # 旧的正在被运行：改名挪开
+                old = lnk + ".old"
+                try:
+                    if os.path.exists(old):
+                        os.remove(old)
+                except OSError:
+                    pass
+                os.replace(lnk, old)
+        os.link(real, lnk)
+        log.info("已在 %s 放了 coderland 的硬链接", os.path.dirname(lnk))
+        return lnk
+    except Exception as e:                                   # noqa: BLE001
+        log.warning("放 coderland 硬链接失败：%s", e)
+        return None
+
+
+def unlink_shim(real):
+    """只删“确实是同一个文件（指向 real）”的链接，别人放的同名文件不动；所以要在删 real 之前调用。"""
+    lnk = shim_path()
+    if not lnk:
+        return False
+    ok = False
+    for p in (lnk, lnk + ".old"):
+        try:
+            if os.path.exists(p) and _same(p, real):
+                os.remove(p)
+                ok = True
+        except OSError:
+            pass
+    return ok
 
 
 # ---------------------------------------------------------------- 用户 PATH

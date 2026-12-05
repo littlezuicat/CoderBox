@@ -119,7 +119,8 @@ def ensure(d=None, force=False):
             pass
         added = add_path(d)
         linked = link_shim(dst)
-        return {"ok": True, "changed": changed, "path_added": added, "shim": linked, "exe": dst}
+        prof = add_profile(d)
+        return {"ok": True, "changed": changed, "path_added": added, "shim": linked, "profile": prof, "exe": dst}
     except Exception as e:                                   # noqa: BLE001
         log.warning("安装 coderland 命令失败：%s", e)
         return {"ok": False, "reason": str(e)}
@@ -130,6 +131,7 @@ def uninstall(d=None):
     out = {"ok": True, "removed": []}
     if d:
         out["shim_removed"] = unlink_shim(os.path.join(d, EXE))      # 先摘链接（要和真文件比对是不是同一个）
+        out["profile_removed"] = remove_profile()
         for n in (EXE, EXE + ".old", EXE + ".part", STAMP):
             p = os.path.join(d, n)
             try:
@@ -268,3 +270,97 @@ def remove_path(d):
     _write_path(";".join(keep), t)
     log.info("已把 %s 从用户 PATH 去掉", d)
     return True
+
+
+# ---------------------------------------------------------------- PowerShell 配置文件：每次开 PowerShell 自动补上 PATH
+# 实测这台机器上资源管理器的环境和注册表对不上（改了 PATH 不刷新，重启资源管理器也没用），Win+R / 开始菜单开的 PowerShell 就找不到 coderland；
+# 在 PowerShell 的 profile.ps1 里写一小段“PATH 里没有安装目录就补上”，每次开 PowerShell 都自动生效（Windows PowerShell 5.1 和 PowerShell 7 各一份）。
+# 只补一个目录、只追加不改别的；块两头有标记，关掉命令行工具 / 卸载时只删这一块。cmd 不受影响。
+BEGIN = "# >>> coderland (added by Majing Toolbox) >>>"
+END = "# <<< coderland <<<"
+
+
+def _documents():
+    from majing import installer
+    return installer._known_folder((0xFDD39AD0, 0x238F, 0x46AF, (0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7)), os.path.join(os.path.expanduser("~"), "Documents"))
+
+
+def profile_files():
+    """两个 PowerShell 的“所有主机”配置文件：[5.1, 7]。"""
+    if sys.platform != "win32":
+        return []
+    doc = _documents()
+    return [os.path.join(doc, "WindowsPowerShell", "profile.ps1"), os.path.join(doc, "PowerShell", "profile.ps1")]
+
+
+def _block(d):
+    q = d.replace("'", "''")
+    return "%s\r\n$__cl = '%s'\r\nif ((Test-Path -LiteralPath $__cl) -and (($env:Path -split ';') -notcontains $__cl)) { $env:Path += ';' + $__cl }\r\nRemove-Variable __cl -ErrorAction SilentlyContinue\r\n%s\r\n" % (BEGIN, q, END)
+
+
+def _split(text):
+    """去掉已有的 coderland 块，返回 (别的内容, 旧块或 None)。"""
+    i = text.find(BEGIN)
+    if i < 0:
+        return text, None
+    j = text.find(END, i)
+    if j < 0:
+        return text, None                                    # 标记不完整：不动，免得误删用户的内容
+    k = j + len(END)
+    while text[k:k + 1] in ("\r", "\n"):
+        k += 1
+    return text[:i] + text[k:], text[i:k]
+
+
+def add_profile(d):
+    """给存在的（或其目录存在的）配置文件写入/更新那一块。返回写了哪些文件。失败不抛。"""
+    done = []
+    if not d or not d.isascii():                             # 5.1 读无 BOM 的文件按系统编码，非 ASCII 路径会乱：这种情况不写
+        return done
+    for f in profile_files():
+        try:
+            if not os.path.exists(f) and not os.path.isdir(os.path.dirname(f)):
+                continue                                     # 没装那个 PowerShell（目录都没有）就不凭空建
+            raw = open(f, "rb").read() if os.path.exists(f) else b""
+            bom = raw.startswith(b"\xef\xbb\xbf")
+            text = raw[3:].decode("utf-8") if bom else raw.decode("utf-8")
+            rest, old = _split(text)
+            if old is None and BEGIN in text:
+                continue
+            new = _block(d)
+            if old == new:
+                continue
+            rest = rest.rstrip("\r\n")
+            out = (rest + "\r\n\r\n" if rest else "") + new
+            tmp = f + ".part"
+            with open(tmp, "wb") as fo:
+                fo.write((b"\xef\xbb\xbf" if bom else b"") + out.encode("utf-8"))
+            os.replace(tmp, f)
+            done.append(f)
+            log.info("已在 %s 写入 coderland 的 PATH 补全", f)
+        except Exception as e:                               # noqa: BLE001
+            log.warning("写 PowerShell 配置文件失败 %s：%s", f, e)
+    return done
+
+
+def remove_profile():
+    done = []
+    for f in profile_files():
+        try:
+            if not os.path.exists(f):
+                continue
+            raw = open(f, "rb").read()
+            bom = raw.startswith(b"\xef\xbb\xbf")
+            text = (raw[3:] if bom else raw).decode("utf-8")
+            rest, old = _split(text)
+            if old is None:
+                continue
+            rest = rest.rstrip("\r\n")
+            data = (rest + "\r\n") if rest else ""
+            with open(f + ".part", "wb") as fo:
+                fo.write((b"\xef\xbb\xbf" if bom and data else b"") + data.encode("utf-8"))
+            os.replace(f + ".part", f)
+            done.append(f)
+        except Exception as e:                               # noqa: BLE001
+            log.warning("清理 PowerShell 配置文件失败 %s：%s", f, e)
+    return done

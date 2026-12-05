@@ -13,7 +13,9 @@ import json
 import logging
 import os
 import struct
+import subprocess
 import sys
+import time
 
 log = logging.getLogger("majing.cli.setup")
 EXE = "coderland.exe"
@@ -413,3 +415,138 @@ def shim_cmd_remove():
     except OSError:
         pass
     return False
+
+
+# ---------------------------------------------------------------- 自动修复：环境确实是旧的、转发文件又没有时，启动后弹一次管理员确认
+_NOWIN = 0x08000000
+
+
+def _explorer_pids():
+    try:
+        out = subprocess.run(["tasklist", "/fi", "IMAGENAME eq explorer.exe", "/fo", "csv", "/nh"], capture_output=True, text=True, creationflags=_NOWIN, timeout=15,
+                             encoding="oem", errors="replace").stdout
+    except Exception:                                        # noqa: BLE001
+        return []
+    pids = []
+    for line in out.splitlines():
+        parts = [x.strip('"') for x in line.split('","')]
+        if len(parts) > 1 and parts[0].lower().endswith("explorer.exe") and parts[1].isdigit():
+            pids.append(int(parts[1]))
+    return pids
+
+
+def _process_path(pid):
+    """读别的进程（同一用户）环境里的 PATH；读不到返回 None。只支持 64 位 Windows 上的 64 位进程（PEB 偏移写死）。"""
+    import ctypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    nt = ctypes.WinDLL("ntdll")
+    k.OpenProcess.restype = ctypes.c_void_p
+    k.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    k.ReadProcessMemory.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    nt.NtQueryInformationProcess.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
+
+    class PBI(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_void_p), ("Peb", ctypes.c_void_p), ("b", ctypes.c_void_p * 4)]
+
+    h = k.OpenProcess(0x1010, False, pid)                    # QUERY_LIMITED_INFORMATION | VM_READ
+    if not h:
+        return None
+    try:
+        def rd(addr, size):
+            buf = ctypes.create_string_buffer(size)
+            n = ctypes.c_size_t()
+            if not k.ReadProcessMemory(h, ctypes.c_void_p(addr), buf, size, ctypes.byref(n)):
+                raise OSError("读进程内存失败")
+            return buf.raw[:n.value]
+        pbi = PBI()
+        if nt.NtQueryInformationProcess(h, 0, ctypes.byref(pbi), ctypes.sizeof(pbi), None) != 0 or not pbi.Peb:
+            return None
+        params = struct.unpack("<Q", rd(pbi.Peb + 0x20, 8))[0]
+        env = struct.unpack("<Q", rd(params + 0x80, 8))[0]
+        size = struct.unpack("<Q", rd(params + 0x3F0, 8))[0]
+        if not env or not (0 < size < (8 << 20)):
+            return None
+        data = rd(env, size).decode("utf-16-le", "ignore")
+        for kv in data.split("\0"):
+            if kv[:5].upper() == "PATH=":
+                return kv[5:]
+        return ""
+    except Exception:                                        # noqa: BLE001
+        return None
+    finally:
+        k.CloseHandle(h)
+
+
+def env_stale(d=None):
+    """资源管理器（Win+R / 开始菜单开终端的父进程）的 PATH 里没有安装目录，但注册表里的用户 PATH 有 → True；有 → False；判断不了 → None。"""
+    try:
+        if sys.platform != "win32" or struct.calcsize("P") != 8:
+            return None
+        d = d or install_dir()
+        if not d or not path_has(d):
+            return None
+        paths = [p for p in (_process_path(x) for x in _explorer_pids()) if p is not None]
+        if not paths:
+            return None
+        want = _norm(d)
+        return not any(want in [_norm(x) for x in p.split(";")] for p in paths)
+    except Exception as e:                                   # noqa: BLE001
+        log.warning("检测资源管理器环境失败：%s", e)
+        return None
+
+
+def run_admin_shim():
+    """拉起 UAC，以管理员身份运行本程序的命令行入口，在 Windows 目录放 coderland.cmd。返回 {ok, cancelled?, error?}。"""
+    import ctypes
+    from ctypes import wintypes as wt
+    if sys.platform != "win32":
+        return {"ok": False, "error": "只支持 Windows"}
+    if getattr(sys, "frozen", False):
+        exe, params = sys.executable, "--cli self admin-shim"
+    else:
+        exe, params = sys.executable, '"%s" self admin-shim' % os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "coderland.py")
+
+    class SEI(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("fMask", wt.ULONG), ("hwnd", wt.HWND), ("lpVerb", wt.LPCWSTR), ("lpFile", wt.LPCWSTR), ("lpParameters", wt.LPCWSTR),
+                    ("lpDirectory", wt.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wt.HINSTANCE), ("lpIDList", ctypes.c_void_p), ("lpClass", wt.LPCWSTR),
+                    ("hkeyClass", wt.HKEY), ("dwHotKey", wt.DWORD), ("hIcon", wt.HANDLE), ("hProcess", wt.HANDLE)]
+    sh, k = ctypes.WinDLL("shell32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
+    sh.ShellExecuteExW.argtypes = [ctypes.POINTER(SEI)]
+    k.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+    k.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+    k.CloseHandle.argtypes = [wt.HANDLE]
+    e = SEI()
+    e.cbSize = ctypes.sizeof(SEI)
+    e.fMask = 0x00000040                                     # SEE_MASK_NOCLOSEPROCESS
+    e.lpVerb, e.lpFile, e.lpParameters, e.nShow = "runas", exe, params, 0
+    e.lpDirectory = os.path.dirname(exe)
+    if not sh.ShellExecuteExW(ctypes.byref(e)):
+        err = ctypes.get_last_error()
+        return {"ok": False, "cancelled": True} if err == 1223 else {"ok": False, "error": "没能拉起管理员权限（错误码 %s）" % err}
+    k.WaitForSingleObject(e.hProcess, 90_000)
+    code = wt.DWORD(1)
+    k.GetExitCodeProcess(e.hProcess, ctypes.byref(code))
+    k.CloseHandle(e.hProcess)
+    st = shim_cmd_status()
+    return {"ok": True} if st["current"] else {"ok": False, "error": "没有写成功（退出码 %s）" % code.value}
+
+
+def auto_fix_shell(delay=8):
+    """工具箱启动（含更新后重启）时调用：转发文件没有、且资源管理器环境确实是旧的，才弹一次管理员确认去放。拒绝/失败过一次就不再自动弹
+    （设置项 cli_shim_tried）；想重试：管理员终端里 coderland self admin-shim，或把 cli_shim_tried 删掉重启工具箱。"""
+    try:
+        d = install_dir()
+        if not d or not enabled():
+            return
+        from majing.settings import settings
+        if shim_cmd_status(d)["current"] or settings.get("cli_shim_tried"):
+            return
+        time.sleep(delay)                                    # 等界面出来再弹，别一启动就盖一个系统弹窗
+        if env_stale(d) is not True:
+            return
+        settings.set("cli_shim_tried", True)
+        r = run_admin_shim()
+        log.info("自动修复终端命令：%s", r)
+    except Exception as e:                                   # noqa: BLE001
+        log.warning("自动修复终端命令失败：%s", e)

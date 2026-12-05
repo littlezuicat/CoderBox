@@ -285,32 +285,38 @@ class _Prog:
         print("%s %s / %s  %s/s  %s%s" % (self.verb, size_h(d.get("sent")), size_h(t), size_h(d.get("speed")), ("[文件 %s] " % d["files"]) if d.get("files") else "", d.get("file") or ""), file=sys.stderr, flush=True)
 
 
-def cmd_upload(ctx, a):
-    from majing.core import xfer
-    need_host(a.host)
-    for p in a.local:
-        if not os.path.exists(p):
-            raise CliError("E_FILE_NOT_FOUND", "本地路径不存在：%s" % p, "检查路径；含空格要加引号。")
+def _xfer_args(a):
     mode = "resume" if a.resume else "skip" if a.skip_existing else "overwrite" if a.overwrite else "rename"
     if not 1 <= a.parallel <= 8:
         raise CliError("E_USAGE", "--parallel 要在 1 到 8 之间。", "对方 sshd 默认最多 10 个会话，别占满。")
     if not 1 <= a.connections <= 4:
         raise CliError("E_USAGE", "--connections 要在 1 到 4 之间。")
-    r = xfer.upload(a.host, [os.path.abspath(p) for p in a.local], a.remote_dir, mode=mode, parallel=a.parallel, connections=a.connections, emit=_Prog(ctx, "上传"))
+    return mode
+
+
+def _xfer_finish(ctx, r, kind, a, mode, where):
+    """上传/下载的统一收尾：错误 → CliError；成功 → 汇总输出。kind：'上传' / '下载'；where：结果里要带的位置字段 {键: 值}。"""
     if r.get("error") and not r["failed"] and not r["ok"]:
-        if r.get("cancelled") or r["error"] == "已取消。":
+        if r["error"] == "已取消。":
             raise CliError("E_CANCELLED", r["error"], "没传完的文件带 .cl-part 后缀；加 --resume 重跑同一条命令可以接着传。", exit_code=130)
-        unwrap({"ok": False, "error": r["error"], "conn": r.get("conn")}, "上传")
-    sent_n = r["uploaded"] + r["resumed"]
-    summary = {"host": a.host, "remote_dir": a.remote_dir, "mode": mode, "files": sent_n, "uploaded": r["uploaded"], "resumed": r["resumed"], "skipped": r["skipped"],
-               "failed": r["failed"], "bytes": r["sent_bytes"], "seconds": r["seconds"],
-               "speed_mbps": round(r["sent_bytes"] / 1048576 / max(r["seconds"], 0.001), 1)}
+        if "本地目录" in r["error"] and not r.get("conn"):
+            raise CliError("E_IO", r["error"], "换一个有写权限的本地目录（--to ...）。", exit_code=1)
+        if "不存在" in r["error"] and not r.get("conn"):
+            raise CliError("E_FILE_NOT_FOUND", r["error"], "先用 coderland fs ls <主机> <上级目录> 确认路径。")
+        unwrap({"ok": False, "error": r["error"], "conn": r.get("conn")}, kind)
+    key = "uploaded" if kind == "上传" else "downloaded"
+    n = r[key] + r["resumed"]
+    mbps = round(r["sent_bytes"] / 1048576 / max(r["seconds"], 0.001), 1)
+    summary = {"host": a.host, **where, "mode": mode, "files": n, key: r[key], "resumed": r["resumed"], "skipped": r["skipped"], "failed": r["failed"],
+               "bytes": r["sent_bytes"], "seconds": r["seconds"], "speed_mbps": mbps}
     if r["failed"]:
         first = r["failed"][0]
-        raise CliError("E_REMOTE", "%d 个文件没传成功（成功 %d 个，跳过 %d 个）。第一个：%s —— %s" % (len(r["failed"]), sent_n, r["skipped"], first["file"], first["error"]),
-                       "原样再运行同一条命令并加 --resume：传完的会跳过，没传完的接着传。完整失败列表在 --json 输出的 error.failed 里。", failed=r["failed"], uploaded=sent_n, skipped=r["skipped"])
+        raise CliError("E_REMOTE", "%d 个文件没%s成功（成功 %d 个，跳过 %d 个）。第一个：%s —— %s" % (len(r["failed"]), kind, n, r["skipped"], first["file"], first["error"]),
+                       "原样再运行同一条命令并加 --resume：传完的会跳过，没传完的接着传。完整失败列表在 --json 输出的 error.failed 里。",
+                       failed=r["failed"], **{key: r[key] + r["resumed"], "skipped": r["skipped"]})
+
     def text():
-        t = "已上传 %d 个文件到 %s:%s（%s，%s/s，用时 %s）" % (sent_n, a.host, a.remote_dir, size_h(r["sent_bytes"]), size_h(summary["speed_mbps"] * 1048576), dur_h(r["seconds"]))
+        t = "已%s %d 个文件（%s，%s/s，用时 %s）" % (kind, n, size_h(r["sent_bytes"]), size_h(mbps * 1048576), dur_h(r["seconds"]))
         if r["resumed"]:
             t += "，其中 %d 个是接着断点传完的" % r["resumed"]
         if r["skipped"]:
@@ -319,23 +325,24 @@ def cmd_upload(ctx, a):
     ctx.out(summary, text)
 
 
-def cmd_download(ctx, a):
-    from majing.core import sshhosts
+def cmd_upload(ctx, a):
+    from majing.core import xfer
     need_host(a.host)
-    items = []
-    for p in a.remote:
-        r = unwrap(sshhosts.fs_stat(a.host, p), "查看 " + p)
-        items.append({"path": p, "name": posixpath.basename(p.rstrip("/")) or "root", "dir": bool(r["dir"])})
+    for p in a.local:
+        if not os.path.exists(p):
+            raise CliError("E_FILE_NOT_FOUND", "本地路径不存在：%s" % p, "检查路径；含空格要加引号。")
+    mode = _xfer_args(a)
+    r = xfer.upload(a.host, [os.path.abspath(p) for p in a.local], a.remote_dir, mode=mode, parallel=a.parallel, connections=a.connections, emit=_Prog(ctx, "上传"))
+    _xfer_finish(ctx, r, "上传", a, mode, {"remote_dir": a.remote_dir})
+
+
+def cmd_download(ctx, a):
+    from majing.core import xfer
+    need_host(a.host)
+    mode = _xfer_args(a)
     dest = os.path.abspath(a.to or ".")
-    try:
-        os.makedirs(dest, exist_ok=True)
-    except OSError as e:
-        raise CliError("E_IO", "不能创建本地目录 %s：%s" % (dest, e), exit_code=1)
-    t0 = time.time()
-    r = sshhosts.download(a.host, items, dest, _Prog(ctx, "下载"), lambda: False)
-    unwrap(r, "下载")
-    ctx.out({"host": a.host, "dest": dest, "files": r.get("count", 0), "seconds": round(time.time() - t0, 1)},
-            "已下载 %d 个文件到 %s（同名文件不会被覆盖，会自动加序号）。" % (r.get("count", 0), dest))
+    r = xfer.download(a.host, a.remote, dest, mode=mode, parallel=a.parallel, connections=a.connections, emit=_Prog(ctx, "下载"))
+    _xfer_finish(ctx, r, "下载", a, mode, {"dest": dest})
 
 
 def cmd_find(ctx, a):
@@ -538,10 +545,23 @@ def register(sub, parent, Fmt):
     # argparse 无法把“最后一个位置参数”接在 nargs=+ 之后，所以后面再拆
     q.set_defaults(_upload=True)
 
-    q = leaf("download", "下载：主机 → 本机", "把主机上的文件/文件夹下载到本机目录（默认当前目录）。同名文件不会被覆盖（自动加序号）。",
-             "示例：coderland fs download gpu4 /data/out/result.csv /data/out/figs --to ./results\n--json 输出：{\"ok\":true,\"dest\",\"files\",\"seconds\"}\n", cmd_download)
+    q = leaf("download", "下载：主机 → 本机", "把主机上的文件/文件夹下载到本机目录（默认当前目录）。默认同名文件不会被覆盖（自动加序号）。进度打印在 stderr。\n"
+             "大批量下载用法和上传一样：多个文件同时下（--parallel，默认 4 个），中断后加 --resume 重跑同一条命令即可续传——\n"
+             "下载中的文件带 .cl-part 后缀，下完校验大小才改成正式名字；所以正式名字的文件一定是完整的。\n"
+             "--resume 的判断：本地已有同名、大小一样、且不比远端旧 → 当作下完了跳过；没下完的（.cl-part）先比对断点前最后 1MB 一致再接着下，对不上就从头下；其它同名文件覆盖重下。\n"
+             "远端文件名里 Windows 不能用的字符（: * ? \" < > |）会换成 _。符号链接会跟随（和 scp -r 一样）。连接断了自动重连，失败的文件自动重试最多 4 次，最后统一报告失败列表（退出码 1）。",
+             "示例：coderland fs download gpu4 /data/out/result.csv /data/out/figs --to ./results\n"
+             "      coderland fs download gpu4 /data/checkpoints --to D:/backup --resume --parallel 6      # 下大目录：续传 + 6 路并发\n"
+             "--json 输出：{\"ok\":true,\"dest\",\"files\",\"downloaded\",\"resumed\",\"skipped\",\"bytes\",\"seconds\",\"speed_mbps\",\"failed\":[]}；\n"
+             "              有失败时是错误 E_REMOTE，error.failed 里是 [{file(本地路径),remote,error}]\n", cmd_download)
     q.add_argument("remote", nargs="+", help="远端文件或文件夹（可多个）")
-    q.add_argument("--to", metavar="本机目录", help="保存到哪个本机目录（默认当前目录）")
+    q.add_argument("--to", metavar="本机目录", help="保存到哪个本机目录（默认当前目录，不存在会自动建）")
+    g = q.add_mutually_exclusive_group()
+    g.add_argument("--resume", action="store_true", help="断点续传：下完的跳过，没下完的接着下（合并进同名文件夹，不再加序号）")
+    g.add_argument("--skip-existing", action="store_true", help="本地已有同名就跳过（不比大小），没有的才下")
+    g.add_argument("--overwrite", action="store_true", help="同名直接覆盖（不加序号）")
+    q.add_argument("--parallel", type=int, default=4, metavar="N", help="同时下几个文件，1~8，默认 4")
+    q.add_argument("--connections", type=int, default=1, metavar="N", help="用几条 SSH 连接，1~4，默认 1")
 
     q = leaf("find", "按名字找文件", "列出目录树下的所有文件（跳过 .git、node_modules 等），可用 --name 按文件名通配符过滤。Linux/macOS。", "示例：coderland fs find gpu4 /data/proj --name \"*.ckpt\"\n--json 输出：{\"ok\":true,\"count\",\"limit_hit\",\"files\":[相对路径]}\n", cmd_find)
     q.add_argument("root", help="起始目录")

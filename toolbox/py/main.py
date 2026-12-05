@@ -95,6 +95,11 @@ def main():
     if mode == "app":
         updater.after_start(args)
     log.setup()
+    if mode == "app" and sys.platform == "win32" and installer.is_installed_run():
+        def _cli_ensure():                                   # 安装版：装好/刷新 coderland 命令（更新后换了新 exe，拷贝跟着重做）
+            from majing.cli import setup as cli_setup
+            cli_setup.ensure()
+        threading.Thread(target=_cli_ensure, daemon=True).start()
     api = Api()
     api.mode = mode
     api._web_index = web_index

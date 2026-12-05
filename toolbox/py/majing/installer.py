@@ -182,6 +182,13 @@ def install(opts, emit):
                 _make_shortcut(os.path.join(start_menu_dir(), LNK_NAME), target, d)
             emit(96, "登记到“设置 → 应用”…")
             _register(d, target, total // 1024)
+        if sys.platform == "win32":
+            emit(98, "安装 coderland 命令行工具…")
+            try:
+                from majing.cli import setup as cli_setup
+                cli_setup.ensure(d)                  # 失败不影响安装（里面不抛异常），下次启动工具箱时会再试
+            except Exception:                        # noqa: BLE001
+                pass
         emit(100, "安装完成")
         return {"ok": True, "exe": target, "dir": d}
     except PermissionError:
@@ -235,6 +242,11 @@ def uninstall(opts, emit):
                 os.remove(lnk)
             except OSError:
                 pass
+        try:
+            from majing.cli import setup as cli_setup
+            cli_setup.uninstall(d)                   # 删 coderland.exe 并从用户 PATH 摘掉安装目录
+        except Exception:                            # noqa: BLE001
+            pass
         emit(40, "清理卸载项…")
         if sys.platform == "win32":
             try:

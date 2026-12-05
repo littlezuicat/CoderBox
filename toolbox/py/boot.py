@@ -141,6 +141,12 @@ def main():
     sys.path.insert(0, py_dir)
     os.environ["MAJING_PAYLOAD"] = pdir if pick else ""
     os.environ["MAJING_PAYLOAD_VERSION"] = ver
+    # 命令行入口：exe 叫 coderland*.exe（安装版工具箱放在安装目录里的“控制台版”拷贝，见 majing/cli/setup.py），或参数第一个是 --cli。
+    # 命令行不是“界面启动”，不能留 .launching 标记（没有 .verified 的话下次会被当成启动失败而退回旧版负载包）。
+    args = sys.argv[1:]
+    if os.path.basename(sys.executable).lower().startswith("coderland") or args[:1] == ["--cli"]:
+        from majing.cli import main as cli_main
+        sys.exit(cli_main(args[1:] if args[:1] == ["--cli"] else args))
     if pick:
         try:
             with open(os.path.join(pdir, ".launching"), "w") as f:

@@ -47,8 +47,8 @@ def _tail(path, nbytes):
         return f.read().decode("utf-8", "replace")
 
 
-def collect(app_version):
-    """返回 (gzip 字节, 文本字符数, 说明)。"""
+def collect(app_version, note=""):
+    """返回 (gzip 字节, 文本字符数, 说明)。note：用户附的一句话，写在日志开头。"""
     parts = []
     need = START_CHARS
     for p in reversed(_files()):                       # 从最新的开始拿，够了就停
@@ -60,6 +60,9 @@ def collect(app_version):
     body = "".join(reversed(parts))
     head = "# 码境工具箱日志 v%s · 档位 %s · %s · python %s · Windows %s · %s\n" % (
         app_version, mlog.current_level(), "源码版" if mlog.is_source() else "打包版", sys.version.split()[0], platform.version(), time.strftime("%Y-%m-%d %H:%M:%S"))
+    note = " ".join(str(note or "").split())[:300]
+    if note:
+        head += "# 用户说明：%s\n" % scrub(note)
     text = head + scrub(body)
     while True:
         gz = gzip.compress(text.encode("utf-8"), 9)
@@ -69,13 +72,13 @@ def collect(app_version):
     return gz, len(text), head.strip()
 
 
-def upload(app_version):
+def upload(app_version, note=""):
     """上传。返回 {ok, id?, chars?, error?, code?}。"""
     from majing.core import account
     if not _files():
         return {"ok": False, "error": "还没有日志可上传。"}
     try:
-        gz, chars, head = collect(app_version)
+        gz, chars, head = collect(app_version, note)
     except OSError as e:
         return {"ok": False, "error": "读日志失败：%s" % e}
     payload = {"version": app_version, "level": mlog.current_level(), "chars": chars, "note": head[:300], "log_gz_b64": base64.b64encode(gz).decode("ascii")}

@@ -218,7 +218,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
             </Box>
           ) : (
             <Box sx={{ mb: 1.2 }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', mb: 0.8 }}><Typography variant="body2" color="text.secondary">IP 池（从上到下依次尝试）</Typography><InfoTip text="前面连不上才用后面的。把内网地址拖到最上面，就默认走内网。" /></Box>
+              <Box sx={{ display: 'flex', alignItems: 'center', mb: 0.8 }}><Typography variant="body2" color="text.secondary">IP 池（优先内网，不通再公网）</Typography><InfoTip text="会自动先试内网地址，内网不通再走公网；同类的按这里从上到下的顺序。排第一的也会写进 ~/.ssh/config。" /></Box>
               {addrs.map((a, i) => (
                 <Box key={i} ref={(el: HTMLElement | null) => { rowRefs.current[i] = el }}
                   sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.8, p: 0.4, borderRadius: 2, border: 1, borderColor: over === i ? 'primary.main' : 'transparent', bgcolor: over === i ? 'action.hover' : 'transparent' }}>
@@ -1133,7 +1133,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                   <Tab label="文件" /><Tab label="命令行" /><Tab label="GPU 总览" />
                 </Tabs>
                 {tab !== 2 && <>
-                  <Tooltip title={`全部地址（同时尝试，哪个先通先用哪个；排在前面的连通后自动换过去）：${(cur.addrs?.length ? cur.addrs : [{ host: cur.host, port: cur.port }]).map((a) => a.host + (a.port !== 22 ? ':' + a.port : '')).join('  →  ')}`}><Typography variant="caption" color="text.secondary" sx={{ ml: 'auto', mr: 1 }}>{cur.alias} · {target(chk[cur.alias]?.st === 'ok' && chk[cur.alias].addr ? { ...cur, host: chk[cur.alias].addr!.host, port: chk[cur.alias].addr!.port } : cur)}</Typography></Tooltip>
+                  <Tooltip title={`全部地址（优先内网，内网不通再走公网）：${(cur.addrs?.length ? cur.addrs : [{ host: cur.host, port: cur.port }]).map((a) => a.host + (a.port !== 22 ? ':' + a.port : '')).join('  →  ')}`}><Typography variant="caption" color="text.secondary" sx={{ ml: 'auto', mr: 1 }}>{cur.alias} · {target(chk[cur.alias]?.st === 'ok' && chk[cur.alias].addr ? { ...cur, host: chk[cur.alias].addr!.host, port: chk[cur.alias].addr!.port } : cur)}</Typography></Tooltip>
                   <Tooltip title="在系统终端里打开"><IconButton size="small" onClick={() => api.open_terminal(cur.alias, CUR_DIR[cur.alias] || '')}><TerminalOutlined fontSize="small" /></IconButton></Tooltip>
                 </>}
               </Box>

@@ -81,7 +81,7 @@ coderland hosts rm gpu4 --yes
   主机暂时不在线但想先存：加 `--save-anyway`。
 - **密码别写在命令里**：用 `--password-stdin`（`echo 密码 | coderland hosts add ...`）或 `--password-env 变量名`。`--password` 会留在进程列表和命令记录里。
 - 用户名不写默认 `root`。别名不写就用地址。
-- **地址池**：`--addr` 可以给备用地址（内网/公网），前面的连不上才用后面的，会同时去连，谁先通用谁。
+- **地址池**：`--addr` 可以给备用地址（内网/公网），会优先试内网地址，内网不通再走公网。
 - **跳板（--jump）**：目标只允许某台机器（跳板）的 IP 访问时用。你的私钥/密码只在本机用，跳板只转发加密流量。
 - 密码用 Windows 账号加密保存（DPAPI）；私钥路径写进 ~/.ssh/config。`hosts show` 不会显示密码。
 

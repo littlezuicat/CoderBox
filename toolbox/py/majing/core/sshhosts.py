@@ -463,12 +463,14 @@ def _explain(e, host, port):
         return ("本机的网络访问被拦截了（WinError 10013）：Windows 防火墙、杀毒/VPN（如 aTrust）或 Clash 虚拟网卡不让工具箱连 %s:%d。"
                 "请把“码境工具箱”加进防火墙/代理软件的放行名单，或退出冲突的 VPN 后重试。") % (host, port)
     if isinstance(e, paramiko.SSHException) and "banner" in str(e).lower():
+        if isinstance(e.__cause__ or e.__context__, (socket.timeout, TimeoutError)):
+            return "连接 %s:%d 超时，请检查 IP、端口和网络。" % (host, port)
         return "%s:%d 的 SSH 握手被中途断开了（中转或网络不稳，已自动重试仍失败），请稍后再试。" % (host, port)
     if isinstance(e, paramiko.BadHostKeyException):
         return "主机“%s”的身份和上次记录的不一致（可能被冒充，也可能重装过系统）。如果确认是重装，请删掉应用数据目录里 known_hosts 对应的行。" % host
     if isinstance(e, paramiko.AuthenticationException):
         return "认证失败：密码或密钥不对。"
-    if isinstance(e, (socket.timeout, TimeoutError)):
+    if isinstance(e, (socket.timeout, TimeoutError)) or (isinstance(e, paramiko.SSHException) and "no existing session" in str(e).lower()):
         return "连接 %s:%d 超时，请检查 IP、端口和网络。" % (host, port)
     if isinstance(e, socket.gaierror):
         return "找不到主机“%s”，请检查 IP 或域名。" % host
@@ -497,18 +499,63 @@ def _tag(c, a, via, prio):
         c.tb_ip, c.tb_internal = a["host"], bool(is_internal(a["host"]))
 
 
-def connect(p, timeout=10, use_password=True, use_key=True, on_better=None):
-    """p: {host,port,user,identity,password,addrs?}。地址池里的每个地址同时去连，谁先连上先用谁（内网不通时不用干等它超时再轮到公网）。
-    先连上的不是优先级最高的话，后面优先级更高的那个连上了，就调 on_better(client, via)（没给回调就直接关掉）。认证失败（密码/密钥不对）换地址也没用，直接报错。
-    返回 (client, via)；via 是 'key' 或 'password'。client.tb_addr / tb_ip / tb_internal / tb_prio 记录实际用的是哪个地址、对端 IP、是不是内网、优先级序号。"""
+def ordered_addrs(p):
+    """连接用的地址顺序：内网 IP（10.x/172.16–31.x/192.168.x）排前面，其余保持地址池里的顺序。"""
     addrs = _norm_addrs(p["addrs"]) if p.get("addrs") else _norm_addrs([{"host": p.get("host"), "port": p.get("port")}])
+    return [a for a in addrs if is_internal(a["host"]) is True] + [a for a in addrs if is_internal(a["host"]) is not True]
+
+
+def connect(p, timeout=10, use_password=True, use_key=True, on_better=None):
+    """p: {host,port,user,identity,password,addrs?}。**内网优先，内网不行再走公网**（2026-12-06 用户要求）：
+    1) 先试内网地址：不做单独的 TCP 探测（Clash/Mihomo TUN 会对任何地址假成功，且会给对方 sshd 多造一条未认证连接），
+       直接连且把 TCP/banner 超时收短到 2 秒——真在内网时毫秒级拿到 banner，握手偶发被 sshd 掐断（<1 秒）会快重试；
+       不在内网（含开着 Clash TUN）时约 2 秒放弃，立刻改走公网；
+    2) 内网都不行，才去连其余地址（多个时同时连，谁先连上用谁；后面优先级更高的连上了就调 on_better(client, via)，没给回调就关掉）。
+    认证失败（密码/密钥不对）换地址也没用，直接报错（内网 IP 的认证失败除外：可能是别的局域网里同 IP 的另一台机器，还会再试公网）。
+    返回 (client, via)；via 是 'key' 或 'password'。client.tb_addr / tb_ip / tb_internal / tb_prio 记录实际用的是哪个地址、对端 IP、是不是内网、优先级序号（按 ordered_addrs 的顺序）。"""
+    addrs = ordered_addrs(p)
     if not addrs:
         raise ConnectionError("没有可用的地址。")
-    n = len(addrs)
+    inner = [i for i, a in enumerate(addrs) if is_internal(a["host"]) is True]
+    if inner and len(inner) < len(addrs):
+        jump = (p.get("jump") or "").strip().lower() not in ("", "none")
+        inner_err = None
+        for i in inner:
+            a = addrs[i]
+            t0 = time.time()
+            # 经跳板时要等跳板建连，超时放宽；直连内网时收短 TCP/banner 超时，不在内网或经 Clash TUN 时 ~2s 快速切公网
+            t_conn = min(timeout, 6) if jump else min(timeout, 2.0)
+            t_banner = min(timeout, 4) if jump else min(timeout, 2.0)
+            t_auth = min(timeout, 6)
+            try:
+                c, via = _connect_one({**p, "host": a["host"], "port": a["port"]}, t_conn, use_password, use_key,
+                                      retry_slow=False, banner_timeout=t_banner, auth_timeout=t_auth)
+            except Exception as e:                                   # noqa: BLE001
+                log.info("内网 %s:%s 没连上（%.1fs），改走公网：%s", a["host"], a["port"], time.time() - t0, e)
+                if isinstance(e, AuthError):
+                    inner_err = e
+                continue
+            log.info("连接 %s:%s 成功（内网，%.1fs，%s 登录）", a["host"], a["port"], time.time() - t0, via)
+            _tag(c, a, via, i)
+            return c, via
+        try:
+            return _race(p, addrs, [i for i in range(len(addrs)) if i not in inner], timeout, use_password, use_key, on_better)
+        except AuthError:
+            raise
+        except Exception:
+            if inner_err is not None:                                # 公网连不上、内网是密码不对：报密码不对更有用
+                raise inner_err
+            raise
+    return _race(p, addrs, list(range(len(addrs))), timeout, use_password, use_key, on_better)
+
+
+def _race(p, addrs, idx, timeout, use_password, use_key, on_better):
+    """addrs 里序号在 idx 中的地址同时去连，谁先连上先用谁。"""
+    n = len(idx)
     q = queue.Queue()
 
     def one(i, a):
-        t = timeout if i == n - 1 else min(timeout, 4)          # 前面的地址（多半是内网）连不上要快点放弃
+        t = timeout if i == idx[-1] else min(timeout, 4)        # 前面的地址连不上要快点放弃
         t0 = time.time()
         try:
             c, via = _connect_one({**p, "host": a["host"], "port": a["port"]}, t, use_password, use_key)
@@ -524,9 +571,9 @@ def connect(p, timeout=10, use_password=True, use_key=True, on_better=None):
         _tag(c, a, via, i)
         q.put((i, c, via, None))
 
-    for i, a in enumerate(addrs):
-        threading.Thread(target=one, args=(i, a), daemon=True).start()
-    pending = set(range(n))
+    for i in idx:
+        threading.Thread(target=one, args=(i, addrs[i]), daemon=True).start()
+    pending = set(idx)
     last = None
     got = None                                                   # (i, c, via)
     while pending:
@@ -624,8 +671,12 @@ def _jump_channel(p, host, port, timeout):
         stack.pop()
 
 
-def _connect_one(p, timeout=10, use_password=True, use_key=True):
+def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True, banner_timeout=None, auth_timeout=None):
+    """连一个地址。握手被掐断这类偶发错误会重试；retry_slow=False 时只重试“很快就被断开”的（sshd 的 MaxStartups 拒绝是立刻断，共试 4 次），
+    等满超时才失败的不重试（多半是这个地址根本到不了，比如经 Clash TUN 的假连接），好让调用方快点换地址。"""
     host, port = p["host"], int(p.get("port") or 22)
+    bt = banner_timeout if banner_timeout is not None else timeout
+    at = auth_timeout if auth_timeout is not None else timeout
     jump = (p.get("jump") or "").strip()
     if jump.lower() == "none":
         jump = ""
@@ -640,8 +691,9 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True):
     if not attempts:
         raise AuthError("这个主机还没有密码，也没有可用的私钥。")
     last = None
+    max_tries = 4 if not retry_slow else 3
     for via, kp in attempts:
-        for tries in range(3):
+        for tries in range(max_tries):
             c = paramiko.SSHClient()
             kh = _known_hosts()
             if os.path.exists(kh):
@@ -651,8 +703,9 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True):
                     pass
             c.set_missing_host_key_policy(_TOFU())
             chan = None
+            t_try = time.time()
             try:
-                kw = dict(hostname=host, port=port, username=user, timeout=timeout, banner_timeout=timeout, auth_timeout=timeout,
+                kw = dict(hostname=host, port=port, username=user, timeout=timeout, banner_timeout=bt, auth_timeout=at,
                           allow_agent=False, look_for_keys=False)
                 if jump:
                     chan = _jump_channel(p, host, port, timeout)       # 每次登录尝试要一条新通道（通道只能用一次）
@@ -692,9 +745,9 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True):
                 # 握手被掐断这类偶发错误要留在“日志”档（排查“等一会儿/重启就好了”的问题靠它）：第几次尝试、经没经跳板、具体异常
                 log.log(logging.INFO if transient else logging.DEBUG, "  %s:%s %s登录%s失败（第%d次%s）：%s: %s", host, port, via,
                         ("(%s)" % os.path.basename(kp)) if kp else "", tries + 1, "，经跳板 " + jump if jump else "", type(e).__name__, e)
-                if tries < 2 and transient:
-                    # 中转（frp 等）偶尔在握手时掐掉连接；Windows 的 10013/10048 多半是防火墙/代理软件（TUN、aTrust…）或临时端口一时被占，隔一会儿再来
-                    time.sleep(0.8 * (tries + 1))
+                if tries < max_tries - 1 and transient and (retry_slow or time.time() - t_try < min(1.0, bt * 0.5)):
+                    # 中转（frp 等）或 sshd MaxStartups 偶尔在握手时掐掉连接；Windows 的 10013/10048 多半是防火墙/代理软件（TUN、aTrust…）或临时端口一时被占，隔一会儿再来
+                    time.sleep((0.35 if not retry_slow else 0.8) * (tries + 1))
                     continue
                 break
         e = last
@@ -872,17 +925,22 @@ def sysinfo(alias):
 
 def probe_all(p, timeout=6):
     """IP 池里的每个地址同时测一遍（互不等待）。返回 (总体结果, 每个地址的结果列表)。
-    总体 ok = 任意一个地址连得上；via/addr/internal 取地址池里排最前的那个连得上的。"""
+    总体 ok = 任意一个地址连得上；via/addr/internal 内网优先，同类取地址池里排最前的那个连得上的。"""
     addrs = _norm_addrs(p["addrs"]) if p.get("addrs") else _norm_addrs([{"host": p.get("host"), "port": p.get("port")}])
     if not addrs:
         return {"ok": False, "error": "请先填主机的 IP 或域名。"}, []
     rows = [None] * len(addrs)
     clients = [None] * len(addrs)
+    jump = (p.get("jump") or "").strip().lower() not in ("", "none")
 
     def one(i, a):
         t0 = time.time()
         try:
-            c, via = _connect_one({**p, "host": a["host"], "port": a["port"]}, timeout)
+            if len(addrs) > 1 and not jump and is_internal(a["host"]) is True:
+                c, via = _connect_one({**p, "host": a["host"], "port": a["port"]}, min(timeout, 2.0),
+                                      retry_slow=False, banner_timeout=min(timeout, 2.0), auth_timeout=timeout)
+            else:
+                c, via = _connect_one({**p, "host": a["host"], "port": a["port"]}, timeout)
         except AuthError as e:
             rows[i] = {**a, "ok": False, "reachable": True, "error": str(e)}
             return
@@ -909,7 +967,8 @@ def probe_all(p, timeout=6):
         t.start()
     for t in ths:
         t.join()
-    first = next((i for i, r in enumerate(rows) if r and r["ok"]), None)
+    order = sorted(range(len(addrs)), key=lambda i: is_internal(addrs[i]["host"]) is not True)      # 和 connect 一样内网优先
+    first = next((i for i in order if rows[i] and rows[i]["ok"]), None)
     if first is None:
         errs = [r["error"] for r in rows if r]
         # 认证失败比连不上更有信息量：地址通了，只是密码/密钥不对

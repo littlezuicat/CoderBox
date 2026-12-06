@@ -85,27 +85,9 @@ class _Meter:
             self._emit(time.time())
 
 
-def _tcp_ok(addr, timeout=1.5):
-    try:
-        with socket.create_connection((addr["host"], int(addr["port"])), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
 def _connect_best(alias):
-    """建连接，但别接受“抢先连上的备用地址”：sshhosts.connect 会同时去连地址池里所有地址、谁先连上用谁；首选地址（多半是内网）握手偶尔被对方 sshd 的
-    MaxStartups 掐掉，备用地址（多半是绕代理/隧道的公网）就赢了，之后整次传输都只有几 MB/s。大批量传输最怕这个，所以：赢的不是首选地址、
-    而首选地址 TCP 还连得通，就关掉重连（最多 4 次）；首选地址确实不通才接受备用的。"""
-    p = sshhosts._params(alias)
-    addrs = sshhosts._norm_addrs(p["addrs"]) if p.get("addrs") else []
-    for attempt in range(1, 5):
-        c, _ = sshhosts.connect(p)
-        if attempt == 4 or len(addrs) < 2 or not getattr(c, "tb_prio", 0) or not _tcp_ok(addrs[0]):
-            return c
-        log.info("连上的是备用地址 %s（首选 %s:%s 握手被掐了），第 %d 次重连", getattr(c, "tb_addr", None), addrs[0]["host"], addrs[0]["port"], attempt)
-        sshhosts._close_quiet(c)
-        time.sleep(0.3 * attempt)
+    """建连接：sshhosts.connect 本身已是内网优先（内网快速断开自动重试 4 次，超时/不通才改走公网），不再另做 TCP 探测（Clash TUN 会假成功）。"""
+    c, _ = sshhosts.connect(sshhosts._params(alias))
     return c
 
 

@@ -7,7 +7,8 @@ import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
-import { rounded, Segment, StateChip, pageGrid } from '../components/common'
+import { Switch } from '../components/base-switch'
+import { rounded, Row, Segment, StateChip, pageGrid } from '../components/common'
 import { EnhancedCard } from '../components/enhanced-card'
 import { FlowArrow, InputBox, OutFile, OutputBox } from '../components/flow'
 import { human, useEvent, useSetting } from '../hooks'
@@ -41,6 +42,7 @@ export default function ConvertPage({ titleSlot, onBusyChange }: { titleSlot?: R
   const [quality, setQuality] = useSetting('cv_quality', 0)
   const [vs, setVs] = useSetting('cv_vscale', 'orig')
   const [is, setIs] = useSetting('cv_iscale', 'orig')
+  const [autoOpen, setAutoOpen] = useSetting('cv_auto_open', true)
   const itemsRef2 = useRef(items); itemsRef2.current = items
   const batchRef = useRef<string[]>([])         // 这一批的文件路径（后端按序号回报，队列会变，所以按路径找）
   const batchKinds = useRef<string[]>([])
@@ -82,7 +84,7 @@ export default function ConvertPage({ titleSlot, onBusyChange }: { titleSlot?: R
     setBusy(false)
     setItems((a) => a.map((x) => (x.state === 'wait' ? { ...x, state: 'idle', meta: '' } : x)))        // 被停止后没轮到的，回到待转状态
     setStatus(`转换结束：成功 ${okRef.current} 个，共 ${batchRef.current.length} 个。`)
-    if (lastOut.current) api.reveal(lastOut.current)       // 转完自动打开文件所在位置
+    if (autoOpen && lastOut.current) api.reveal(lastOut.current)       // 转完自动打开文件所在位置
   })
 
   const kinds = new Set([...items.map((x) => x.kind), ...(busy ? batchKinds.current : [])])      // 转换中队列会一个个清掉，设置项要保持不变
@@ -130,6 +132,9 @@ export default function ConvertPage({ titleSlot, onBusyChange }: { titleSlot?: R
             {show('video') && <TextField {...sel} label="视频尺寸" value={vs} onChange={(e) => setVs(e.target.value)} disabled={busy}>{VSCALE.map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}</TextField>}
             {show('image') && <TextField {...sel} label="图片尺寸" value={is} onChange={(e) => setIs(e.target.value)} disabled={busy}>{ISCALE.map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}</TextField>}
           </Box>}
+          <Box sx={{ mt: 1 }}>
+            <Row label="完成时打开位置"><Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} /></Row>
+          </Box>
           <Box sx={{ flex: 1, minHeight: 20 }} />
           {busy
             ? <Button variant="contained" color="error" size="large" startIcon={<StopRounded />} sx={rounded} onClick={() => api.convert_stop()}>停止</Button>

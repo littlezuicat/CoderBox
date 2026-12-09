@@ -20,15 +20,8 @@ ulog = logging.getLogger("majing.update")
 
 
 def _reveal(path):
-    try:
-        if sys.platform == "win32":
-            subprocess.Popen(["explorer.exe", "/select,", os.path.normpath(path)])
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", path])
-        else:
-            subprocess.Popen(["xdg-open", os.path.dirname(path)])
-    except Exception:
-        pass
+    from majing.core import winopen
+    return winopen.reveal(path)
 
 
 def _system_desktop():
@@ -151,6 +144,8 @@ class Api:
         expmon.monitor.start(self._emit)             # 实验记录：后台每分钟扫一次各主机上占着显存的训练进程
         gpumon.monitor.start(self._emit)             # GPU 采样只在界面要求时做（gpu_sample_now），这里只记下事件推送函数
         self._lit_apply_hotkey()                     # 文献翻译的划词热键（设置里开了才注册）
+        if settings.get("share_auto_start", False):  # 长期开启共享：启动工具箱后自动开放（沿用固定设备码与持久密码）
+            self._thread(self._share.start, 0)
 
     def _vsync_loop(self):
         """开了密码同步就每 3 分钟同步一次（浏览器扩展保存的新密码、别的电脑的修改都靠它带过去/带回来）。"""
@@ -531,21 +526,12 @@ class Api:
         return r[0] if r else None
 
     def open_path(self, path):
-        """在资源管理器里打开一个文件夹。"""
-        try:
-            if sys.platform == "win32":
-                os.startfile(path)
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", path])
-            else:
-                subprocess.Popen(["xdg-open", path])
-            return True
-        except OSError:
-            return False
+        """用系统默认程序打开文件，或直接打开文件夹（带多级兜底）。"""
+        from majing.core import winopen
+        return winopen.open_path(path)
 
     def reveal(self, path):
-        _reveal(path)
-        return True
+        return bool(_reveal(path))
 
     def open_url(self, url):
         import webbrowser
@@ -1517,20 +1503,23 @@ class Api:
             out[p] = pdffix.inspect_pdf(p)
         return out
 
-    def pdf_fix_start(self, files):
+    def pdf_fix_start(self, files, opts=None):
         if "pdf" in self._busy:
             return False
+        o = dict(opts or {})
+        overwrite = bool(o.get("overwrite", True))
         self._pdf_stop = False
         self._busy["pdf"] = "PDF 划词修复还在进行"
-        self._thread(self._pdf_run, list(files))
+        self._thread(self._pdf_run, list(files), overwrite)
         return True
 
     def pdf_fix_stop(self):
         self._pdf_stop = True
         return True
 
-    def _pdf_run(self, files):
+    def _pdf_run(self, files, overwrite=True):
         from majing.core import pdffix
+        out_dir = "" if overwrite else self.download_dir()
         try:
             for idx, path in enumerate(files):
                 if self._pdf_stop:
@@ -1538,16 +1527,20 @@ class Api:
                     continue
                 self._emit("pdf:file", {"idx": idx, "path": path, "state": "run"})
                 try:
-                    r = pdffix.fix_in_place(
+                    r = pdffix.fix_pdf(
                         path,
+                        overwrite=overwrite,
+                        out_dir=out_dir,
                         on_progress=lambda i, n, idx=idx, path=path: self._emit("pdf:progress", {"idx": idx, "path": path, "i": i, "n": n}),
                         is_cancelled=lambda: self._pdf_stop,
                     )
                     if r["status"] == "skipped":
                         self._emit("pdf:file", {"idx": idx, "path": path, "state": "skip", "reason": r["reason"], "pages": r.get("pages", 0), "size": r.get("size", 0)})
                     else:
+                        if not r["in_place"]:
+                            self._made.add(r["output"])
                         self._emit("pdf:file", {
-                            "idx": idx, "path": path, "state": "done",
+                            "idx": idx, "path": path, "output": r["output"], "in_place": r["in_place"], "state": "done",
                             "pages": r["pages"], "coverage": r["coverage"], "seconds": r["seconds"],
                             "size": r["size"], "old_size": r["old_size"], "errors": r["errors"],
                         })
@@ -1985,6 +1978,21 @@ class Api:
 
     def share_kick(self, sid):
         return self._share.kick(sid)
+
+    def share_set_auto(self, on):
+        return self._share.set_auto_start(bool(on))
+
+    def ssh_connect_share(self, code, alias="", password=""):
+        """主控连接共享设备（添加主机彩蛋：coderland -ssh <设备码>）：校验码境登录 → 连接 → 保存备注 → 自动配置密钥。"""
+        if "sshkey" in self._busy:
+            return {"ok": False, "error": "正在配置密钥中，请稍候。"}
+        self._busy["sshkey"] = "正在连接共享设备并配置密钥"
+        try:
+            return sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}))
+        except Exception as e:                               # noqa: BLE001
+            return {"ok": False, "error": "连接失败：%s" % e}
+        finally:
+            self._busy.pop("sshkey", None)
 
     def ssh_cancel(self):
         self._ssh_stop = True

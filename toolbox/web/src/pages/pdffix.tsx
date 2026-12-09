@@ -1,6 +1,4 @@
-// PDF 划词修复：直接在原文件上修复 WPS 拖选文字跳行问题（不生成新文件）。
-// 左侧刻意采用“中间单个框”的版式，与 PPT 定图 / 格式转换的“上输入 → 箭头 → 下输出”区分开；
-// 修复完成后在原文件图标与行上原地播放刷新打勾动画，直观传达“已就地覆盖原文件”。
+// PDF 划词修复：默认直接修复原文件（左侧中间单框 + 原地刷新打勾动画），也可关闭开关改为另存新文件（上下输入/输出双框）。
 import AddRounded from '@mui/icons-material/AddRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
@@ -9,6 +7,7 @@ import LockOutlined from '@mui/icons-material/LockOutlined'
 import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded'
 import PublishedWithChangesOutlined from '@mui/icons-material/PublishedWithChangesOutlined'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
+import SettingsOutlined from '@mui/icons-material/SettingsOutlined'
 import StopRounded from '@mui/icons-material/StopRounded'
 import { alpha, Box, Button, Chip, IconButton, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material'
 import { keyframes } from '@mui/material/styles'
@@ -16,9 +15,11 @@ import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
-import { pageGrid, rounded, StateChip, useDropHighlight } from '../components/common'
+import { Switch } from '../components/base-switch'
+import { InfoTip, pageGrid, rounded, Row, StateChip, useDropHighlight } from '../components/common'
 import { EnhancedCard } from '../components/enhanced-card'
-import { human, useEvent } from '../hooks'
+import { FlowArrow, InputBox, OutFile, OutputBox } from '../components/flow'
+import { human, useEvent, useSetting } from '../hooks'
 
 type SkipReason = 'already_fixed' | 'no_text' | 'unsupported_fonts'
 
@@ -33,10 +34,14 @@ type PdfItem = {
   progress: number | null
   meta: string
   warning?: string
-  animNonce: number        // 每次在原文件上修复完成时递增，触发原地刷新打勾动画
+  animNonce: number        // 原地修复完成时递增，触发原地刷新打勾动画
 }
 
-// ---- 原地修复完成动画（只在原文件位置发生，强化“覆盖源文件”的直觉） ----
+type OutRec = { key: string; path: string; name: string; meta: string }
+
+const base = (p: string) => p.split(/[\\/]/).pop() || p
+
+// ---- 原地修复完成动画（只在原文件位置发生，强化“直接修好原文件”的直觉） ----
 const pdfOrbit = keyframes`
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
@@ -108,7 +113,6 @@ function PdfFileIcon({ item }: { item: PdfItem }) {
   if (item.state === 'done') {
     return (
       <Box key={`done-${item.animNonce}`} sx={{ position: 'relative', width: 42, height: 42, flexShrink: 0 }}>
-        {/* 原地向外扩散的绿色波纹环，把视线锚定在原文件图标位置 */}
         {item.animNonce > 0 && (
           <Box sx={{
             position: 'absolute', inset: 0, borderRadius: 2,
@@ -126,12 +130,10 @@ function PdfFileIcon({ item }: { item: PdfItem }) {
           animation: item.animNonce > 0 ? `${pdfIconFlip} .58s cubic-bezier(0.22, 1, 0.36, 1)` : 'none',
         }}>
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-            {/* 原地刷新弧线 */}
             <path d="M19.2 12a7.2 7.2 0 1 1-2.1-5.1" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"
               strokeDasharray="62" strokeDashoffset="0"
               style={item.animNonce > 0 ? { animation: `${pdfArcDraw} .46s ease-out .16s both` } : undefined} />
             <path d="M17.3 4.4v2.8h-2.8" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-            {/* 中心打勾 */}
             <path d="M8.8 12.2l2.3 2.3 4.3-4.6" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
               strokeDasharray="24" strokeDashoffset="0"
               style={item.animNonce > 0 ? { animation: `${pdfCheckDraw} .38s ease-out .28s both` } : undefined} />
@@ -201,17 +203,24 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
   const theme = useTheme()
   const dark = theme.palette.mode === 'dark'
   const [items, setItems] = useState<PdfItem[]>([])
+  const [results, setResults] = useState<OutRec[]>([])
   const [busy, setBusy] = useState(false)
   const [batch, setBatch] = useState({ n: 0, done: 0 })
   const [status, setStatus] = useState('')
+  const [overwrite, setOverwrite] = useSetting('pdf_overwrite', true)
+  const [autoOpen, setAutoOpen] = useSetting('pdf_auto_open', true)
   const boxRef = useRef<HTMLElement | null>(null)
-  const activeDrop = useDropHighlight(boxRef, busy)
+  const activeDrop = useDropHighlight(boxRef, busy || !overwrite)
   const itemsRef = useRef(items); itemsRef.current = items
 
   const batchRef = useRef<string[]>([])
+  const runInPlaceRef = useRef(true)
+  const lastOutRef = useRef<string | null>(null)
+  const openTimerRef = useRef<any>(null)
   const statRef = useRef({ ok: 0, skip: 0, err: 0 })
 
   useEffect(() => { onBusyChange?.(busy) }, [busy, onBusyChange])
+  useEffect(() => () => { if (openTimerRef.current) clearTimeout(openTimerRef.current) }, [])
 
   const patch = (path: string, p: Partial<PdfItem> | ((cur: PdfItem) => Partial<PdfItem>)) =>
     setItems((a) => a.map((it) => (it.path === path ? { ...it, ...(typeof p === 'function' ? p(it) : p) } : it)))
@@ -235,7 +244,6 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
       ]
     })
     const added = fresh.map((f: any) => f.path)
-    // 异步预检：读出页数并检查字体资源里是否已有 WOV*（已修复过直接标出，避免重复处理）
     if (added.length) {
       try {
         const res = await api.pdf_inspect(added)
@@ -252,7 +260,7 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
             return { ...it, pages: r.pages, meta: baseMeta }
           }))
         }
-      } catch { /* 预检失败不影响点击开始修复时的正式检查 */ }
+      } catch { /* 预检失败不影响正式修复 */ }
     }
   }
 
@@ -262,26 +270,36 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
     const path = d.path || batchRef.current[d.idx]
     if (!path) return
     if (d.state === 'run') {
-      patch(path, { state: 'run', progress: 0, locked: false, warning: '', meta: '正在原地修复…' })
+      patch(path, { state: 'run', progress: 0, locked: false, warning: '', meta: runInPlaceRef.current ? '正在原地修复…' : '正在修复…' })
     } else if (d.state === 'done') {
       statRef.current.ok += 1
-      const parts = [
+      const inPlace = d.in_place !== undefined ? !!d.in_place : runInPlaceRef.current
+      const outPath = d.output || path
+      lastOutRef.current = outPath
+      const warn = d.errors?.length ? `${d.errors.length} 页跳过` : ''
+      const summaryParts = [
         `${d.pages} 页`,
         d.coverage != null ? `覆盖 ${d.coverage}%` : '',
         d.seconds != null ? `${d.seconds} 秒` : '',
-        '已直接覆盖原文件',
       ].filter(Boolean)
-      const warn = d.errors?.length ? `${d.errors.length} 页跳过` : ''
-      patch(path, (cur) => ({
-        state: 'done',
-        pages: d.pages ?? cur.pages,
-        size: d.size ?? cur.size,
-        progress: null,
-        locked: false,
-        warning: warn,
-        meta: parts.join(' · ') + (warn ? `（${warn}）` : ''),
-        animNonce: (cur.animNonce || 0) + 1,
-      }))
+      if (inPlace) {
+        patch(path, (cur) => ({
+          state: 'done',
+          pages: d.pages ?? cur.pages,
+          size: d.size ?? cur.size,
+          progress: null,
+          locked: false,
+          warning: warn,
+          meta: [...summaryParts, '已修复原文件'].join(' · ') + (warn ? `（${warn}）` : ''),
+          animNonce: (cur.animNonce || 0) + 1,
+        }))
+      } else {
+        setItems((a) => a.filter((x) => x.path !== path))
+        setResults((r) => [
+          ...r,
+          { key: `${outPath}-${Date.now()}`, path: outPath, name: base(outPath), meta: summaryParts.join(' · ') + (warn ? `（${warn}）` : '') },
+        ])
+      }
       setBatch((b) => ({ ...b, done: b.done + 1 }))
     } else if (d.state === 'skip') {
       statRef.current.skip += 1
@@ -316,10 +334,17 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
     setItems((a) => a.map((x) => (x.state === 'wait' ? { ...x, state: 'idle', meta: x.pages ? `${x.pages} 页 · ${human(x.size)}` : human(x.size) } : x)))
     const { ok, skip, err } = statRef.current
     const segs = []
-    if (ok) segs.push(`原地修复 ${ok} 个`)
+    if (ok) segs.push(runInPlaceRef.current ? `已修复 ${ok} 个` : `成功 ${ok} 个`)
     if (skip) segs.push(`跳过 ${skip} 个`)
     if (err) segs.push(`失败 ${err} 个`)
     setStatus(segs.length ? `处理完成：${segs.join('，')}。` : '处理已结束。')
+    if (autoOpen && lastOutRef.current) {
+      const target = lastOutRef.current
+      if (openTimerRef.current) clearTimeout(openTimerRef.current)
+      // 原地模式等动画播放完再打开 PDF，让用户先看到原文件刷新打勾
+      const delay = runInPlaceRef.current ? 950 : 120
+      openTimerRef.current = setTimeout(() => { api.open_path(target) }, delay)
+    }
   })
 
   const pendingItems = items.filter((x) => x.state === 'idle' || x.state === 'err' || x.state === 'cancel')
@@ -329,6 +354,7 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
 
   const start = async (onlyPaths?: string[]) => {
     if (busy) return
+    if (openTimerRef.current) { clearTimeout(openTimerRef.current); openTimerRef.current = null }
     const targets = onlyPaths?.length ? onlyPaths : pendingItems.map((x) => x.path)
     if (!targets.length) {
       setStatus(items.length ? '列表中的 PDF 都已经修复或已跳过。' : '')
@@ -336,12 +362,14 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
     }
     const targetSet = new Set(targets)
     batchRef.current = targets
+    runInPlaceRef.current = overwrite
+    lastOutRef.current = null
     statRef.current = { ok: 0, skip: 0, err: 0 }
     setBatch({ n: targets.length, done: 0 })
     setItems((a) => a.map((x) => (targetSet.has(x.path) ? { ...x, state: 'wait', progress: null, locked: false, meta: '等待修复…' } : x)))
     setBusy(true)
     setStatus('')
-    const ok = await api.pdf_fix_start(targets)
+    const ok = await api.pdf_fix_start(targets, { overwrite })
     if (!ok) {
       setBusy(false)
       setStatus('已有 PDF 修复任务在进行中。')
@@ -359,251 +387,250 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
   const empty = items.length === 0
   const onlyErrorsLeft = pendingItems.length > 0 && pendingItems.every((x) => x.state === 'err' || x.state === 'cancel')
   const primaryBtnText = !items.length ? '开始修复' : pendingItems.length === 0 ? '已全部处理' : onlyErrorsLeft ? `重试修复（${pendingItems.length}）` : `开始修复（${pendingItems.length}）`
+  const arrowText = busy ? (cur ? `正在修复 ${Math.min(batch.done + 1, batch.n)} / ${batch.n}：${cur.name}` : '准备中…') : status
+  const outs: OutFile[] = [...results].reverse().map((r): OutFile => ({ key: r.key, chip: 'PDF', color: 'error', name: r.name, meta: r.meta, state: { label: '完成', color: 'success' }, path: r.path }))
 
   return (
     <BasePage
       contentStyle={{ height: '100%' }}
       title={titleSlot || 'PDF 划词修复'}
-      info="解决 WPS 中拖选 PDF 文字跳到上/下一行的问题：将正文转为矢量轮廓并叠加不可见选择层，外观不变。修复后会直接覆盖源文件（先写临时文件校验再替换），不生成新文件，并自动跳过含 WOV 标记的已修复文件。"
-      header={<Chip color="info" variant="outlined" icon={<PublishedWithChangesOutlined sx={{ fontSize: 16 }} />} label="原地覆盖源文件" sx={{ fontWeight: 700 }} />}
+      info="修复 WPS 中拖选 PDF 文字跳到上/下一行的问题，不改变页面外观；自动跳过含 WOV 标记的已修复文件。"
+      header={
+        <Chip
+          color={overwrite ? 'info' : 'default'}
+          variant="outlined"
+          icon={overwrite ? <PublishedWithChangesOutlined sx={{ fontSize: 16 }} /> : undefined}
+          label={overwrite ? '直接修复原文件' : '另存为新文件'}
+          sx={{ fontWeight: 700 }}
+        />
+      }
     >
       <Box sx={{ ...pageGrid, height: '100%', gridTemplateRows: 'minmax(0, 1fr)', alignItems: 'stretch' }}>
-        {/* 左侧：中间单独一个框（不拆成上下输入/输出两块），直观区分“直接覆盖源文件”的操作语义 */}
-        <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', minWidth: 0, minHeight: 0, height: '100%' }}>
-          <Box
-            ref={boxRef}
-            onClick={() => empty && !busy && pick()}
-            sx={{
-              boxSizing: 'border-box',
-              display: 'flex',
-              flexDirection: 'column',
-              width: '100%',
-              minHeight: empty ? '64%' : '68%',
-              maxHeight: '100%',
-              borderRadius: 2.5,
-              border: activeDrop ? '2px dashed' : empty ? '2px dashed' : '1.5px solid',
-              borderColor: activeDrop
-                ? theme.palette.primary.main
-                : empty
-                  ? alpha(theme.palette.primary.main, 0.42)
-                  : fixedCount > 0 && pendingItems.length === 0 && !busy
-                    ? alpha(theme.palette.success.main, 0.45)
-                    : dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.1)',
-              bgcolor: activeDrop
-                ? alpha(theme.palette.primary.main, 0.09)
-                : dark ? '#282a36' : '#ffffff',
-              opacity: busy && empty ? 0.75 : 1,
-              cursor: empty && !busy ? 'pointer' : 'default',
-              transition: 'background-color .18s, border-color .22s',
-              overflow: 'hidden',
-              ...(empty ? {
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 1,
-                px: 3,
-                '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.05), borderColor: alpha(theme.palette.primary.main, 0.75) },
-              } : {}),
-            }}
-          >
-            {empty ? (
-              <>
-                <Box sx={{
-                  width: 56, height: 56, borderRadius: '50%',
-                  bgcolor: alpha(theme.palette.primary.main, 0.12),
-                  border: `1.5px dashed ${alpha(theme.palette.primary.main, 0.35)}`,
-                  color: 'primary.main',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', mb: 0.5,
-                }}>
-                  <PublishedWithChangesOutlined sx={{ fontSize: 28 }} />
-                </Box>
-                <Typography sx={{ fontWeight: 700, fontSize: 16 }}>把 PDF 拖到这里</Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center' }}>
-                  或点击选择 · 直接在原文件上修复，不生成新文件
-                </Typography>
-                <Chip
-                  size="small"
-                  variant="outlined"
-                  label="原地修复 · 自动跳过已修复文件"
-                  sx={{ mt: 0.8, fontSize: 12, color: 'text.secondary', borderColor: 'divider' }}
-                />
-              </>
-            ) : (
-              <>
-                <Box sx={{
-                  px: 2, py: 1.2, borderBottom: 1, borderColor: 'divider',
-                  display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0,
-                }}>
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
-                    <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                      原文件 · {items.length} 个
-                    </Typography>
-                    {fixedCount > 0 && (
-                      <Typography variant="caption" sx={{ color: 'success.main', fontWeight: 600 }}>
-                        已原地修复 {fixedCount} 个
-                      </Typography>
-                    )}
-                    {skipCount > 0 && (
-                      <Typography variant="caption" color="text.secondary">
-                        跳过 {skipCount} 个
-                      </Typography>
-                    )}
+        {overwrite ? (
+          /* 原地修复模式：左侧中间单独一个框，直观区分于“生成新文件”的双框布局 */
+          <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', minWidth: 0, minHeight: 0, height: '100%' }}>
+            <Box
+              ref={boxRef}
+              onClick={() => empty && !busy && pick()}
+              sx={{
+                boxSizing: 'border-box',
+                display: 'flex',
+                flexDirection: 'column',
+                width: '100%',
+                minHeight: empty ? '64%' : '68%',
+                maxHeight: '100%',
+                borderRadius: 2.5,
+                border: activeDrop ? '2px dashed' : empty ? '2px dashed' : '1.5px solid',
+                borderColor: activeDrop
+                  ? theme.palette.primary.main
+                  : empty
+                    ? alpha(theme.palette.primary.main, 0.42)
+                    : fixedCount > 0 && pendingItems.length === 0 && !busy
+                      ? alpha(theme.palette.success.main, 0.45)
+                      : dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.1)',
+                bgcolor: activeDrop
+                  ? alpha(theme.palette.primary.main, 0.09)
+                  : dark ? '#282a36' : '#ffffff',
+                opacity: busy && empty ? 0.75 : 1,
+                cursor: empty && !busy ? 'pointer' : 'default',
+                transition: 'background-color .18s, border-color .22s',
+                overflow: 'hidden',
+                ...(empty ? {
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 1,
+                  px: 3,
+                  '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.05), borderColor: alpha(theme.palette.primary.main, 0.75) },
+                } : {}),
+              }}
+            >
+              {empty ? (
+                <>
+                  <Box sx={{
+                    width: 56, height: 56, borderRadius: '50%',
+                    bgcolor: alpha(theme.palette.primary.main, 0.12),
+                    border: `1.5px dashed ${alpha(theme.palette.primary.main, 0.35)}`,
+                    color: 'primary.main',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', mb: 0.5,
+                  }}>
+                    <PublishedWithChangesOutlined sx={{ fontSize: 28 }} />
                   </Box>
-                  <Button size="small" color="inherit" disabled={busy} startIcon={<DeleteOutline />} sx={{ fontWeight: 600 }}
-                    onClick={() => { setItems([]); setStatus('') }}>
-                    清空
-                  </Button>
-                </Box>
+                  <Typography sx={{ fontWeight: 700, fontSize: 16 }}>把 PDF 拖到这里</Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center' }}>
+                    或点击选择 · 直接在原文件上修复，不生成新文件
+                  </Typography>
+                </>
+              ) : (
+                <>
+                  <Box sx={{
+                    px: 2, py: 1.2, borderBottom: 1, borderColor: 'divider',
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0,
+                  }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+                      <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                        原文件 · {items.length} 个
+                      </Typography>
+                      {fixedCount > 0 && (
+                        <Typography variant="caption" sx={{ color: 'success.main', fontWeight: 600 }}>
+                          已原地修复 {fixedCount} 个
+                        </Typography>
+                      )}
+                      {skipCount > 0 && (
+                        <Typography variant="caption" color="text.secondary">
+                          跳过 {skipCount} 个
+                        </Typography>
+                      )}
+                    </Box>
+                    <Button size="small" color="inherit" disabled={busy} startIcon={<DeleteOutline />} sx={{ fontWeight: 600 }}
+                      onClick={() => { setItems([]); setStatus('') }}>
+                      清空
+                    </Button>
+                  </Box>
 
-                <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: 2 }}>
-                  {items.map((f, i) => {
-                    const chip = chipOf(f)
-                    const justFixed = f.state === 'done' && f.animNonce > 0
-                    return (
-                      <Box
-                        key={f.path}
-                        sx={{
-                          position: 'relative',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 1.5,
-                          py: 1.15,
-                          px: 0.8,
-                          mx: -0.8,
-                          borderRadius: 1.5,
-                          borderBottom: 1,
-                          borderColor: 'divider',
-                          '&:last-of-type': { borderBottom: 0 },
-                          animation: justFixed ? `${pdfRowGlow} 1.25s ease-out` : 'none',
-                        }}
-                      >
-                        {/* 修复完成时在原文件行上掠过一道绿色刷新光带（独立裁切层，不裁切图标外的扩散波纹） */}
-                        {justFixed && (
-                          <Box
-                            key={`sweep-${f.animNonce}`}
-                            sx={{
-                              position: 'absolute',
-                              inset: 0,
-                              borderRadius: 1.5,
-                              overflow: 'hidden',
-                              pointerEvents: 'none',
-                            }}
-                          >
-                            <Box sx={{
-                              position: 'absolute',
-                              inset: 0,
-                              background: `linear-gradient(90deg, transparent, ${alpha(theme.palette.success.main, dark ? 0.22 : 0.16)}, transparent)`,
-                              animation: `${pdfRowSweep} .85s ease-out forwards`,
-                            }} />
+                  <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: 2 }}>
+                    {items.map((f, i) => {
+                      const chip = chipOf(f)
+                      const justFixed = f.state === 'done' && f.animNonce > 0
+                      return (
+                        <Box
+                          key={f.path}
+                          sx={{
+                            position: 'relative',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 1.5,
+                            py: 1.15,
+                            px: 0.8,
+                            mx: -0.8,
+                            borderRadius: 1.5,
+                            borderBottom: 1,
+                            borderColor: 'divider',
+                            '&:last-of-type': { borderBottom: 0 },
+                            animation: justFixed ? `${pdfRowGlow} 1.25s ease-out` : 'none',
+                          }}
+                        >
+                          {justFixed && (
+                            <Box
+                              key={`sweep-${f.animNonce}`}
+                              sx={{ position: 'absolute', inset: 0, borderRadius: 1.5, overflow: 'hidden', pointerEvents: 'none' }}
+                            >
+                              <Box sx={{
+                                position: 'absolute', inset: 0,
+                                background: `linear-gradient(90deg, transparent, ${alpha(theme.palette.success.main, dark ? 0.22 : 0.16)}, transparent)`,
+                                animation: `${pdfRowSweep} .85s ease-out forwards`,
+                              }} />
+                            </Box>
+                          )}
+                          <PdfFileIcon item={f} />
+                          <Box sx={{ flex: 1, minWidth: 0 }}>
+                            <Typography sx={{ fontWeight: 600, fontSize: 14 }} noWrap title={f.path}>{f.name}</Typography>
+                            <Typography
+                              variant="caption"
+                              color={f.state === 'err' ? (f.locked ? 'warning.main' : 'error') : f.state === 'done' ? 'success.main' : 'text.secondary'}
+                              sx={{ display: 'block', userSelect: 'text' }}
+                              noWrap
+                              title={f.meta}
+                            >
+                              {f.meta}
+                            </Typography>
+                            {f.state === 'run' && f.progress != null && (
+                              <LinearProgress variant="determinate" value={f.progress} sx={{ mt: 0.55, height: 5, borderRadius: 3 }} />
+                            )}
                           </Box>
-                        )}
-                        <PdfFileIcon item={f} />
-                        <Box sx={{ flex: 1, minWidth: 0 }}>
-                          <Typography sx={{ fontWeight: 600, fontSize: 14 }} noWrap title={f.path}>{f.name}</Typography>
-                          <Typography
-                            variant="caption"
-                            color={f.state === 'err' ? (f.locked ? 'warning.main' : 'error') : f.state === 'done' ? 'success.main' : 'text.secondary'}
-                            sx={{ display: 'block', userSelect: 'text' }}
-                            noWrap
-                            title={f.meta}
-                          >
-                            {f.meta}
-                          </Typography>
-                          {f.state === 'run' && f.progress != null && (
-                            <LinearProgress variant="determinate" value={f.progress} sx={{ mt: 0.55, height: 5, borderRadius: 3 }} />
+                          {chip && (
+                            <Chip
+                              key={f.state === 'done' ? `chip-${f.animNonce}` : f.state}
+                              size="small"
+                              label={chip.label}
+                              color={chip.color}
+                              variant={chip.color === 'default' || f.state === 'skip' ? 'outlined' : 'filled'}
+                              sx={{
+                                fontWeight: 700,
+                                borderRadius: 1.5,
+                                animation: justFixed ? `${pdfChipPop} .4s cubic-bezier(0.34, 1.56, 0.64, 1) .2s both` : 'none',
+                              }}
+                            />
+                          )}
+                          {(f.state === 'done' || f.state === 'skip') && (
+                            <Tooltip title="打开原文件所在位置">
+                              <IconButton size="small" onClick={() => api.reveal(f.path)}>
+                                <FolderOpenOutlined fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          )}
+                          {!busy && (f.state === 'err' || f.state === 'cancel') && (
+                            <Tooltip title={f.locked ? '关闭 WPS 后点此重试' : '重试修复'}>
+                              <IconButton size="small" color="primary" onClick={() => start([f.path])}>
+                                <RefreshRounded fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          )}
+                          {!busy && (
+                            <IconButton size="small" onClick={() => setItems((a) => a.filter((_, k) => k !== i))}>
+                              <CloseRounded fontSize="small" />
+                            </IconButton>
                           )}
                         </Box>
-                        {chip && (
-                          <Chip
-                            key={f.state === 'done' ? `chip-${f.animNonce}` : f.state}
-                            size="small"
-                            label={chip.label}
-                            color={chip.color}
-                            variant={chip.color === 'default' || f.state === 'skip' ? 'outlined' : 'filled'}
-                            sx={{
-                              fontWeight: 700,
-                              borderRadius: 1.5,
-                              animation: justFixed ? `${pdfChipPop} .4s cubic-bezier(0.34, 1.56, 0.64, 1) .2s both` : 'none',
-                            }}
-                          />
-                        )}
-                        {(f.state === 'done' || f.state === 'skip') && (
-                          <Tooltip title="打开原文件所在位置">
-                            <IconButton size="small" onClick={() => api.reveal(f.path)}>
-                              <FolderOpenOutlined fontSize="small" />
-                            </IconButton>
-                          </Tooltip>
-                        )}
-                        {!busy && (f.state === 'err' || f.state === 'cancel') && (
-                          <Tooltip title={f.locked ? '关闭 WPS 后点此重试' : '重试修复'}>
-                            <IconButton size="small" color="primary" onClick={() => start([f.path])}>
-                              <RefreshRounded fontSize="small" />
-                            </IconButton>
-                          </Tooltip>
-                        )}
-                        {!busy && (
-                          <IconButton size="small" onClick={() => setItems((a) => a.filter((_, k) => k !== i))}>
-                            <CloseRounded fontSize="small" />
-                          </IconButton>
-                        )}
-                      </Box>
-                    )
-                  })}
-                </Box>
+                      )
+                    })}
+                  </Box>
 
-                <Box
-                  onClick={pick}
-                  sx={{
-                    m: 1, py: 0.85, borderRadius: 1.5, flexShrink: 0,
-                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.6,
-                    color: 'text.secondary', fontSize: 13,
-                    cursor: busy ? 'default' : 'pointer',
-                    '&:hover': busy ? {} : { bgcolor: alpha(theme.palette.primary.main, 0.07), color: 'primary.main' },
-                  }}
-                >
-                  <AddRounded sx={{ fontSize: 18 }} />拖入或点击继续添加 PDF
-                </Box>
-              </>
-            )}
+                  <Box
+                    onClick={pick}
+                    sx={{
+                      m: 1, py: 0.85, borderRadius: 1.5, flexShrink: 0,
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.6,
+                      color: 'text.secondary', fontSize: 13,
+                      cursor: busy ? 'default' : 'pointer',
+                      '&:hover': busy ? {} : { bgcolor: alpha(theme.palette.primary.main, 0.07), color: 'primary.main' },
+                    }}
+                  >
+                    <AddRounded sx={{ fontSize: 18 }} />拖入或点击继续添加 PDF
+                  </Box>
+                </>
+              )}
+            </Box>
           </Box>
-        </Box>
-
-        {/* 右侧：简明说明 + 原地修复操作 */}
-        <EnhancedCard title="原地修复" icon={<PublishedWithChangesOutlined />} iconColor="primary">
-          <Box sx={{
-            p: 1.4, borderRadius: 2, mb: 1.6,
-            bgcolor: alpha(theme.palette.warning.main, dark ? 0.14 : 0.1),
-            border: `1px solid ${alpha(theme.palette.warning.main, 0.28)}`,
-          }}>
-            <Typography sx={{ fontWeight: 700, fontSize: 13.5, color: dark ? '#FFD59A' : '#B25E00', mb: 0.4 }}>
-              直接覆盖源文件
-            </Typography>
-            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.65 }}>
-              先写入同目录临时文件并校验页数，确认无误后再原地替换，不产生副本。
-            </Typography>
+        ) : (
+          /* 另存新文件模式：与 PPT 定图 / 格式转换一致的“上输入 → 箭头 → 下输出”双框版式 */
+          <Box sx={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
+            <InputBox
+              title="把 PDF 拖到这里"
+              hint="或点击选择 · .pdf"
+              disabled={busy}
+              files={items.map((x) => ({
+                key: x.path, chip: 'PDF', color: 'error', name: x.name,
+                meta: x.meta, state: chipOf(x), progress: x.state === 'run' ? x.progress : null,
+              }))}
+              onPick={pick}
+              onClear={() => { setItems([]); setStatus('') }}
+              onRemove={(i) => setItems((a) => a.filter((_, k) => k !== i))}
+            />
+            <FlowArrow busy={busy} canStart={pendingItems.length > 0} onStart={() => start()} text={arrowText} percent={percent} />
+            <OutputBox files={outs} disabled={busy} onClear={() => setResults([])} hint="修复好的 PDF 会出现在这里，可以直接拖出去保存" />
           </Box>
+        )}
 
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.85, color: 'text.secondary', fontSize: 12.5, lineHeight: 1.6 }}>
-            <Typography variant="body2" color="text.secondary" sx={{ fontSize: 12.5, lineHeight: 1.6 }}>
-              • 解决 WPS 里拖选文字跳到上/下一行的问题，视觉外观不变
-            </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ fontSize: 12.5, lineHeight: 1.6 }}>
-              • 自动检测 WOV 字体标记，已修复过的文件自动跳过
-            </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ fontSize: 12.5, lineHeight: 1.6 }}>
-              • 如果 PDF 正用 WPS 打开，请先关闭窗口再修复
-            </Typography>
-          </Box>
+        {/* 右侧：一句话简洁说明 + 开关 + 操作按钮 */}
+        <EnhancedCard title="修复设置" icon={<SettingsOutlined />}>
+          <Typography sx={{ fontSize: 13.5, lineHeight: 1.7, color: 'text.primary', mb: 1.2 }}>
+            修复 WPS 中划选 PDF 文字跳行的问题，页面外观不变。
+          </Typography>
 
-          {(busy || status) && (
-            <Box sx={{
-              mt: 2, p: 1.3, borderRadius: 1.8,
-              bgcolor: dark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.035)',
-            }}>
+          <Row label={<>直接修复原文件<InfoTip text="开启后原地替换原 PDF，不产生副本（若文件正被 WPS 打开请先关闭）；关闭后会把修复结果另存到下载目录。" /></>}>
+            <Switch checked={overwrite} disabled={busy} onChange={(_, v) => setOverwrite(v)} />
+          </Row>
+          <Row label={<>完成时自动打开<InfoTip text="修复完成后自动用默认程序打开该 PDF。" /></>}>
+            <Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} />
+          </Row>
+
+          {overwrite && (busy || status) && (
+            <Box sx={{ mt: 1.5 }}>
               <Typography variant="caption" color={busy ? 'primary' : errCount > 0 ? 'warning.main' : 'text.secondary'} sx={{ display: 'block', fontWeight: 600 }} noWrap title={busy && cur ? cur.name : status}>
                 {busy ? (cur ? `正在修复 ${Math.min(batch.done + 1, batch.n)} / ${batch.n}：${cur.name}` : '准备中…') : status}
               </Typography>
               {busy && percent != null && (
-                <LinearProgress variant="determinate" value={percent} sx={{ mt: 0.8, height: 5, borderRadius: 3 }} />
+                <LinearProgress variant="determinate" value={percent} sx={{ mt: 0.7, height: 5, borderRadius: 3 }} />
               )}
             </Box>
           )}

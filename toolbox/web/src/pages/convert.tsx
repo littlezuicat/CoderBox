@@ -26,7 +26,7 @@ const base = (p: string) => p.split(/[\\/]/).pop() || p
 
 const sel = { size: 'small' as const, select: true, fullWidth: true, sx: { mb: 1.2, '& .MuiOutlinedInput-root': { borderRadius: 2 } } }
 
-export default function ConvertPage() {
+export default function ConvertPage({ titleSlot, onBusyChange }: { titleSlot?: React.ReactNode; onBusyChange?: (busy: boolean) => void } = {}) {
   const [items, setItems] = useState<Item[]>([])
   const [results, setResults] = useState<R[]>([])
   const [busy, setBusy] = useState(false)
@@ -50,6 +50,7 @@ export default function ConvertPage() {
   const installFf = () => { setFfPct(0); api.ff_download() }
   // 进入工具箱就检查转换组件；没有就自动下载安装（不用点确认）。下载失败的话页面右上角还能点一下重试，下次打开也会再试
   useEffect(() => { api.convert_targets().then(setTargets); api.ff_status().then((r: any) => { setFf(r.ready); if (!r.ready) installFf() }) }, [])
+  useEffect(() => { onBusyChange?.(busy) }, [busy, onBusyChange])
   const patch = (path: string, p: Partial<Item>) => setItems((a) => a.map((it) => (it.path === path ? { ...it, ...p } : it)))
   const add = async (paths: string[]) => {
     if (busy) return setStatus('正在转换，等这一批完了再加。')
@@ -105,7 +106,7 @@ export default function ConvertPage() {
   const arrowText = busy ? (cur ? `正在转换 ${Math.min(batch.done + 1, batch.n)} / ${batch.n}：${cur.name}` : '准备中…') : status
 
   return (
-    <BasePage contentStyle={{ height: '100%' }} title="格式转换" info="视频、音频、图片互相转换，在本机进行，文件不上传；编码合适时直接换封装，画质无损。转换好的文件在下面，按住可以拖出去保存；转完一个，上面就清掉一个。" header={ff === null ? null : ff
+    <BasePage contentStyle={{ height: '100%' }} title={titleSlot || '格式转换'} info="视频、音频、图片互相转换，在本机进行，文件不上传；编码合适时直接换封装，画质无损。转换好的文件在下面，按住可以拖出去保存；转完一个，上面就清掉一个。" header={ff === null ? null : ff
       ? <Chip color="success" variant="outlined" label="转换组件已就绪" sx={{ fontWeight: 700 }} />
       : <Chip color="warning" variant="outlined" icon={<DownloadOutlined />} clickable={ffPct == null} onClick={ffPct == null ? installFf : undefined}
           label={ffPct != null ? `正在安装转换组件… ${ffPct}%` : '转换组件没装好，点击重试（约 45 MB）'} sx={{ fontWeight: 700, cursor: ffPct == null ? 'pointer' : 'default' }} />}>

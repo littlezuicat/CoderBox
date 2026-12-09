@@ -9,3 +9,4 @@ Pillow
 pillow-heif
 python-pptx
 fonttools
+pymupdf==1.27.2.3

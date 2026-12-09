@@ -155,7 +155,8 @@ export const mock: any = {
   },
   convert_stop: () => true,
   pdf_inspect: async (paths: string[]) => Object.fromEntries(paths.map((p) => [p, { ok: true, pages: 12, fixed: /fixed|已修/i.test(p), encrypted: false }])),
-  pdf_fix_start: async (files: string[]) => {
+  pdf_fix_start: async (files: string[], opts?: { overwrite?: boolean }) => {
+    const inPlace = opts?.overwrite !== false
     ;(async () => {
       for (let i = 0; i < files.length; i++) {
         const path = files[i]
@@ -166,10 +167,11 @@ export const mock: any = {
           continue
         }
         for (let k = 1; k <= 8; k++) { await sleep(140); emitLocal('pdf:progress', { idx: i, path, i: k, n: 8 }) }
-        if (/locked|占用/i.test(path)) {
+        if (inPlace && /locked|占用/i.test(path)) {
           emitLocal('pdf:file', { idx: i, path, state: 'err', error: '文件正被 WPS 或其他程序占用，请先关闭该 PDF 再试。', locked: true })
         } else {
-          emitLocal('pdf:file', { idx: i, path, state: 'done', pages: 12, coverage: 99.4, seconds: 1.6, size: 3_120_000, old_size: 2_450_000, errors: [] })
+          const out = inPlace ? path : path.replace(/\.pdf$/i, '_划词修复.pdf')
+          emitLocal('pdf:file', { idx: i, path, output: out, in_place: inPlace, state: 'done', pages: 12, coverage: 99.4, seconds: 1.6, size: 3_120_000, old_size: 2_450_000, errors: [] })
         }
       }
       emitLocal('pdf:done')
@@ -337,16 +339,29 @@ export const mock: any = {
   ssh_clip_copy: async (_alias: string, items?: any[]) => ({ ok: true, count: items?.length || 0 }),
   ssh_upload: async (alias: string) => { ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'up', sent: k * 4e6, total: 32e6, speed: 16e6, file: 'demo.mp4' }) } emitLocal('ssh:done', { ok: true, kind: 'up', alias, count: 1, secs: 2 }) })(); return { ok: true } },
   ssh_download: async (alias: string, _items?: any) => { ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'down', sent: k * 4e6, total: 32e6, speed: 16e6, file: 'notes.txt' }) } emitLocal('ssh:done', { ok: true, kind: 'down', alias, count: 1, secs: 2, dest: 'C:\\Users\\demo\\Desktop' }) })(); return { ok: true } },
-  share_info: () => S.share || { on: false },
+  share_info: () => S.share || { on: false, auto_start: !!S.shareAuto },
   share_start: async (sec: number) => {
-    S.share = { on: true, port: 41873, user: 'zuicat', password: 'k7Vn3hQe9TzXw2Ab', ips: ['192.168.1.103', '10.66.0.7'], public: { host: 'code.zuicat.cn', port: 41764, user: 'renyi' }, expires: sec ? Date.now() / 1000 + sec : 0, started: Date.now() / 1000, sessions: [], log: [{ t: Date.now() / 1000, text: '已开启，端口 41873' }] }
+    S.sharePw = S.sharePw || 'k7Vn3hQe9TzXw2Ab'
+    S.share = { on: true, port: 41873, user: 'zuicat', device_code: 'd8f3a2c1', auto_start: !!S.shareAuto, password: S.sharePw, public: { host: 'code.zuicat.cn', port: 41764, user: 'd8f3a2c1', code: 'd8f3a2c1' }, expires: sec ? Date.now() / 1000 + sec : 0, started: Date.now() / 1000, sessions: [], log: [{ t: Date.now() / 1000, text: '已开启，设备码 d8f3a2c1，端口 41873' }] }
     setTimeout(() => emitLocal('share:state', S.share), 50)
     setTimeout(() => { if (S.share?.on) { S.share = { ...S.share, sessions: [{ sid: 1, ip: '127.0.0.1', who: 'renyi', since: Date.now() / 1000 }, { sid: 2, ip: '127.0.0.1', who: 'renyi', since: Date.now() / 1000 }] }; emitLocal('share:state', S.share) } }, 3000)
     return { ok: true, ...S.share }
   },
-  share_stop: () => { S.share = { on: false }; setTimeout(() => emitLocal('share:state', S.share), 50); return true },
+  share_stop: () => { S.share = { on: false, auto_start: !!S.shareAuto }; setTimeout(() => emitLocal('share:state', S.share), 50); return true },
+  share_set_auto: (on: boolean) => { S.shareAuto = !!on; S.share = { ...(S.share || { on: false }), auto_start: !!on }; setTimeout(() => emitLocal('share:state', S.share), 20); return { ok: true, ...S.share } },
   share_kick: () => true,
-  share_reset_password: () => { S.share = { ...S.share, password: Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10), sessions: [] }; setTimeout(() => emitLocal('share:state', S.share), 50); return { ok: true, ...S.share } },
+  share_reset_password: () => { S.sharePw = Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10); S.share = { ...S.share, password: S.sharePw, sessions: [] }; setTimeout(() => emitLocal('share:state', S.share), 50); return { ok: true, ...S.share } },
+  ssh_connect_share: async (code: string, alias = '', password = '') => {
+    if (!S.acct) return { ok: false, need_login: true, error: '连接共享设备需要先登录码境账号。' }
+    if (password === 'bad') return { ok: false, error: '认证失败：共享密码不对、对方已关闭共享，或密钥已失效。' }
+    emitLocal('ssh:sharestep', { step: 'test' }); await sleep(400)
+    emitLocal('ssh:sharestep', { step: 'save' }); await sleep(200)
+    emitLocal('ssh:sharestep', { step: 'key' }); await sleep(500)
+    const al = alias.trim() || code
+    const h = { alias: al, host: 'code.zuicat.cn', user: code, port: 41764, identity: '~/.ssh/claude_toolbox_ed25519', has_password: false, common_key: true, managed: true }
+    S.hosts = [...S.hosts.filter((x: any) => x.alias !== al), h]
+    return { ok: true, host: h, alias: al, code, account: 'renyi', key_ok: true, key_error: '', note: `已连接并配好免密密钥，可直接 ssh ${al}` }
+  },
   ssh_cancel: () => true,
   term_open: async () => {
     const id = 't' + Math.random().toString(36).slice(2, 6)

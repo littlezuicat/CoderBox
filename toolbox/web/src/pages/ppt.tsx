@@ -32,6 +32,7 @@ export default function PptPage({ titleSlot, onBusyChange }: { titleSlot?: React
   const [status, setStatus] = useState('')
   const [res, setRes] = useSetting('ppt_res4k', 2)
   const [notes, setNotes] = useSetting('ppt_notes', true)
+  const [autoOpen, setAutoOpen] = useSetting('ppt_auto_open', true)
   const batchRef = useRef<string[]>([])         // 这一批的文件路径（后端按序号回报，队列会变，所以按路径找）
   const okRef = useRef(0)
   const lastOut = useRef<string | null>(null)
@@ -68,7 +69,7 @@ export default function PptPage({ titleSlot, onBusyChange }: { titleSlot?: React
     setBusy(false)
     setItems((a) => a.map((x) => (x.state === 'wait' ? { ...x, state: 'idle', meta: '' } : x)))        // 被停止后没轮到的，回到待转状态
     setStatus(`转换结束：成功 ${okRef.current} 个，共 ${batchRef.current.length} 个。`)
-    if (lastOut.current) api.reveal(lastOut.current)       // 转完自动打开文件所在位置
+    if (autoOpen && lastOut.current) api.reveal(lastOut.current)       // 转完自动打开文件所在位置
   })
 
   const start = async () => {
@@ -100,6 +101,7 @@ export default function PptPage({ titleSlot, onBusyChange }: { titleSlot?: React
           <Segment disabled={busy} value={res} options={RES} onChange={setRes} />
           <Box sx={{ mt: 1.5 }}>
             <Row label="保留演讲者备注"><Switch checked={notes} disabled={busy} onChange={(_, v) => setNotes(v)} /></Row>
+            <Row label="完成时打开位置"><Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} /></Row>
           </Box>
           <Box sx={{ flex: 1, minHeight: 24 }} />
           {busy

@@ -163,11 +163,31 @@ def _rm_quiet(path):
         pass
 
 
+def _unique_pdf(folder, src):
+    """在目标目录里生成不重名的新 PDF 路径（原名_划词修复.pdf）。"""
+    stem = os.path.splitext(os.path.basename(src))[0]
+    base = stem + "_划词修复"
+    p = os.path.join(folder, base + ".pdf")
+    k = 2
+    while os.path.exists(p) or os.path.normcase(os.path.abspath(p)) == os.path.normcase(os.path.abspath(src)):
+        p = os.path.join(folder, "%s (%d).pdf" % (base, k))
+        k += 1
+    return p
+
+
 def fix_in_place(src, on_progress=None, is_cancelled=None):
-    """在原文件上直接修复 PDF 划词跳行问题。
+    """兼容入口：直接在原文件上修复。"""
+    return fix_pdf(src, overwrite=True, out_dir="", on_progress=on_progress, is_cancelled=is_cancelled)
+
+
+def fix_pdf(src, overwrite=True, out_dir="", on_progress=None, is_cancelled=None):
+    """修复 PDF 划词跳行问题。
+
+    overwrite=True：先写同目录临时文件并校验，再原地 os.replace 覆盖源文件。
+    overwrite=False：输出到 out_dir（未指定则源文件同目录）下的 `<原名>_划词修复.pdf`，不改源文件。
 
     返回值：
-      {"status": "fixed", "path", "pages", "conv", "passthru", "coverage", "errors", "seconds", "size", "old_size"}
+      {"status": "fixed", "path", "output", "in_place", "pages", "conv", "passthru", "coverage", "errors", "seconds", "size", "old_size"}
       {"status": "skipped", "reason": "already_fixed"|"no_text"|"unsupported_fonts", "path", "pages", "size", ...}
     """
     src = os.path.abspath(src)
@@ -190,14 +210,20 @@ def fix_in_place(src, on_progress=None, is_cancelled=None):
     except Exception as e:                                   # noqa: BLE001
         raise ValueError("无法打开 PDF：%s" % (str(e) or e.__class__.__name__)) from e
 
-    # 2) 提前检查是否被 WPS 占用，避免白算几秒钟才发现替换不了
-    _check_unlocked(src)
+    # 2) 原地覆盖模式：提前检查是否被 WPS 占用，避免白算几秒钟才发现替换不了
+    if overwrite:
+        _check_unlocked(src)
+        folder = os.path.dirname(src)
+        dst = src
+    else:
+        folder = os.path.abspath(out_dir) if out_dir else os.path.dirname(src)
+        os.makedirs(folder, exist_ok=True)
+        dst = _unique_pdf(folder, src)
 
     if is_cancelled and is_cancelled():
         raise Cancelled()
 
-    # 3) 在源文件同目录生成短名临时文件，保证同卷原子 os.replace 且不触碰 MAX_PATH
-    folder = os.path.dirname(src)
+    # 3) 在目标同目录生成短名临时文件，保证同卷原子 os.replace 且不触碰 MAX_PATH
     tmp = os.path.join(folder, ".~clpdf_%d_%s.pdf" % (os.getpid(), uuid.uuid4().hex[:8]))
     t0 = time.time()
     try:
@@ -259,15 +285,18 @@ def fix_in_place(src, on_progress=None, is_cancelled=None):
                 reason = "no_text" if (conv + passthru) == 0 else "unsupported_fonts"
                 return {"status": "skipped", "reason": reason, "path": src, "pages": total, "size": old_size}
 
-        # 4) 校验临时文件完整无损，再原地原子替换源文件
+        # 4) 校验临时文件完整无损，再原子落盘到目标路径（原地覆盖或输出新文件）
         _verify_pdf(tmp, total)
-        _replace_atomic(tmp, src)
-        new_size = os.path.getsize(src)
-        log.info("PDF 原地修复完成：%s（%d 页，覆盖 %s%%，%.1fs，%d -> %d 字节）",
-                 os.path.basename(src), total, coverage, elapsed, old_size, new_size)
+        _replace_atomic(tmp, dst)
+        new_size = os.path.getsize(dst)
+        log.info("PDF 修复完成（%s）：%s → %s（%d 页，覆盖 %s%%，%.1fs，%d -> %d 字节）",
+                 "原地" if overwrite else "新文件", os.path.basename(src), os.path.basename(dst),
+                 total, coverage, elapsed, old_size, new_size)
         return {
             "status": "fixed",
             "path": src,
+            "output": dst,
+            "in_place": bool(overwrite),
             "pages": total,
             "conv": conv,
             "passthru": passthru,

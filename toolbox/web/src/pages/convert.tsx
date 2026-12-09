@@ -123,7 +123,7 @@ export default function ConvertPage({ titleSlot, onBusyChange }: { titleSlot?: R
           {show('video') && <TextField {...sel} label="视频转成" value={tv} onChange={(e) => setTv(e.target.value)} disabled={busy}>{targets.video.map((t: any) => <MenuItem key={t.key} value={t.key}>{t.label}</MenuItem>)}</TextField>}
           {show('audio') && <TextField {...sel} label="音频转成" value={ta} onChange={(e) => setTa(e.target.value)} disabled={busy}>{targets.audio.map((t: any) => <MenuItem key={t.key} value={t.key}>{t.label}</MenuItem>)}</TextField>}
           {show('image') && <TextField {...sel} label="图片转成" value={ti} onChange={(e) => setTi(e.target.value)} disabled={busy}>{targets.image.map((t: any) => <MenuItem key={t.key} value={t.key}>{t.label}</MenuItem>)}</TextField>}
-          {items.length === 0 && <Typography color="text.secondary" sx={{ fontSize: 13, lineHeight: 1.8, py: 1 }}>把文件拖进来，会自动识别是视频、音频还是图片，这里只显示对应的输出设置。</Typography>}
+          {items.length === 0 && <Typography sx={{ fontSize: 13.5, lineHeight: 1.7, color: 'text.primary', mb: 1.2 }}>把文件拖进来，会自动识别是视频、音频还是图片，这里只显示对应的输出设置。</Typography>}
           {items.length > 0 && <>
             <Typography variant="caption" color="text.secondary" sx={{ mb: 0.6 }}>质量</Typography>
             <Segment disabled={busy} value={quality} options={['均衡', '高画质', '小体积']} onChange={setQuality} />
@@ -132,8 +132,8 @@ export default function ConvertPage({ titleSlot, onBusyChange }: { titleSlot?: R
             {show('video') && <TextField {...sel} label="视频尺寸" value={vs} onChange={(e) => setVs(e.target.value)} disabled={busy}>{VSCALE.map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}</TextField>}
             {show('image') && <TextField {...sel} label="图片尺寸" value={is} onChange={(e) => setIs(e.target.value)} disabled={busy}>{ISCALE.map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}</TextField>}
           </Box>}
-          <Box sx={{ mt: 1 }}>
-            <Row label="完成时打开位置"><Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} /></Row>
+          <Box sx={{ mt: items.length > 0 ? 1 : 0 }}>
+            <Row bold label="完成时打开位置"><Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} /></Row>
           </Box>
           <Box sx={{ flex: 1, minHeight: 20 }} />
           {busy

@@ -2,6 +2,7 @@
 import AddRounded from '@mui/icons-material/AddRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
+import FileCopyOutlined from '@mui/icons-material/FileCopyOutlined'
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import LockOutlined from '@mui/icons-material/LockOutlined'
 import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded'
@@ -25,12 +26,14 @@ type SkipReason = 'already_fixed' | 'no_text' | 'unsupported_fonts'
 
 type PdfItem = {
   path: string
+  output?: string
   name: string
   size: number
   pages: number | null
   state: 'idle' | 'wait' | 'run' | 'done' | 'skip' | 'err' | 'cancel'
   skipReason?: SkipReason
   locked?: boolean
+  fallbackCopy?: boolean
   progress: number | null
   meta: string
   warning?: string
@@ -91,7 +94,7 @@ function chipOf(it: PdfItem): StateChip | undefined {
   if (it.state === 'idle') return undefined
   if (it.state === 'wait') return { label: '等待修复', color: 'default' }
   if (it.state === 'run') return { label: it.progress != null ? `修复中 ${Math.round(it.progress)}%` : '修复中', color: 'primary' }
-  if (it.state === 'done') return { label: '已原地修复', color: 'success' }
+  if (it.state === 'done') return it.fallbackCopy ? { label: '已生成副本', color: 'warning' } : { label: '已原地修复', color: 'success' }
   if (it.state === 'skip') {
     if (it.skipReason === 'already_fixed') return { label: '已修复过', color: 'success' }
     if (it.skipReason === 'unsupported_fonts') return { label: '暂不支持', color: 'warning' }
@@ -111,6 +114,19 @@ function PdfFileIcon({ item }: { item: PdfItem }) {
   const warn = theme.palette.warning.main
 
   if (item.state === 'done') {
+    if (item.fallbackCopy) {
+      return (
+        <Box sx={{
+          width: 42, height: 42, borderRadius: 2, flexShrink: 0,
+          bgcolor: alpha(warn, dark ? 0.2 : 0.14),
+          border: `1.5px solid ${alpha(warn, 0.45)}`,
+          color: warn,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+        }}>
+          <FileCopyOutlined sx={{ fontSize: 20 }} />
+        </Box>
+      )
+    }
     return (
       <Box key={`done-${item.animNonce}`} sx={{ position: 'relative', width: 42, height: 42, flexShrink: 0 }}>
         {item.animNonce > 0 && (
@@ -217,7 +233,7 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
   const runInPlaceRef = useRef(true)
   const lastOutRef = useRef<string | null>(null)
   const openTimerRef = useRef<any>(null)
-  const statRef = useRef({ ok: 0, skip: 0, err: 0 })
+  const statRef = useRef({ ok: 0, copy: 0, skip: 0, err: 0 })
 
   useEffect(() => { onBusyChange?.(busy) }, [busy, onBusyChange])
   useEffect(() => () => { if (openTimerRef.current) clearTimeout(openTimerRef.current) }, [])
@@ -272,32 +288,36 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
     if (d.state === 'run') {
       patch(path, { state: 'run', progress: 0, locked: false, warning: '', meta: runInPlaceRef.current ? '正在原地修复…' : '正在修复…' })
     } else if (d.state === 'done') {
-      statRef.current.ok += 1
       const inPlace = d.in_place !== undefined ? !!d.in_place : runInPlaceRef.current
+      const fallbackCopy = !!d.fallback_copy
+      if (fallbackCopy) statRef.current.copy += 1
+      else statRef.current.ok += 1
       const outPath = d.output || path
       lastOutRef.current = outPath
-      const warn = d.errors?.length ? `${d.errors.length} 页跳过` : ''
+      const errWarn = d.errors?.length ? `${d.errors.length} 页跳过` : ''
       const summaryParts = [
         `${d.pages} 页`,
         d.coverage != null ? `覆盖 ${d.coverage}%` : '',
         d.seconds != null ? `${d.seconds} 秒` : '',
       ].filter(Boolean)
-      if (inPlace) {
+      if (runInPlaceRef.current) {
         patch(path, (cur) => ({
           state: 'done',
+          output: outPath,
+          fallbackCopy,
           pages: d.pages ?? cur.pages,
           size: d.size ?? cur.size,
           progress: null,
           locked: false,
-          warning: warn,
-          meta: [...summaryParts, '已修复原文件'].join(' · ') + (warn ? `（${warn}）` : ''),
-          animNonce: (cur.animNonce || 0) + 1,
+          warning: d.warning || '',
+          meta: (fallbackCopy ? summaryParts : [...summaryParts, '已覆盖原文件']).join(' · ') + (errWarn ? `（${errWarn}）` : ''),
+          animNonce: inPlace ? (cur.animNonce || 0) + 1 : cur.animNonce,
         }))
       } else {
         setItems((a) => a.filter((x) => x.path !== path))
         setResults((r) => [
           ...r,
-          { key: `${outPath}-${Date.now()}`, path: outPath, name: base(outPath), meta: summaryParts.join(' · ') + (warn ? `（${warn}）` : '') },
+          { key: `${outPath}-${Date.now()}`, path: outPath, name: base(outPath), meta: summaryParts.join(' · ') + (errWarn ? `（${errWarn}）` : '') },
         ])
       }
       setBatch((b) => ({ ...b, done: b.done + 1 }))
@@ -332,23 +352,25 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
   useEvent('pdf:done', () => {
     setBusy(false)
     setItems((a) => a.map((x) => (x.state === 'wait' ? { ...x, state: 'idle', meta: x.pages ? `${x.pages} 页 · ${human(x.size)}` : human(x.size) } : x)))
-    const { ok, skip, err } = statRef.current
+    const { ok, copy, skip, err } = statRef.current
     const segs = []
-    if (ok) segs.push(runInPlaceRef.current ? `已修复 ${ok} 个` : `成功 ${ok} 个`)
+    if (ok) segs.push(runInPlaceRef.current ? `覆盖 ${ok} 个` : `成功 ${ok} 个`)
+    if (copy) segs.push(`生成副本 ${copy} 个`)
     if (skip) segs.push(`跳过 ${skip} 个`)
     if (err) segs.push(`失败 ${err} 个`)
     setStatus(segs.length ? `处理完成：${segs.join('，')}。` : '处理已结束。')
     if (autoOpen && lastOutRef.current) {
       const target = lastOutRef.current
       if (openTimerRef.current) clearTimeout(openTimerRef.current)
-      // 原地模式等动画播放完再打开 PDF，让用户先看到原文件刷新打勾
-      const delay = runInPlaceRef.current ? 950 : 120
+      // 原地覆盖播完刷新打勾动画再打开 PDF；副本/另存模式直接打开
+      const delay = runInPlaceRef.current && ok > 0 && copy === 0 ? 950 : 180
       openTimerRef.current = setTimeout(() => { api.open_path(target) }, delay)
     }
   })
 
   const pendingItems = items.filter((x) => x.state === 'idle' || x.state === 'err' || x.state === 'cancel')
-  const fixedCount = items.filter((x) => x.state === 'done').length
+  const fixedCount = items.filter((x) => x.state === 'done' && !x.fallbackCopy).length
+  const copyCount = items.filter((x) => x.state === 'done' && x.fallbackCopy).length
   const skipCount = items.filter((x) => x.state === 'skip').length
   const errCount = items.filter((x) => x.state === 'err').length
 
@@ -364,7 +386,7 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
     batchRef.current = targets
     runInPlaceRef.current = overwrite
     lastOutRef.current = null
-    statRef.current = { ok: 0, skip: 0, err: 0 }
+    statRef.current = { ok: 0, copy: 0, skip: 0, err: 0 }
     setBatch({ n: targets.length, done: 0 })
     setItems((a) => a.map((x) => (targetSet.has(x.path) ? { ...x, state: 'wait', progress: null, locked: false, meta: '等待修复…' } : x)))
     setBusy(true)
@@ -400,7 +422,7 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
           color={overwrite ? 'info' : 'default'}
           variant="outlined"
           icon={overwrite ? <PublishedWithChangesOutlined sx={{ fontSize: 16 }} /> : undefined}
-          label={overwrite ? '直接修复原文件' : '另存为新文件'}
+          label={overwrite ? '直接覆盖原文件' : '另存为新文件'}
           sx={{ fontWeight: 700 }}
         />
       }
@@ -472,7 +494,12 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
                       </Typography>
                       {fixedCount > 0 && (
                         <Typography variant="caption" sx={{ color: 'success.main', fontWeight: 600 }}>
-                          已原地修复 {fixedCount} 个
+                          已覆盖 {fixedCount} 个
+                        </Typography>
+                      )}
+                      {copyCount > 0 && (
+                        <Typography variant="caption" sx={{ color: 'warning.main', fontWeight: 600 }}>
+                          生成副本 {copyCount} 个
                         </Typography>
                       )}
                       {skipCount > 0 && (
@@ -490,7 +517,7 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
                   <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: 2 }}>
                     {items.map((f, i) => {
                       const chip = chipOf(f)
-                      const justFixed = f.state === 'done' && f.animNonce > 0
+                      const justFixed = f.state === 'done' && !f.fallbackCopy && f.animNonce > 0
                       return (
                         <Box
                           key={f.path}
@@ -523,16 +550,26 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
                           )}
                           <PdfFileIcon item={f} />
                           <Box sx={{ flex: 1, minWidth: 0 }}>
-                            <Typography sx={{ fontWeight: 600, fontSize: 14 }} noWrap title={f.path}>{f.name}</Typography>
+                            <Typography sx={{ fontWeight: 600, fontSize: 14 }} noWrap title={f.output || f.path}>{f.name}</Typography>
                             <Typography
                               variant="caption"
-                              color={f.state === 'err' ? (f.locked ? 'warning.main' : 'error') : f.state === 'done' ? 'success.main' : 'text.secondary'}
+                              color={f.state === 'err' ? (f.locked ? 'warning.main' : 'error') : f.state === 'done' && !f.fallbackCopy ? 'success.main' : 'text.secondary'}
                               sx={{ display: 'block', userSelect: 'text' }}
                               noWrap
                               title={f.meta}
                             >
                               {f.meta}
                             </Typography>
+                            {f.warning && (
+                              <Typography
+                                variant="caption"
+                                color="warning.main"
+                                sx={{ display: 'block', userSelect: 'text', lineHeight: 1.45, mt: 0.25, wordBreak: 'break-all' }}
+                                title={f.warning}
+                              >
+                                {f.warning}
+                              </Typography>
+                            )}
                             {f.state === 'run' && f.progress != null && (
                               <LinearProgress variant="determinate" value={f.progress} sx={{ mt: 0.55, height: 5, borderRadius: 3 }} />
                             )}
@@ -552,8 +589,8 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
                             />
                           )}
                           {(f.state === 'done' || f.state === 'skip') && (
-                            <Tooltip title="打开原文件所在位置">
-                              <IconButton size="small" onClick={() => api.reveal(f.path)}>
+                            <Tooltip title={f.fallbackCopy ? '打开副本所在位置' : '打开原文件所在位置'}>
+                              <IconButton size="small" onClick={() => api.reveal(f.output || f.path)}>
                                 <FolderOpenOutlined fontSize="small" />
                               </IconButton>
                             </Tooltip>
@@ -617,10 +654,10 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
             修复 WPS 中划选 PDF 文字跳行的问题，页面外观不变。
           </Typography>
 
-          <Row bold label={<>直接修复原文件<InfoTip text="开启后原地替换原 PDF，不产生副本（若文件正被 WPS 打开请先关闭）；关闭后会把修复结果另存到下载目录。" /></>}>
+          <Row label={<>直接覆盖原文件<InfoTip text="开启后原地覆盖原 PDF；若文件正被 WPS 等程序打开，会自动在同目录生成副本；关闭后统一另存到下载目录。" /></>}>
             <Switch checked={overwrite} disabled={busy} onChange={(_, v) => setOverwrite(v)} />
           </Row>
-          <Row bold label={<>完成时自动打开<InfoTip text="修复完成后自动用默认程序打开该 PDF。" /></>}>
+          <Row label={<>完成时自动打开<InfoTip text="修复完成后自动用默认程序打开该 PDF。" /></>}>
             <Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} />
           </Row>
 

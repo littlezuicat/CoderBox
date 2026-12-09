@@ -191,8 +191,8 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
 - **PDF 划词修复**（`web\src\pages\pdffix.tsx` + `py\majing\core\pdffix.py` + `py\majing\core\wpsfix.py`）：
   - `wpsfix.py` 原样独立存放，后续有新版脚本直接覆盖即可；`pdffix.py` 负责封装（按页回报进度、支持取消、保证关闭 `doc` 释放句柄、校验页数、同目录短名临时文件 + `os.replace` 原地覆盖源文件）。
   - 依赖：`pymupdf==1.27.2.3`（零额外依赖；不要升到 2.x，否则会拉入 onnxruntime/numpy 等近百 MB）+ `fonttools`；`MajingToolbox.spec` 已补充 `collect_submodules` 收全 `fontTools.ttLib.tables` 等按表名动态 import 的子模块。新增依赖会使运行时 id 变化，发布需连整包一起发。
-  - **已修复检测与占用提示**：预检及运行前扫各页字体资源，出现 `WOV*`（或 `OverlayTT/OverlayCID`）自动跳过；运行前通过独立 `ctypes.WinDLL('kernel32')` 请求 `DELETE` 权限预检 WPS 锁，`os.replace` 遇共享冲突同样返回明确提示（关闭 WPS 后点行内重试按钮即可）；无文字层（扫描件）或全部字体不支持时不覆盖原文件。
-  - **选项与界面**：右侧精简为单句黑字说明 + 「直接修复原文件」（默认开，`pdf_overwrite`：开=左侧单框+原地 3D 翻转刷新/波纹/打勾/光带动画；关=切为与定图/转换一致的上下双框并另存 `<原名>_划词修复.pdf`）+ 「完成时自动打开」（默认开，`pdf_auto_open`：完成后自动用默认程序打开该 PDF，原地模式延迟 ~950ms 播完动画再开）。PPT 定图（`ppt_auto_open`）和格式转换（`cv_auto_open`）同样新增默认开启的「完成时打开位置」开关。
+  - **已修复检测与占用自动降级副本**：预检及运行前扫各页字体资源，出现 `WOV*`（或 `OverlayTT/OverlayCID`）自动跳过；开启「直接覆盖原文件」时，若独立 `ctypes.WinDLL('kernel32')` 预检或 `os.replace` 发现原文件正被 WPS 等程序占用/只读，不报错，自动在原文件同目录生成 `<原名>_划词修复.pdf` 副本并在界面明确提示路径；无文字层（扫描件）或全部字体不支持时不修改原文件。
+  - **选项与界面**：右侧精简为单句黑字说明 + 「直接覆盖原文件」（默认开，`pdf_overwrite`：开=左侧单框+原地 3D 翻转刷新/波纹/打勾/光带动画，被占用时同目录生成副本并提示；关=切为与定图/转换一致的上下双框并另存 `<原名>_划词修复.pdf` 到下载目录）+ 「完成时自动打开」（默认开，`pdf_auto_open`：完成后自动用默认程序打开修复后的 PDF，原地覆盖模式延迟 ~950ms 播完动画再开）。PPT 定图（`ppt_auto_open`）和格式转换（`cv_auto_open`）同样新增默认开启的「完成时打开位置」开关。
   - **鲁棒打开/定位**（`py\majing\core\winopen.py`）：`api.reveal` 改用三级降级（独立 STA 线程调用 Win32 `SHOpenFolderAndSelectItems` 兼容逗号/长路径并前置窗口 → `explorer.exe /select,"<path>"` + `DEVNULL` → 打开父目录）；`api.open_path` 按 `os.startfile` → `ShellExecuteW(None)` → `reveal` 兜底，解决部分设备自动打开文件位置失效问题。
 
 ## 状态（2.0.4，2026-11-22 已发布）

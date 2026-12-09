@@ -9,6 +9,9 @@ import BugReportOutlined from '@mui/icons-material/BugReportOutlined'
 import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined'
 import OpenInNew from '@mui/icons-material/OpenInNew'
 import EditOutlined from '@mui/icons-material/EditOutlined'
+import BadgeOutlined from '@mui/icons-material/BadgeOutlined'
+import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
+import CheckCircleOutline from '@mui/icons-material/CheckCircleOutline'
 import { Avatar, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, TextField, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
@@ -63,7 +66,7 @@ function AccountEdit({ open, onClose, onChanged }: { open: boolean; onClose: () 
                 <Button size="small" variant="outlined" sx={rounded} disabled={busy === 'avatar'} onClick={() => run('avatar', () => api.account_avatar_pick(), '头像已更新')}>{busy === 'avatar' ? '上传中…' : '更换图片'}</Button>
               </Box>
             ))}
-            {row('name', '用户名（3-32 位字母或数字，30 天内只能改一次；用于共享本机，需要英文）', (
+            {row('name', '用户名（3-32 位字母或数字，30 天内只能改一次；共享设备时对方也可以直接用用户名连接）', (
               <Box sx={{ display: 'flex', gap: 1 }}>
                 <TextField size="small" fullWidth value={name} onChange={(e) => setName(e.target.value)} />
                 <Button variant="outlined" sx={rounded} disabled={busy === 'name' || !name.trim() || name.trim().toLowerCase() === d.username} onClick={() => run('name', () => api.account_set_username(name), '用户名已修改')}>保存</Button>
@@ -168,6 +171,38 @@ function Account() {
   )
 }
 
+function UserIdCard() {
+  const [id, setId] = useState('')
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    api.share_device_id().then((r: any) => { if (r?.id) setId(r.id) }).catch(() => { /* */ })
+  }, [])
+  const doCopy = () => {
+    if (!id) return
+    navigator.clipboard?.writeText(id)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
+  }
+  return (
+    <EnhancedCard title={<Box sx={{ display: 'flex', alignItems: 'center' }}><Typography variant="h6" sx={{ fontWeight: 'medium', fontSize: 16 }}>用户 ID</Typography>
+      <InfoTip text="每台电脑的固定用户 ID（重启不变）。开启共享设备后，对方在码境工具箱输入 coderland -ssh 你的用户 ID（或你的码境用户名）即可发起连接，需你点击「允许」后放行。" /></Box>} icon={<BadgeOutlined />}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 0.8 }}>
+        <Typography sx={{ fontFamily: 'Consolas, monospace', fontWeight: 800, fontSize: 22, letterSpacing: 1.5, userSelect: 'text' }}>
+          {id || '—'}
+        </Typography>
+        <Button size="small" variant="outlined" sx={{ ...rounded, ml: 'auto' }} disabled={!id}
+          startIcon={copied ? <CheckCircleOutline fontSize="small" color="success" /> : <ContentCopyOutlined fontSize="small" />}
+          onClick={doCopy}>
+          {copied ? '已复制' : '复制'}
+        </Button>
+      </Box>
+      <Typography variant="caption" color="text.secondary" component="div">
+        共享设备时发给对方即可（无需密码，对方连接时会弹窗请你确认）；登录码境账号后也支持用用户名连接。
+      </Typography>
+    </EnhancedCard>
+  )
+}
+
 function DownloadCard() {
   const [d, setD] = useState<{ path: string; custom: boolean } | null>(null)
   useEffect(() => { api.download_dir_info().then(setD) }, [])
@@ -247,8 +282,11 @@ export default function SettingsPage({ pref, setPref, version, top, setTop }: { 
   })
   return (
     <BasePage title="设置">
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: SHOW_ACCOUNT ? '1fr 1fr' : 'minmax(0, 560px)' }, gap: 1.5, alignItems: 'start' }}>
-        {SHOW_ACCOUNT && <Account />}
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 1.5, alignItems: 'start' }}>
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+          {SHOW_ACCOUNT && <Account />}
+          <UserIdCard />
+        </Box>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
           <EnhancedCard title="外观" icon={<PaletteOutlined />}>
             <Row label="主题模式"><Segment value={pref === 'dark' ? 1 : pref === 'system' ? 2 : 0} options={['浅色', '深色', '系统']} onChange={(i) => setPref(i === 1 ? 'dark' : i === 2 ? 'system' : 'light')} /></Row>

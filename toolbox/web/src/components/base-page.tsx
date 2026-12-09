@@ -11,7 +11,10 @@ export const BasePage: React.FC<Props> = ({ title, info, header, contentStyle, f
   return (
     <div className="base-page">
       <header style={{ userSelect: 'none' }}>
-        <Box sx={{ display: 'flex', alignItems: 'center' }}><Typography sx={{ fontSize: '20px', fontWeight: '700 ' }}>{title}</Typography>{info && <InfoTip text={info} />}</Box>
+        <Box sx={{ display: 'flex', alignItems: 'center', fontSize: '20px', fontWeight: 700 }}>
+          {typeof title === 'string' ? <Typography sx={{ fontSize: '20px', fontWeight: 700 }}>{title}</Typography> : title}
+          {info && <InfoTip text={info} />}
+        </Box>
         {header}
       </header>
       <div className={full ? 'base-container no-padding' : 'base-container'} style={{ backgroundColor: isDark ? '#1e1f27' : '#ffffff' }}>

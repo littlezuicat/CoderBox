@@ -96,6 +96,7 @@ class Api:
         self._ppt_stop = False
         self._cv_job = None
         self._cv_stop = False
+        self._pdf_stop = False
         self.mode = "app"                  # app / installer / uninstaller，由 main.py 按启动方式决定
         self._ssh_stop = False
         self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i))
@@ -512,6 +513,7 @@ class Api:
     def pick_files(self, kind="any"):
         import webview
         types = {"ppt": ("演示文稿 (*.pptx;*.ppt;*.pptm;*.ppsx;*.pps;*.potx;*.pot;*.odp;*.dps;*.dpt)", "所有文件 (*.*)"),
+                 "pdf": ("PDF 文件 (*.pdf)", "所有文件 (*.*)"),
                  "media": ("音视频和图片 (*.*)",), "any": ("所有文件 (*.*)",)}.get(kind, ("所有文件 (*.*)",))
         dlg = getattr(webview, "FileDialog", None)
         mode = dlg.OPEN if dlg else webview.OPEN_DIALOG
@@ -574,6 +576,10 @@ class Api:
                 if os.path.splitext(p)[1].lower() not in ppt_engine.PPT_EXTS:
                     return
                 k = "ppt"
+            elif kind == "pdf":
+                if os.path.splitext(p)[1].lower() != ".pdf":
+                    return
+                k = "pdf"
             elif kind == "media":
                 k = media.kind_of(p)
                 if not k:
@@ -1501,6 +1507,59 @@ class Api:
         finally:
             self._busy.pop("cv", None)
             self._emit("cv:done", None)
+
+    # ------------------------------------------------------------------ PDF 划词修复（原地覆盖源文件）
+    def pdf_inspect(self, paths):
+        """批量预检 PDF：返回 {path: {ok, pages, fixed, encrypted, error?}}，避免对已修复文件重复处理。"""
+        from majing.core import pdffix
+        out = {}
+        for p in paths or []:
+            out[p] = pdffix.inspect_pdf(p)
+        return out
+
+    def pdf_fix_start(self, files):
+        if "pdf" in self._busy:
+            return False
+        self._pdf_stop = False
+        self._busy["pdf"] = "PDF 划词修复还在进行"
+        self._thread(self._pdf_run, list(files))
+        return True
+
+    def pdf_fix_stop(self):
+        self._pdf_stop = True
+        return True
+
+    def _pdf_run(self, files):
+        from majing.core import pdffix
+        try:
+            for idx, path in enumerate(files):
+                if self._pdf_stop:
+                    self._emit("pdf:file", {"idx": idx, "path": path, "state": "cancel"})
+                    continue
+                self._emit("pdf:file", {"idx": idx, "path": path, "state": "run"})
+                try:
+                    r = pdffix.fix_in_place(
+                        path,
+                        on_progress=lambda i, n, idx=idx, path=path: self._emit("pdf:progress", {"idx": idx, "path": path, "i": i, "n": n}),
+                        is_cancelled=lambda: self._pdf_stop,
+                    )
+                    if r["status"] == "skipped":
+                        self._emit("pdf:file", {"idx": idx, "path": path, "state": "skip", "reason": r["reason"], "pages": r.get("pages", 0), "size": r.get("size", 0)})
+                    else:
+                        self._emit("pdf:file", {
+                            "idx": idx, "path": path, "state": "done",
+                            "pages": r["pages"], "coverage": r["coverage"], "seconds": r["seconds"],
+                            "size": r["size"], "old_size": r["old_size"], "errors": r["errors"],
+                        })
+                except pdffix.Cancelled:
+                    self._emit("pdf:file", {"idx": idx, "path": path, "state": "cancel"})
+                except pdffix.LockedError as e:
+                    self._emit("pdf:file", {"idx": idx, "path": path, "state": "err", "error": str(e), "locked": True})
+                except Exception as e:                           # noqa: BLE001
+                    self._emit("pdf:file", {"idx": idx, "path": path, "state": "err", "error": pdffix.friendly_error(e), "locked": False})
+        finally:
+            self._busy.pop("pdf", None)
+            self._emit("pdf:done", None)
 
     # ------------------------------------------------------------------ SSH 管理（主机 / 两端直连传输 / 内嵌命令行）
     def ssh_hosts(self):

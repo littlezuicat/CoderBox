@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
-"""“共享本机 SSH”的公网入口：被控端不再要求登录码境账号，用本机持久化 SSH 主机密钥做公钥认证连到公网中转（code.zuicat.cn:41764）。
+"""“共享本机 SSH”的公网入口：被控端不要求登录码境账号，用本机持久化 SSH 主机密钥做公钥认证连到公网中转（code.zuicat.cn:41764）。
 
-- 设备码由本机主机密钥（share_host_ed25519）的 SHA-256 指纹推导（如 d8f3a2c1），重启不变、他人无法冒充/顶号。
-- 主控端（访客）必须登录码境账号：中转核实主控身份后才把连接转过来，且支持配置免密密钥；被控端关闭共享后自动删除临时密钥。
+- 用户 ID 由本机主机密钥（share_host_ed25519）的 SHA-256 推导（9 位固定数字，如 482910374），重启不变、他人无法冒充/顶号。
+- 若被控端也登录了码境账号，上线时会顺带把码境登录凭证发给中转核验，同时注册码境用户名别名：主控输入「用户 ID」或「用户名」均可连接。
+- 主控端必须登录码境账号；无需共享密码，由被控端弹窗显示主控用户名与头像、点击「允许」后放行，随后自动配置免密密钥。
 - 本机只往外连，不需要路由器开端口；关闭共享（或关闭工具箱）连接即断，设备即从中转下线。
 """
 import hashlib
+import json
 import logging
 import os
 import re
@@ -26,8 +28,9 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
 
 def device_id(pkey):
-    """由设备持久化 SSH 主机密钥推导出的固定设备码（d + 8 位小写十六进制），和中转侧公式一致。"""
-    return "d" + hashlib.sha256(pkey.asbytes()).hexdigest()[:8]
+    """由设备持久化 SSH 主机密钥推导出的固定 9 位数字用户 ID（100000000–999999999），和中转侧公式一致。"""
+    n = int.from_bytes(hashlib.sha256(pkey.asbytes()).digest()[:8], "big")
+    return str(100_000_000 + (n % 900_000_000))
 
 
 def _dir():
@@ -63,13 +66,14 @@ def _pipe(src, dst):
 
 
 class ShareTunnel:
-    """后台线程：用本机主机密钥连上公网中转、登记固定设备码与本次内部秘钥、断了自动重连。"""
+    """后台线程：用本机主机密钥连上公网中转、登记固定用户 ID（及可选的码境用户名）与本次内部秘钥、断了自动重连。"""
 
     def __init__(self, on_change=None):
         self.on_change = on_change or (lambda: None)
         self.public = None
         self.error = ""
         self._stop = threading.Event()
+        self._refresh = threading.Event()
         self._thread = None
         self._client = None
         self._local = 0
@@ -92,10 +96,23 @@ class ShareTunnel:
         self._secret = secret or ""
         self._code = device_id(hostkey)
         self._stop = threading.Event()
+        self._refresh.clear()
         self.error = ""
         self._thread = threading.Thread(target=self._loop, args=(gen, self._stop), daemon=True)
         self._thread.start()
         return True
+
+    def refresh(self):
+        """账号登录/解绑/改名时触发快速重连，让中转侧同步更新用户名别名。"""
+        if not self.running:
+            return
+        self._refresh.set()
+        c = self._client
+        if c is not None:
+            try:
+                c.close()
+            except Exception:                        # noqa: BLE001
+                pass
 
     def stop(self):
         self._gen += 1
@@ -138,9 +155,30 @@ class ShareTunnel:
             _pipe(s, chan)
         threading.Thread(target=run, daemon=True).start()
 
+    def _optional_account(self):
+        """可选读取本机码境账号凭证和用户名（未登录或离线不影响共享，只额外注册用户名别名）。"""
+        from majing.core import account
+        tok = account.token() or ""
+        if not tok:
+            return "", ""
+        cl_user = ""
+        try:
+            from majing import APP_VERSION
+            st = account.status(APP_VERSION)
+            if st.get("bound") and not st.get("offline"):
+                u = (st.get("username") or "").strip()
+                if u and NAME_RE.match(u):
+                    cl_user = u
+            elif not st.get("bound"):
+                return "", ""
+        except Exception:                            # noqa: BLE001
+            pass
+        return tok, cl_user
+
     def _loop(self, gen, stop_ev):
         delay = 3
         while not stop_ev.is_set() and gen == self._gen:
+            self._refresh.clear()
             c = paramiko.SSHClient()
             kh = os.path.join(_dir(), "share_tunnel_known_hosts")
             if os.path.exists(kh):
@@ -152,6 +190,7 @@ class ShareTunnel:
             self._client = c
             try:
                 host, port = CFG["host"], int(CFG["port"])
+                tok, cl_user = self._optional_account()
                 c.connect(host, port=port, username="_device", pkey=self._hostkey, timeout=12,
                           banner_timeout=12, auth_timeout=12, allow_agent=False, look_for_keys=False)
                 try:
@@ -160,16 +199,22 @@ class ShareTunnel:
                     pass
                 tr = c.get_transport()
                 tr.set_keepalive(20)
-                bind_addr = ("s:" + self._secret) if self._secret else ""
-                tr.request_port_forward(bind_addr, 0, handler=self._handler)   # 登记固定设备码与本次内部秘钥
-                log.info("共享设备已上线：%s@%s:%s → 本机 127.0.0.1:%s", self._code, host, port, self._local)
-                self._set({"host": host, "port": port, "user": self._code, "code": self._code}, "", gen)
+                payload = {"s": self._secret}
+                if tok:
+                    payload["t"] = tok
+                bind_addr = "j:" + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                tr.request_port_forward(bind_addr, 0, handler=self._handler)   # 登记固定用户 ID、可选码境用户名与本次内部秘钥
+                extra = (" / @" + cl_user) if cl_user else ""
+                log.info("共享设备已上线：%s%s@%s:%s → 本机 127.0.0.1:%s", self._code, extra, host, port, self._local)
+                self._set({"host": host, "port": port, "user": self._code, "code": self._code, "username": cl_user}, "", gen)
                 delay = 3
                 while not stop_ev.is_set() and gen == self._gen and tr.is_active():
                     time.sleep(0.2)
             except Exception as e:                   # noqa: BLE001
                 if stop_ev.is_set() or gen != self._gen:
                     break
+                if self._refresh.is_set():
+                    continue
                 log.warning("公网入口没连上：%s: %s", type(e).__name__, e)
                 if isinstance(e, paramiko.AuthenticationException):
                     msg = "公网中转拒绝了设备认证（请更新工具箱或稍后重试）"
@@ -183,6 +228,9 @@ class ShareTunnel:
                     pass
             if stop_ev.is_set() or gen != self._gen:
                 break
+            if self._refresh.is_set():
+                delay = 3
+                continue
             if self.public:
                 self._set(None, "公网入口断开了，正在重连…", gen)
             if stop_ev.wait(delay):

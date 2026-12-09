@@ -2,18 +2,19 @@
 # -*- coding: utf-8 -*-
 """码境工具箱「共享本机 SSH」的公网中转（跑在 code.zuicat.cn 背后的服务器上，只监听 127.0.0.1，由 SakuraFrp 的 TCP 隧道对外）。
 
-分工（2026-12 起）：
+分工（2026-12 简化版：用户 ID / 用户名直连 + 弹窗授权，无需共享密码）：
   · 被控端（设备）不要求登录码境账号：以用户名 `_device` + 本机持久化 Ed25519 主机密钥做公钥认证上线，
-    中转由公钥指纹推导出固定设备码（`d` + 8 位小写十六进制，如 `d8f3a2c1`，重启不变、不可冒充），
-    `tcpip-forward` 时顺带把本次共享的内部随机 secret（`s:<secret>`）登记在中转上（兼容旧版密码凭证上线）。
+    中转由公钥指纹推导出固定 9 位数字用户 ID（如 `482910374`，重启不变、不可冒充；同时兼容旧版 `d`+8位十六进制）。
+    `tcpip-forward` 时上报本次共享的内部随机 secret，以及可选的码境登录凭证（`j:{"s":secret,"t":token}`）：
+    若被控端也登录了码境账号，中转核实后同时把该码境用户名登记到同一条隧道上，主控用「用户 ID」或「用户名」均可连到这台电脑。
   · 主控端（访客）必须登录码境账号：
-    1) 首次用密码连：工具箱/CLI 把码境登录凭证和共享密码打包（`\\x00cl1\\x00<token>\\x00<password>`）发给中转；
-       中转先拿凭证去 code.zuicat.cn/api/auth/me 真实核对主控身份（未登录/失效/裸原生 ssh 密码均拒绝），
-       再经设备通道用共享密码登录被控端，并把核实后的真实码境用户名带给被控端。
-    2) 配置密钥后免密连：主控先以 `_bindkey`（公钥签名认证后 exec `bind <token>`）把自己的 SSH 公钥绑定到码境账号
-       （存 /var/lib/tb-relay/bound_keys.json）；此后无论工具箱、原生 ssh 还是 VS Code/Claude 用这把密钥连
-       `<设备码>@code.zuicat.cn`，中转验完私钥签名并确认该公钥已绑定码境账号后，带 `secret + 公钥` 交给被控端核对
-       authorized_keys，通过才放行。被控端关闭共享后会自动删除本次新增的公钥。
+    1) 无密码授权连接：工具箱/CLI 发送 `\\x00cl2\\x00<token>`（主动请求，未授权时在被控端弹窗显示主控用户名和头像等待点击允许）
+       或 `\\x00cl2c\\x00<token>`（静默检查，仅已授权放行、不弹窗）。中转先去 code.zuicat.cn/api/auth/me 真实核对主控的
+       uid / username / display_name / avatar_url，再带本次 secret 与已核实的身份信息发给被控端决定是否放行。
+    2) 配置密钥后免密连接：主控先以 `_bindkey`（公钥签名认证后 exec `bind <token>`）把自己的 SSH 公钥绑定到码境账号
+       （存 /var/lib/tb-relay/bound_keys.json）；此后工具箱、原生 ssh、VS Code、Claude 用该密钥连 `<ID或用户名>@code.zuicat.cn`
+       时，中转验完私钥签名和账号绑定，带 `secret + uid + 公钥` 交给被控端核对“是否已授权且公钥有效”，通过即放行。
+    3) 兼容旧版 `\\x00cl1\\x00<token>\\x00<password>` 密码连接。
 
 环境变量：LISTEN_HOST(127.0.0.1) LISTEN_PORT(22302) DATA_DIR(/var/lib/tb-relay) AUTH_ME_URL(https://code.zuicat.cn/api/auth/me)
 """
@@ -34,21 +35,30 @@ HOST = os.environ.get("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LISTEN_PORT", "22302"))
 DATA = os.environ.get("DATA_DIR", "/var/lib/tb-relay")
 AUTH = os.environ.get("AUTH_ME_URL", "https://code.zuicat.cn/api/auth/me")
+AUTH_ORIGIN = os.environ.get("AUTH_ORIGIN") or (AUTH.split("/api/")[0] if "/api/" in AUTH else "https://code.zuicat.cn")
 COOKIE = "coderland_session"
-TOKEN_PREFIX = "\x00cl1\x00"
+TOKEN_PREFIX = "\x00cl1\x00"        # 旧版：带共享密码
+TOKEN_ASK_PREFIX = "\x00cl2\x00"    # 新版：无密码，未授权时弹窗请求被控端点击允许
+TOKEN_CHK_PREFIX = "\x00cl2c\x00"   # 新版：无密码静默检查，仅已授权放行、不弹窗
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 log = logging.getLogger("tb-relay")
 
-DEVICES = {}                  # 设备码/用户名(小写) -> {"t": Transport, "since": 时间, "uid": 标识, "secret": 内部秘钥}
+DEVICES = {}                  # 用户ID / 旧设备码 / 码境用户名(小写) -> {"t": Transport, "since": 时间, "dev_id": 主ID, "uid": 标识, "secret": 内部秘钥}
 DLOCK = threading.Lock()
-CACHE = {}                    # 凭证哈希 -> (过期时间, uid, username)
-FAILS = {}                    # 目标设备码 -> (次数, 解锁时间)：同一个目标连错 8 次锁 5 分钟
-BOUND_KEYS = {}               # "<key_type> <base64>" -> {"uid": uid, "username": uname, "ts": 时间}
+CACHE = {}                    # 凭证哈希 -> (过期时间, uid, username, name, avatar)
+FAILS = {}                    # (访客uid或目标) -> (次数, 解锁时间)
+BOUND_KEYS = {}               # "<key_type> <base64>" -> {"uid": uid, "username": uname, "name": display_name, "avatar": avatar_url, "ts": 时间}
 KLOCK = threading.Lock()
 
 
 def device_id_of(key):
-    """由设备 SSH 公钥推导出的固定设备码（d + 8 位小写十六进制），客户端与中转公式一致。"""
+    """由设备 SSH 公钥推导出的固定 9 位数字用户 ID（100000000–999999999），客户端与中转公式一致。"""
+    n = int.from_bytes(hashlib.sha256(key.asbytes()).digest()[:8], "big")
+    return str(100_000_000 + (n % 900_000_000))
+
+
+def legacy_device_id_of(key):
+    """兼容旧版设备码（d + 8 位小写十六进制）。"""
     return "d" + hashlib.sha256(key.asbytes()).hexdigest()[:8]
 
 
@@ -86,9 +96,12 @@ def _save_bound_keys_locked():
     os.replace(tmp, p)
 
 
-def bind_key(key_str, uid, uname):
+def bind_key(key_str, uid, uname, name="", avatar=""):
     with KLOCK:
-        BOUND_KEYS[key_str] = {"uid": uid, "username": uname, "ts": int(time.time())}
+        BOUND_KEYS[key_str] = {
+            "uid": uid, "username": uname, "name": name or uname, "avatar": avatar or "",
+            "ts": int(time.time()),
+        }
         _save_bound_keys_locked()
 
 
@@ -105,13 +118,13 @@ def lookup_bound_key(key_str):
 
 
 def who(token):
-    """核对码境凭证，返回 (uid, username)；无效返回 None；码境连不上抛 RuntimeError。"""
+    """核对码境凭证，返回 (uid, username, name, avatar)；无效返回 None；码境连不上抛 RuntimeError。"""
     if not token:
         return None
     h = hashlib.sha256(token.encode()).hexdigest()
     hit = CACHE.get(h)
     if hit and hit[0] > time.time():
-        return hit[1], hit[2]
+        return hit[1], hit[2], hit[3], hit[4]
     req = urlreq.Request(AUTH, headers={"Cookie": "%s=%s" % (COOKIE, token), "Accept": "application/json",
                                         "Origin": "https://code.zuicat.cn", "User-Agent": "MajingToolbox-share-relay"})
     try:
@@ -125,12 +138,16 @@ def who(token):
         raise RuntimeError("auth unreachable")
     uname = str(u.get("username") or "").strip()
     uid = str(u.get("id") or uname)
+    name = str(u.get("display_name") or uname).strip()
+    av = str(u.get("avatar_url") or "").strip()
+    if av.startswith("/"):
+        av = AUTH_ORIGIN.rstrip("/") + av
     if not uname:
         return None
     if len(CACHE) > 500:
         CACHE.clear()
-    CACHE[h] = (time.time() + 60, uid, uname)
-    return uid, uname
+    CACHE[h] = (time.time() + 60, uid, uname, name, av)
+    return uid, uname, name, av
 
 
 def _host_key():
@@ -214,11 +231,13 @@ class Iface(paramiko.ServerInterface):
         self.addr = addr
         self.transport = None
         self.role = None                                # "device" / "visitor" / "bindkey"
-        self.cuser = ""                                 # 设备：设备码或旧版码境用户名
+        self.cuser = ""                                 # 设备主标识：9 位数字用户 ID（或旧版码境用户名）
+        self.legacy_id = ""                             # 兼容旧版设备码 d + 8hex
+        self.aliases = []                               # 本条设备连接在 DEVICES 里登记的全部键
         self.uid = ""
         self.bind_key_str = ""                          # _bindkey/_unbindkey：经签名验证的客户端公钥
         self.up_tr = None                               # 访客：连到设备的上游 Transport
-        self._pk_up_key = None                          # (dev_id, key_str)：复用探测阶段已建好的上游连接，避免 OpenSSH 两阶段探测重复建连
+        self._pk_up_key = None                          # (target, key_str)：复用探测阶段已建好的上游连接，避免 OpenSSH 两阶段探测重复建连
         self.sessions = {}                              # chanid -> Session
         self.direct = {}                                # chanid -> (目标主机, 端口)
 
@@ -235,6 +254,7 @@ class Iface(paramiko.ServerInterface):
             if username == "_device":
                 dev_id = device_id_of(key)
                 self.role, self.cuser, self.uid = "device", dev_id, dev_id
+                self.legacy_id = legacy_device_id_of(key)
                 return paramiko.AUTH_SUCCESSFUL
             if username in ("_bindkey", "_unbindkey"):
                 self.role = "bindkey"
@@ -269,38 +289,98 @@ class Iface(paramiko.ServerInterface):
         self.role, self.cuser, self.uid = "device", r[1].lower(), r[0]
         return paramiko.AUTH_SUCCESSFUL
 
-    def _fail_limited(self, target):
-        n, until = FAILS.get(target, (0, 0))
-        return n >= 8 and until > time.time()
+    def _fail_limited(self, key, limit=8):
+        n, until = FAILS.get(key, (0, 0))
+        return n >= limit and until > time.time()
 
-    def _note_fail(self, target):
-        n, until = FAILS.get(target, (0, 0))
-        FAILS[target] = (n + 1 if until > time.time() or n < 8 else 1, time.time() + 300)
-        time.sleep(1)
+    def _note_fail(self, key, limit=8, lock_secs=300, sleep_sec=1.0):
+        n, until = FAILS.get(key, (0, 0))
+        FAILS[key] = (n + 1 if until > time.time() or n < limit else 1, time.time() + lock_secs)
+        if sleep_sec:
+            time.sleep(sleep_sec)
+
+    def _auth_visitor_ask(self, target, token, ask):
+        """新版无密码连接：核对主控码境凭证（拿到真实用户名与头像）→ 交给被控端判断是否已授权或弹窗请求允许。"""
+        r = who(token)
+        if not r:
+            log.info("拒绝无效码境凭证访客 -> %s", target)
+            time.sleep(0.5)
+            return paramiko.AUTH_FAILED
+        v_uid, v_uname, v_name, v_avatar = r
+        with DLOCK:
+            dev = DEVICES.get(target)
+        if not dev:
+            return paramiko.AUTH_FAILED
+        tr = dev.get("t")
+        secret = dev.get("secret", "")
+        dev_id = dev.get("dev_id") or target
+        if tr is None or not tr.is_active() or not secret:
+            return paramiko.AUTH_FAILED
+        rate_key = ("ask", v_uid, dev_id)
+        if ask and self._fail_limited(rate_key, limit=5):
+            log.info("访客 %s 向 %s 请求授权过于频繁，暂时限流", v_uname, dev_id)
+            time.sleep(1)
+            return paramiko.AUTH_FAILED
+        ok = False
+        up = None
+        payload = secret + "\n" + json.dumps(
+            {"uid": v_uid, "username": v_uname, "name": v_name, "avatar": v_avatar, "ask": bool(ask)},
+            ensure_ascii=False,
+        )
+        try:
+            ch = tr.open_forwarded_tcpip_channel(("127.0.0.1", 0), ("127.0.0.1", 0))
+            up = paramiko.Transport(ch)
+            up.auth_timeout = 75 if ask else 12
+            up.start_client(timeout=12)
+            up.auth_password("relay-ask" if ask else "relay-chk", payload)
+            _close_quiet(self.up_tr)
+            self.up_tr = up
+            self._pk_up_key = None
+            ok = True
+        except paramiko.AuthenticationException:
+            pass
+        except Exception as e:                          # noqa: BLE001
+            log.info("访客 %s 连设备 %s 失败：%s: %s", v_uname, dev_id, type(e).__name__, e)
+        if not ok:
+            _close_quiet(up)
+            if ask:
+                self._note_fail(rate_key, limit=5, lock_secs=180, sleep_sec=0)
+            return paramiko.AUTH_FAILED
+        FAILS.pop(rate_key, None)
+        self.role = "visitor"
+        log.info("访客授权登录 %s（经 %s）← 码境用户 %s", dev_id, target, v_uname)
+        return paramiko.AUTH_SUCCESSFUL
 
     def _auth_visitor_password(self, user, password):
-        """主控端密码连接：必须携带码境登录凭证（\\x00cl1\\x00<token>\\x00<share_pw>），由中转核实身份后才转发密码给被控端。"""
-        dev_id = user.partition("+")[0]
-        if self._fail_limited(dev_id):
+        """主控端凭证/密码连接：
+          - 新版无密码：\\x00cl2\\x00<token>（弹窗请求允许）或 \\x00cl2c\\x00<token>（静默仅放行已授权）
+          - 旧版兼容：\\x00cl1\\x00<token>\\x00<share_pw>
+        """
+        target = user.partition("+")[0]
+        if password and password.startswith(TOKEN_ASK_PREFIX):
+            return self._auth_visitor_ask(target, password[len(TOKEN_ASK_PREFIX):], ask=True)
+        if password and password.startswith(TOKEN_CHK_PREFIX):
+            return self._auth_visitor_ask(target, password[len(TOKEN_CHK_PREFIX):], ask=False)
+        if self._fail_limited(target):
             time.sleep(1)
             return paramiko.AUTH_FAILED
         if not password or not password.startswith(TOKEN_PREFIX):
-            log.info("拒绝未登录密码访客 -> %s", dev_id)
-            self._note_fail(dev_id)
+            log.info("拒绝未登录密码访客 -> %s", target)
+            self._note_fail(target)
             return paramiko.AUTH_FAILED
         rest = password[len(TOKEN_PREFIX):]
         token, sep, share_pw = rest.partition("\x00")
         if not sep or not token or not share_pw:
-            self._note_fail(dev_id)
+            self._note_fail(target)
             return paramiko.AUTH_FAILED
         r = who(token)
         if not r:
-            log.info("拒绝无效码境凭证访客 -> %s", dev_id)
-            self._note_fail(dev_id)
+            log.info("拒绝无效码境凭证访客 -> %s", target)
+            self._note_fail(target)
             return paramiko.AUTH_FAILED
         visitor_name = r[1]
         with DLOCK:
-            dev = DEVICES.get(dev_id)
+            dev = DEVICES.get(target)
         tr = dev["t"] if dev else None
         ok = False
         up = None
@@ -308,6 +388,7 @@ class Iface(paramiko.ServerInterface):
             try:
                 ch = tr.open_forwarded_tcpip_channel(("127.0.0.1", 0), ("127.0.0.1", 0))
                 up = paramiko.Transport(ch)
+                up.auth_timeout = 15
                 up.start_client(timeout=12)
                 up.auth_password("relay+" + visitor_name, share_pw)
                 _close_quiet(self.up_tr)
@@ -317,73 +398,108 @@ class Iface(paramiko.ServerInterface):
             except paramiko.AuthenticationException:
                 pass
             except Exception as e:                      # noqa: BLE001
-                log.info("访客 %s 连设备 %s 失败：%s: %s", visitor_name, dev_id, type(e).__name__, e)
+                log.info("访客 %s 连设备 %s 失败：%s: %s", visitor_name, target, type(e).__name__, e)
         if not ok:
             _close_quiet(up)
-            self._note_fail(dev_id)
+            self._note_fail(target)
             return paramiko.AUTH_FAILED
-        FAILS.pop(dev_id, None)
+        FAILS.pop(target, None)
         self.role = "visitor"
-        log.info("访客密码登录 %s ← 码境用户 %s", dev_id, visitor_name)
+        log.info("访客密码登录 %s ← 码境用户 %s", target, visitor_name)
         return paramiko.AUTH_SUCCESSFUL
 
     def _auth_visitor_key(self, user, key):
-        """主控端公钥连接：要求公钥已绑定码境账号（bound_keys.json），且被控端接受该公钥（在本次共享的 authorized_keys 中）。"""
-        dev_id = user.partition("+")[0]
-        if self._fail_limited(dev_id):
-            time.sleep(1)
-            return paramiko.AUTH_FAILED
+        """主控端公钥连接：要求公钥已绑定码境账号（bound_keys.json），且被控端已授权该用户并接受该公钥。"""
+        target = user.partition("+")[0]
         kstr = key_blob_str(key)
         bound = lookup_bound_key(kstr)
         if not bound or not bound.get("username"):
-            log.info("拒绝未绑定码境账号的公钥 -> %s", dev_id)
+            log.info("拒绝未绑定码境账号的公钥 -> %s", target)
             return paramiko.AUTH_FAILED
         # OpenSSH 先发无签名探测（PK_OK），再发带签名正式请求：两次会连续进这里，复用第一次建好的上游连接，避免重复连被控端
-        if self._pk_up_key == (dev_id, kstr) and self.up_tr is not None and self.up_tr.is_active():
+        if self._pk_up_key == (target, kstr) and self.up_tr is not None and self.up_tr.is_active():
             self.role = "visitor"
             return paramiko.AUTH_SUCCESSFUL
-        visitor_name = bound["username"]
+        v_uid = str(bound.get("uid") or bound["username"])
+        v_uname = bound["username"]
+        v_name = bound.get("name") or v_uname
+        v_avatar = bound.get("avatar") or ""
         with DLOCK:
-            dev = DEVICES.get(dev_id)
+            dev = DEVICES.get(target)
         tr = dev["t"] if dev else None
         secret = dev.get("secret", "") if dev else ""
+        dev_id = (dev.get("dev_id") or target) if dev else target
         if tr is None or not tr.is_active() or not secret:
             return paramiko.AUTH_FAILED
         ok = False
         up = None
+        payload = secret + "\n" + json.dumps(
+            {"uid": v_uid, "username": v_uname, "name": v_name, "avatar": v_avatar, "key": kstr},
+            ensure_ascii=False,
+        )
         try:
             ch = tr.open_forwarded_tcpip_channel(("127.0.0.1", 0), ("127.0.0.1", 0))
             up = paramiko.Transport(ch)
+            up.auth_timeout = 12
             up.start_client(timeout=12)
-            up.auth_password("relay-key+" + visitor_name, secret + "\n" + kstr)
+            up.auth_password("relay-key+" + v_uname, payload)
             _close_quiet(self.up_tr)
             self.up_tr = up
-            self._pk_up_key = (dev_id, kstr)
+            self._pk_up_key = (target, kstr)
             ok = True
         except paramiko.AuthenticationException:
             pass
         except Exception as e:                          # noqa: BLE001
-            log.info("访客密钥 %s 连设备 %s 失败：%s: %s", visitor_name, dev_id, type(e).__name__, e)
+            log.info("访客密钥 %s 连设备 %s 失败：%s: %s", v_uname, dev_id, type(e).__name__, e)
         if not ok:
             _close_quiet(up)
             return paramiko.AUTH_FAILED
-        FAILS.pop(dev_id, None)
         self.role = "visitor"
-        log.info("访客密钥通过预检 %s ← 码境用户 %s", dev_id, visitor_name)
+        log.info("访客密钥通过预检 %s（经 %s）← 码境用户 %s", dev_id, target, v_uname)
         return paramiko.AUTH_SUCCESSFUL
 
-    # ---- 设备：tcpip-forward（登记设备码 + 内部秘钥；通道由中转主动开）
+    # ---- 设备：tcpip-forward（登记用户 ID + 可选码境用户名 + 内部秘钥；通道由中转主动开）
     def check_port_forward_request(self, address, port):
         if self.role != "device" or not self.transport.is_authenticated():
             return False
-        secret = address[2:] if isinstance(address, str) and address.startswith("s:") else ""
+        secret, cl_tok = "", ""
+        if isinstance(address, str):
+            if address.startswith("j:"):
+                try:
+                    obj = json.loads(address[2:])
+                    if isinstance(obj, dict):
+                        secret = str(obj.get("s") or "")
+                        cl_tok = str(obj.get("t") or "")
+                except Exception:                       # noqa: BLE001
+                    pass
+            elif address.startswith("s:"):
+                secret = address[2:]
+        cl_uname = ""
+        if cl_tok:
+            try:
+                r = who(cl_tok)
+                if r and NAME_RE.match(r[1]):
+                    cl_uname = r[1].lower()
+            except Exception as e:                      # noqa: BLE001
+                log.info("设备 %s 附加码境用户名核验跳过：%s", self.cuser, e)
         t = self.transport
+        entry = {"t": t, "since": time.time(), "dev_id": self.cuser, "uid": self.uid, "secret": secret, "username": cl_uname}
+        aliases = [self.cuser]
+        if self.legacy_id and self.legacy_id not in aliases:
+            aliases.append(self.legacy_id)
+        if cl_uname and cl_uname not in aliases:
+            aliases.append(cl_uname)
         with DLOCK:
-            old = DEVICES.get(self.cuser)
-            DEVICES[self.cuser] = {"t": t, "since": time.time(), "uid": self.uid, "secret": secret}
-        log.info("设备上线：%s（共 %d 台%s）", self.cuser, len(DEVICES), "，支持密钥" if secret else "")
-        if old and old["t"] is not t:
-            _close_quiet(old["t"])                      # 同一个设备码只留最新的一条连接
+            old_primary = DEVICES.get(self.cuser)
+            for k in aliases:
+                DEVICES[k] = entry
+            self.aliases = aliases
+            online_cnt = len({id(v["t"]) for v in DEVICES.values()})
+        extra = (" / @" + cl_uname) if cl_uname else ""
+        log.info("设备上线：%s%s（共 %d 台）", self.cuser, extra, online_cnt)
+        # 仅同一个主设备 ID 重连时才关掉旧连接；用户名别名被另一台自己的电脑接管时不踢掉旧电脑的 ID 连接
+        if old_primary and old_primary.get("dev_id") == self.cuser and old_primary["t"] is not t:
+            _close_quiet(old_primary["t"])
         return port or 22301
 
     def cancel_port_forward_request(self, address, port):
@@ -463,7 +579,7 @@ class Iface(paramiko.ServerInterface):
                     channel.sendall_stderr(b"ERR invalid_token\n")
                     channel.send_exit_status(1)
                 else:
-                    bind_key(self.bind_key_str, r[0], r[1])
+                    bind_key(self.bind_key_str, r[0], r[1], r[2], r[3])
                     log.info("公钥已绑定到码境用户：%s", r[1])
                     channel.sendall(("OK %s\n" % r[1]).encode("utf-8"))
                     channel.send_exit_status(0)
@@ -488,7 +604,7 @@ class Iface(paramiko.ServerInterface):
 
 def _direct_loop(iface, t):
     """访客开的 direct-tcpip 通道（ssh -L / -J）：经设备原样转发。"""
-    while t.is_active() and iface.up_tr is not None and iface.up_tr.is_active():        # 设备那头断了（被踢、重置密码），访客这条也一起断
+    while t.is_active() and iface.up_tr is not None and iface.up_tr.is_active():        # 设备那头断了（被踢、撤销授权、关闭共享），访客这条也一起断
         chan = t.accept(1)
         if chan is None:
             continue
@@ -515,7 +631,7 @@ def serve(cl, addr, hostkey):
     iface.transport = t
     try:
         t.start_server(server=iface)
-        for _ in range(300):                            # 等真正通过认证（最多 30 秒；注意公钥认证会先于验签调 check_auth_publickey，所以必须看 is_authenticated）
+        for _ in range(850):                            # 等真正通过认证（最多 85 秒，覆盖被控端 60 秒弹窗授权等待；公钥认证先于验签调 check_auth_publickey，必须看 is_authenticated）
             if t.is_authenticated() or not t.is_active():
                 break
             time.sleep(0.1)
@@ -525,8 +641,9 @@ def serve(cl, addr, hostkey):
             while t.is_active():
                 time.sleep(1)
             with DLOCK:
-                if DEVICES.get(iface.cuser, {}).get("t") is t:
-                    DEVICES.pop(iface.cuser, None)
+                for k in (iface.aliases or [iface.cuser]):
+                    if DEVICES.get(k, {}).get("t") is t:
+                        DEVICES.pop(k, None)
             log.info("设备下线：%s", iface.cuser)
         elif iface.role == "bindkey":
             deadline = time.time() + 15

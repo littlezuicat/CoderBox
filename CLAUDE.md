@@ -155,19 +155,21 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
 - **启动动画**：`web\index.html` 里 `#splash`（内联 SVG + CSS，页面 JS 加载前就显示）。图形来自 `brand\SVG-02.svg`（前 4 个 path 是 LOGO 四块，飞入拼合；后 7 个是“码境”，从左往右擦出）；SVG-05 的字是 CODERLAND，别用。生成脚本不在库里：改动画直接改 index.html 里的 CSS。`App.tsx` 在界面就绪后、且动画已放满 1.1 秒（从 `window.__splashT0` 算）再淡出并 `remove()`，同时按真实主题校正深浅色（先按系统深浅色猜）；`?nosplash=1` 可跳过（浏览器调试）。只在启动时出现，从托盘叫回不会重放。**启动时不闪系统标题栏（2026-11-24）**：`create_window(hidden=True)` 先藏着创建；`main.py` 的 `reveal_when_ready` 线程等窗体句柄和 WebView 控件建好，先 `api.win_borderless(True)`（`_hwnd()` 在窗口还藏着时退到 `window.native.Handle`）、把 WebView 的 `DefaultBackgroundColor` 设成开屏底色，再 `window.show()`。试过“全透明（Opacity=0）显示→渲染好再不透明”：不行，WebView2 把透明窗口当被遮挡、不出画面；也别让动画等后端触发（`__splashGo` 在页面里立刻调；曾因 `location.protocol` 判断写错，动画在窗口还藏着时就放完，用户只看到后半段）。**测开屏动画别拿窗口左上角抓屏**：LOGO 在窗口正中（约 y=585 物理像素），抓错区域会误以为动画没出来；用 CDP 读 `#splash` 状态 + `performance.timeOrigin` 对齐屏幕帧最可靠。`main.py` 的 `_dark_theme()` 让窗口初始底色与动画一致，避免深色主题启动时先闪一下白。
 - 测试：真窗口里验证了——关闭→窗口隐藏进程还在；第二次启动→退出码 0 且叫回窗口；托盘右键菜单出现（3 项）、选“退出”→进程约 2 秒内结束、托盘窗口消失；动画帧截图（拼合→码境擦出→副标题）。**没验证**：托盘图标在任务栏里的真实样子、气泡提示、鼠标真点菜单（测试里是给菜单窗口发消息选的）、有任务在跑时退出的确认框、打包版 exe、资源管理器重启后图标恢复。注意别用键盘事件测托盘菜单（会发给前台的别的窗口），向菜单窗口 `#32768` 发消息即可。
 
-## 共享设备：被控免登录固定设备码 + 主控强制码境登录 + 密钥配置与关闭自删（2026-12-10 升级，原 2026-11-25）
+## 共享设备：9 位用户 ID / 用户名双路由 + 无密码弹窗授权 + 长期开启记忆（2026-12-10 升级，原 2026-11-25）
+- **用户 ID（设置页可见可复制）**：每台设备由持久化 Ed25519 主机密钥 `%APPDATA%\MajingToolbox\share_host_ed25519` 推导固定 9 位数字用户 ID（`100000000–999999999`，重启不变、无法冒充，公式客户端与 `tb-relay` 一致；兼容旧版 `d`+8hex）。`web\src\pages\settings.tsx` 的 `UserIdCard` 随时展示并提供一键复制（`api.share_device_id()`）。
 - **角色拆分与弹窗**：点共享图标弹出「共享设备」双页签（`web\src\pages\ssh.tsx`：`ShareDialog`）：**我是被控** / **我是主控**。
-  - **我是被控**（极简）：短说明 + 「开启共享」按钮 + 一次确认弹窗，确认后显示固定远控命令 `coderland -ssh <设备码>` 和共享密码（附单项复制与一键复制命令和密码，提示对方用码境工具箱连接）；底部有「长期开启」开关（设置项 `share_auto_start`，下次启动工具箱时 `api._start_background` 自动开启）。
-  - **我是主控**：粘贴远控命令（支持连同密码两行一起粘贴自动拆分）或设备码 + 填主机备注 + 共享密码 → `api.ssh_connect_share` 校验码境登录（未登录时弹窗内直接提供「去登录」一键跳浏览器授权，授权后自动续连）→ 连接 → 保存备注 → 自动配置免密密钥。
-  - **添加主机彩蛋**：`HostDialog` 的「SSH 命令」输入框（不写提示）静默兼容完整 `coderland -ssh <设备码>`，识别后下面自动切为「主机备注 + 共享密码」，连上后自动保存备注并配好免密密钥。
-- **被控端免登录 + 信息固定**：`ShareServer.start` 不再要求绑定码境账号；`ShareTunnel` 用本机持久化主机密钥 `%APPDATA%\MajingToolbox\share_host_ed25519` 做 SSH 公钥认证连上 `tb-relay`（`username="_device"`），由公钥指纹推导固定设备码（`d` + 8 位小写十六进制，重启不变、无法冒充）；共享密码持久化保存在 DPAPI 加密文件 `%APPDATA%\MajingToolbox\share_pw.bin`，每次开启保持不变，仅在手动「重置密码」时轮换。
-- **主控端强制登录 + 公钥绑定 + 允许配置密钥**：
-  - `tb-relay`（`deploy\share-relay\relay.py`，已备份 `/opt/tb-relay/relay.py.bak-20261210` 并部署在 `worker` 的 `tb-relay.service`）同时开放 `publickey,password`：
-    - 主控首次密码连：`sshhosts._connect_one` 必须有本机码境凭证（否则抛 `NeedLoginError`），将凭证与共享密码打包为 `\x00cl1\x00<token>\x00<password>` 发给中转，中转向 `code.zuicat.cn/api/auth/me` 真实核实主控身份（裸原生 ssh 密码直连一律拒绝），并把核实后的真实码境用户名传给被控端。
-    - 主控配置密钥：`sshhosts.setup_key_for` 在连接共享中转时先走 `_bindkey`（公钥签名认证后 exec `bind <token>`）在中转 `/var/lib/tb-relay/bound_keys.json` 绑定「主控公钥 ↔ 码境账号」，并同步 `[code.zuicat.cn]:41764` 到 `~/.ssh/known_hosts`，再把公钥写进被控端 `~/.ssh/authorized_keys`、验证免密登录后清除一次性共享密码。之后无论工具箱、原生 `ssh <备注>`、VS Code 还是 Claude 都可直接免密连；退出码境账号（`account.unbind`）会顺带 `_unbindkey` 解绑。
-- **关闭后自动删除密钥**：`ShareServer.start` 启动时对 `~/.ssh/authorized_keys` 做基线快照存入 `%APPDATA%\MajingToolbox\share_temp_keys.json`；`stop()`（手动关闭 / 退出工具箱）、`reset_password()` 以及下次启动崩溃恢复（`ShareServer.__init__`）都会自动删掉共享期间新增的公钥，**完整保留本机原有公钥**。
-- **`coderland -ssh <设备码>` 命令行**（`py\majing\cli\__init__.py` + `c_hosts.py`）：主控在终端运行后自动检查码境登录，未登录则提示并等待 3 秒自动打开浏览器授权，授权完成后交互填主机备注与密码、自动保存 `~/.ssh/config` 并配好免密密钥（支持 `--alias`/`--password-env`/`--password-stdin`/`--shell`）。
-- **验证过（2026-12-10）**：本地隔离中转 12 项端到端测试全通（免登录固定设备码、未登录/裸密码/未绑定公钥拦截、3 秒自动跳浏览器登录、`coderland -ssh` 自动保存备注配密钥、原生 Windows `ssh.exe` `StrictHostKeyChecking=yes` 免密直连、被控看到真实主控用户名、关闭/重置/崩溃恢复自动删临时密钥且保留原有密钥、持久密码跨重启不变、退出账号解绑公钥、断开无会话泄漏）；`worker` 线上 `tb-relay` 已备份并重启验证运行正常。**没验证**：公网经 SakuraFrp 隧道两台真机互连、打包版 exe 里的界面真机点击。
+  - **我是被控**（无密码、免登录）：短说明 + 「开启共享」按钮 + 一次确认弹窗，确认后显示固定远控命令 `coderland -ssh <用户ID>`（登录码境账号时同时显示 `coderland -ssh <用户名>`），底部有「长期开启」开关（`share_auto_start`）和「已授权用户」列表（支持一键「取消授权」`api.share_revoke`）。
+  - **我是主控**：输入对方用户 ID、码境用户名或 `coderland -ssh <ID/用户名>` + 填主机备注（无需密码）→ `api.ssh_connect_share` 校验码境登录（未登录时弹窗内提供「去登录」一键跳浏览器授权，授权后自动续连）→ 触发被控端弹窗授权 → 保存备注 → 自动配置免密密钥。
+  - **添加主机彩蛋**：`HostDialog` 的「SSH 命令」输入框（不写提示）静默兼容完整 `coderland -ssh <ID或用户名>`，识别后下面只显示「主机备注」（无密码框），连上后自动保存备注并配好免密密钥。
+- **无密码 + 弹窗确认授权 + 长期开启例外**：
+  - `tb-relay`（`deploy\share-relay\relay.py`，已备份并部署在 `worker` 的 `tb-relay.service`）核验主控码境凭证（`/api/auth/me`）拿到真实 `uid / username / display_name / avatar_url`：
+    - 主动连接（`\x00cl2\x00<token>`，由 `connect_share` 发起，`auth_timeout=75`）转发 `relay-ask` 给被控端；后台检测/常规复用（`\x00cl2c\x00<token>`，`allow_ask=False`）仅已授权放行、**绝不弹窗**。
+    - 被控端 `ShareServer._auth_relay_ask` 若该 `uid` 尚未授权，发出 `share:ask` 事件并由 `api._wake_window` 唤起窗口，全局 `ShareApprovalDialog`（`components/share-people.tsx`，挂在 `App.tsx` 最外层）弹出显示主控**头像与用户名**等待点击「允许连接 / 拒绝」（60 秒超时；并发同用户请求自动合并）。
+    - 点击允许后，本次共享期间该用户不再弹窗，自动配置免密密钥（`_bindkey` 绑定公钥到主控码境账号 + 写 `~/.ssh/authorized_keys` + 同步 `[code.zuicat.cn]:41764` 到 `~/.ssh/known_hosts`），工具箱、原生 `ssh <备注>`、VS Code、Claude 均可免密直连。
+    - **关闭后自动删除密钥 & 重开需重授权**：关闭共享 / 退出工具箱 / 崩溃恢复时，`cleanup_temp_keys()` **总是**删除 `~/.ssh/authorized_keys` 中共享期间新增的公钥（保留本机原有公钥）；未开「长期开启」时同时清空已授权列表，下次重开仍需重新点击授权。开启「长期开启」时，已授权用户及其已验证公钥持久化存在 `%APPDATA%\MajingToolbox\share_approved.json`，工具箱重启或重开后无需再次弹窗授权（取消授权或关闭「长期开启」时立即清除）。
+- **被控双路由（ID / 用户名均可连）**：`ShareTunnel` 以 `_device` + 主机密钥公钥认证上线，并在 `tcpip-forward` 附带可选的本机码境凭证（`j:{"s":secret,"t":token}`）；未登录时只注册 9 位用户 ID，已登录时中转核实后同时注册码境用户名别名（两台电脑登录同一账号时互不顶掉各自的 9 位 ID 连接）。
+- **`coderland -ssh <ID或用户名>` 命令行**（`py\majing\cli\__init__.py` + `c_hosts.py`）：主控在终端运行后自动检查码境登录（未登录提示并 3 秒后自动跳浏览器授权），交互填主机备注（无需密码），等待对方点击允许后自动保存 `~/.ssh/config` 并配好免密密钥（支持 `--alias`/`--shell`）。
+- **验证过（2026-12-10）**：本地隔离中转 12 项端到端测试全通（免登录固定 9 位用户 ID、未登录拦截、静默检测不弹窗、弹窗收到真实用户名和头像、点击拒绝拦截、点击允许自动配免密密钥 + 原生 Windows `ssh.exe` `StrictHostKeyChecking=yes` 直连、已授权不再弹窗、关闭删临时密钥保留原有密钥且重开需重授权、被控登录码境后 ID 与用户名双路由均可连、长期开启退出清 `authorized_keys` 且重启后免重授权直连、单个用户取消授权立即生效、`coderland -ssh` CLI 端到端）；`worker` 线上 `tb-relay` 已备份并重启验证运行正常。**没验证**：公网经 SakuraFrp 隧道两台真机互连、打包版 exe 里的弹窗真机点击。
 - 公网入口：SakuraFrp 节点 46 的 TCP 隧道 `tb_share_ssh`（code.zuicat.cn:41764 → 服务器 127.0.0.1:22301，systemd 服务 `natfrp-share`，启动脚本 `/root/frpc/natfrp-share-start.sh` 复制 natfrp-ssh 的写法）。SakuraFrp 账号令牌在服务器的 ini/进程参数里，**别打印、别写进仓库**（API `https://api.natfrp.com/v4/*`，Bearer 令牌）。
 - 限制：不支持 `ssh -L/-J`（设备端内置 SSH 不支持端口转发）；中转处会解开会话再转发，不是端到端加密。
 - **别拿真实设备/线上中转做破坏性测试**：本地测试一律用独立 `LISTEN_PORT` 的本地 `relay.py` + 临时 `APPDATA`/`USERPROFILE`/`CLAUDE_SSH_DIR` + 打桩 `AUTH_ME_URL`。

@@ -1506,20 +1506,17 @@ class Api:
     def pdf_fix_start(self, files, opts=None):
         if "pdf" in self._busy:
             return False
-        o = dict(opts or {})
-        overwrite = bool(o.get("overwrite", True))
         self._pdf_stop = False
         self._busy["pdf"] = "PDF 划词修复还在进行"
-        self._thread(self._pdf_run, list(files), overwrite)
+        self._thread(self._pdf_run, list(files))
         return True
 
     def pdf_fix_stop(self):
         self._pdf_stop = True
         return True
 
-    def _pdf_run(self, files, overwrite=True):
+    def _pdf_run(self, files):
         from majing.core import pdffix
-        out_dir = "" if overwrite else self.download_dir()
         try:
             for idx, path in enumerate(files):
                 if self._pdf_stop:
@@ -1527,21 +1524,16 @@ class Api:
                     continue
                 self._emit("pdf:file", {"idx": idx, "path": path, "state": "run"})
                 try:
-                    r = pdffix.fix_pdf(
+                    r = pdffix.fix_in_place(
                         path,
-                        overwrite=overwrite,
-                        out_dir=out_dir,
                         on_progress=lambda i, n, idx=idx, path=path: self._emit("pdf:progress", {"idx": idx, "path": path, "i": i, "n": n}),
                         is_cancelled=lambda: self._pdf_stop,
                     )
                     if r["status"] == "skipped":
                         self._emit("pdf:file", {"idx": idx, "path": path, "state": "skip", "reason": r["reason"], "pages": r.get("pages", 0), "size": r.get("size", 0)})
                     else:
-                        if not r["in_place"]:
-                            self._made.add(r["output"])
                         self._emit("pdf:file", {
-                            "idx": idx, "path": path, "output": r["output"], "in_place": r["in_place"],
-                            "fallback_copy": bool(r.get("fallback_copy")), "warning": r.get("warning", ""), "state": "done",
+                            "idx": idx, "path": path, "state": "done",
                             "pages": r["pages"], "coverage": r["coverage"], "seconds": r["seconds"],
                             "size": r["size"], "old_size": r["old_size"], "errors": r["errors"],
                         })

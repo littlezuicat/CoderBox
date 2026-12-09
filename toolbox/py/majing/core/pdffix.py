@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
-"""PDF 划词修复（原地覆盖源文件）：封装 wpsfix.py。
+"""PDF 划词修复（输出新文件）：封装 wpsfix.py。
 
 - 保持 wpsfix.py 独立完整，后续替换新版脚本时直接覆盖 core/wpsfix.py 即可。
-- 先写到同目录临时文件，校验页数合法后再 os.replace 替换源文件，不生成新文件。
+- 只读打开源 PDF（即使正被 WPS 打开也能正常读取），先写同目录临时文件并校验页数，再原子落盘为 `<原名>_划词修复.pdf`。
 - 自动检测字体资源里是否已有 WOV*（已修复过则跳过，避免重复处理）。
-- 原文件被 WPS 等程序占用时提前检测并给出明确提示，不破坏原文件、不残留临时文件。
 """
 import contextlib
 import errno
@@ -12,8 +11,7 @@ import gc
 import io
 import logging
 import os
-import stat
-import sys
+import re
 import time
 import uuid
 
@@ -24,13 +22,10 @@ from majing.core import wpsfix
 log = logging.getLogger("majing.pdffix")
 
 PDF_EXTS = {".pdf"}
+_BAD_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
 class Cancelled(Exception):
-    pass
-
-
-class LockedError(PermissionError):
     pass
 
 
@@ -58,99 +53,42 @@ def inspect_pdf(path):
         return {"ok": False, "error": "无法读取 PDF：%s" % (str(e) or e.__class__.__name__)}
 
 
-def _is_readonly(path):
-    try:
-        st = os.stat(path)
-        if sys.platform == "win32":
-            return bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY)
-        return not os.access(path, os.W_OK)
-    except OSError:
-        return False
-
-
-def _check_unlocked(path):
-    """提前检查原文件是否被 WPS 等程序占用（Windows 上 os.replace 需要目标文件的 DELETE 权限）。
-    用独立的 WinDLL 句柄，不碰全局 ctypes.windll.kernel32 的 argtypes。"""
-    if _is_readonly(path):
-        raise PermissionError("文件是只读的，无法覆盖源文件。")
-    if sys.platform != "win32":
-        return
-    import ctypes
-    from ctypes import wintypes
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateFileW.argtypes = [
-        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
-    ]
-    k32.CreateFileW.restype = wintypes.HANDLE
-    k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    k32.CloseHandle.restype = wintypes.BOOL
-
-    DELETE = 0x00010000
-    FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004
-    OPEN_EXISTING = 3
-    FILE_ATTRIBUTE_NORMAL = 0x00000080
-    INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
-
-    # 请求 DELETE 权限但不独占（仍允许合法共享，仅在对方未开放 FILE_SHARE_DELETE——如 WPS 打开 PDF 时失败）
-    h = k32.CreateFileW(path, DELETE, FILE_SHARE_ALL, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None)
-    if h == INVALID_HANDLE_VALUE:
-        err = ctypes.get_last_error()
-        if err in (32, 33):                                  # ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION
-            raise LockedError("文件正被 WPS 或其他程序占用，请先关闭该 PDF 再试。")
-        if err == 5:                                         # ERROR_ACCESS_DENIED
-            raise PermissionError("没有权限覆盖该文件（可能被占用或受系统保护）。")
-    else:
-        k32.CloseHandle(h)
-
-
 def friendly_error(e):
     """把系统异常翻译成人话。"""
-    if isinstance(e, LockedError):
-        return str(e)
     n = getattr(e, "errno", None)
     w = getattr(e, "winerror", None)
     if n == errno.ENOSPC or w == 112:
         return "磁盘空间不够，无法保存。"
     if w in (32, 33):
-        return "文件正被 WPS 或其他程序占用，请先关闭该 PDF 再试。"
+        return "目标文件正被其他程序占用，无法写入。"
     if isinstance(e, PermissionError) or n == errno.EACCES or w == 5:
-        if "只读" in str(e) or "占用" in str(e):
-            return str(e)
-        return "无法覆盖源文件（可能正被 WPS 打开，或没有写入权限），请先关闭再试。"
+        return "没有写入权限（只读目录或被安全软件拦截）。"
     if isinstance(e, FileNotFoundError) or w in (2, 3, 206):
         return "找不到文件或路径太长。"
     if n == errno.EROFS:
-        return "文件所在位置只读，无法覆盖。"
+        return "保存位置只读，无法写入。"
     return str(e) or e.__class__.__name__
 
 
 def _replace_atomic(tmp, dst):
-    """把同目录临时文件替换到源文件。杀毒软件或网盘同步可能短暂扫描新文件，短重试几次；仍被占用则提示先关闭 WPS。"""
+    """把同目录临时文件改成正式文件名；杀毒软件或网盘同步短暂占用时重试几次。"""
     last = None
-    for k in range(5):
+    for k in range(8):
         try:
             os.replace(tmp, dst)
             return
         except PermissionError as e:
             last = e
-            w = getattr(e, "winerror", None)
-            if w in (32, 33) and k >= 2:                     # 明确是共享冲突，不必久等
-                raise LockedError("文件正被 WPS 或其他程序占用，请先关闭该 PDF 再试。") from e
-            time.sleep(0.15 * (k + 1))
-    w = getattr(last, "winerror", None)
-    if w in (32, 33):
-        raise LockedError("文件正被 WPS 或其他程序占用，请先关闭该 PDF 再试。") from last
+            time.sleep(0.2 * (k + 1))
     raise last
 
 
 def _verify_pdf(path, expected_pages):
     if not os.path.isfile(path) or os.path.getsize(path) < 128:
-        raise OSError("生成的临时 PDF 异常为空，已取消覆盖。")
+        raise OSError("生成的 PDF 异常为空。")
     with pymupdf.open(path) as chk:
         if chk.page_count != expected_pages:
-            raise OSError("生成的临时 PDF 页数不一致（%d ≠ %d），已取消覆盖。" % (chk.page_count, expected_pages))
+            raise OSError("生成的 PDF 页数不一致（%d ≠ %d）。" % (chk.page_count, expected_pages))
 
 
 def _rm_quiet(path):
@@ -163,11 +101,30 @@ def _rm_quiet(path):
         pass
 
 
-def fix_in_place(src, on_progress=None, is_cancelled=None):
-    """直接在原文件上修复 PDF 划词跳行问题（同目录临时文件校验后 os.replace）。
+def _unique_out(folder, src, used=None):
+    """在目标目录生成不重名、不超 Windows 路径上限的新 PDF 路径（<原名>_划词修复.pdf）。"""
+    stem = _BAD_CHARS.sub("_", os.path.splitext(os.path.basename(src))[0]).strip() or "output"
+    suffix = "_划词修复"
+    room = 240 - len(os.path.join(os.path.abspath(folder), "")) - len(suffix) - 10
+    if room >= 4 and len(stem) > room:
+        stem = stem[:room].rstrip(" .") or "output"
+    base = stem + suffix
+    p = os.path.join(folder, base + ".pdf")
+    k = 2
+    used = used or set()
+    while (os.path.exists(p) or os.path.normcase(p) in used
+           or os.path.normcase(os.path.abspath(p)) == os.path.normcase(os.path.abspath(src))):
+        p = os.path.join(folder, "%s (%d).pdf" % (base, k))
+        k += 1
+    used.add(os.path.normcase(p))
+    return p
+
+
+def fix_pdf(src, out_dir="", used=None, on_progress=None, is_cancelled=None):
+    """修复 PDF 划词跳行问题并输出到新文件（不修改源文件）。
 
     返回值：
-      {"status": "fixed", "path", "pages", "conv", "passthru", "coverage", "errors", "seconds", "size", "old_size"}
+      {"status": "fixed", "path", "output", "pages", "conv", "passthru", "coverage", "errors", "seconds", "size", "old_size"}
       {"status": "skipped", "reason": "already_fixed"|"no_text"|"unsupported_fonts", "path", "pages", "size", ...}
     """
     src = os.path.abspath(src)
@@ -175,7 +132,7 @@ def fix_in_place(src, on_progress=None, is_cancelled=None):
         raise FileNotFoundError("找不到文件：%s" % os.path.basename(src))
     old_size = os.path.getsize(src)
 
-    # 1) 快速预检：加密 / 空文件 / 是否已经修复过（确保 doc 关闭后再测占用锁）
+    # 1) 快速预检：加密 / 空文件 / 是否已经修复过
     try:
         with pymupdf.open(src) as doc:
             if doc.needs_pass:
@@ -190,14 +147,12 @@ def fix_in_place(src, on_progress=None, is_cancelled=None):
     except Exception as e:                                   # noqa: BLE001
         raise ValueError("无法打开 PDF：%s" % (str(e) or e.__class__.__name__)) from e
 
-    # 2) 提前检查是否被 WPS 等程序占用，避免白算几秒钟才发现替换不了
-    _check_unlocked(src)
-
     if is_cancelled and is_cancelled():
         raise Cancelled()
 
-    # 3) 在源文件同目录生成短名临时文件，保证同卷原子 os.replace 且不触碰 MAX_PATH
-    folder = os.path.dirname(src)
+    folder = os.path.abspath(out_dir) if out_dir else os.path.dirname(src)
+    os.makedirs(folder, exist_ok=True)
+    dst = _unique_out(folder, src, used)
     tmp = os.path.join(folder, ".~clpdf_%d_%s.pdf" % (os.getpid(), uuid.uuid4().hex[:8]))
     t0 = time.time()
     try:
@@ -259,15 +214,15 @@ def fix_in_place(src, on_progress=None, is_cancelled=None):
                 reason = "no_text" if (conv + passthru) == 0 else "unsupported_fonts"
                 return {"status": "skipped", "reason": reason, "path": src, "pages": total, "size": old_size}
 
-        # 4) 校验临时文件完整无损，再原子替换源文件
         _verify_pdf(tmp, total)
-        _replace_atomic(tmp, src)
-        new_size = os.path.getsize(src)
-        log.info("PDF 原地修复完成：%s（%d 页，覆盖 %s%%，%.1fs，%d -> %d 字节）",
-                 os.path.basename(src), total, coverage, elapsed, old_size, new_size)
+        _replace_atomic(tmp, dst)
+        new_size = os.path.getsize(dst)
+        log.info("PDF 修复完成：%s → %s（%d 页，覆盖 %s%%，%.1fs，%d -> %d 字节）",
+                 os.path.basename(src), os.path.basename(dst), total, coverage, elapsed, old_size, new_size)
         return {
             "status": "fixed",
             "path": src,
+            "output": dst,
             "pages": total,
             "conv": conv,
             "passthru": passthru,
@@ -282,7 +237,7 @@ def fix_in_place(src, on_progress=None, is_cancelled=None):
         raise
     except BaseException as e:
         _rm_quiet(tmp)
-        if isinstance(e, (LockedError, ValueError, RuntimeError)):
+        if isinstance(e, (ValueError, RuntimeError)):
             raise
         if isinstance(e, OSError):
             raise OSError(friendly_error(e)) from e

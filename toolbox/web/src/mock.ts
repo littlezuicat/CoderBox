@@ -165,13 +165,9 @@ export const mock: any = {
           emitLocal('pdf:file', { idx: i, path, state: 'skip', reason: 'already_fixed', pages: 12, size: 2_450_000 })
           continue
         }
-        if (/locked|占用/i.test(path)) {
-          await sleep(120)
-          emitLocal('pdf:file', { idx: i, path, state: 'err', error: '文件正被 WPS 或其他程序占用，请先关闭该 PDF 再试。', locked: true })
-          continue
-        }
         for (let k = 1; k <= 8; k++) { await sleep(140); emitLocal('pdf:progress', { idx: i, path, i: k, n: 8 }) }
-        emitLocal('pdf:file', { idx: i, path, state: 'done', pages: 12, coverage: 99.4, seconds: 1.6, size: 3_120_000, old_size: 2_450_000, errors: [] })
+        const out = path.replace(/\.pdf$/i, '_划词修复.pdf')
+        emitLocal('pdf:file', { idx: i, path, output: out, state: 'done', pages: 12, coverage: 99.4, seconds: 1.6, size: 3_120_000, old_size: 2_450_000, errors: [] })
       }
       emitLocal('pdf:done')
     })()

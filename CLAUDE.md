@@ -191,10 +191,9 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
 ## 文件处理合并入口 + PDF 划词修复（2026-12-10）
 - 顶栏/侧栏原先独立的「PPT定图」和「格式转换」与新增的「PDF划词修复」合并为单个入口 **「文件处理」（顶栏简写「文件」）**：前端 `web\src\pages\files.tsx`（顶部 3 标签保活切换，记忆 `files_tab`，拖入文件按扩展名自动切到对应子页：PDF→`files:pdf`、PPT→`files:ppt`、音视频图片→`files:convert`）。
 - **PDF 划词修复**（`web\src\pages\pdffix.tsx` + `py\majing\core\pdffix.py` + `py\majing\core\wpsfix.py`）：
-  - `wpsfix.py` 原样独立存放，后续有新版脚本直接覆盖即可；`pdffix.py` 负责封装（按页回报进度、支持取消、保证关闭 `doc` 释放句柄、校验页数、同目录短名临时文件 + `os.replace` 原地覆盖源文件）。
+  - `wpsfix.py` 原样独立存放，后续有新版脚本直接覆盖即可；`pdffix.py` 负责封装（只读打开源 PDF，按页回报进度、支持取消、校验页数后原子落盘到下载目录 `<原名>_划词修复.pdf`，不修改源文件，WPS 正在打开原文件也能正常修复）。
   - 依赖：`pymupdf==1.27.2.3`（零额外依赖；不要升到 2.x，否则会拉入 onnxruntime/numpy 等近百 MB）+ `fonttools`；`MajingToolbox.spec` 已补充 `collect_submodules` 收全 `fontTools.ttLib.tables` 等按表名动态 import 的子模块。新增依赖会使运行时 id 变化，发布需连整包一起发。
-  - **已修复检测与 WPS 占用弹窗重试**：预检及运行前扫各页字体资源，出现 `WOV*`（或 `OverlayTT/OverlayCID`）自动跳过；始终原地覆盖原文件，通过独立 `ctypes.WinDLL('kernel32')` 预检与 `os.replace` 检测占用，被 WPS 打开时弹出 MUI 对话框提示用户关闭 WPS 中的该 PDF 并提供一键「重试」按钮；无文字层（扫描件）或全部字体不支持时不修改原文件。
-  - **选项与界面**：全部图标与配色沿用 Clash Verge Rev 模板（标准 MUI 图标与 `theme.palette.*`）。左侧中间单个框，完成后在原文件位置播放翻转刷新 + 扩散波纹 + 勾号动画；右侧精简为单句黑字说明 + 「完成时自动打开」（默认开，`pdf_auto_open`：完成后延迟 ~950ms 播完动画再直接打开该 PDF）。PPT 定图（`ppt_auto_open`）和格式转换（`cv_auto_open`）均提供默认开启的「完成时打开位置」开关。
+  - **已修复检测与界面**：预检及运行前扫各页字体资源，出现 `WOV*`（或 `OverlayTT/OverlayCID`）自动跳过；无文字层（扫描件）或全部字体不支持时跳过。界面与 PPT 定图/格式转换完全统一（全部沿用 Clash Verge Rev 模板 MUI 图标与主题配色，左侧上输入→箭头→下输出可拖出，右侧单句黑字说明 + 默认开启的「完成时自动打开」直接用默认程序打开新生成的 PDF）。PPT 定图（`ppt_auto_open`）和格式转换（`cv_auto_open`）均提供默认开启的「完成时打开位置」开关。
   - **鲁棒打开/定位**（`py\majing\core\winopen.py`）：`api.reveal` 改用三级降级（独立 STA 线程调用 Win32 `SHOpenFolderAndSelectItems` 兼容逗号/长路径并前置窗口 → `explorer.exe /select,"<path>"` + `DEVNULL` → 打开父目录）；`api.open_path` 按 `os.startfile` → `ShellExecuteW(None)` → `reveal` 兜底，解决部分设备自动打开文件位置失效问题。
 
 ## 状态（2.0.4，2026-11-22 已发布）

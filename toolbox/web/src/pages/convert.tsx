@@ -133,7 +133,7 @@ export default function ConvertPage({ titleSlot, onBusyChange }: { titleSlot?: R
             {show('image') && <TextField {...sel} label="图片尺寸" value={is} onChange={(e) => setIs(e.target.value)} disabled={busy}>{ISCALE.map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}</TextField>}
           </Box>}
           <Box sx={{ mt: items.length > 0 ? 1 : 0 }}>
-            <Row bold label="完成时打开位置"><Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} /></Row>
+            <Row label="完成时打开位置"><Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} /></Row>
           </Box>
           <Box sx={{ flex: 1, minHeight: 20 }} />
           {busy

@@ -155,8 +155,7 @@ export const mock: any = {
   },
   convert_stop: () => true,
   pdf_inspect: async (paths: string[]) => Object.fromEntries(paths.map((p) => [p, { ok: true, pages: 12, fixed: /fixed|已修/i.test(p), encrypted: false }])),
-  pdf_fix_start: async (files: string[], opts?: { overwrite?: boolean }) => {
-    const inPlace = opts?.overwrite !== false
+  pdf_fix_start: async (files: string[]) => {
     ;(async () => {
       for (let i = 0; i < files.length; i++) {
         const path = files[i]
@@ -166,18 +165,13 @@ export const mock: any = {
           emitLocal('pdf:file', { idx: i, path, state: 'skip', reason: 'already_fixed', pages: 12, size: 2_450_000 })
           continue
         }
-        for (let k = 1; k <= 8; k++) { await sleep(140); emitLocal('pdf:progress', { idx: i, path, i: k, n: 8 }) }
-        if (inPlace && /locked|占用/i.test(path)) {
-          const out = path.replace(/\.pdf$/i, '_划词修复.pdf')
-          emitLocal('pdf:file', {
-            idx: i, path, output: out, in_place: false, fallback_copy: true,
-            warning: `WPS 或其他程序正在使用原文件，无法直接覆盖，已生成到：${out}`,
-            state: 'done', pages: 12, coverage: 99.4, seconds: 1.6, size: 3_120_000, old_size: 2_450_000, errors: [],
-          })
-        } else {
-          const out = inPlace ? path : path.replace(/\.pdf$/i, '_划词修复.pdf')
-          emitLocal('pdf:file', { idx: i, path, output: out, in_place: inPlace, fallback_copy: false, warning: '', state: 'done', pages: 12, coverage: 99.4, seconds: 1.6, size: 3_120_000, old_size: 2_450_000, errors: [] })
+        if (/locked|占用/i.test(path)) {
+          await sleep(120)
+          emitLocal('pdf:file', { idx: i, path, state: 'err', error: '文件正被 WPS 或其他程序占用，请先关闭该 PDF 再试。', locked: true })
+          continue
         }
+        for (let k = 1; k <= 8; k++) { await sleep(140); emitLocal('pdf:progress', { idx: i, path, i: k, n: 8 }) }
+        emitLocal('pdf:file', { idx: i, path, state: 'done', pages: 12, coverage: 99.4, seconds: 1.6, size: 3_120_000, old_size: 2_450_000, errors: [] })
       }
       emitLocal('pdf:done')
     })()

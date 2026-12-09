@@ -176,6 +176,11 @@ def poll(device_code, ua):
 
 
 def unbind(ua):
+    try:
+        from majing.core import sshhosts
+        sshhosts.unbind_relay_key()
+    except Exception:                                        # noqa: BLE001
+        pass
     token = _load()
     if token:
         try:

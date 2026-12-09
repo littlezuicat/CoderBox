@@ -155,20 +155,26 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
 - **启动动画**：`web\index.html` 里 `#splash`（内联 SVG + CSS，页面 JS 加载前就显示）。图形来自 `brand\SVG-02.svg`（前 4 个 path 是 LOGO 四块，飞入拼合；后 7 个是“码境”，从左往右擦出）；SVG-05 的字是 CODERLAND，别用。生成脚本不在库里：改动画直接改 index.html 里的 CSS。`App.tsx` 在界面就绪后、且动画已放满 1.1 秒（从 `window.__splashT0` 算）再淡出并 `remove()`，同时按真实主题校正深浅色（先按系统深浅色猜）；`?nosplash=1` 可跳过（浏览器调试）。只在启动时出现，从托盘叫回不会重放。**启动时不闪系统标题栏（2026-11-24）**：`create_window(hidden=True)` 先藏着创建；`main.py` 的 `reveal_when_ready` 线程等窗体句柄和 WebView 控件建好，先 `api.win_borderless(True)`（`_hwnd()` 在窗口还藏着时退到 `window.native.Handle`）、把 WebView 的 `DefaultBackgroundColor` 设成开屏底色，再 `window.show()`。试过“全透明（Opacity=0）显示→渲染好再不透明”：不行，WebView2 把透明窗口当被遮挡、不出画面；也别让动画等后端触发（`__splashGo` 在页面里立刻调；曾因 `location.protocol` 判断写错，动画在窗口还藏着时就放完，用户只看到后半段）。**测开屏动画别拿窗口左上角抓屏**：LOGO 在窗口正中（约 y=585 物理像素），抓错区域会误以为动画没出来；用 CDP 读 `#splash` 状态 + `performance.timeOrigin` 对齐屏幕帧最可靠。`main.py` 的 `_dark_theme()` 让窗口初始底色与动画一致，避免深色主题启动时先闪一下白。
 - 测试：真窗口里验证了——关闭→窗口隐藏进程还在；第二次启动→退出码 0 且叫回窗口；托盘右键菜单出现（3 项）、选“退出”→进程约 2 秒内结束、托盘窗口消失；动画帧截图（拼合→码境擦出→副标题）。**没验证**：托盘图标在任务栏里的真实样子、气泡提示、鼠标真点菜单（测试里是给菜单窗口发消息选的）、有任务在跑时退出的确认框、打包版 exe、资源管理器重启后图标恢复。注意别用键盘事件测托盘菜单（会发给前台的别的窗口），向菜单窗口 `#32768` 发消息即可。
 
-## 共享本机：原生 ssh 命令 + 公网中转（按码境用户名分流，2026-11-25）
-- 共享窗口只有两行：**命令**和**密码**。只有公网这一条命令 `ssh -p 41764 <码境用户名>@code.zuicat.cn`（**没有局域网命令**，内置 SSH 只监听 127.0.0.1，局域网里不能直连）；公网入口没连上时命令行显示状态、下面一行小字说明原因并自动重试。别人用原生 ssh/scp/sftp 连，不需要装工具箱。**不绑定码境账号不让用**：`ShareServer.start` 先调 `sharetunnel.precheck()`，没绑定/凭证失效/离线确认不了/用户名不是英文都直接报错、不开启。
-- **一个公网端口服务所有人**：服务器上的 `tb-relay`（`toolbox\deploy\share-relay\relay.py`，README 里有部署步骤，systemd 服务 tb-relay，监听 127.0.0.1:22301，paramiko 写的）自己当 SSH 服务端——SSH 用户名在加密之后才发，纯 TCP 转发看不到，所以必须终结 SSH。设备（工具箱 `py\majing\core\sharetunnel.py`）以用户名 `_device`、密码=码境登录凭证连进来，中转拿凭证去 `code.zuicat.cn/api/auth/me` 核对出码境用户名（防冒名），再 `tcpip-forward` 登记；访客用户名=码境用户名，中转经该设备的通道连到它本机内置 SSH，用访客输入的密码登录，成功才放行，再接 shell/exec/sftp。同一用户名同一时刻一台设备（后来的顶掉）。
+## 共享设备：被控免登录固定设备码 + 主控强制码境登录 + 密钥配置与关闭自删（2026-12-10 升级，原 2026-11-25）
+- **角色拆分与弹窗**：点共享图标弹出「共享设备」双页签（`web\src\pages\ssh.tsx`：`ShareDialog`）：**我是被控** / **我是主控**。
+  - **我是被控**（极简）：短说明 + 「开启共享」按钮 + 一次确认弹窗，确认后显示固定远控命令 `coderland -ssh <设备码>` 和共享密码（附单项复制与一键复制命令和密码，提示对方用码境工具箱连接）；底部有「长期开启」开关（设置项 `share_auto_start`，下次启动工具箱时 `api._start_background` 自动开启）。
+  - **我是主控**：粘贴远控命令（支持连同密码两行一起粘贴自动拆分）或设备码 + 填主机备注 + 共享密码 → `api.ssh_connect_share` 校验码境登录（未登录时弹窗内直接提供「去登录」一键跳浏览器授权，授权后自动续连）→ 连接 → 保存备注 → 自动配置免密密钥。
+  - **添加主机彩蛋**：`HostDialog` 的「SSH 命令」输入框（不写提示）静默兼容完整 `coderland -ssh <设备码>`，识别后下面自动切为「主机备注 + 共享密码」，连上后自动保存备注并配好免密密钥。
+- **被控端免登录 + 信息固定**：`ShareServer.start` 不再要求绑定码境账号；`ShareTunnel` 用本机持久化主机密钥 `%APPDATA%\MajingToolbox\share_host_ed25519` 做 SSH 公钥认证连上 `tb-relay`（`username="_device"`），由公钥指纹推导固定设备码（`d` + 8 位小写十六进制，重启不变、无法冒充）；共享密码持久化保存在 DPAPI 加密文件 `%APPDATA%\MajingToolbox\share_pw.bin`，每次开启保持不变，仅在手动「重置密码」时轮换。
+- **主控端强制登录 + 公钥绑定 + 允许配置密钥**：
+  - `tb-relay`（`deploy\share-relay\relay.py`，已备份 `/opt/tb-relay/relay.py.bak-20261210` 并部署在 `worker` 的 `tb-relay.service`）同时开放 `publickey,password`：
+    - 主控首次密码连：`sshhosts._connect_one` 必须有本机码境凭证（否则抛 `NeedLoginError`），将凭证与共享密码打包为 `\x00cl1\x00<token>\x00<password>` 发给中转，中转向 `code.zuicat.cn/api/auth/me` 真实核实主控身份（裸原生 ssh 密码直连一律拒绝），并把核实后的真实码境用户名传给被控端。
+    - 主控配置密钥：`sshhosts.setup_key_for` 在连接共享中转时先走 `_bindkey`（公钥签名认证后 exec `bind <token>`）在中转 `/var/lib/tb-relay/bound_keys.json` 绑定「主控公钥 ↔ 码境账号」，并同步 `[code.zuicat.cn]:41764` 到 `~/.ssh/known_hosts`，再把公钥写进被控端 `~/.ssh/authorized_keys`、验证免密登录后清除一次性共享密码。之后无论工具箱、原生 `ssh <备注>`、VS Code 还是 Claude 都可直接免密连；退出码境账号（`account.unbind`）会顺带 `_unbindkey` 解绑。
+- **关闭后自动删除密钥**：`ShareServer.start` 启动时对 `~/.ssh/authorized_keys` 做基线快照存入 `%APPDATA%\MajingToolbox\share_temp_keys.json`；`stop()`（手动关闭 / 退出工具箱）、`reset_password()` 以及下次启动崩溃恢复（`ShareServer.__init__`）都会自动删掉共享期间新增的公钥，**完整保留本机原有公钥**。
+- **`coderland -ssh <设备码>` 命令行**（`py\majing\cli\__init__.py` + `c_hosts.py`）：主控在终端运行后自动检查码境登录，未登录则提示并等待 3 秒自动打开浏览器授权，授权完成后交互填主机备注与密码、自动保存 `~/.ssh/config` 并配好免密密钥（支持 `--alias`/`--password-env`/`--password-stdin`/`--shell`）。
+- **验证过（2026-12-10）**：本地隔离中转 12 项端到端测试全通（免登录固定设备码、未登录/裸密码/未绑定公钥拦截、3 秒自动跳浏览器登录、`coderland -ssh` 自动保存备注配密钥、原生 Windows `ssh.exe` `StrictHostKeyChecking=yes` 免密直连、被控看到真实主控用户名、关闭/重置/崩溃恢复自动删临时密钥且保留原有密钥、持久密码跨重启不变、退出账号解绑公钥、断开无会话泄漏）；`worker` 线上 `tb-relay` 已备份并重启验证运行正常。**没验证**：公网经 SakuraFrp 隧道两台真机互连、打包版 exe 里的界面真机点击。
 - 公网入口：SakuraFrp 节点 46 的 TCP 隧道 `tb_share_ssh`（code.zuicat.cn:41764 → 服务器 127.0.0.1:22301，systemd 服务 `natfrp-share`，启动脚本 `/root/frpc/natfrp-share-start.sh` 复制 natfrp-ssh 的写法）。SakuraFrp 账号令牌在服务器的 ini/进程参数里，**别打印、别写进仓库**（API `https://api.natfrp.com/v4/*`，Bearer 令牌）。
-- **码境用户名必须是英文**（`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`）：中文等会让原生 ssh 命令乱码，工具箱（`sharetunnel.NAME_RE`）会提示“请先把码境用户名改成英文”并且不开公网入口，中转（relay.py）也拒绝这类设备。设备端内置 SSH 对来源 127.0.0.1（经中转）的连接，用户名固定 `relay`，只看密码；“连错 5 次锁 10 分钟”变成全局锁（来源都是 127.0.0.1），中转另外按用户名限速（8 次/5 分钟）。
-- 限制：不支持 `ssh -L/-J`（设备端内置 SSH 不支持端口转发）；中转处会解开会话再转发，不是端到端加密（中转是自己的服务器，访客密码是一次性随机的）。
-- **别拿真实码境用户名去测公网中转**：同一用户名只留最新一台设备，测试的设备会顶掉用户正在用的那台，测试的访客连接还会落到用户电脑上、出现在他的共享窗口里（2026-11-25 就这样让用户看到了 7 条“莫名其妙的连接”）。本地测试用回环直连（`username="relay"` 连 `127.0.0.1:本机端口`，并把 `sharetunnel.precheck` 打桩、`ShareTunnel.start` 置空）；真要测中转，先让用户关掉自己的共享，或用别的码境账号。
-- **访客身份（自称，没法核实）**：ssh 用户名写成 `目标码境用户名+我的码境用户名`（如 `ssh -p 41764 mcm+zuicat@code.zuicat.cn`），中转拆开后用 `relay+我的名字` 去登录被控端，被控端共享窗口显示“码境用户 xxx（自称）”。工具箱当访客连 `code.zuicat.cn:41764` 时 `sshhosts._relay_user` 自动接上自己的码境用户名。想做成可核实的，得让访客用码境凭证向中转证明身份（原生 ssh 做不到，凭证也不能放进明文的版本串里）。
-- **中转泄漏教训（2026-11-25）**：`relay.serve` 里认证后马上断开的访客（如连通性复测）走了提前返回、没关通往设备的上游连接，被控端的会话越积越多（每分钟一条）。现在 `serve` 用 try/finally 保证无论怎样结束都关 `up_tr`，判断“认证成功”用 `iface.role` 而不是 `t.is_authenticated()`（认证后立刻断开它也返回 False）。回归测试：本地起 relay（`LISTEN_PORT=22400`，打桩 `who`）+ 本地设备，反复正常关闭/连上即关/直接断 TCP/错密码，设备 `sessions` 都应回到 0；测试要用临时 APPDATA，否则本地中转的随机主机密钥会写进 `share_tunnel_known_hosts` 造成下次 BadHostKey。
-- 共享图标（SSH 页主机列表头部的分享图标 / 旧布局的“共享本机”按钮）右下角有人数角标（`PeopleBadge`，按人数不是连接数）；有新的人连上，`App.tsx` 里全局的 `ShareToast`（`components/share-people.tsx`，同文件里是 `groupSessions`）在右上角弹提示“码境用户 xxx 连上了你的电脑”，不管当前在哪个页面。同一个人的多条连接只算一个人，不会重复弹。
-- 共享窗口的连接列表按访客合并成一行（公网按码境用户名，其它按来源 IP），“踢掉”会断开这个人的所有连接；不显示每条连接的用途，也没有小字日志（设备端仍记录 kinds，界面不用）：VS Code Remote-SSH、Termius 这类客户端一个人就会同时开好几条。
-- 测试：本机没法直接连服务器回环端口时，`ssh -L 22302:127.0.0.1:22301 …` 转出来，设 `MAJING_RELAY_HOST/PORT` 指过去；原生 ssh 测试要 `-o UserKnownHostsFile=/dev/null`（Windows 的 `NUL` 在 git-bash 下会生成名叫 NUL 的文件）。换了中转主机密钥后，已连过的人会看到主机密钥变更警告。
-- 添加主机对话框顶部有「使用命令添加」：粘贴 `ssh -p 端口 用户@主机`（认 -p/-l/-i/-o Port=…、`-p2222` 连写、IPv6 方括号），自动填好别名/地址/端口/用户名/私钥；密码另填。解析函数 `parseSshCmd`（ssh.tsx）。
-- 旧的“设备 ID 中转”（`/opt/claude-gate`、`majing-remote.exe`）原生 ssh 连不上它的端口，已不用；组件仍保留在 `py\res`，不随程序启动、不进负载包。
+- 限制：不支持 `ssh -L/-J`（设备端内置 SSH 不支持端口转发）；中转处会解开会话再转发，不是端到端加密。
+- **别拿真实设备/线上中转做破坏性测试**：本地测试一律用独立 `LISTEN_PORT` 的本地 `relay.py` + 临时 `APPDATA`/`USERPROFILE`/`CLAUDE_SSH_DIR` + 打桩 `AUTH_ME_URL`。
+- **中转泄漏教训（2026-11-25，仍适用）**：`relay.serve` 必须用 `try/finally` 无条件关闭 `iface.up_tr` 和 `t`；公钥认证阶段必须等 `t.is_authenticated()` 后才进入会话循环，且探测阶段复用 `self.up_tr` 避免 OpenSSH 两阶段探测重复建连。
+- 共享图标右下角有人数角标（`PeopleBadge`）；有新的人连上，`App.tsx` 里全局的 `ShareToast`（`components/share-people.tsx`）在右上角弹提示“码境用户 xxx 连上了你的电脑”。
+- 添加主机对话框顶部有「使用命令添加」：粘贴 `ssh -p 端口 用户@主机`（解析函数 `parseSshCmd`），并静默兼容 `coderland -ssh <设备码>` 彩蛋（`parseCoderlandShare`）。
+- 旧的“设备 ID 中转”（`/opt/claude-gate`、`majing-remote.exe`）已不用；组件仍保留在 `py\res`，不随程序启动、不进负载包。
 - 本机经 Clash 虚拟网卡时，对任何远端端口 `connect` 都会先成功，“端口开着”的探测结果不可信，要读到真实 banner 才算数。
 
 ## 文献翻译（工具页「文献」卡片，2026-11-27）
@@ -186,7 +192,8 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
   - `wpsfix.py` 原样独立存放，后续有新版脚本直接覆盖即可；`pdffix.py` 负责封装（按页回报进度、支持取消、保证关闭 `doc` 释放句柄、校验页数、同目录短名临时文件 + `os.replace` 原地覆盖源文件）。
   - 依赖：`pymupdf==1.27.2.3`（零额外依赖；不要升到 2.x，否则会拉入 onnxruntime/numpy 等近百 MB）+ `fonttools`；`MajingToolbox.spec` 已补充 `collect_submodules` 收全 `fontTools.ttLib.tables` 等按表名动态 import 的子模块。新增依赖会使运行时 id 变化，发布需连整包一起发。
   - **已修复检测与占用提示**：预检及运行前扫各页字体资源，出现 `WOV*`（或 `OverlayTT/OverlayCID`）自动跳过；运行前通过独立 `ctypes.WinDLL('kernel32')` 请求 `DELETE` 权限预检 WPS 锁，`os.replace` 遇共享冲突同样返回明确提示（关闭 WPS 后点行内重试按钮即可）；无文字层（扫描件）或全部字体不支持时不覆盖原文件。
-  - **界面区分**：左侧不拆成“上输入+箭头+下输出”，而是中间单个框；修复完成在原文件图标与行上原地播放 3D 翻转刷新 + 扩散波纹 + SVG 打勾 + 光带扫描动画，直观区分“直接覆盖源文件”。
+  - **选项与界面**：右侧精简为单句黑字说明 + 「直接修复原文件」（默认开，`pdf_overwrite`：开=左侧单框+原地 3D 翻转刷新/波纹/打勾/光带动画；关=切为与定图/转换一致的上下双框并另存 `<原名>_划词修复.pdf`）+ 「完成时自动打开」（默认开，`pdf_auto_open`：完成后自动用默认程序打开该 PDF，原地模式延迟 ~950ms 播完动画再开）。PPT 定图（`ppt_auto_open`）和格式转换（`cv_auto_open`）同样新增默认开启的「完成时打开位置」开关。
+  - **鲁棒打开/定位**（`py\majing\core\winopen.py`）：`api.reveal` 改用三级降级（独立 STA 线程调用 Win32 `SHOpenFolderAndSelectItems` 兼容逗号/长路径并前置窗口 → `explorer.exe /select,"<path>"` + `DEVNULL` → 打开父目录）；`api.open_path` 按 `os.startfile` → `ShellExecuteW(None)` → `reveal` 兜底，解决部分设备自动打开文件位置失效问题。
 
 ## 状态（2.0.4，2026-11-22 已发布）
 已验证：PPT 真 PowerPoint 导出、格式转换、SSH 管理、安装→运行→卸载、自动更新替换重启、真实资源管理器拖放（框变色、入队正常）、转换历史写入/重启保留、长文件名下布局无横向滚动。

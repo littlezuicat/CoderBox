@@ -100,8 +100,8 @@ export default function PptPage({ titleSlot, onBusyChange }: { titleSlot?: React
           <Box sx={{ display: 'flex', alignItems: 'center', mb: 0.6 }}><Typography variant="caption" color="text.secondary">清晰度</Typography><InfoTip text="每页图片的宽度：越大越清晰，文件也越大。" /></Box>
           <Segment disabled={busy} value={res} options={RES} onChange={setRes} />
           <Box sx={{ mt: 1.5 }}>
-            <Row label="保留演讲者备注"><Switch checked={notes} disabled={busy} onChange={(_, v) => setNotes(v)} /></Row>
-            <Row label="完成时打开位置"><Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} /></Row>
+            <Row bold label="保留演讲者备注"><Switch checked={notes} disabled={busy} onChange={(_, v) => setNotes(v)} /></Row>
+            <Row bold label="完成时打开位置"><Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} /></Row>
           </Box>
           <Box sx={{ flex: 1, minHeight: 24 }} />
           {busy

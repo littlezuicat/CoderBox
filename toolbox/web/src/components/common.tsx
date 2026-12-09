@@ -80,8 +80,15 @@ export function Segment({ value, options, onChange, disabled, fullWidth }: { val
   )
 }
 
-export function Row({ label, children }: { label: React.ReactNode; children: React.ReactNode }) {
-  return <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', py: 0.6 }}>{typeof label === 'string' ? <Typography>{label}</Typography> : <Box sx={{ display: 'inline-flex', alignItems: 'center', fontSize: 13 }}>{label}</Box>}{children}</Box>
+export function Row({ label, children, bold }: { label: React.ReactNode; children: React.ReactNode; bold?: boolean }) {
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', py: 0.6 }}>
+      <Typography component="div" sx={{ display: 'inline-flex', alignItems: 'center', fontWeight: bold ? 600 : undefined }}>
+        {label}
+      </Typography>
+      {children}
+    </Box>
+  )
 }
 
 /** 说明文字收进二级：灰色小圆“!”，悬停才显示。只给确实需要解释的地方加。 */

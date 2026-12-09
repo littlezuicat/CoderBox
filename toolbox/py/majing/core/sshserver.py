@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
-"""“共享本机 SSH”：在工具箱里开一个内置 SSH 服务，别人用 用户名 + 密码 + 端口 就能连上这台电脑（命令行、scp/sftp 都行）。
+"""“共享本机 SSH”：在工具箱里开一个内置 SSH 服务，通过公网中转把本机共享给经你点击允许的码境用户（命令行、scp/sftp、VS Code/Claude 都行）。
 
-- 一键开启：随机分配端口（尽量沿用上次的）、随机生成密码、用户名是当前登录用户；可以限定开放时长，到点自动关闭。
-- 关闭工具箱（进程退出）服务随之消失，不留后台程序。
-- 防爆破：同一个 IP 连错 5 次锁 10 分钟；每次连接都记在“连接记录”里，可以一键踢掉。
-- 权限就是当前登录用户的权限（可以运行命令、读写文件），所以密码是每次开启重新随机的 16 位。"""
+- 被控端无需登录码境账号、无需共享密码：每台设备有固定 9 位用户 ID（若登录了码境账号，也同时支持用码境用户名连接）。
+- 首次连接时弹窗显示主控方的码境用户名与头像，点击「允许」后放行并自动配置免密密钥，本次共享期间该用户无需再次授权。
+- 关闭共享后自动删除写入 ~/.ssh/authorized_keys 的临时密钥；重新开启后需再次授权（开启「长期开启」时记住已授权用户及其密钥）。"""
 import getpass
 import hmac
 import json
@@ -33,31 +32,55 @@ _KEY_TYPES = ("ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp
               "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com")
 
 
-def _pw_file():
-    return os.path.join(_data_dir(), "share_pw.bin")
+def _approved_path():
+    return os.path.join(_data_dir(), "share_approved.json")
 
 
-def _load_or_make_password(force_new=False):
-    """持久化共享密码（DPAPI 加密），让每次开启共享的连接信息保持一致；仅在用户点“重置密码”时换新。"""
-    from majing.core import account
-    p = _pw_file()
-    if not force_new and os.path.exists(p):
-        try:
-            with open(p, "rb") as f:
-                pw = account._unprotect(f.read()).decode("utf-8").strip()
-            if len(pw) >= 8:
-                return pw
-        except Exception:                                    # noqa: BLE001
-            pass
-    pw = "".join(secrets.choice(_ALPHA) for _ in range(16))
+def _load_approved():
+    """读取持久化的已授权用户（仅在开启「长期开启」时加载）。"""
     try:
-        tmp = p + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(account._protect(pw.encode("utf-8")))
-        os.replace(tmp, p)
+        with open(_approved_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        if not isinstance(d, dict):
+            return {}
+        out = {}
+        for k, v in d.items():
+            if not isinstance(v, dict):
+                continue
+            uid = str(v.get("uid") or k).strip()
+            uname = str(v.get("username") or "").strip()
+            if not uid or not uname:
+                continue
+            keys = [str(x).strip() for x in (v.get("keys") or []) if isinstance(x, str) and x.strip()]
+            out[uid] = {
+                "uid": uid, "username": uname, "name": str(v.get("name") or uname).strip(),
+                "avatar": str(v.get("avatar") or "").strip(), "ts": float(v.get("ts") or 0),
+                "keys": keys,
+            }
+        return out
+    except FileNotFoundError:
+        return {}
     except Exception as e:                                   # noqa: BLE001
-        log.warning("保存持久共享密码失败：%s", e)
-    return pw
+        log.warning("读取已授权用户列表失败：%s", e)
+        return {}
+
+
+def _save_approved(data):
+    p = _approved_path()
+    tmp = p + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, p)
+    except OSError as e:
+        log.warning("保存已授权用户列表失败：%s", e)
+
+
+def _clear_approved_file():
+    try:
+        os.remove(_approved_path())
+    except OSError:
+        pass
 
 
 def _auth_keys_path():
@@ -151,6 +174,56 @@ def cleanup_temp_keys():
     except OSError:
         pass
     return removed
+
+
+def _remove_keys_from_auth_file(key_blobs):
+    """撤销单个已授权用户时，从 authorized_keys 中删除该用户的临时公钥（不动开启共享前原有的公钥）。"""
+    targets = {b.strip() for b in (key_blobs or []) if b and b.strip()}
+    if not targets:
+        return 0
+    ak = _auth_keys_path()
+    if not os.path.exists(ak):
+        return 0
+    base = set()
+    existed = True
+    try:
+        with open(_temp_keys_state_path(), encoding="utf-8") as f:
+            st = json.load(f)
+        if isinstance(st, dict):
+            existed = bool(st.get("existed"))
+            base = set(st.get("base_blobs") or [])
+    except Exception:                                        # noqa: BLE001
+        pass
+    removable = targets - base
+    if not removable:
+        return 0
+    removed = 0
+    try:
+        with open(ak, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+        kept = []
+        for line in lines:
+            b = _extract_key_blob(line)
+            if b is not None and b in removable:
+                removed += 1
+            else:
+                kept.append(line)
+        if removed:
+            if not existed and not any(x.strip() for x in kept):
+                os.remove(ak)
+            else:
+                tmp = ak + ".tmp-share"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.writelines(kept)
+                os.replace(tmp, ak)
+    except OSError as e:
+        log.warning("移除单个用户临时公钥失败：%s", e)
+    return removed
+
+
+def get_device_id():
+    """获取（必要时自动生成）本机的固定 9 位数字用户 ID，设置页与共享页共用。"""
+    return sharetunnel.device_id(_host_key())
 
 
 def _data_dir():
@@ -437,17 +510,18 @@ class ShareServer:
     MAX_CONNECTIONS = 64                         # 同时服务的连接总数
     MAX_PER_IP = 8                               # 同一个来源最多同时几个（VS Code Remote-SSH、Termius 这类客户端一个人会开好几条）；回环地址（中转）只算总数
     LOCK_SECS = 600
+    ASK_TIMEOUT = 60                             # 弹窗等待对方点击「允许」的超时秒数
 
-    def __init__(self, on_change=None):
+    def __init__(self, on_change=None, on_ask=None):
         self.on_change = on_change or (lambda info: None)
+        self.on_ask = on_ask or (lambda req: None)
         self._lock = threading.RLock()
         self.sock = None
         self.port = 0
         self.user = ""
-        self.password = ""
         self.expires = 0            # 0 = 一直开到关闭工具箱
         self.started = 0
-        self.sessions = {}          # sid -> {ip, since, transport}
+        self.sessions = {}          # sid -> {ip, since, transport, kinds, who, uid, name, avatar}
         self.log = []               # 最近的连接记录
         self._fails = {}            # ip -> (次数, 解锁时间)
         self._ptys = {}
@@ -455,34 +529,81 @@ class ShareServer:
         self._hostkey = None
         self._sid = 0
         self._pend_kinds = {}
-        self._pend_who = {}
+        self._pend_meta = {}
+        self._approved = {}         # uid -> {uid, username, name, avatar, ts, keys: [...]}
+        self._pending = {}          # req_id -> {id, uid, username, name, avatar, since, expires, ev, decision}
         self._relay_secret = ""
         self.device_code = ""
         self._limiter = _Limiter(self.MAX_CONNECTIONS, self.MAX_PER_IP)
-        self.tunnel = sharetunnel.ShareTunnel(lambda: self._changed())      # 公网入口（反向隧道到 code.zuicat.cn，免登录用固定设备码上线）
+        self.tunnel = sharetunnel.ShareTunnel(lambda: self._changed())      # 公网入口（反向隧道到 code.zuicat.cn，免登录用固定用户 ID 上线）
         cleanup_temp_keys()                                                 # 若上次异常退出残留共享期间配置的公钥，启动时立刻清掉
+        if not settings.get("share_auto_start", False):
+            _clear_approved_file()
 
     # ------------------------------------------------------------ 状态
     @property
     def on(self):
         return self.sock is not None
 
+    def device_id(self):
+        with self._lock:
+            if not self.device_code:
+                try:
+                    self._hostkey = self._hostkey or _host_key()
+                    self.device_code = sharetunnel.device_id(self._hostkey)
+                except Exception as e:                       # noqa: BLE001
+                    log.warning("生成用户 ID 失败：%s", e)
+            return self.device_code
+
+    def _public_req(self, r):
+        return {
+            "id": r["id"], "uid": r["uid"], "username": r["username"],
+            "name": r["name"], "avatar": r["avatar"],
+            "since": r["since"], "expires": r["expires"],
+        }
+
     def info(self):
+        did = self.device_id()
         with self._lock:
             return {
-                "on": self.on, "port": self.port, "user": self.user, "password": self.password,
-                "device_code": self.device_code if self.on else "",
+                "on": self.on, "port": self.port, "user": self.user,
+                "device_id": did, "device_code": did,
                 "auto_start": bool(settings.get("share_auto_start", False)),
-                "public": self.tunnel.public if self.on else None, "tunnel_error": self.tunnel.error if self.on else "", "tunnel_running": self.tunnel.running if self.on else False,
+                "public": self.tunnel.public if self.on else None,
+                "tunnel_error": self.tunnel.error if self.on else "",
+                "tunnel_running": self.tunnel.running if self.on else False,
                 "expires": self.expires, "started": self.started,
-                "sessions": [{"sid": k, "ip": v["ip"], "since": v["since"], "kinds": list(v.get("kinds", {})), "who": v.get("who", "")} for k, v in self.sessions.items()],
+                "sessions": [{
+                    "sid": k, "ip": v["ip"], "since": v["since"],
+                    "kinds": list(v.get("kinds", {})), "who": v.get("who", ""),
+                    "uid": v.get("uid", ""), "name": v.get("name", ""), "avatar": v.get("avatar", ""),
+                } for k, v in self.sessions.items()],
+                "approved": [{
+                    "uid": v["uid"], "username": v["username"],
+                    "name": v["name"], "avatar": v["avatar"], "ts": v["ts"],
+                } for v in self._approved.values()],
+                "pending": [self._public_req(r) for r in self._pending.values()],
                 "log": list(self.log[-8:]),
             }
 
     def set_auto_start(self, on):
-        settings.set("share_auto_start", bool(on))
+        val = bool(on)
+        settings.set("share_auto_start", val)
+        with self._lock:
+            if val:
+                if self._approved:
+                    _save_approved(self._approved)
+            else:
+                _clear_approved_file()
+                if not self.on:
+                    self._approved.clear()
         self._changed()
         return {"ok": True, **self.info()}
+
+    def refresh_tunnel(self):
+        """码境账号登录/解绑/改名后同步刷新中转登记的用户名别名。"""
+        if self.on:
+            self.tunnel.refresh()
 
     def _tag(self, sid, kind):
         """记下这条连接在干什么（终端/命令/SFTP），共享窗口里显示：一个客户端（VS Code、Termius…）会同时开好几条连接。"""
@@ -502,7 +623,18 @@ class ShareServer:
         self.log.append({"t": time.time(), "text": text})
         del self.log[:-30]
 
-    # ------------------------------------------------------------ 开关
+    def _approve_locked(self, uid, username, name, avatar):
+        prev = self._approved.get(uid) or {}
+        self._approved[uid] = {
+            "uid": uid, "username": username, "name": name or username,
+            "avatar": avatar or prev.get("avatar") or "",
+            "ts": prev.get("ts") or time.time(),
+            "keys": list(prev.get("keys") or []),
+        }
+        if settings.get("share_auto_start", False):
+            _save_approved(self._approved)
+
+    # ------------------------------------------------------------ 开关与授权管理
     def start(self, seconds=0):
         with self._lock:
             if self.on:
@@ -530,16 +662,21 @@ class ShareServer:
             self.sock, self.port = sock, sock.getsockname()[1]
             settings.set("share_port", self.port)
             self.user = getpass.getuser()
-            self.password = _load_or_make_password(force_new=False)
             self._relay_secret = secrets.token_urlsafe(24)
             self.device_code = sharetunnel.device_id(self._hostkey)
             _snapshot_auth_keys()                              # 记下开启前的 authorized_keys 快照，关闭后自动删掉新增的密钥
+            if settings.get("share_auto_start", False):
+                self._approved = _load_approved()              # 长期开启：沿用已授权用户及其密钥，无需再次弹窗确认
+            else:
+                self._approved.clear()
+                _clear_approved_file()
+            self._pending.clear()
             self.started = time.time()
             self.expires = (time.time() + int(seconds)) if seconds else 0
             self._fails.clear()
             self.log.clear()
             self._stop.clear()
-            self._note("已开启，设备码 %s，端口 %d" % (self.device_code, self.port))
+            self._note("已开启，用户 ID %s，端口 %d" % (self.device_code, self.port))
             threading.Thread(target=self._accept, args=(sock,), daemon=True).start()
             threading.Thread(target=self._timer, daemon=True).start()
             self.tunnel.start(self.port, self._hostkey, self._relay_secret)
@@ -550,8 +687,15 @@ class ShareServer:
         with self._lock:
             if not self.on:
                 cleanup_temp_keys()
+                if not settings.get("share_auto_start", False):
+                    self._approved.clear()
+                    _clear_approved_file()
                 return
             self._stop.set()
+            for r in list(self._pending.values()):
+                r["decision"] = False
+                r["ev"].set()
+            self._pending.clear()
             try:
                 self.sock.close()
             except OSError:
@@ -564,31 +708,57 @@ class ShareServer:
                 except Exception:
                     pass
             self.sessions.clear()
-            self.password = ""
             self._relay_secret = ""
-            removed = cleanup_temp_keys()
+            removed = cleanup_temp_keys()                      # 关闭共享后总是清理写入 authorized_keys 的临时公钥
+            if settings.get("share_auto_start", False):
+                _save_approved(self._approved)                 # 长期开启：记住已授权用户，下次重启/重开免再次授权
+            else:
+                self._approved.clear()
+                _clear_approved_file()
             self._note(why + (("（已删除 %d 把临时密钥）" % removed) if removed else ""))
         self._changed()
 
-    def reset_password(self):
-        """重置密码：换一个新的随机密码，删除本次已配置的临时密钥，旧密码作废，所有正在连着的人立刻断开。"""
+    def respond(self, req_id, allow):
+        """响应连接授权弹窗：允许或拒绝某条待处理的连接请求。"""
         with self._lock:
-            if not self.on:
-                return {"ok": False, "error": "还没有开启共享。"}
-            self.password = _load_or_make_password(force_new=True)
-            self._fails.clear()
-            removed = cleanup_temp_keys()
-            _snapshot_auth_keys()
-            n = len(self.sessions)
-            for v in list(self.sessions.values()):
-                try:
-                    v["transport"].close()
-                except Exception:
-                    pass
-            self.sessions.clear()
-            extra = "，并删除了 %d 把临时密钥" % removed if removed else ""
-            self._note(("已重置密码，断开了所有连接" if n else "已重置密码") + extra)
+            req = self._pending.pop(str(req_id or ""), None)
+            if not req:
+                return {"ok": False, "error": "该授权请求已过期或已处理。"}
+            req["decision"] = bool(allow)
+            label = req["name"] or req["username"]
+            if allow:
+                self._approve_locked(req["uid"], req["username"], req["name"], req["avatar"])
+                self._note("已允许码境用户 %s（%s）连接" % (label, req["username"]))
+            else:
+                self._note("已拒绝码境用户 %s 的连接请求" % label)
+            req["ev"].set()
         self._changed()
+        return {"ok": True, **self.info()}
+
+    def revoke(self, uid):
+        """取消某个用户的授权：断开其所有活跃会话、移出已授权列表，并删除其临时公钥。"""
+        uid = str(uid or "").strip()
+        with self._lock:
+            ent = self._approved.pop(uid, None)
+            if settings.get("share_auto_start", False):
+                _save_approved(self._approved)
+            else:
+                _clear_approved_file()
+            if ent:
+                _remove_keys_from_auth_file(ent.get("keys") or [])
+                uname = ent.get("username") or ""
+                for v in list(self.sessions.values()):
+                    if v.get("uid") == uid or (uname and v.get("who") == uname):
+                        try:
+                            v["transport"].close()
+                        except Exception:
+                            pass
+                self._note("已取消码境用户 %s 的授权" % (ent.get("name") or uname or uid))
+        self._changed()
+        return {"ok": True, **self.info()}
+
+    def reset_password(self):
+        """兼容旧接口：现已取消共享密码，直接返回当前状态。"""
         return {"ok": True, **self.info()}
 
     def kick(self, sid):
@@ -651,8 +821,8 @@ class ShareServer:
                 pass
             return
         ok = False
-        # 等认证通过（最多 30 秒），之后一直挂到连接结束
-        for _ in range(300):
+        # 等认证通过（最多 75 秒，覆盖 60 秒弹窗授权等待），之后一直挂到连接结束
+        for _ in range(750):
             if t.is_authenticated():
                 ok = True
                 break
@@ -660,65 +830,161 @@ class ShareServer:
                 break
             time.sleep(0.1)
         if not ok:
+            with self._lock:
+                self._pend_meta.pop(sid, None)
+                self._pend_kinds.pop(sid, None)
             t.close()
             return
         with self._lock:
-            self.sessions[sid] = {"ip": ip, "since": time.time(), "transport": t, "kinds": self._pend_kinds.pop(sid, {}), "who": self._pend_who.pop(sid, "")}
-            self._note("%s 已连接" % ip)
+            meta = self._pend_meta.pop(sid, {})
+            self.sessions[sid] = {
+                "ip": ip, "since": time.time(), "transport": t,
+                "kinds": self._pend_kinds.pop(sid, {}),
+                "who": meta.get("who", ""), "uid": meta.get("uid", ""),
+                "name": meta.get("name", ""), "avatar": meta.get("avatar", ""),
+            }
+            label = meta.get("name") or meta.get("who") or ip
+            self._note("%s 已连接" % label)
         self._changed()
         while t.is_active() and not self._stop.is_set():
             time.sleep(0.5)
         t.close()
         with self._lock:
-            if self.sessions.pop(sid, None):
-                self._note("%s 已断开" % ip)
+            ent = self.sessions.pop(sid, None)
+            if ent:
+                self._note("%s 已断开" % (ent.get("name") or ent.get("who") or ip))
         self._changed()
 
     def _auth_pubkey(self, ip, username, key, sid):
-        now = time.time()
+        return False                                        # 仅通过公网中转（已核验码境身份与授权）放行
+
+    def _auth_relay_ask(self, body, ask, sid):
+        try:
+            meta = json.loads(body)
+        except Exception:                                   # noqa: BLE001
+            return False
+        if not isinstance(meta, dict):
+            return False
+        uid = str(meta.get("uid") or "").strip()
+        uname = str(meta.get("username") or "").strip()[:32]
+        name = str(meta.get("name") or uname).strip()[:64]
+        avatar = str(meta.get("avatar") or "").strip()[:512]
+        if not uid or not uname:
+            return False
+        req_to_emit = None
         with self._lock:
-            if not self.on:
+            if not self.on or self._stop.is_set():
                 return False
-            _, until = self._fails.get(ip, (0, 0))
-            if until > now:
+            # 已授权过：直接放行，不再弹窗
+            if uid in self._approved:
+                ent = self._approved[uid]
+                if name and ent.get("name") != name:
+                    ent["name"] = name
+                if avatar and ent.get("avatar") != avatar:
+                    ent["avatar"] = avatar
+                if uname and ent.get("username") != uname:
+                    ent["username"] = uname
+                self._pend_meta[sid] = {"uid": uid, "who": uname, "name": ent["name"], "avatar": ent["avatar"]}
+                return True
+            if not ask:
                 return False
-            user_ok = username.lower() == self.user.lower() or (ip == "127.0.0.1" and (username == "relay" or username.startswith("relay+")))
-            if not user_ok:
+            # 同一用户已在等待确认：复用同一个弹窗事件，不重复弹
+            existing = next((r for r in self._pending.values() if r["uid"] == uid), None)
+            if existing is not None:
+                req = existing
+            else:
+                now = time.time()
+                req = {
+                    "id": secrets.token_hex(8), "uid": uid, "username": uname,
+                    "name": name, "avatar": avatar, "since": now,
+                    "expires": now + self.ASK_TIMEOUT, "ev": threading.Event(), "decision": None,
+                }
+                self._pending[req["id"]] = req
+                req_to_emit = self._public_req(req)
+        if req_to_emit is not None:
+            try:
+                self.on_ask(req_to_emit)
+            except Exception:                               # noqa: BLE001
+                pass
+            self._changed()
+        req["ev"].wait(self.ASK_TIMEOUT)
+        timed_out_changed = False
+        with self._lock:
+            if req["decision"] is None:
+                if self._pending.pop(req["id"], None) is not None:
+                    req["decision"] = False
+                    req["ev"].set()
+                    self._note("等待码境用户 %s 授权超时" % (name or uname))
+                    timed_out_changed = True
+                ok = False
+            else:
+                ok = bool(req["decision"]) and self.on and not self._stop.is_set()
+            if ok:
+                self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar}
+        if timed_out_changed:
+            self._changed()
+        return ok
+
+    def _auth_relay_key(self, username, body, sid):
+        uid = ""
+        uname = username[10:][:32]
+        name = uname
+        avatar = ""
+        kstr = ""
+        s = (body or "").strip()
+        if s.startswith("{"):
+            try:
+                meta = json.loads(s)
+            except Exception:                               # noqa: BLE001
                 return False
-            kstr = "%s %s" % (key.get_name(), key.get_base64())
-            if kstr not in _authorized_blobs():
+            if not isinstance(meta, dict):
                 return False
-            self._fails.pop(ip, None)
-            if username.startswith("relay+"):
-                self._pend_who[sid] = username[6:][:32]
+            uid = str(meta.get("uid") or "").strip()
+            uname = str(meta.get("username") or uname).strip()[:32]
+            name = str(meta.get("name") or uname).strip()[:64]
+            avatar = str(meta.get("avatar") or "").strip()[:512]
+            kstr = str(meta.get("key") or "").strip()
+        else:
+            kstr = s
+        if not kstr:
+            return False
+        with self._lock:
+            if not self.on or self._stop.is_set():
+                return False
+            ent = self._approved.get(uid) if uid else None
+            if ent is None and uname:
+                ent = next((v for v in self._approved.values() if v.get("username", "").lower() == uname.lower()), None)
+            if ent is None:
+                return False                                # 未经本机点击授权（或已关闭重开/被撤销）：拒绝密钥登录
+            in_file = kstr in _authorized_blobs()
+            in_saved = kstr in (ent.get("keys") or [])
+            if not (in_file or in_saved):
+                return False
+            if in_file and not in_saved:
+                ent.setdefault("keys", []).append(kstr)
+                if settings.get("share_auto_start", False):
+                    _save_approved(self._approved)          # 长期开启：记住该用户公钥，关闭清理 authorized_keys 后重开仍免密
+            self._pend_meta[sid] = {
+                "uid": ent["uid"], "who": ent["username"],
+                "name": name or ent.get("name") or ent["username"],
+                "avatar": avatar or ent.get("avatar") or "",
+            }
             return True
 
     def _auth(self, ip, username, password, sid):
-        now = time.time()
+        if ip != "127.0.0.1":
+            return False
         with self._lock:
-            n, until = self._fails.get(ip, (0, 0))
-            if until > now:
+            if not self.on or not self._relay_secret:
                 return False
-            # 经中转核验私钥签名和码境账号后的公钥登录：校验本次共享的内部秘钥 + 该公钥在本机 authorized_keys 中
-            if ip == "127.0.0.1" and username.startswith("relay-key+"):
-                sec, sep, kstr = (password or "").partition("\n")
-                if (self.on and sep and self._relay_secret and hmac.compare_digest(sec.encode(), self._relay_secret.encode())
-                        and kstr.strip() in _authorized_blobs()):
-                    self._fails.pop(ip, None)
-                    self._pend_who[sid] = username[10:][:32]
-                    return True
-                return False
-            good = self.on and hmac.compare_digest(password.encode(), self.password.encode()) and (username.lower() == self.user.lower() or (ip == "127.0.0.1" and (username == "relay" or username.startswith("relay+"))))
-            if good:
-                self._fails.pop(ip, None)
-                if username.startswith("relay+"):
-                    self._pend_who[sid] = username[6:][:32]        # 经中转真实核实过的码境用户名
-                return True
-            n += 1
-            self._fails[ip] = (n, now + self.LOCK_SECS if n >= self.MAX_FAILS else 0)
-            self._note("%s 密码错误（%d/%d）%s" % (ip, n, self.MAX_FAILS, "，已锁定 10 分钟" if n >= self.MAX_FAILS else ""))
-        time.sleep(1.0)
-        self._changed()
+            secret = self._relay_secret
+        sec, sep, body = (password or "").partition("\n")
+        if not sep or not hmac.compare_digest(sec.encode(), secret.encode()):
+            return False
+        if username in ("relay-ask", "relay-chk"):
+            return self._auth_relay_ask(body, ask=(username == "relay-ask"), sid=sid)
+        if username.startswith("relay-key+"):
+            return self._auth_relay_key(username, body, sid=sid)
         return False
 
     # ------------------------------------------------------------ 会话内容

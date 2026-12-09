@@ -8,7 +8,7 @@ OVERVIEW = """coderland —— 码境工具箱的命令行（给 Agent 和习惯
 
 命令一览（每个命令都能加 --help 看参数和示例）：
   主机   hosts   添加 / 列出 / 修改 / 删除 / 检测连通性 / 配 SSH 密钥
-         -ssh    连接对方共享的设备：自动验码境登录、填备注、配免密密钥（如 coderland -ssh d8f3a2c1）
+         -ssh    连接对方共享的设备（无需密码，支持用户 ID 或用户名）：如 coderland -ssh 482910374
   远程   exec    在主机上执行命令，实时返回输出，退出码原样传回
          fs      远程文件：ls cat write mkdir mv cp rm restore upload download find grep archive extract
          sysinfo 主机的系统信息（CPU / 内存 / 磁盘）
@@ -39,7 +39,7 @@ OVERVIEW_EPILOG = """快速上手：
   coderland doctor                                 看看环境缺什么
   coderland hosts add gpu4 --cmd "ssh -p 30046 root@1.2.3.4" --password-env PW
   coderland hosts key gpu4                         配上通用密钥，以后不用密码
-  coderland -ssh d8f3a2c1                          连接对方共享的设备并自动配密钥
+  coderland -ssh 482910374                         连接对方共享的设备（支持用户 ID / 用户名）
   coderland exec gpu4 -- nvidia-smi -L             在主机上跑命令
   coderland fs upload gpu4 ./train.py /data/proj   传文件
   coderland --help 看这页；coderland <命令> --help 看某个命令；coderland guide 看完整教程

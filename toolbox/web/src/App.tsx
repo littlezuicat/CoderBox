@@ -13,7 +13,7 @@ import Logo from './components/logo'
 import { api, emitLocal, isReal } from './bridge'
 import { NavIcon } from './components/nav-icons'
 import { initSettings, useEvent } from './hooks'
-import { ShareToast } from './components/share-people'
+import { ShareApprovalDialog, ShareToast } from './components/share-people'
 import FilesPage from './pages/files'
 import LibraryPage from './pages/library'
 import OnlinePage from './pages/online'
@@ -257,6 +257,7 @@ export default function App() {
           </Box>
         </Paper>
         <ShareToast />
+        <ShareApprovalDialog />
       </ThemeProvider>
     )
   }
@@ -291,6 +292,7 @@ export default function App() {
         </div>
       </Paper>
       <ShareToast />
+      <ShareApprovalDialog />
     </ThemeProvider>
   )
 }

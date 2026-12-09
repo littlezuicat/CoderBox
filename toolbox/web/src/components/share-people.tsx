@@ -1,18 +1,30 @@
-import { Alert, Snackbar } from '@mui/material'
+import { Alert, Avatar, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Snackbar, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
+import { rounded } from './common'
 import { useEvent } from '../hooks'
 
-// 同一个人的多条连接（一个客户端会同时开好几条）合并成一项：公网按码境用户名，其它按来源地址
+export type ShareAskReq = {
+  id: string
+  uid: string
+  username: string
+  name: string
+  avatar: string
+  since: number
+  expires: number
+}
+
+// 同一个人的多条连接（一个客户端会同时开好几条）合并成一项：公网按码境 uid/用户名，其它按来源地址
 export function groupSessions(list: any[]) {
-  const m = new Map<string, { key: string; label: string; since: number; sids: any[] }>()
+  const m = new Map<string, { key: string; uid: string; who: string; name: string; avatar: string; label: string; since: number; sids: any[] }>()
   for (const x of list || []) {
     const pub = x.ip === '127.0.0.1'
-    const key = pub ? `w:${x.who || ''}` : `i:${x.ip}`
+    const key = pub ? `w:${x.uid || x.who || ''}` : `i:${x.ip}`
     const g = m.get(key)
+    const display = x.name && x.who && x.name !== x.who ? `${x.name} (@${x.who})` : (x.name || (x.who ? `码境用户 ${x.who}` : '公网访客'))
     if (g) { g.sids.push(x.sid); g.since = Math.min(g.since, x.since) }
-    else m.set(key, { key, label: pub ? (x.who ? `码境用户 ${x.who}` : '公网访客') : x.ip, since: x.since, sids: [x.sid] })
+    else m.set(key, { key, uid: x.uid || '', who: x.who || '', name: x.name || '', avatar: x.avatar || '', label: pub ? display : x.ip, since: x.since, sids: [x.sid] })
   }
   return [...m.values()]
 }
@@ -37,5 +49,84 @@ export function ShareToast() {
     <Snackbar open={open} autoHideDuration={6000} onClose={(_, r) => { if (r !== 'clickaway') setOpen(false) }} anchorOrigin={{ vertical: 'top', horizontal: 'right' }} sx={{ top: '64px !important' }}>
       <Alert severity="info" variant="filled" onClose={() => setOpen(false)} sx={{ borderRadius: 2 }}>{text}</Alert>
     </Snackbar>
+  )
+}
+
+// 有人尝试连接共享电脑时全局弹出授权询问框（显示主控的码境用户名与头像，挂在 App 最外层）
+export function ShareApprovalDialog() {
+  const [reqs, setReqs] = useState<ShareAskReq[]>([])
+  const [busy, setBusy] = useState(false)
+  const [now, setNow] = useState(() => Date.now() / 1000)
+
+  useEffect(() => {
+    api.share_info().then((d: any) => {
+      if (d?.on && Array.isArray(d.pending) && d.pending.length) setReqs(d.pending)
+    }).catch(() => { /* */ })
+  }, [])
+
+  useEvent('share:ask', (req: ShareAskReq) => {
+    if (!req?.id) return
+    setReqs((prev) => (prev.some((x) => x.id === req.id) ? prev : [...prev, req]))
+    setNow(Date.now() / 1000)
+  })
+
+  useEvent('share:state', (d: any) => {
+    if (!d?.on) { setReqs([]); setBusy(false); return }
+    if (Array.isArray(d.pending)) {
+      setReqs(d.pending)
+      if (!d.pending.length) setBusy(false)
+    }
+  })
+
+  const cur = reqs[0] || null
+  useEffect(() => {
+    if (!cur) return
+    const t = setInterval(() => setNow(Date.now() / 1000), 1000)
+    return () => clearInterval(t)
+  }, [cur?.id])
+
+  if (!cur) return null
+  const left = Math.max(0, Math.ceil((cur.expires || (cur.since + 60)) - now))
+  const displayName = cur.name || cur.username || '码境用户'
+
+  const reply = async (allow: boolean) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await api.share_respond(cur.id, allow)
+    } finally {
+      setBusy(false)
+      setReqs((prev) => prev.filter((x) => x.id !== cur.id))
+    }
+  }
+
+  return (
+    <Dialog open maxWidth="xs" fullWidth disableEscapeKeyDown PaperProps={{ sx: { borderRadius: 3 } }}>
+      <DialogTitle sx={{ fontWeight: 700, pb: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <span>远程连接请求</span>
+        {reqs.length > 1 && <Typography variant="caption" color="text.secondary">还有 {reqs.length - 1} 个等待中</Typography>}
+      </DialogTitle>
+      <DialogContent sx={{ pt: '8px !important' }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.8, p: 1.5, mb: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
+          <Avatar src={cur.avatar || undefined} sx={{ width: 52, height: 52, bgcolor: 'primary.main', fontWeight: 700, fontSize: 20 }}>
+            {displayName[0]?.toUpperCase() || '?'}
+          </Avatar>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography noWrap sx={{ fontWeight: 700, fontSize: 16 }}>{displayName}</Typography>
+            {cur.username && <Typography noWrap variant="caption" color="text.secondary">@{cur.username}</Typography>}
+          </Box>
+        </Box>
+        <Typography variant="body2" sx={{ lineHeight: 1.75 }}>
+          该码境用户正在请求远程连接你的电脑（允许后可运行命令、读写文件）。
+        </Typography>
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.8 }}>
+          允许后，本次共享期间该用户无需再次确认（剩余 {left} 秒）。
+        </Typography>
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2, gap: 1 }}>
+        <Button variant="outlined" color="inherit" sx={rounded} disabled={busy} onClick={() => reply(false)}>拒绝</Button>
+        <Button variant="contained" sx={rounded} disabled={busy} onClick={() => reply(true)}>允许连接</Button>
+      </DialogActions>
+    </Dialog>
   )
 }

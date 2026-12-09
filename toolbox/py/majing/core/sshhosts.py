@@ -631,6 +631,8 @@ def _drain(q, pending, n, cur, on_better):
 
 
 RELAY_TOKEN_PREFIX = "\x00cl1\x00"
+RELAY_ASK_PREFIX = "\x00cl2\x00"
+RELAY_CHK_PREFIX = "\x00cl2c\x00"
 
 
 def is_share_relay(host, port):
@@ -805,16 +807,23 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
         p = {**p, "jump": ""}
     relay = is_share_relay(host, port)
     relay_tok = _relay_token() if relay else ""
+    allow_ask = bool(p.get("allow_ask"))
     user = (p.get("user") or getpass.getuser()).partition("+")[0] if relay else (p.get("user") or getpass.getuser())
     attempts = []
     if use_key:
         for kp in _key_candidates(p):
             attempts.append(("key", kp))
-    if use_password and p.get("password"):
+    if relay:
+        if allow_ask:
+            attempts.append(("share_ask", None))
+        elif use_password:
+            attempts.append(("share_check", None))
+    elif use_password and p.get("password"):
         attempts.append(("password", None))
     if not attempts:
         raise AuthError("这个主机还没有密码，也没有可用的私钥。")
     last = None
+    ask_elapsed = 0.0
     max_tries = 4 if not retry_slow else 3
     for via, kp in attempts:
         for tries in range(max_tries):
@@ -829,15 +838,20 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
             chan = None
             t_try = time.time()
             try:
-                kw = dict(hostname=host, port=port, username=user, timeout=timeout, banner_timeout=bt, auth_timeout=at,
+                cur_at = max(at, 75) if via == "share_ask" else at
+                kw = dict(hostname=host, port=port, username=user, timeout=timeout, banner_timeout=bt, auth_timeout=cur_at,
                           allow_agent=False, look_for_keys=False)
                 if jump:
                     chan = _jump_channel(p, host, port, timeout)       # 每次登录尝试要一条新通道（通道只能用一次）
                     kw["sock"] = chan
                 if via == "key":
                     kw["pkey"] = _load_key(kp)
+                elif via == "share_ask":
+                    kw["password"] = RELAY_ASK_PREFIX + relay_tok
+                elif via == "share_check":
+                    kw["password"] = RELAY_CHK_PREFIX + relay_tok
                 else:
-                    kw["password"] = (RELAY_TOKEN_PREFIX + relay_tok + "\x00" + p["password"]) if relay else p["password"]
+                    kw["password"] = p["password"]
                 c.connect(**kw)
                 try:
                     c.save_host_keys(kh)
@@ -855,7 +869,7 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                     tr.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8 * 1024 * 1024)
                 except Exception:                                    # noqa: BLE001
                     pass
-                return c, via
+                return c, ("share" if via in ("share_ask", "share_check") else via)
             except Exception as e:
                 c.close()
                 if chan is not None:
@@ -866,6 +880,8 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                 if isinstance(e, JumpError):
                     raise
                 last = e
+                if via == "share_ask":
+                    ask_elapsed = time.time() - t_try
                 msg = str(e).lower()
                 transient = (isinstance(e, paramiko.SSHException) and ("banner" in msg or "negotiation" in msg)) or _winerr(e) in (10013, 10048, 10053, 10054)
                 # 握手被掐断这类偶发错误要留在“日志”档（排查“等一会儿/重启就好了”的问题靠它）：第几次尝试、经没经跳板、具体异常
@@ -890,7 +906,11 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
             raise
         except Exception:                                    # noqa: BLE001
             pass
-        raise AuthError("认证失败：共享密码不对、对方已关闭共享，或密钥已失效。")
+        if allow_ask:
+            if ask_elapsed >= 55 or "timeout" in str(last).lower():
+                raise AuthError("等待对方点击「允许」超时（60 秒），请提醒对方确认后重试。")
+            raise AuthError("连接未通过：对方拒绝了连接、未开启共享，或用户 ID / 用户名不对。")
+        raise AuthError("对方未开启共享或需要重新授权（请在「共享设备」或终端运行 coderland -ssh 重新连接）。")
     raise AuthError(_explain(last, host, port))
 
 
@@ -1347,14 +1367,14 @@ def setup_key_for(alias):
 
 
 def connect_share(code, alias="", password="", on_step=None):
-    """主控连接一台共享设备（coderland -ssh <设备码> 与工具箱添加主机共用）：
-    校验码境登录 → 测试连接 → 保存主机并设置备注（别名）→ 绑定公钥到码境账号并自动配置免密密钥。"""
+    """主控连接一台共享设备（coderland -ssh <用户ID或用户名> 与工具箱界面共用）：
+    校验码境登录 → 连接并等待对方点击「允许」授权（已授权则直接通过）→ 保存主机备注（别名）→ 绑定公钥并自动配置免密密钥。"""
     from majing import APP_VERSION
     from majing.core import sharetunnel
 
     code = (code or "").strip()
     if not code or not sharetunnel.NAME_RE.match(code):
-        return {"ok": False, "error": "设备码格式不对（只能含字母、数字、点、横线和下划线）。"}
+        return {"ok": False, "error": "用户 ID 或用户名格式不对（只能含字母、数字、点、横线和下划线）。"}
     alias = (alias or "").strip() or code
     if not _ALIAS.match(alias):
         return {"ok": False, "error": "主机备注（别名）只能用字母、数字、点、横线和下划线（最长 64 位），方便直接 ssh <备注>。"}
@@ -1374,11 +1394,13 @@ def connect_share(code, alias="", password="", on_step=None):
         if h["alias"] == alias and not (is_share_relay(h.get("host"), h.get("port")) and (h.get("user") or "").partition("+")[0].lower() == code.lower()):
             return {"ok": False, "error": "备注“%s”已被另一台主机占用，请换一个备注。" % alias}
 
-    # 2) 测试连接（先确保若已有密钥已绑定，无密码时直接试密钥；有密码则用密码连）
+    # 2) 连接（已有有效密钥直接通过；否则向对方发起授权请求，在对方界面弹窗等待点击「允许」）
     if on_step:
-        on_step("test")
-    pw = (password or "").strip()
-    test_p = {"alias": alias, "host": host, "port": port, "user": code, "password": pw, "identity": (existing or {}).get("identity", "")}
+        on_step("approve")
+    test_p = {
+        "alias": alias, "host": host, "port": port, "user": code, "password": "",
+        "identity": (existing or {}).get("identity", ""), "allow_ask": True,
+    }
     r = test(test_p)
     if not r.get("ok"):
         return {"ok": False, "need_login": bool(r.get("need_login")), "error": r.get("error") or "连接失败。"}
@@ -1388,8 +1410,9 @@ def connect_share(code, alias="", password="", on_step=None):
         on_step("save")
     old_alias = existing["alias"] if existing else None
     try:
-        saved = save_host({"alias": alias, "host": host, "port": port, "user": code, "password": pw,
+        saved = save_host({"alias": alias, "host": host, "port": port, "user": code, "password": "",
                            "identity": (existing or {}).get("identity", "")}, old_alias)
+        clear_password(alias)
     except Exception as e:                                   # noqa: BLE001
         return {"ok": False, "error": "保存主机配置失败：%s" % e}
 

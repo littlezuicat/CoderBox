@@ -111,10 +111,23 @@ def _norm_exec(rest):
     return opts + [host, "--"] + rest[i:]
 
 
+def _norm_share_ssh(argv):
+    """兼容 `coderland -ssh <设备码>` / `coderland --ssh <设备码>` 简写（转成子命令 ssh），不影响 exec 等后面的命令参数。"""
+    out = list(argv)
+    common = {"--json", "-q", "--quiet", "-y", "--yes", "--debug"}
+    for i, t in enumerate(out):
+        if t in common:
+            continue
+        if t in ("-ssh", "--ssh"):
+            out[i] = "ssh"
+        break
+    return out
+
+
 def _parse(parser, argv):
     """逐级找到要执行的（子）命令，再用“选项和位置参数可以混着写”的方式解析它的参数
     （argparse 默认不允许 `fs ls 主机 --dirs /路径` 这种写法，Agent 经常这么写）。"""
-    cur, rest, names = parser, list(argv), []
+    cur, rest, names = parser, _norm_share_ssh(argv), []
     while True:
         sp = next((x for x in cur._actions if isinstance(x, argparse._SubParsersAction)), None)
         if sp is None:

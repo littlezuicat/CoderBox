@@ -7,6 +7,8 @@
 - 权限就是当前登录用户的权限（可以运行命令、读写文件），所以密码是每次开启重新随机的 16 位。"""
 import getpass
 import hmac
+import json
+import logging
 import os
 import posixpath
 import re
@@ -26,6 +28,129 @@ from majing.settings import settings
 
 NOWIN = 0x08000000 if sys.platform == "win32" else 0
 _ALPHA = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+log = logging.getLogger("majing.share")
+_KEY_TYPES = ("ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+              "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com")
+
+
+def _pw_file():
+    return os.path.join(_data_dir(), "share_pw.bin")
+
+
+def _load_or_make_password(force_new=False):
+    """持久化共享密码（DPAPI 加密），让每次开启共享的连接信息保持一致；仅在用户点“重置密码”时换新。"""
+    from majing.core import account
+    p = _pw_file()
+    if not force_new and os.path.exists(p):
+        try:
+            with open(p, "rb") as f:
+                pw = account._unprotect(f.read()).decode("utf-8").strip()
+            if len(pw) >= 8:
+                return pw
+        except Exception:                                    # noqa: BLE001
+            pass
+    pw = "".join(secrets.choice(_ALPHA) for _ in range(16))
+    try:
+        tmp = p + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(account._protect(pw.encode("utf-8")))
+        os.replace(tmp, p)
+    except Exception as e:                                   # noqa: BLE001
+        log.warning("保存持久共享密码失败：%s", e)
+    return pw
+
+
+def _auth_keys_path():
+    d = os.environ.get("CLAUDE_SSH_DIR") or os.path.join(os.path.expanduser("~"), ".ssh")
+    return os.path.join(d, "authorized_keys")
+
+
+def _temp_keys_state_path():
+    return os.path.join(_data_dir(), "share_temp_keys.json")
+
+
+def _extract_key_blob(line):
+    """从 authorized_keys 一行里提取 "<类型> <base64>"；注释/空行返回 None。"""
+    s = (line or "").lstrip("\ufeff").strip()
+    if not s or s.startswith("#"):
+        return None
+    parts = s.split()
+    for i, tok in enumerate(parts):
+        if tok in _KEY_TYPES and i + 1 < len(parts):
+            return "%s %s" % (tok, parts[i + 1])
+    return None
+
+
+def _authorized_blobs():
+    p = _auth_keys_path()
+    out = set()
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                b = _extract_key_blob(line)
+                if b:
+                    out.add(b)
+    except OSError:
+        pass
+    return out
+
+
+def _snapshot_auth_keys():
+    """开启共享时记录原有的 authorized_keys 快照，关闭/崩溃恢复时只删除共享期间新增的公钥，绝不动用户原有的密钥。"""
+    p = _auth_keys_path()
+    state = {"existed": os.path.exists(p), "base_blobs": sorted(_authorized_blobs())}
+    sp = _temp_keys_state_path()
+    tmp = sp + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+        os.replace(tmp, sp)
+    except OSError as e:
+        log.warning("保存共享密钥快照失败：%s", e)
+
+
+def cleanup_temp_keys():
+    """删除本次共享期间写入 authorized_keys 的临时公钥（保留开启共享前已有的公钥）。返回删除条数。"""
+    sp = _temp_keys_state_path()
+    if not os.path.exists(sp):
+        return 0
+    try:
+        with open(sp, encoding="utf-8") as f:
+            st = json.load(f)
+    except Exception:                                        # noqa: BLE001
+        st = None
+    removed = 0
+    if isinstance(st, dict):
+        existed = bool(st.get("existed"))
+        base = set(st.get("base_blobs") or [])
+        ak = _auth_keys_path()
+        if os.path.exists(ak):
+            try:
+                with open(ak, encoding="utf-8", errors="replace") as f:
+                    lines = f.readlines()
+                kept = []
+                for line in lines:
+                    b = _extract_key_blob(line)
+                    if b is not None and b not in base:
+                        removed += 1
+                    else:
+                        kept.append(line)
+                if removed:
+                    if not existed and not any(x.strip() for x in kept):
+                        os.remove(ak)
+                    else:
+                        tmp = ak + ".tmp-share"
+                        with open(tmp, "w", encoding="utf-8") as f:
+                            f.writelines(kept)
+                        os.replace(tmp, ak)
+                    log.info("共享关闭：已自动删除 %d 把临时配置的 SSH 公钥", removed)
+            except OSError as e:
+                log.warning("清理共享临时公钥失败：%s", e)
+    try:
+        os.remove(sp)
+    except OSError:
+        pass
+    return removed
 
 
 def _data_dir():
@@ -269,7 +394,10 @@ class _Iface(paramiko.ServerInterface):
         self.size = {}
 
     def get_allowed_auths(self, username):
-        return "password"
+        return "publickey,password"
+
+    def check_auth_publickey(self, username, key):
+        return paramiko.AUTH_SUCCESSFUL if self.srv._auth_pubkey(self.ip, username, key, self.sid) else paramiko.AUTH_FAILED
 
     def check_auth_password(self, username, password):
         return paramiko.AUTH_SUCCESSFUL if self.srv._auth(self.ip, username, password, self.sid) else paramiko.AUTH_FAILED
@@ -328,8 +456,11 @@ class ShareServer:
         self._sid = 0
         self._pend_kinds = {}
         self._pend_who = {}
+        self._relay_secret = ""
+        self.device_code = ""
         self._limiter = _Limiter(self.MAX_CONNECTIONS, self.MAX_PER_IP)
-        self.tunnel = sharetunnel.ShareTunnel(lambda: self._changed())      # 公网入口（反向隧道到 code.zuicat.cn）；没有隧道密钥的电脑上不启用
+        self.tunnel = sharetunnel.ShareTunnel(lambda: self._changed())      # 公网入口（反向隧道到 code.zuicat.cn，免登录用固定设备码上线）
+        cleanup_temp_keys()                                                 # 若上次异常退出残留共享期间配置的公钥，启动时立刻清掉
 
     # ------------------------------------------------------------ 状态
     @property
@@ -340,11 +471,18 @@ class ShareServer:
         with self._lock:
             return {
                 "on": self.on, "port": self.port, "user": self.user, "password": self.password,
+                "device_code": self.device_code if self.on else "",
+                "auto_start": bool(settings.get("share_auto_start", False)),
                 "public": self.tunnel.public if self.on else None, "tunnel_error": self.tunnel.error if self.on else "", "tunnel_running": self.tunnel.running if self.on else False,
                 "expires": self.expires, "started": self.started,
                 "sessions": [{"sid": k, "ip": v["ip"], "since": v["since"], "kinds": list(v.get("kinds", {})), "who": v.get("who", "")} for k, v in self.sessions.items()],
                 "log": list(self.log[-8:]),
             }
+
+    def set_auto_start(self, on):
+        settings.set("share_auto_start", bool(on))
+        self._changed()
+        return {"ok": True, **self.info()}
 
     def _tag(self, sid, kind):
         """记下这条连接在干什么（终端/命令/SFTP），共享窗口里显示：一个客户端（VS Code、Termius…）会同时开好几条连接。"""
@@ -369,9 +507,7 @@ class ShareServer:
         with self._lock:
             if self.on:
                 return {"ok": False, "error": "已经开启了。"}
-            bad = sharetunnel.precheck()                    # 没绑定码境账号 / 码境用户名不是英文：不允许共享
-            if bad:
-                return {"ok": False, "error": bad}
+            cleanup_temp_keys()
             try:
                 self._hostkey = self._hostkey or _host_key()
             except Exception as e:
@@ -394,22 +530,26 @@ class ShareServer:
             self.sock, self.port = sock, sock.getsockname()[1]
             settings.set("share_port", self.port)
             self.user = getpass.getuser()
-            self.password = "".join(secrets.choice(_ALPHA) for _ in range(16))
+            self.password = _load_or_make_password(force_new=False)
+            self._relay_secret = secrets.token_urlsafe(24)
+            self.device_code = sharetunnel.device_id(self._hostkey)
+            _snapshot_auth_keys()                              # 记下开启前的 authorized_keys 快照，关闭后自动删掉新增的密钥
             self.started = time.time()
             self.expires = (time.time() + int(seconds)) if seconds else 0
             self._fails.clear()
             self.log.clear()
             self._stop.clear()
-            self._note("已开启，端口 %d" % self.port)
+            self._note("已开启，设备码 %s，端口 %d" % (self.device_code, self.port))
             threading.Thread(target=self._accept, args=(sock,), daemon=True).start()
             threading.Thread(target=self._timer, daemon=True).start()
-            self.tunnel.start(self.port)
+            self.tunnel.start(self.port, self._hostkey, self._relay_secret)
         self._changed()
         return {"ok": True, **self.info()}
 
     def stop(self, why="已关闭"):
         with self._lock:
             if not self.on:
+                cleanup_temp_keys()
                 return
             self._stop.set()
             try:
@@ -425,16 +565,20 @@ class ShareServer:
                     pass
             self.sessions.clear()
             self.password = ""
-            self._note(why)
+            self._relay_secret = ""
+            removed = cleanup_temp_keys()
+            self._note(why + (("（已删除 %d 把临时密钥）" % removed) if removed else ""))
         self._changed()
 
     def reset_password(self):
-        """重置密码：换一个新的随机密码，旧密码作废，所有正在连着的人立刻断开（要用新密码重新连）。"""
+        """重置密码：换一个新的随机密码，删除本次已配置的临时密钥，旧密码作废，所有正在连着的人立刻断开。"""
         with self._lock:
             if not self.on:
                 return {"ok": False, "error": "还没有开启共享。"}
-            self.password = "".join(secrets.choice(_ALPHA) for _ in range(16))
+            self.password = _load_or_make_password(force_new=True)
             self._fails.clear()
+            removed = cleanup_temp_keys()
+            _snapshot_auth_keys()
             n = len(self.sessions)
             for v in list(self.sessions.values()):
                 try:
@@ -442,7 +586,8 @@ class ShareServer:
                 except Exception:
                     pass
             self.sessions.clear()
-            self._note("已重置密码，断开了所有连接" if n else "已重置密码")
+            extra = "，并删除了 %d 把临时密钥" % removed if removed else ""
+            self._note(("已重置密码，断开了所有连接" if n else "已重置密码") + extra)
         self._changed()
         return {"ok": True, **self.info()}
 
@@ -529,17 +674,45 @@ class ShareServer:
                 self._note("%s 已断开" % ip)
         self._changed()
 
+    def _auth_pubkey(self, ip, username, key, sid):
+        now = time.time()
+        with self._lock:
+            if not self.on:
+                return False
+            _, until = self._fails.get(ip, (0, 0))
+            if until > now:
+                return False
+            user_ok = username.lower() == self.user.lower() or (ip == "127.0.0.1" and (username == "relay" or username.startswith("relay+")))
+            if not user_ok:
+                return False
+            kstr = "%s %s" % (key.get_name(), key.get_base64())
+            if kstr not in _authorized_blobs():
+                return False
+            self._fails.pop(ip, None)
+            if username.startswith("relay+"):
+                self._pend_who[sid] = username[6:][:32]
+            return True
+
     def _auth(self, ip, username, password, sid):
         now = time.time()
         with self._lock:
             n, until = self._fails.get(ip, (0, 0))
             if until > now:
                 return False
-            good = self.on and hmac.compare_digest(password.encode(), self.password.encode()) and (username.lower() == self.user.lower() or (ip == "127.0.0.1" and (username == "relay" or username.startswith("relay+"))))        # 经公网中转来的连接，中转已经按码境用户名分好了设备，用户名固定 relay
+            # 经中转核验私钥签名和码境账号后的公钥登录：校验本次共享的内部秘钥 + 该公钥在本机 authorized_keys 中
+            if ip == "127.0.0.1" and username.startswith("relay-key+"):
+                sec, sep, kstr = (password or "").partition("\n")
+                if (self.on and sep and self._relay_secret and hmac.compare_digest(sec.encode(), self._relay_secret.encode())
+                        and kstr.strip() in _authorized_blobs()):
+                    self._fails.pop(ip, None)
+                    self._pend_who[sid] = username[10:][:32]
+                    return True
+                return False
+            good = self.on and hmac.compare_digest(password.encode(), self.password.encode()) and (username.lower() == self.user.lower() or (ip == "127.0.0.1" and (username == "relay" or username.startswith("relay+"))))
             if good:
                 self._fails.pop(ip, None)
                 if username.startswith("relay+"):
-                    self._pend_who[sid] = username[6:][:32]        # 访客自称的码境用户名（中转带过来的，没法核实）
+                    self._pend_who[sid] = username[6:][:32]        # 经中转真实核实过的码境用户名
                 return True
             n += 1
             self._fails[ip] = (n, now + self.LOCK_SECS if n >= self.MAX_FAILS else 0)

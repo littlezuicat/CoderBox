@@ -390,6 +390,14 @@ def set_identity(alias, ident):
     save_host({**h, "identity": ident}, alias)
 
 
+def clear_password(alias):
+    """清除已保存的一次性密码（例如共享设备配完免密密钥后，避免过期共享密码残留在密码库里）。"""
+    with _LOCK:
+        data = _load_pw()
+        if data.pop(alias, None) is not None:
+            _store_pw(data)
+
+
 # ------------------------------------------------------------------ 密码（加密保存）
 def _pw_path():
     return os.path.join(_data_dir(), "hosts.bin")
@@ -483,6 +491,10 @@ def _explain(e, host, port):
 
 class AuthError(ConnectionError):
     """认证失败（密码/密钥不对）或没有凭据：换地址也没用，不再往下试。"""
+
+
+class NeedLoginError(AuthError):
+    """主控连接共享设备时未登录码境账号或登录已失效。"""
 
 
 def _tag(c, a, via, prio):
@@ -618,23 +630,133 @@ def _drain(q, pending, n, cur, on_better):
             pass
 
 
-_MYNAME = {"v": None}
+RELAY_TOKEN_PREFIX = "\x00cl1\x00"
 
 
-def _relay_user(user, host, port):
-    """连 code.zuicat.cn 的共享中转（41764）时，把自己的码境用户名接在后面（目标+我），让被控端的共享窗口看到是谁在连。没绑定/不是英文/离线就原样。"""
-    if host != "code.zuicat.cn" or port != 41764 or "+" in user:
-        return user
-    if _MYNAME["v"] is None:
+def is_share_relay(host, port):
+    """这个地址是不是码境工具箱的共享中转（默认 code.zuicat.cn:41764，支持 MAJING_RELAY_HOST/PORT 测试覆盖）。"""
+    from majing.core import sharetunnel
+    return (host or "").strip().lower() == sharetunnel.CFG["host"].lower() and int(port or 22) == int(sharetunnel.CFG["port"])
+
+
+def _relay_token():
+    """主控连接共享中转必须已登录码境账号；返回登录凭证，否则抛 NeedLoginError。"""
+    tok = account.token()
+    if not tok:
+        raise NeedLoginError("连接共享设备需要先登录码境账号（设置 → 码境账号，或运行 coderland account login）。")
+    return tok
+
+
+def _trust_openssh_known_host(host, port, key):
+    """把中转的主机指纹同步进 ~/.ssh/known_hosts（仅当该主机尚无记录时追加，绝不覆盖冲突指纹），
+    让配置密钥后的原生 ssh / VS Code / Claude 首次直连无需手工确认 yes。"""
+    if not host or key is None:
+        return
+    try:
+        spec = "[%s]:%d" % (host, int(port)) if int(port) != 22 else host
+        ktype, kb64 = key.get_name(), key.get_base64()
+        kh = os.path.join(ssh_dir(), "known_hosts")
+        lines = []
+        if os.path.exists(kh):
+            with open(kh, encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+            for ln in lines:
+                s = ln.strip()
+                if not s or s.startswith("#"):
+                    continue
+                parts = s.split()
+                if len(parts) >= 3 and spec in parts[0].split(",") and parts[1] == ktype:
+                    return                                   # 已有该主机同类型记录，不动它
+        nl = "\n"
+        with open(kh, "a", encoding="utf-8", newline="\n") as f:
+            if lines and not lines[-1].endswith("\n"):
+                f.write(nl)
+            f.write("%s %s %s\n" % (spec, ktype, kb64))
+    except Exception as e:                                   # noqa: BLE001
+        log.debug("写入 ~/.ssh/known_hosts 跳过：%s", e)
+
+
+def bind_relay_key(key_file=None):
+    """向共享中转（tb-relay）登记“本机 SSH 公钥 ↔ 当前码境账号”，让原生 ssh / VS Code / Claude 也能免密直连。"""
+    from majing.core import sharetunnel
+    tok = _relay_token()
+    kp = key_file or key_path()
+    pkey = _load_key(kp)
+    host, port = sharetunnel.CFG["host"], int(sharetunnel.CFG["port"])
+    c = paramiko.SSHClient()
+    kh = _known_hosts()
+    if os.path.exists(kh):
         try:
-            from majing import APP_VERSION
-            from majing.core import account, sharetunnel
-            st = account.status("MajingToolbox/" + APP_VERSION) if account.token() else {}
-            n = st.get("username") or ""
-            _MYNAME["v"] = n if sharetunnel.NAME_RE.match(n) else ""
-        except Exception:                                        # noqa: BLE001
-            return user
-    return "%s+%s" % (user, _MYNAME["v"]) if _MYNAME["v"] else user
+            c.load_host_keys(kh)
+        except Exception:                                    # noqa: BLE001
+            pass
+    c.set_missing_host_key_policy(_TOFU())
+    try:
+        c.connect(hostname=host, port=port, username="_bindkey", pkey=pkey, timeout=10,
+                  banner_timeout=10, auth_timeout=10, allow_agent=False, look_for_keys=False)
+        try:
+            c.save_host_keys(kh)
+        except Exception:                                    # noqa: BLE001
+            pass
+        _trust_openssh_known_host(host, port, c.get_transport().get_remote_server_key())
+        code, out, err = _run(c, "bind " + tok, timeout=12)
+        if code != 0:
+            if "invalid_token" in err:
+                raise NeedLoginError("码境账号登录已失效，请重新登录后再试。")
+            raise ConnectionError("向中转绑定密钥失败：%s" % (err.strip() or code))
+        parts = out.strip().split(None, 1)
+        return {"ok": True, "username": parts[1] if len(parts) > 1 else ""}
+    except NeedLoginError:
+        raise
+    except ConnectionError:
+        raise
+    except Exception as e:                                   # noqa: BLE001
+        raise ConnectionError(_explain(e, host, port))
+    finally:
+        try:
+            c.close()
+        except Exception:                                    # noqa: BLE001
+            pass
+
+
+def unbind_relay_key(key_file=None):
+    """退出码境账号时通知中转解除本机通用公钥绑定（网络不通时静默忽略）。"""
+    from majing.core import sharetunnel
+    kp = key_file or key_path()
+    if not os.path.isfile(kp):
+        return False
+    c = paramiko.SSHClient()
+    kh = _known_hosts()
+    if os.path.exists(kh):
+        try:
+            c.load_host_keys(kh)
+        except Exception:                                    # noqa: BLE001
+            pass
+    c.set_missing_host_key_policy(_TOFU())
+    try:
+        pkey = _load_key(kp)
+        c.connect(hostname=sharetunnel.CFG["host"], port=int(sharetunnel.CFG["port"]), username="_unbindkey", pkey=pkey,
+                  timeout=6, banner_timeout=6, auth_timeout=6, allow_agent=False, look_for_keys=False)
+        _run(c, "unbind", timeout=6)
+        return True
+    except Exception:                                        # noqa: BLE001
+        return False
+    finally:
+        try:
+            c.close()
+        except Exception:                                    # noqa: BLE001
+            pass
+
+
+def find_share_host(code):
+    """查找已保存的指向指定共享设备码的主机条目。"""
+    low = (code or "").strip().lower()
+    if not low:
+        return None
+    for h in list_hosts():
+        if is_share_relay(h.get("host"), h.get("port")) and (h.get("user") or "").partition("+")[0].lower() == low:
+            return h
+    return None
 
 
 class JumpError(ConnectionError):
@@ -681,7 +803,9 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
     if jump.lower() == "none":
         jump = ""
         p = {**p, "jump": ""}
-    user = _relay_user(p.get("user") or getpass.getuser(), host, port)
+    relay = is_share_relay(host, port)
+    relay_tok = _relay_token() if relay else ""
+    user = (p.get("user") or getpass.getuser()).partition("+")[0] if relay else (p.get("user") or getpass.getuser())
     attempts = []
     if use_key:
         for kp in _key_candidates(p):
@@ -713,7 +837,7 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                 if via == "key":
                     kw["pkey"] = _load_key(kp)
                 else:
-                    kw["password"] = p["password"]
+                    kw["password"] = (RELAY_TOKEN_PREFIX + relay_tok + "\x00" + p["password"]) if relay else p["password"]
                 c.connect(**kw)
                 try:
                     c.save_host_keys(kh)
@@ -721,6 +845,8 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                     pass
                 tr = c.get_transport()
                 tr.set_keepalive(20)
+                if relay:
+                    _trust_openssh_known_host(host, port, tr.get_remote_server_key())
                 if jump:
                     c.tb_jump = jump                                   # _tag / probe_all 据此不把“跳板的 IP”当成这台主机的对端 IP
                 try:
@@ -754,6 +880,17 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
         if isinstance(e, paramiko.AuthenticationException) or (isinstance(e, ValueError) and via == "key"):
             continue            # 换下一种方式
         raise ConnectionError(_explain(e, host, port))
+    if relay and isinstance(last, paramiko.AuthenticationException):
+        try:
+            from majing import APP_VERSION
+            st = account.status(APP_VERSION)
+            if not st.get("bound") and not st.get("offline"):
+                raise NeedLoginError("码境账号登录已失效，请重新登录后再连接共享设备。")
+        except NeedLoginError:
+            raise
+        except Exception:                                    # noqa: BLE001
+            pass
+        raise AuthError("认证失败：共享密码不对、对方已关闭共享，或密钥已失效。")
     raise AuthError(_explain(last, host, port))
 
 
@@ -942,7 +1079,7 @@ def probe_all(p, timeout=6):
             else:
                 c, via = _connect_one({**p, "host": a["host"], "port": a["port"]}, timeout)
         except AuthError as e:
-            rows[i] = {**a, "ok": False, "reachable": True, "error": str(e)}
+            rows[i] = {**a, "ok": False, "reachable": True, "error": str(e), "need_login": isinstance(e, NeedLoginError)}
             return
         except ConnectionError as e:
             rows[i] = {**a, "ok": False, "reachable": False, "error": str(e)}
@@ -974,7 +1111,8 @@ def probe_all(p, timeout=6):
         # 认证失败比连不上更有信息量：地址通了，只是密码/密钥不对
         auth = next((r["error"] for r in rows if r and r.get("reachable")), None)
         msg = auth or (errs[0] if len(errs) == 1 else "所有地址都连不上（共 %d 个）。" % len(errs))
-        return {"ok": False, "error": msg}, rows
+        need_login = any(r and r.get("need_login") for r in rows)
+        return {"ok": False, "error": msg, **({"need_login": True} if need_login else {})}, rows
     res = {"ok": True, "via": rows[first]["via"], "ms": rows[first]["ms"], "internal": rows[first]["internal"], "addr": addrs[first], "_client": clients[first]}
     for i, c in enumerate(clients):
         if c is not None and i != first:
@@ -1164,9 +1302,13 @@ def setup_key_for(alias):
         return {"ok": False, "error": "先要能登录这台主机才能配密钥：%s" % e}
     log.info("  第1步 已用 %s 登录（走 %s:%s）", via, c.tb_addr["host"], c.tb_addr["port"])
     p = {**p, "addrs": [c.tb_addr]}            # 后面的验证只走刚才连上的这个地址，不再重复等内网超时
+    relay_conn = is_share_relay(c.tb_addr["host"], c.tb_addr["port"])
     try:
         os_name = detect_os(c)
         log.info("  第2步 对方系统：%s", os_name)
+        if relay_conn:
+            b = bind_relay_key(key_path())
+            log.info("  第2b步 公钥已绑定到码境账号 %s", b.get("username") or "")
         pub = _pub_line()
         if via == "key" and _verify_key(p):
             log.info("  通用密钥本来就能登录，跳过写入")
@@ -1182,6 +1324,9 @@ def setup_key_for(alias):
                 log.warning("  第4步 写入后用通用密钥仍然登录不上")
                 return {"ok": False, "error": "公钥已写入，但用密钥登录没成功。对方 sshd 可能不允许公钥登录，或目录权限不对。"}
             log.info("  第4步 用通用密钥登录验证通过")
+    except NeedLoginError as e:
+        log.warning("  配置密钥需先登录：%s", e)
+        return {"ok": False, "need_login": True, "error": str(e)}
     except ConnectionError as e:
         log.warning("  配置过程出错：%s", e)
         return {"ok": False, "error": str(e)}
@@ -1194,8 +1339,71 @@ def setup_key_for(alias):
     if p.get("identity") != ident:
         set_identity(alias, ident)
         log.info("  第5步 ssh config 里的 IdentityFile 改为 %s", ident)
+    if relay_conn:
+        clear_password(alias)
+        log.info("  第5b步 已清除共享一次性密码（改用密钥登录）")
     log.info("配置通用密钥 [%s] 完成", alias)
     return {"ok": True}
+
+
+def connect_share(code, alias="", password="", on_step=None):
+    """主控连接一台共享设备（coderland -ssh <设备码> 与工具箱添加主机共用）：
+    校验码境登录 → 测试连接 → 保存主机并设置备注（别名）→ 绑定公钥到码境账号并自动配置免密密钥。"""
+    from majing import APP_VERSION
+    from majing.core import sharetunnel
+
+    code = (code or "").strip()
+    if not code or not sharetunnel.NAME_RE.match(code):
+        return {"ok": False, "error": "设备码格式不对（只能含字母、数字、点、横线和下划线）。"}
+    alias = (alias or "").strip() or code
+    if not _ALIAS.match(alias):
+        return {"ok": False, "error": "主机备注（别名）只能用字母、数字、点、横线和下划线（最长 64 位），方便直接 ssh <备注>。"}
+
+    # 1) 强制校验主控码境账号登录
+    if not account.token():
+        return {"ok": False, "need_login": True, "error": "连接共享设备需要先登录码境账号。"}
+    st = account.status(APP_VERSION)
+    if not st.get("bound"):
+        return {"ok": False, "need_login": True, "error": "码境账号登录已失效，请重新登录。"}
+    if st.get("offline"):
+        return {"ok": False, "error": "暂时连不上码境服务器，无法确认账号登录状态，请检查网络。"}
+
+    host, port = sharetunnel.CFG["host"], int(sharetunnel.CFG["port"])
+    existing = find_share_host(code)
+    for h in list_hosts():
+        if h["alias"] == alias and not (is_share_relay(h.get("host"), h.get("port")) and (h.get("user") or "").partition("+")[0].lower() == code.lower()):
+            return {"ok": False, "error": "备注“%s”已被另一台主机占用，请换一个备注。" % alias}
+
+    # 2) 测试连接（先确保若已有密钥已绑定，无密码时直接试密钥；有密码则用密码连）
+    if on_step:
+        on_step("test")
+    pw = (password or "").strip()
+    test_p = {"alias": alias, "host": host, "port": port, "user": code, "password": pw, "identity": (existing or {}).get("identity", "")}
+    r = test(test_p)
+    if not r.get("ok"):
+        return {"ok": False, "need_login": bool(r.get("need_login")), "error": r.get("error") or "连接失败。"}
+
+    # 3) 保存主机配置并应用备注（别名）
+    if on_step:
+        on_step("save")
+    old_alias = existing["alias"] if existing else None
+    try:
+        saved = save_host({"alias": alias, "host": host, "port": port, "user": code, "password": pw,
+                           "identity": (existing or {}).get("identity", "")}, old_alias)
+    except Exception as e:                                   # noqa: BLE001
+        return {"ok": False, "error": "保存主机配置失败：%s" % e}
+
+    # 4) 自动配置免密密钥（绑定公钥到主控码境账号 + 写入被控端 authorized_keys + 写 IdentityFile）
+    if on_step:
+        on_step("key")
+    kr = setup_key_for(alias)
+    saved = next((x for x in list_hosts() if x["alias"] == alias), saved)
+    note = ("已连接并配好免密密钥，可直接 ssh %s" % alias) if kr.get("ok") else ("已连接，但密钥配置未完成：%s" % kr.get("error", ""))
+    return {
+        "ok": True, "host": saved, "alias": alias, "code": code,
+        "account": st.get("username") or st.get("name") or "",
+        "key_ok": bool(kr.get("ok")), "key_error": kr.get("error", ""), "note": note,
+    }
 
 
 def setup_key_all(progress=None):

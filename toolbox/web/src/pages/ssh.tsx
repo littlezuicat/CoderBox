@@ -96,6 +96,13 @@ function parseSshCmd(text: string): { host: string; port: number; user: string; 
   return host ? { host, port: port || 22, user, identity } : null
 }
 
+// 彩蛋：兼容粘贴 `coderland -ssh <设备码>`（不写在输入框提示里），识别后自动切为填主机备注与共享密码并自动配密钥
+function parseCoderlandShare(text: string): string | null {
+  const m = /^\s*(?:coderland(?:\.exe)?)\s+(?:-ssh|--ssh|ssh)\s+([A-Za-z0-9][A-Za-z0-9._-]{0,31})\s*$/i.exec(text)
+  return m ? m[1] : null
+}
+const isTypingCoderland = (text: string) => /^\s*coderland(?:\.exe)?(?:\s+(?:--?s(?:s(?:h)?)?)?\s*)?$/i.test(text)
+
 function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; host: Host | null; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void }) {
   const edit = !!host
   const [f, setF] = useState({ alias: '', user: '', password: '', identity: '' })
@@ -113,24 +120,37 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   const [err, setErr] = useState('')
   const [cmd, setCmd] = useState('')
   const [cmdHint, setCmdHint] = useState('')
+  const [needLogin, setNeedLogin] = useState(false)
+  const [loginBusy, setLoginBusy] = useState(false)
+  const [shareStep, setShareStep] = useState('')
+  const shareCode = !edit ? parseCoderlandShare(cmd) : null
 
   useEffect(() => {
     if (!open) return
-    setCmd(''); setCmdHint('')
+    setCmd(''); setCmdHint(''); setNeedLogin(false); setLoginBusy(false); setShareStep('')
     setJump(host?.jump || '')
     setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
     const list = host ? (host.addrs?.length ? host.addrs : [{ host: host.host, port: host.port }]) : [{ host: '', port: 22 }]
     setAddrs(list.map((a) => ({ host: a.host, port: String(a.port) }))); setAdv(list.length > 1 || !!host?.jump || !!host?.identity)
     setRes(null); setErr(''); setShow(false)
   }, [open, host])
-  const set = (k: string) => (e: any) => { setF({ ...f, [k]: e.target.value }); setRes(null) }
+  const set = (k: string) => (e: any) => { setF({ ...f, [k]: e.target.value }); setRes(null); setErr('') }
   const setAddr = (i: number, k: 'host' | 'port') => (e: any) => { setAddrs((l) => l.map((a, j) => (j === i ? { ...a, [k]: e.target.value } : a))); setRes(null) }
-  // 使用命令添加：粘贴 ssh -p 端口 用户@主机，自动填好下面的字段（别名留空时用主机名）
+  // 使用命令添加：粘贴 ssh -p 端口 用户@主机，或彩蛋命令 coderland -ssh <设备码>
   const onCmd = (e: any) => {
     const v = e.target.value
     setCmd(v)
-    const r = parseSshCmd(v)
+    setNeedLogin(false); setErr('')
     if (!v.trim()) { setCmdHint(''); return }
+    const sc = parseCoderlandShare(v)
+    if (sc) {
+      setCmdHint(''); setRes(null)
+      const old = hosts.find((h) => h.host === 'code.zuicat.cn' && h.port === 41764 && h.user.split('+')[0].toLowerCase() === sc.toLowerCase())
+      if (old) setF((o) => ({ ...o, alias: o.alias || old.alias }))
+      return
+    }
+    if (isTypingCoderland(v)) { setCmdHint(''); return }
+    const r = parseSshCmd(v)
     if (!r) { setCmdHint('没认出主机，格式像：ssh -p 2222 用户名@主机'); return }
     setF((o) => ({ ...o, user: r.user || o.user, identity: r.identity || o.identity }))
     setAddrs((l) => [{ host: r.host, port: String(r.port) }, ...l.slice(1)])
@@ -157,14 +177,48 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   const defAlias = () => { const h = filled[0]?.host.trim() || ''; const pt = Number(filled[0]?.port) || 22; return (pt === 22 ? h : `${h}-${pt}`).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64) }      // 别名没填就用主机地址（非 22 端口加上端口号）
   const payload = () => ({ ...f, user: f.user.trim() || 'root', alias: f.alias.trim() || defAlias(), addrs: filled.map((a) => ({ host: a.host.trim(), port: Number(a.port) || 22 })), old_alias: host?.alias, ...(jumpValid ? { jump } : { jump: host?.jump || '', keep_jump: true }) })
 
+  useEvent('ssh:sharestep', (d: any) => { if (open && d?.step) setShareStep(d.step) })
+  const connectShare = async () => {
+    if (!shareCode) return
+    setBusy('share'); setShareStep('test'); setErr(''); setRes(null); setNeedLogin(false)
+    const r = await api.ssh_connect_share(shareCode, f.alias.trim(), f.password)
+    setBusy(''); setShareStep('')
+    if (!r?.ok) {
+      if (r?.need_login) { setNeedLogin(true); setErr(r.error || '连接共享设备需要先登录码境账号。'); return }
+      setErr(r?.error || '连接失败')
+      return
+    }
+    onSaved(r.host, r.note || '')
+    onClose()
+  }
+  const connectShareRef = useRef(connectShare); connectShareRef.current = connectShare
+  const loginBusyRef = useRef(loginBusy); loginBusyRef.current = loginBusy
+  useEvent('account:event', (r: any) => {
+    if (!open || !loginBusyRef.current) return
+    setLoginBusy(false)
+    if (r?.state === 'ok') {
+      setNeedLogin(false); setErr(''); setRes(null)
+      if (shareCode) connectShareRef.current()
+    } else if (r?.state && r.state !== 'pending') {
+      setErr(r.error || '码境账号授权未完成，请重试。')
+    }
+  })
+  const startLogin = async () => {
+    setLoginBusy(true); setErr('')
+    const r = await api.account_login()
+    if (!r?.ok) { setLoginBusy(false); setErr(r?.error || '发起码境账号登录失败。') }
+  }
+
   // 添加主机的主按钮：先连接，连上了才保存；连不上留在这里显示原因（想存个暂时不在线的主机，点“仍然保存”）
   const connectSave = async () => {
+    if (shareCode) { await connectShare(); return }
     if (cmd.trim() && !parseSshCmd(cmd)) { setCmdHint('没认出主机，格式像：ssh -p 2222 用户名@主机'); return }
     if (f.identity && !adv) setAdv(true)                   // 命令里带了私钥：展开高级模式，失败时好改
-    setBusy('test'); setErr(''); setRes(null)
+    setBusy('test'); setErr(''); setRes(null); setNeedLogin(false)
     const r = await api.ssh_test(payload())
     if (!r.ok) {
       setBusy('')
+      if (r.need_login) { setNeedLogin(true); setErr(r.error || '连接共享设备需要先登录码境账号。'); return }
       const rows: any[] = r.rows || []
       setRes({ ok: false, rows, text: rows.length > 1 ? '所有地址都没连上，看每一行右边的原因。' : r.error })
       return
@@ -192,23 +246,50 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
       <DialogTitle sx={{ fontWeight: 700, display: 'flex', alignItems: 'center' }}>
         {edit ? '编辑主机' : '添加主机'}
         <Box sx={{ flex: 1 }} />
-        <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 0.8, cursor: 'pointer', fontSize: 13, fontWeight: 500, color: 'text.secondary', userSelect: 'none' }}>
-          高级模式<Switch size="small" checked={adv} onChange={(_, v) => setAdv(v)} />
-        </Box>
+        {!shareCode && (
+          <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 0.8, cursor: 'pointer', fontSize: 13, fontWeight: 500, color: 'text.secondary', userSelect: 'none' }}>
+            高级模式<Switch size="small" checked={adv} onChange={(_, v) => setAdv(v)} />
+          </Box>
+        )}
       </DialogTitle>
       <DialogContent>
         <Box sx={{ pt: 1 }}>
           {!edit && (
             <>
-              <TextField {...field} label="SSH 命令" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={onCmd} autoFocus disabled={!!busy}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && filled.length) { e.preventDefault(); connectSave() } }}
+              <TextField {...field} label="SSH 命令" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={onCmd} autoFocus disabled={!!busy || loginBusy}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && (shareCode || filled.length)) { e.preventDefault(); connectSave() } }}
                 inputProps={{ spellCheck: false, style: { fontFamily: 'Consolas, monospace', fontSize: 13 } }} sx={{ ...field.sx, mb: cmdHint ? 0.3 : 1.2 }} />
               {cmdHint && <Typography variant="caption" color="error" component="div" sx={{ mb: 1.2, ml: 0.5 }}>{cmdHint}</Typography>}
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1.6, color: 'text.disabled', fontSize: 12, userSelect: 'none' }}>
-                <Divider sx={{ flex: 1 }} />或者<Divider sx={{ flex: 1 }} />
-              </Box>
+              {!shareCode && (
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1.6, color: 'text.disabled', fontSize: 12, userSelect: 'none' }}>
+                  <Divider sx={{ flex: 1 }} />或者<Divider sx={{ flex: 1 }} />
+                </Box>
+              )}
             </>
           )}
+          {shareCode ? (
+            <>
+              <TextField {...field} label="主机备注" placeholder={`如 bro2（用于 ssh bro2，留空用 ${shareCode}）`} value={f.alias} onChange={set('alias')} disabled={!!busy || loginBusy}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy) { e.preventDefault(); connectShare() } }} />
+              <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="共享密码" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
+                placeholder="粘贴对方共享窗口里的密码" disabled={!!busy || loginBusy}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy) { e.preventDefault(); connectShare() } }}
+                InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
+              <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 1.2, ml: 0.5 }}>
+                连接后自动保存备注并配置免密密钥，之后可直接 <b>ssh {f.alias.trim() || shareCode}</b>
+              </Typography>
+              {needLogin && (
+                <Alert severity="warning" sx={{ borderRadius: 2, mb: 1 }} action={
+                  <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                    {loginBusy ? '等待授权…' : '去登录'}
+                  </Button>
+                }>
+                  {loginBusy ? '请在浏览器里完成码境账号授权，授权后会自动继续连接…' : (err || '连接共享设备需要先登录码境账号。')}
+                </Alert>
+              )}
+              {!needLogin && err && <Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert>}
+            </>
+          ) : (
           <>
           {edit && <TextField {...field} label="别名" placeholder="比如 nas、公司服务器" value={f.alias} onChange={set('alias')} />}
           {!(adv && edit) ? (
@@ -259,17 +340,28 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
             </TextField>
           )}
           {res && <Alert severity={res.ok ? 'success' : 'error'} sx={{ borderRadius: 2, mb: 1 }}>{res.text}</Alert>}
-          {err && <Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert>}
+          {needLogin && (
+            <Alert severity="warning" sx={{ borderRadius: 2, mb: 1 }} action={
+              <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                {loginBusy ? '等待授权…' : '去登录'}
+              </Button>
+            }>
+              {loginBusy ? '请在浏览器里完成码境账号授权…' : (err || '连接共享设备需要先登录码境账号。')}
+            </Alert>
+          )}
+          {!needLogin && err && <Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert>}
           </>
+          )}
         </Box>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>
         {edit && <Button color="error" onClick={del} sx={{ ...rounded, mr: 'auto' }}>删除</Button>}
         <Box sx={{ flex: 1 }} />
         <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
-        {!edit && res && !res.ok && <Button onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
-        <Button variant="contained" onClick={edit ? save : connectSave} sx={rounded} disabled={!!busy || filled.length === 0}>
-          {busy ? (busy === 'test' ? '连接中…' : '保存中…') : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
+        {!edit && !shareCode && res && !res.ok && <Button onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
+        <Button variant="contained" onClick={edit ? save : connectSave} sx={rounded} disabled={!!busy || loginBusy || (!shareCode && filled.length === 0)}>
+          {busy ? (busy === 'share' ? (shareStep === 'key' ? '配置密钥中…' : shareStep === 'save' ? '保存备注…' : '连接中…') : busy === 'test' ? '连接中…' : '保存中…')
+            : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
         </Button>
       </DialogActions>
     </Dialog>
@@ -757,17 +849,30 @@ function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req }: { a
   )
 }
 
-// ----------------------------------------------------------------------------------- 共享本机 SSH
-const DURS = [{ l: '30 分钟', s: 1800 }, { l: '2 小时', s: 7200 }, { l: '1 天', s: 86400 }, { l: '7 天', s: 604800 }, { l: '长期', s: 0 }]
-const fmtLeft = (sec: number) => { const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60; return h > 0 ? `${h} 小时 ${m} 分` : m > 0 ? `${m} 分 ${x} 秒` : `${x} 秒` }
+// ----------------------------------------------------------------------------------- 共享设备（我是被控 / 我是主控）
 const copy = (t: string) => navigator.clipboard?.writeText(t)
+
+// 解析主控页粘贴的远控信息：支持 `coderland -ssh d8f3a2c1`、纯设备码 `d8f3a2c1`，以及一键复制的两行“命令 + 密码”
+function parseSharePaste(text: string): { code: string; password?: string } | null {
+  const lines = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+  if (!lines.length) return null
+  const first = lines[0].replace(/^(?:远控)?命令[:：\s]*/, '')
+  const code = parseCoderlandShare(first) || (/^[A-Za-z0-9][A-Za-z0-9._-]{3,31}$/.test(first) ? first : null)
+  if (!code) return null
+  let password: string | undefined
+  if (lines.length >= 2) {
+    const second = lines[1].replace(/^(?:共享)?密码[:：\s]*/, '').trim()
+    if (second) password = second
+  }
+  return { code, password }
+}
 
 function CopyRow({ label, value, mono = true, big = false }: { label: string; value: string; mono?: boolean; big?: boolean }) {
   const [ok, setOk] = useState(false)
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', py: 0.5 }}>
-      <Typography variant="body2" color="text.secondary" sx={{ width: 64, flexShrink: 0 }}>{label}</Typography>
-      <Typography sx={{ flex: 1, fontFamily: mono ? 'Consolas, monospace' : undefined, fontWeight: 700, fontSize: big ? 17 : 14.5, userSelect: 'text', wordBreak: 'break-all' }}>{value}</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ width: 68, flexShrink: 0 }}>{label}</Typography>
+      <Typography sx={{ flex: 1, fontFamily: mono ? 'Consolas, monospace' : undefined, fontWeight: 700, fontSize: big ? 16.5 : 14.5, userSelect: 'text', wordBreak: 'break-all' }}>{value}</Typography>
       <Tooltip title={ok ? '已复制' : '复制'}><IconButton size="small" onClick={() => { copy(value); setOk(true); setTimeout(() => setOk(false), 1200) }}>{ok ? <CheckCircleOutline fontSize="small" color="success" /> : <ContentCopyOutlined fontSize="small" />}</IconButton></Tooltip>
     </Box>
   )
@@ -778,81 +883,216 @@ function PeopleBadge({ n, children }: { n: number; children: React.ReactNode }) 
   return <Badge badgeContent={n} color="success" invisible={!n} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} sx={{ '& .MuiBadge-badge': { minWidth: 15, height: 15, fontSize: 10, padding: '0 3px', right: -3, bottom: -3 } }}>{children}</Badge>
 }
 
-function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onClose: () => void }) {
-  const [dur, setDur] = useState(1)
-  const [warn, setWarn] = useState<0 | 1 | 2>(0)
-  const [agree, setAgree] = useState(false)
-  const [now, setNow] = useState(Date.now())
+function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean; st: any; hosts: Host[]; onClose: () => void; onConnected: (h: Host, note: string) => void }) {
+  const [role, setRole] = useState<0 | 1>(0)           // 0 = 我是被控，1 = 我是主控
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [copiedAll, setCopiedAll] = useState(false)
   const [err, setErr] = useState('')
-  useEffect(() => { if (!open) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t) }, [open])
-  useEffect(() => { if (!open) { setWarn(0); setAgree(false); setErr('') } }, [open])
+  // 我是主控表单
+  const [inputCmd, setInputCmd] = useState('')
+  const [alias, setAlias] = useState('')
+  const [pw, setPw] = useState('')
+  const [showPw, setShowPw] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [step, setStep] = useState('')
+  const [ctlErr, setCtlErr] = useState('')
+  const [needLogin, setNeedLogin] = useState(false)
+  const [loginBusy, setLoginBusy] = useState(false)
 
-  const start = async () => {
-    setWarn(0); setAgree(false); setErr('')
-    const r = await api.share_start(DURS[dur].s)
+  useEffect(() => {
+    if (!open) {
+      setConfirmOpen(false); setErr(''); setCopiedAll(false)
+      setInputCmd(''); setAlias(''); setPw(''); setShowPw(false)
+      setBusy(false); setStep(''); setCtlErr(''); setNeedLogin(false); setLoginBusy(false)
+    }
+  }, [open])
+
+  const startHost = async () => {
+    setConfirmOpen(false); setErr('')
+    const r = await api.share_start(0)
     if (!r.ok) setErr(r.error || '开启失败')
   }
-  // 命令只有公网这一条：别人用你的码境用户名经 code.zuicat.cn 连进来（局域网不能直连）。公网入口没连上时显示状态，不显示命令。
-  const pub = st.public as { host: string; port: number; user: string } | undefined
-  const cmd = pub ? `ssh -p ${pub.port} ${pub.user}@${pub.host}` : (st.tunnel_error ? '公网入口没连上' : '正在连接公网入口…')
-  const left = st.expires ? Math.max(0, Math.round(st.expires - now / 1000)) : 0
+
+  const toggleAuto = async (_: any, v: boolean) => {
+    await api.share_set_auto(v)
+  }
+
+  const parsed = parseSharePaste(inputCmd)
+  const onCmdChange = (e: any) => {
+    const v = e.target.value
+    setCtlErr(''); setNeedLogin(false)
+    const p = parseSharePaste(v)
+    if (p && p.password && v.includes('\n')) {
+      setInputCmd(`coderland -ssh ${p.code}`)
+      setPw(p.password)
+      const old = hosts.find((h) => h.host === 'code.zuicat.cn' && h.port === 41764 && h.user.split('+')[0].toLowerCase() === p.code.toLowerCase())
+      if (old && !alias) setAlias(old.alias)
+      return
+    }
+    setInputCmd(v)
+    if (p) {
+      const old = hosts.find((h) => h.host === 'code.zuicat.cn' && h.port === 41764 && h.user.split('+')[0].toLowerCase() === p.code.toLowerCase())
+      if (old && !alias) setAlias(old.alias)
+    }
+  }
+
+  useEvent('ssh:sharestep', (d: any) => { if (open && role === 1 && d?.step) setStep(d.step) })
+  const doConnect = async () => {
+    const p = parseSharePaste(inputCmd)
+    if (!p) { setCtlErr('请粘贴对方发来的远控命令（如 coderland -ssh d8f3a2c1）或设备码。'); return }
+    setBusy(true); setStep('test'); setCtlErr(''); setNeedLogin(false)
+    const r = await api.ssh_connect_share(p.code, alias.trim(), pw)
+    setBusy(false); setStep('')
+    if (!r?.ok) {
+      if (r?.need_login) { setNeedLogin(true); setCtlErr(r.error || '连接共享设备需要先登录码境账号。'); return }
+      setCtlErr(r?.error || '连接失败')
+      return
+    }
+    onConnected(r.host, r.note || '')
+    onClose()
+  }
+  const doConnectRef = useRef(doConnect); doConnectRef.current = doConnect
+  const loginBusyRef = useRef(loginBusy); loginBusyRef.current = loginBusy
+  useEvent('account:event', (r: any) => {
+    if (!open || role !== 1 || !loginBusyRef.current) return
+    setLoginBusy(false)
+    if (r?.state === 'ok') { setNeedLogin(false); setCtlErr(''); doConnectRef.current() }
+    else if (r?.state && r.state !== 'pending') setCtlErr(r.error || '码境账号授权未完成，请重试。')
+  })
+  const startLogin = async () => {
+    setLoginBusy(true); setCtlErr('')
+    const r = await api.account_login()
+    if (!r?.ok) { setLoginBusy(false); setCtlErr(r?.error || '发起码境账号登录失败。') }
+  }
+
+  const pub = st.public as { host: string; port: number; user: string; code?: string } | undefined
+  const code = pub?.code || pub?.user || st.device_code || ''
+  const cmd = pub ? `coderland -ssh ${code}` : (st.tunnel_error ? '公网入口没连上' : '正在连接公网入口…')
+  const autoStart = !!st.auto_start
+
+  const copyAll = () => {
+    if (!pub) return
+    copy(`远控命令：${cmd}\n共享密码：${st.password}`)
+    setCopiedAll(true)
+    setTimeout(() => setCopiedAll(false), 1500)
+  }
+
+  const autoRow = (
+    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', py: 0.6 }}>
+      <Box>
+        <Typography sx={{ fontSize: 14, fontWeight: 600 }}>长期开启</Typography>
+        <Typography variant="caption" color="text.secondary">下次启动码境工具箱时自动开放共享</Typography>
+      </Box>
+      <Switch checked={autoStart} onChange={toggleAuto} />
+    </Box>
+  )
 
   return (
     <>
-      <Dialog open={open} onClose={onClose} PaperProps={{ sx: { borderRadius: 3, width: 520 } }}>
-        <DialogTitle sx={{ fontWeight: 700, display: 'flex', alignItems: 'center' }}>共享本机 SSH
-          <InfoTip text="开启后别人可用下面的信息 SSH 连上这台电脑；关闭工具箱或到时间自动关闭。" /></DialogTitle>
-        <DialogContent>
-          {!st.on ? (
-            <Box sx={{ pt: 0.5 }}>
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>开放多久</Typography>
-              <Segment value={dur} options={DURS.map((d) => d.l)} onChange={setDur} />
-              {err && <Alert severity="error" sx={{ mt: 1.5, borderRadius: 2 }}>{err}</Alert>}
-            </Box>
+      <Dialog open={open} onClose={() => !busy && onClose()} PaperProps={{ sx: { borderRadius: 3, width: 500 } }}>
+        <DialogTitle sx={{ fontWeight: 700, pb: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Box sx={{ display: 'flex', alignItems: 'center' }}>
+            共享设备
+            <InfoTip text="被控端免登录一键开放，关闭后自动删除本次配置的密钥；主控端需登录码境账号，连上后自动配好免密密钥。" />
+          </Box>
+          <Tabs value={role} onChange={(_, v) => !busy && setRole(v)} sx={{ minHeight: 32, '& .MuiTab-root': { minHeight: 32, py: 0, px: 1.5, fontSize: 13, fontWeight: 700, minWidth: 0 } }}>
+            <Tab label={<Box sx={{ display: 'flex', alignItems: 'center', gap: 0.7 }}>我是被控{st.on && <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: 'success.main' }} />}</Box>} />
+            <Tab label="我是主控" />
+          </Tabs>
+        </DialogTitle>
+        <DialogContent sx={{ pt: '8px !important' }}>
+          {role === 0 ? (
+            !st.on ? (
+              <Box sx={{ pt: 0.5 }}>
+                <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.75, mb: 2 }}>
+                  开启后可让对方通过<b>码境工具箱</b>远程连接这台电脑（无需登录账号）。每次开启的连接命令和密码保持不变；关闭共享后自动删除本次配置的密钥。
+                </Typography>
+                <Button fullWidth variant="contained" size="large" sx={{ ...rounded, mb: 2 }} onClick={() => setConfirmOpen(true)}>开启共享</Button>
+                {err && <Alert severity="error" sx={{ mb: 1.5, borderRadius: 2 }}>{err}</Alert>}
+                <Divider sx={{ my: 1 }} />
+                {autoRow}
+              </Box>
+            ) : (
+              <Box>
+                <Alert severity="success" sx={{ borderRadius: 2, mb: 1.5 }}>
+                  共享已开启 · 请复制下方远控命令和密码发给对方，提示对方使用<b>码境工具箱</b>连接。关闭后自动删除本次配置的密钥。
+                </Alert>
+                <CopyRow label="远控命令" value={cmd} />
+                <CopyRow label="共享密码" value={st.password} big />
+                {pub && (
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, ml: '68px', mt: 0.5 }}>
+                    <Button size="small" variant="outlined" startIcon={copiedAll ? <CheckCircleOutline fontSize="small" color="success" /> : <ContentCopyOutlined fontSize="small" />} sx={rounded} onClick={copyAll}>
+                      {copiedAll ? '已复制命令和密码' : '一键复制命令和密码'}
+                    </Button>
+                  </Box>
+                )}
+                {!pub && st.tunnel_error && (
+                  <Typography variant="caption" color="warning.main" component="div" sx={{ ml: '68px', mt: 0.5 }}>{st.tunnel_error}（会自动重试）</Typography>
+                )}
+                <Divider sx={{ my: 1.5 }} />
+                {autoRow}
+                <Typography variant="subtitle2" sx={{ mt: 1.5, mb: 0.5 }}>当前连接</Typography>
+                {st.sessions?.length ? groupSessions(st.sessions).map((g) => (
+                  <Box key={g.key} sx={{ display: 'flex', alignItems: 'center', py: 0.3 }}>
+                    <Typography sx={{ flex: 1, fontSize: 14 }}>{g.label} <Typography component="span" variant="caption" color="text.secondary">· {fmtDate(g.since)}</Typography></Typography>
+                    <Button size="small" variant="outlined" color="error" sx={{ ...rounded, py: 0, minWidth: 56 }} onClick={() => g.sids.forEach((id: any) => api.share_kick(id))}>踢掉</Button>
+                  </Box>
+                )) : <Typography variant="body2" color="text.secondary">暂无</Typography>}
+              </Box>
+            )
           ) : (
-            <Box>
-              <Alert severity="warning" sx={{ borderRadius: 2, mb: 1.5 }}>正在开放：知道下面信息的人，可以用你的账户操作这台电脑。{st.expires ? `还剩 ${fmtLeft(left)}。` : '不会自动关闭，直到你手动关闭或退出工具箱。'}</Alert>
-              <CopyRow label="命令" value={cmd} />
-              <CopyRow label="密码" value={st.password} big />
-              {!pub && st.tunnel_error && (
-                <Typography variant="caption" color="warning.main" component="div" sx={{ ml: '64px', mt: 0.3 }}>{st.tunnel_error}（会自动重试）</Typography>
+            <Box sx={{ pt: 0.5 }}>
+              <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.7, mb: 1.5 }}>
+                粘贴对方发来的远控命令和密码（需登录码境账号）。连接后会自动保存备注并配置免密密钥，之后可直接 <b>ssh {alias.trim() || parsed?.code || '备注'}</b>。
+              </Typography>
+              <TextField {...field} label="远控命令 / 设备码" placeholder="如 coderland -ssh d8f3a2c1（支持连同密码一起粘贴）" value={inputCmd} onChange={onCmdChange} autoFocus disabled={busy || loginBusy}
+                inputProps={{ spellCheck: false, style: { fontFamily: 'Consolas, monospace', fontSize: 13 } }} />
+              <TextField {...field} label="主机备注" placeholder={`如 bro2（用于 ssh bro2，留空用${parsed?.code ? ' ' + parsed.code : '设备码'}）`} value={alias} onChange={(e) => { setAlias(e.target.value); setCtlErr('') }} disabled={busy || loginBusy}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy) doConnect() }} />
+              <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="共享密码" type={showPw ? 'text' : 'password'} value={pw} onChange={(e) => { setPw(e.target.value); setCtlErr('') }} autoComplete="new-password"
+                placeholder="粘贴对方共享窗口里的密码" disabled={busy || loginBusy}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy) doConnect() }}
+                InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={showPw ? '隐藏密码' : '显示密码'} onClick={() => setShowPw(!showPw)}>{showPw ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
+              {needLogin && (
+                <Alert severity="warning" sx={{ borderRadius: 2, mb: 1 }} action={
+                  <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                    {loginBusy ? '等待授权…' : '去登录'}
+                  </Button>
+                }>
+                  {loginBusy ? '请在浏览器里完成码境账号授权，授权后会自动继续连接…' : (ctlErr || '连接共享设备需要先登录码境账号。')}
+                </Alert>
               )}
-              <Typography variant="subtitle2" sx={{ mt: 2, mb: 0.5 }}>当前连接</Typography>
-              {st.sessions?.length ? groupSessions(st.sessions).map((g) => (
-                <Box key={g.key} sx={{ display: 'flex', alignItems: 'center', py: 0.3 }}>
-                  <Typography sx={{ flex: 1, fontSize: 14 }}>{g.label} <Typography component="span" variant="caption" color="text.secondary">· {fmtDate(g.since)}</Typography></Typography>
-                  <Button size="small" variant="outlined" color="error" sx={{ ...rounded, py: 0, minWidth: 56 }} onClick={() => g.sids.forEach((id: any) => api.share_kick(id))}>踢掉</Button>
-                </Box>
-              )) : <Typography variant="body2" color="text.secondary">暂无</Typography>}
+              {!needLogin && ctlErr && <Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{ctlErr}</Alert>}
             </Box>
           )}
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
-          {st.on && <Button sx={{ ...rounded, mr: 'auto' }} onClick={() => { if (window.confirm('重置后旧密码作废，所有正在连着的人会立刻断开，需要用新密码重新连接。确定重置吗？')) api.share_reset_password() }}>重置密码</Button>}
-          <Button onClick={onClose} sx={rounded}>{st.on ? '收起' : '取消'}</Button>
-          {st.on
-            ? <Button variant="contained" color="error" sx={rounded} onClick={() => api.share_stop()}>关闭共享</Button>
-            : <Button variant="contained" color="error" sx={rounded} onClick={() => (DURS[dur].s === 0 ? setWarn(1) : start())}>开启共享</Button>}
+          {role === 0 ? (
+            <>
+              {st.on && <Button sx={{ ...rounded, mr: 'auto' }} onClick={() => { if (window.confirm('重置后旧密码和本次已配置的密钥均会作废，正在连着的人会立刻断开，且之后会使用新密码。确定重置吗？')) api.share_reset_password() }}>重置密码</Button>}
+              <Button onClick={onClose} sx={rounded}>{st.on ? '收起' : '关闭'}</Button>
+              {st.on && <Button variant="contained" color="error" sx={rounded} onClick={() => api.share_stop()}>关闭共享</Button>}
+            </>
+          ) : (
+            <>
+              <Button onClick={onClose} sx={rounded} disabled={busy}>取消</Button>
+              <Button variant="contained" sx={rounded} disabled={busy || loginBusy || !parsed} onClick={doConnect}>
+                {busy ? (step === 'key' ? '配置密钥中…' : step === 'save' ? '保存备注…' : '连接中…') : '连接'}
+              </Button>
+            </>
+          )}
         </DialogActions>
       </Dialog>
-      <Dialog open={warn === 1} onClose={() => setWarn(0)} PaperProps={{ sx: { borderRadius: 3, width: 440 } }}>
-        <DialogTitle sx={{ fontWeight: 700 }}>长期开放</DialogTitle>
+      <Dialog open={confirmOpen} onClose={() => setConfirmOpen(false)} PaperProps={{ sx: { borderRadius: 3, width: 420 } }}>
+        <DialogTitle sx={{ fontWeight: 700 }}>确认开启共享</DialogTitle>
         <DialogContent>
-          <Typography sx={{ lineHeight: 1.8 }}>开启后，知道 IP、端口和密码的人，能以当前账户在这台电脑上运行命令、读写文件。</Typography>
-          <Typography sx={{ color: 'error.main', fontWeight: 700, mt: 1, lineHeight: 1.8 }}>长期开放不会自动关闭，直到你手动关闭或退出工具箱。</Typography>
+          <Typography sx={{ lineHeight: 1.8 }}>开启后，拿到远控命令和密码的码境用户可以操作这台电脑（运行命令、读写文件）。</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 1, lineHeight: 1.7 }}>关闭共享或退出工具箱后，本次配置的免密密钥会自动删除。</Typography>
         </DialogContent>
-        <DialogActions sx={{ px: 3, pb: 2 }}><Button onClick={() => setWarn(0)} sx={rounded}>取消</Button><Button color="error" variant="outlined" sx={rounded} onClick={() => { setAgree(false); setWarn(2) }}>继续</Button></DialogActions>
-      </Dialog>
-      <Dialog open={warn === 2} onClose={() => setWarn(0)} PaperProps={{ sx: { borderRadius: 3, width: 440 } }}>
-        <DialogTitle sx={{ fontWeight: 700 }}>再确认一次</DialogTitle>
-        <DialogContent>
-          <Typography sx={{ color: 'error.main', fontWeight: 700, lineHeight: 1.8 }}>长期暴露在网络上会被持续扫描、猜密码，风险很高。</Typography>
-          <Box sx={{ display: 'flex', alignItems: 'center', mt: 1 }}>
-            <Checkbox checked={agree} onChange={(_, v) => setAgree(v)} />
-            <Typography>我已了解风险，确认长期开启</Typography>
-          </Box>
-        </DialogContent>
-        <DialogActions sx={{ px: 3, pb: 2 }}><Button onClick={() => setWarn(0)} sx={rounded}>取消</Button><Button color="error" variant="contained" disabled={!agree} sx={rounded} onClick={start}>确认开启</Button></DialogActions>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setConfirmOpen(false)} sx={rounded}>取消</Button>
+          <Button variant="contained" sx={rounded} onClick={startHost}>确认开启</Button>
+        </DialogActions>
       </Dialog>
     </>
   )
@@ -994,7 +1234,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
   sortedRef.current = sorted
   const cur = hosts.find((h) => h.alias === sel)
 
-  const hostActions = <Box sx={{ display: 'flex' }}>{ide && <><Tooltip title="共享本机 SSH"><IconButton size="small" onClick={() => setShareOpen(true)}><PeopleBadge n={people}><ShareOutlined fontSize="small" color={share.on ? 'success' : 'inherit'} /></PeopleBadge></IconButton></Tooltip><Tooltip title="添加主机"><IconButton size="small" onClick={() => setDlg({ host: null })}><AddRounded fontSize="small" /></IconButton></Tooltip></>}<Tooltip title="测试连接"><span><IconButton size="small" disabled={refreshing} onClick={refresh}><RefreshRounded fontSize="small" /></IconButton></span></Tooltip></Box>
+  const hostActions = <Box sx={{ display: 'flex' }}>{ide && <><Tooltip title="共享设备"><IconButton size="small" onClick={() => setShareOpen(true)}><PeopleBadge n={people}><ShareOutlined fontSize="small" color={share.on ? 'success' : 'inherit'} /></PeopleBadge></IconButton></Tooltip><Tooltip title="添加主机"><IconButton size="small" onClick={() => setDlg({ host: null })}><AddRounded fontSize="small" /></IconButton></Tooltip></>}<Tooltip title="测试连接"><span><IconButton size="small" disabled={refreshing} onClick={refresh}><RefreshRounded fontSize="small" /></IconButton></span></Tooltip></Box>
   const hostBody = (
           <>
             {hosts.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', py: 2 }}>还没有主机</Typography>}
@@ -1071,7 +1311,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
   const dialogs = (
     <>
       <HostDialog open={!!dlg} host={dlg?.host || null} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} />
-      <ShareDialog open={shareOpen} st={share} onClose={() => setShareOpen(false)} />
+      <ShareDialog open={shareOpen} st={share} hosts={hosts} onClose={() => setShareOpen(false)} onConnected={onSaved} />
     </>
   )
   if (ide) {
@@ -1114,7 +1354,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
     <BasePage contentStyle={{ height: '100%' }} title={title} info="主机列表和 ~/.ssh/config 同步；传文件、开命令行都是两端直连，不经过中转。"
       header={<Box sx={{ display: 'flex', gap: 1 }}>
         <Button variant="outlined" size="small" startIcon={<PeopleBadge n={people}><ShareOutlined /></PeopleBadge>} sx={rounded} onClick={() => setShareOpen(true)}>
-          共享本机{share.on && <Box component="span" sx={{ ml: 0.8, width: 8, height: 8, borderRadius: '50%', bgcolor: 'success.main', display: 'inline-block' }} />}
+          共享设备{share.on && <Box component="span" sx={{ ml: 0.8, width: 8, height: 8, borderRadius: '50%', bgcolor: 'success.main', display: 'inline-block' }} />}
         </Button>
         <Button variant="contained" size="small" startIcon={<AddRounded />} sx={rounded} onClick={() => setDlg({ host: null })}>添加主机</Button>
       </Box>}>

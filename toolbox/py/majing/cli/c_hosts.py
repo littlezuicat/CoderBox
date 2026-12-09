@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """coderland hosts：主机管理（和工具箱「SSH 管理」、~/.ssh/config 是同一份数据）。"""
+import getpass
 import os
 import re
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -321,6 +323,130 @@ def cmd_key(ctx, a):
                                                     else "还没有通用密钥。运行 coderland hosts key <主机别名> 会自动生成并配到那台主机上。"))
 
 
+# ---------------------------------------------------------------- coderland -ssh <设备码>（连接共享设备）
+def _ensure_coderland_login(ctx, timeout=300, no_browser=False):
+    """主控连接共享设备前校验码境账号登录；未登录时在交互终端里提示并 3 秒后自动跳浏览器授权。"""
+    from majing import APP_VERSION
+    from majing.core import account
+    tok = account.token()
+    st = account.status(APP_VERSION) if tok else {"bound": False}
+    if st.get("bound") and not st.get("offline"):
+        return st
+    if st.get("bound") and st.get("offline"):
+        raise CliError("E_NETWORK", "暂时连不上码境服务器，无法验证登录状态。", "检查网络后重试。")
+    expired = bool(st.get("expired"))
+    interactive = (not ctx.json) and bool(sys.stdin and sys.stdin.isatty())
+    if not interactive:
+        raise CliError("E_NOT_BOUND", "码境账号登录已过期。" if expired else "连接共享设备需要先登录码境账号。",
+                       "先运行 coderland account login 登录码境账号。")
+    tip = "码境账号登录已过期，3 秒后自动打开浏览器重新登录…（按 Ctrl+C 取消）" if expired else "未登录码境账号，3 秒后自动打开浏览器前往登录…（按 Ctrl+C 取消）"
+    print(tip, file=sys.stderr, flush=True)
+    time.sleep(3)
+    r = account.start(APP_VERSION)
+    if not r.get("ok"):
+        raise CliError("E_NETWORK", str(r.get("error") or "发起登录授权失败。"), "检查网络（需要能访问 code.zuicat.cn）。")
+    print("请在浏览器里核对授权码 %s 后点“授权”：\n  %s" % (r["user_code"], r["url"]), file=sys.stderr, flush=True)
+    if not no_browser:
+        try:
+            import webbrowser
+            webbrowser.open(r["url"])
+        except Exception:                                    # noqa: BLE001
+            pass
+    deadline = time.time() + min(int(r.get("expires_in", 600)), int(timeout or 300))
+    while time.time() < deadline:
+        time.sleep(2)
+        p = account.poll(r["device_code"], APP_VERSION)
+        if p["state"] == "pending":
+            continue
+        if p["state"] == "ok":
+            s = p["status"]
+            print("✓ 登录成功：%s" % (s.get("username") or s.get("name") or ""), file=sys.stderr, flush=True)
+            return s
+        raise CliError("E_NOT_BOUND", {"denied": "授权被拒绝。", "expired": "授权码已过期。"}.get(p["state"], p.get("error") or "授权失败。"),
+                       "重新运行 coderland -ssh 或 coderland account login。")
+    raise CliError("E_TIMEOUT", "等待登录授权超时。", "重新运行并在浏览器里点“授权”。")
+
+
+def cmd_share_ssh(ctx, a):
+    from majing.core import sharetunnel, sshhosts
+    code = (a.code or "").strip()
+    if not code or not sharetunnel.NAME_RE.match(code):
+        raise CliError("E_USAGE", "设备码“%s”格式不对。" % code, "请直接复制对方共享窗口里的命令，例如：coderland -ssh d8f3a2c1")
+
+    _ensure_coderland_login(ctx, timeout=a.login_timeout, no_browser=a.no_browser)
+
+    existing = sshhosts.find_share_host(code)
+    interactive = (not ctx.json) and bool(sys.stdin and sys.stdin.isatty())
+    pw = _password(a)
+
+    # 若之前已保存且密钥仍有效（对方未关闭共享），无需重输密码
+    key_ready = False
+    if not pw and existing and sshhosts.key_status().get("exists"):
+        ctx.note("检测到已保存主机「%s」，先尝试密钥连接…" % existing["alias"])
+        t = sshhosts.test({"alias": existing["alias"], "host": sharetunnel.CFG["host"], "port": int(sharetunnel.CFG["port"]),
+                           "user": code, "password": "", "identity": existing.get("identity") or sshhosts.key_path()})
+        if t.get("ok"):
+            key_ready = True
+
+    alias = (a.alias or "").strip()
+    if not alias:
+        default_alias = existing["alias"] if existing else code
+        if interactive:
+            while True:
+                try:
+                    raw = input("主机备注/别名（用于 ssh <备注>，回车默认 %s）：" % default_alias).strip()
+                except EOFError:
+                    raw = ""
+                cand = raw or default_alias
+                if not sshhosts._ALIAS.match(cand):
+                    print("备注只能用字母、数字、点、横线和下划线（最长 64 位），请重新输入。", file=sys.stderr)
+                    continue
+                conflict = next((h for h in sshhosts.list_hosts() if h["alias"] == cand and not (
+                    sshhosts.is_share_relay(h.get("host"), h.get("port")) and (h.get("user") or "").partition("+")[0].lower() == code.lower())), None)
+                if conflict:
+                    print("备注“%s”已被另一台主机占用，请换一个。" % cand, file=sys.stderr)
+                    continue
+                alias = cand
+                break
+        else:
+            alias = default_alias
+
+    if not pw and not key_ready:
+        if interactive:
+            try:
+                pw = getpass.getpass("请输入共享密码：").strip()
+            except EOFError:
+                pw = ""
+        if not pw:
+            raise CliError("E_USAGE", "需要提供共享密码。", "在终端里交互输入密码，或用 --password-env / --password-stdin 传入。")
+
+    step_msg = {"test": "正在连接共享设备…", "save": "正在保存主机备注「%s」…" % alias, "key": "正在绑定并配置免密密钥…"}
+    r = sshhosts.connect_share(code, alias=alias, password=pw, on_step=lambda s: ctx.note(step_msg.get(s, "")))
+    if not r.get("ok"):
+        err = r.get("error") or "连接失败。"
+        if r.get("need_login"):
+            raise CliError("E_NOT_BOUND", err, "运行 coderland account login 重新登录码境账号。")
+        ecode = "E_AUTH" if ("认证" in err or "密码" in err) else "E_USAGE" if ("占用" in err or "格式" in err or "别名" in err) else "E_CONNECT"
+        raise CliError(ecode, err, "确认对方已开启共享、密码正确且网络正常。")
+
+    def text():
+        head = "✓ 已连接共享设备「%s」（%s）%s" % (r["alias"], r["code"], "，已自动配置免密密钥" if r["key_ok"] else "（密钥配置未完成：%s）" % r["key_error"])
+        lines = [head]
+        if r.get("account"):
+            lines.append("  主控账号：%s" % r["account"])
+        if r["key_ok"]:
+            lines.append("  之后可直接：")
+            lines.append("    ssh %s" % r["alias"])
+            lines.append("    coderland exec %s -- <命令>" % r["alias"])
+        return "\n".join(lines)
+
+    ctx.out({"alias": r["alias"], "code": r["code"], "account": r["account"], "key_ok": r["key_ok"],
+             "key_error": r["key_error"], "host": r["host"], "note": r["note"]}, text)
+    if a.shell and interactive:
+        return subprocess.call(["ssh", r["alias"]])
+    return 0
+
+
 # ---------------------------------------------------------------- 注册
 def register(sub, parent, Fmt):
     p = sub.add_parser("hosts", help="主机管理：列表 / 添加 / 修改 / 删除 / 检测 / 配密钥", formatter_class=Fmt, parents=[parent],
@@ -412,3 +538,22 @@ def register(sub, parent, Fmt):
     q.add_argument("aliases", nargs="*", help="要配密钥的主机别名")
     q.add_argument("--all", action="store_true", help="给所有主机配")
     q.set_defaults(func=cmd_key)
+
+    sp = sub.add_parser("ssh", help="连接共享设备（也支持简写：coderland -ssh <设备码>）", formatter_class=Fmt, parents=[parent],
+                        description="连接对方用码境工具箱「共享本机 SSH」开放的设备。\n"
+                                    "  · 主控必须登录码境账号：未登录时会提示并在 3 秒后自动打开浏览器登录；\n"
+                                    "  · 连接成功后自动保存为你填的主机备注（别名），并自动配置免密密钥（同步到 ~/.ssh/config），\n"
+                                    "    之后可直接 `ssh <备注>`、`coderland exec <备注> -- ...`，或让 Claude 直接操作。\n"
+                                    "  · 对方关闭共享后，本次配置的临时密钥会在对方电脑上自动删除。",
+                        epilog="示例：\n  coderland -ssh d8f3a2c1\n  coderland -ssh d8f3a2c1 --alias bro2 --password-env SHARE_PW\n"
+                               "  coderland -ssh d8f3a2c1 --shell\n"
+                               "--json 输出：{\"ok\":true,\"alias\":\"bro2\",\"code\":\"d8f3a2c1\",\"account\":\"...\",\"key_ok\":true,\"host\":{...}}\n")
+    sp.add_argument("code", help="对方共享窗口里显示的设备码（如 d8f3a2c1）")
+    sp.add_argument("-a", "--alias", help="主机备注/别名（如 bro2，用于 ssh bro2；留空交互输入）")
+    sp.add_argument("--password-stdin", action="store_true", help="从标准输入读一行共享密码")
+    sp.add_argument("--password-env", metavar="变量名", help="从这个环境变量读共享密码")
+    sp.add_argument("--password", help="直接写共享密码（不推荐）")
+    sp.add_argument("--shell", action="store_true", help="配置完成后直接进入交互式 ssh 终端")
+    sp.add_argument("--no-browser", action="store_true", help="需要登录时不自动打开浏览器，只打印授权链接")
+    sp.add_argument("--login-timeout", type=int, default=300, metavar="秒", help="等待浏览器登录授权的超时秒数（默认 300）")
+    sp.set_defaults(func=cmd_share_ssh)

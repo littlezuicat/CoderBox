@@ -92,7 +92,7 @@ class Api:
         self._pdf_stop = False
         self.mode = "app"                  # app / installer / uninstaller，由 main.py 按启动方式决定
         self._ssh_stop = False
-        self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i))
+        self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i), on_ask=self._on_share_ask)
         sshhosts.on_route = lambda alias, info: self._emit("ssh:route", {"alias": alias, **info})       # 长连接自动换到优先级更高的地址
         self._agent = RemoteAgent()
         self._agent.on_event = lambda ev: self._emit("remote:event", ev)
@@ -144,7 +144,7 @@ class Api:
         expmon.monitor.start(self._emit)             # 实验记录：后台每分钟扫一次各主机上占着显存的训练进程
         gpumon.monitor.start(self._emit)             # GPU 采样只在界面要求时做（gpu_sample_now），这里只记下事件推送函数
         self._lit_apply_hotkey()                     # 文献翻译的划词热键（设置里开了才注册）
-        if settings.get("share_auto_start", False):  # 长期开启共享：启动工具箱后自动开放（沿用固定设备码与持久密码）
+        if settings.get("share_auto_start", False):  # 长期开启共享：启动工具箱后自动开放（沿用固定用户 ID 与已授权列表）
             self._thread(self._share.start, 0)
 
     def _vsync_loop(self):
@@ -1540,7 +1540,8 @@ class Api:
                         if not r["in_place"]:
                             self._made.add(r["output"])
                         self._emit("pdf:file", {
-                            "idx": idx, "path": path, "output": r["output"], "in_place": r["in_place"], "state": "done",
+                            "idx": idx, "path": path, "output": r["output"], "in_place": r["in_place"],
+                            "fallback_copy": bool(r.get("fallback_copy")), "warning": r.get("warning", ""), "state": "done",
                             "pages": r["pages"], "coverage": r["coverage"], "seconds": r["seconds"],
                             "size": r["size"], "old_size": r["old_size"], "errors": r["errors"],
                         })
@@ -1963,6 +1964,27 @@ class Api:
         return {"ok": True}
 
     # --- 共享本机 SSH（别人连这台电脑）
+    def _wake_window(self):
+        """有连接授权请求时把窗口唤起（从托盘显示/最小化还原/置顶），避免用户错过授权弹窗。"""
+        w = self._window
+        if w is None:
+            return
+        try:
+            w.show()
+        except Exception:                                    # noqa: BLE001
+            pass
+        try:
+            self.win_front()
+        except Exception:                                    # noqa: BLE001
+            pass
+
+    def _on_share_ask(self, req):
+        self._emit("share:ask", req)
+        self._thread(self._wake_window)
+
+    def share_device_id(self):
+        return {"ok": True, "id": self._share.device_id()}
+
     def share_info(self):
         return self._share.info()
 
@@ -1972,6 +1994,12 @@ class Api:
     def share_stop(self):
         self._share.stop("已手动关闭")
         return True
+
+    def share_respond(self, req_id, allow):
+        return self._share.respond(req_id, bool(allow))
+
+    def share_revoke(self, uid):
+        return self._share.revoke(uid)
 
     def share_reset_password(self):
         return self._share.reset_password()
@@ -1983,7 +2011,7 @@ class Api:
         return self._share.set_auto_start(bool(on))
 
     def ssh_connect_share(self, code, alias="", password=""):
-        """主控连接共享设备（添加主机彩蛋：coderland -ssh <设备码>）：校验码境登录 → 连接 → 保存备注 → 自动配置密钥。"""
+        """主控连接共享设备（coderland -ssh <ID或用户名>）：校验码境登录 → 请求对方点击允许 → 保存备注 → 自动配置密钥。"""
         if "sshkey" in self._busy:
             return {"ok": False, "error": "正在配置密钥中，请稍候。"}
         self._busy["sshkey"] = "正在连接共享设备并配置密钥"
@@ -2284,19 +2312,27 @@ class Api:
                 continue
             self._acct_code = None
             self._emit("account:event", r)
+            if r.get("state") == "ok" and self._share.on and not self._share.sessions:
+                self._share.refresh_tunnel()
             return
         if getattr(self, "_acct_code", None) == code:
             self._acct_code = None
             self._emit("account:event", {"state": "expired"})
 
     def account_unbind(self):
-        return account.unbind(APP_VERSION)
+        r = account.unbind(APP_VERSION)
+        if self._share.on:
+            self._share.refresh_tunnel()
+        return r
 
     def account_detail(self):
         return account.detail(APP_VERSION)
 
     def account_set_username(self, name):
-        return account.set_username(APP_VERSION, name)
+        r = account.set_username(APP_VERSION, name)
+        if r.get("ok") and self._share.on and not self._share.sessions:
+            self._share.refresh_tunnel()
+        return r
 
     def account_set_bio(self, bio):
         return account.set_bio(APP_VERSION, bio)

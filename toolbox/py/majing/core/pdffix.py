@@ -105,6 +105,15 @@ def _check_unlocked(path):
         k32.CloseHandle(h)
 
 
+def _is_locked(path):
+    """检测原文件是否只读或正被 WPS 等程序占用。"""
+    try:
+        _check_unlocked(path)
+        return False
+    except (LockedError, PermissionError):
+        return True
+
+
 def friendly_error(e):
     """把系统异常翻译成人话。"""
     if isinstance(e, LockedError):
@@ -210,11 +219,15 @@ def fix_pdf(src, overwrite=True, out_dir="", on_progress=None, is_cancelled=None
     except Exception as e:                                   # noqa: BLE001
         raise ValueError("无法打开 PDF：%s" % (str(e) or e.__class__.__name__)) from e
 
-    # 2) 原地覆盖模式：提前检查是否被 WPS 占用，避免白算几秒钟才发现替换不了
+    # 2) 原地覆盖模式：若原文件正被 WPS 等程序占用/只读，不报错，自动改为在同目录生成副本
+    fallback_copy = False
     if overwrite:
-        _check_unlocked(src)
         folder = os.path.dirname(src)
-        dst = src
+        if _is_locked(src):
+            fallback_copy = True
+            dst = _unique_pdf(folder, src)
+        else:
+            dst = src
     else:
         folder = os.path.abspath(out_dir) if out_dir else os.path.dirname(src)
         os.makedirs(folder, exist_ok=True)
@@ -285,18 +298,31 @@ def fix_pdf(src, overwrite=True, out_dir="", on_progress=None, is_cancelled=None
                 reason = "no_text" if (conv + passthru) == 0 else "unsupported_fonts"
                 return {"status": "skipped", "reason": reason, "path": src, "pages": total, "size": old_size}
 
-        # 4) 校验临时文件完整无损，再原子落盘到目标路径（原地覆盖或输出新文件）
+        # 4) 校验临时文件完整无损，再原子落盘到目标路径（若处理期间原文件又被 WPS 占住，自动退回到同目录生成副本）
         _verify_pdf(tmp, total)
-        _replace_atomic(tmp, dst)
+        try:
+            _replace_atomic(tmp, dst)
+        except (LockedError, PermissionError):
+            if overwrite and not fallback_copy:
+                fallback_copy = True
+                dst = _unique_pdf(folder, src)
+                _replace_atomic(tmp, dst)
+            else:
+                raise
+        in_place = bool(overwrite and not fallback_copy)
+        warning = ("WPS 或其他程序正在使用原文件，无法直接覆盖，已生成到：%s" % dst) if fallback_copy else ""
         new_size = os.path.getsize(dst)
         log.info("PDF 修复完成（%s）：%s → %s（%d 页，覆盖 %s%%，%.1fs，%d -> %d 字节）",
-                 "原地" if overwrite else "新文件", os.path.basename(src), os.path.basename(dst),
+                 "原地" if in_place else ("占用降级副本" if fallback_copy else "新文件"),
+                 os.path.basename(src), os.path.basename(dst),
                  total, coverage, elapsed, old_size, new_size)
         return {
             "status": "fixed",
             "path": src,
             "output": dst,
-            "in_place": bool(overwrite),
+            "in_place": in_place,
+            "fallback_copy": fallback_copy,
+            "warning": warning,
             "pages": total,
             "conv": conv,
             "passthru": passthru,

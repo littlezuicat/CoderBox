@@ -80,10 +80,10 @@ export function Segment({ value, options, onChange, disabled, fullWidth }: { val
   )
 }
 
-export function Row({ label, children, bold }: { label: React.ReactNode; children: React.ReactNode; bold?: boolean }) {
+export function Row({ label, children }: { label: React.ReactNode; children: React.ReactNode }) {
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', py: 0.6 }}>
-      <Typography component="div" sx={{ display: 'inline-flex', alignItems: 'center', fontWeight: bold ? 600 : undefined }}>
+      <Typography component="div" sx={{ display: 'inline-flex', alignItems: 'center' }}>
         {label}
       </Typography>
       {children}

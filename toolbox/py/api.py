@@ -1494,7 +1494,7 @@ class Api:
             self._busy.pop("cv", None)
             self._emit("cv:done", None)
 
-    # ------------------------------------------------------------------ PDF 划词修复（原地覆盖源文件）
+    # ------------------------------------------------------------------ PDF 划词修复（输出新文件）
     def pdf_inspect(self, paths):
         """批量预检 PDF：返回 {path: {ok, pages, fixed, encrypted, error?}}，避免对已修复文件重复处理。"""
         from majing.core import pdffix
@@ -1517,6 +1517,8 @@ class Api:
 
     def _pdf_run(self, files):
         from majing.core import pdffix
+        out_dir = self.download_dir()
+        used = set()
         try:
             for idx, path in enumerate(files):
                 if self._pdf_stop:
@@ -1524,25 +1526,26 @@ class Api:
                     continue
                 self._emit("pdf:file", {"idx": idx, "path": path, "state": "run"})
                 try:
-                    r = pdffix.fix_in_place(
+                    r = pdffix.fix_pdf(
                         path,
+                        out_dir=out_dir,
+                        used=used,
                         on_progress=lambda i, n, idx=idx, path=path: self._emit("pdf:progress", {"idx": idx, "path": path, "i": i, "n": n}),
                         is_cancelled=lambda: self._pdf_stop,
                     )
                     if r["status"] == "skipped":
                         self._emit("pdf:file", {"idx": idx, "path": path, "state": "skip", "reason": r["reason"], "pages": r.get("pages", 0), "size": r.get("size", 0)})
                     else:
+                        self._made.add(r["output"])
                         self._emit("pdf:file", {
-                            "idx": idx, "path": path, "state": "done",
+                            "idx": idx, "path": path, "output": r["output"], "state": "done",
                             "pages": r["pages"], "coverage": r["coverage"], "seconds": r["seconds"],
                             "size": r["size"], "old_size": r["old_size"], "errors": r["errors"],
                         })
                 except pdffix.Cancelled:
                     self._emit("pdf:file", {"idx": idx, "path": path, "state": "cancel"})
-                except pdffix.LockedError as e:
-                    self._emit("pdf:file", {"idx": idx, "path": path, "state": "err", "error": str(e), "locked": True})
                 except Exception as e:                           # noqa: BLE001
-                    self._emit("pdf:file", {"idx": idx, "path": path, "state": "err", "error": pdffix.friendly_error(e), "locked": False})
+                    self._emit("pdf:file", {"idx": idx, "path": path, "state": "err", "error": pdffix.friendly_error(e)})
         finally:
             self._busy.pop("pdf", None)
             self._emit("pdf:done", None)

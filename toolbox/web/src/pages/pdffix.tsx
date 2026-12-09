@@ -617,10 +617,10 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
             修复 WPS 中划选 PDF 文字跳行的问题，页面外观不变。
           </Typography>
 
-          <Row label={<>直接修复原文件<InfoTip text="开启后原地替换原 PDF，不产生副本（若文件正被 WPS 打开请先关闭）；关闭后会把修复结果另存到下载目录。" /></>}>
+          <Row bold label={<>直接修复原文件<InfoTip text="开启后原地替换原 PDF，不产生副本（若文件正被 WPS 打开请先关闭）；关闭后会把修复结果另存到下载目录。" /></>}>
             <Switch checked={overwrite} disabled={busy} onChange={(_, v) => setOverwrite(v)} />
           </Row>
-          <Row label={<>完成时自动打开<InfoTip text="修复完成后自动用默认程序打开该 PDF。" /></>}>
+          <Row bold label={<>完成时自动打开<InfoTip text="修复完成后自动用默认程序打开该 PDF。" /></>}>
             <Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} />
           </Row>
 

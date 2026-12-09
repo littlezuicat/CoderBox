@@ -120,7 +120,7 @@ export const mock: any = {
   vault_pick_import: () => 'C:\\Users\\demo\\Downloads\\bitwarden_export.json',
   vault_import: (_p: string, pw = '', del = false) => (!pw ? { ok: false, need_password: true, error: '这个导出文件有密码，请输入导出时设置的文件密码。' } : pw === 'bad' ? { ok: false, error: '文件密码不对。' } : { ok: true, added: 12, skipped: 3, total: 15, source: 'browser', deleted: del }),
   vault_copy: (_id: string, field: string) => ({ ok: true, secs: field === 'password' ? 15 : 0 }), open_url: (u: string) => { window.open(u, '_blank'); return true },
-  file_info: (paths: string[], kind: string) => paths.filter((p) => kind === 'any' || (kind === 'ppt' ? /\.(pptx?|ppsx)$/i.test(p) : /\.(mp4|mp3|wav|png|jpg)$/i.test(p))).map((p) => ({ path: p, name: p.split(/[\\/]/).pop(), size: 48_000_000, kind: kind === 'ppt' ? 'ppt' : kind === 'media' ? 'video' : 'file' })),
+  file_info: (paths: string[], kind: string) => paths.filter((p) => kind === 'any' || (kind === 'ppt' ? /\.(pptx?|ppsx)$/i.test(p) : kind === 'pdf' ? /\.pdf$/i.test(p) : /\.(mp4|mp3|wav|png|jpg)$/i.test(p))).map((p) => ({ path: p, name: p.split(/[\\/]/).pop(), size: kind === 'pdf' ? 2_450_000 : 48_000_000, kind: kind === 'ppt' ? 'ppt' : kind === 'pdf' ? 'pdf' : kind === 'media' ? 'video' : 'file' })),
   busy_text: () => [],
   ppt_detect: () => 'Microsoft PowerPoint',
   ppt_start: async (files: any[]) => {
@@ -154,6 +154,29 @@ export const mock: any = {
     return true
   },
   convert_stop: () => true,
+  pdf_inspect: async (paths: string[]) => Object.fromEntries(paths.map((p) => [p, { ok: true, pages: 12, fixed: /fixed|已修/i.test(p), encrypted: false }])),
+  pdf_fix_start: async (files: string[]) => {
+    ;(async () => {
+      for (let i = 0; i < files.length; i++) {
+        const path = files[i]
+        emitLocal('pdf:file', { idx: i, path, state: 'run' })
+        if (/fixed|已修/i.test(path)) {
+          await sleep(180)
+          emitLocal('pdf:file', { idx: i, path, state: 'skip', reason: 'already_fixed', pages: 12, size: 2_450_000 })
+          continue
+        }
+        for (let k = 1; k <= 8; k++) { await sleep(140); emitLocal('pdf:progress', { idx: i, path, i: k, n: 8 }) }
+        if (/locked|占用/i.test(path)) {
+          emitLocal('pdf:file', { idx: i, path, state: 'err', error: '文件正被 WPS 或其他程序占用，请先关闭该 PDF 再试。', locked: true })
+        } else {
+          emitLocal('pdf:file', { idx: i, path, state: 'done', pages: 12, coverage: 99.4, seconds: 1.6, size: 3_120_000, old_size: 2_450_000, errors: [] })
+        }
+      }
+      emitLocal('pdf:done')
+    })()
+    return true
+  },
+  pdf_fix_stop: () => true,
   ssh_hosts: () => ({ ok: true, hosts: S.hosts, key: S.key, auto_key: !!S.autoKey, config: 'C:\\Users\\demo\\.ssh\\config' }),
   ssh_extract: async (_a: string, parent: string, names: string[], here: boolean) => { await sleep(1200); return { ok: true, count: names.length, created: here ? [] : names.map((n) => parent + '/' + n.replace(/\.(zip|tar\.gz|tgz|7z|rar)$/i, '')) } },
   ssh_archive: async (_a: string, parent: string, names: string[], kind: string) => { await sleep(1200); VFS.set(vfsNorm(parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')), { dir: false, size: 12345 }); return { ok: true, count: names.length, created: [parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')] } },

@@ -180,6 +180,14 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
 - 前端 `pages\literature.tsx`（工作台+设置），`online.tsx` 里第一张卡片切换到它；`mock.ts` 有 `lit_*` 的模拟。
 - 测试：假 SSE 服务（流式、汉字被劈开、缓存、401、密钥不明文落盘）已跑通；真窗口里（临时 APPDATA + CDP + `win_front` 把自己的窗口放前台，再用 keybd_event 发 Ctrl+Alt+F9）验证了：热键触发→弹窗在鼠标旁出现（置顶、不抢焦点、不进任务栏）→流式译文→`lit_popup_hide`。**测热键前必须先让自己的窗口在前台**，否则 Ctrl+C 会落到别的程序。**没验证**：真 DeepSeek 接口、真划词（在浏览器/PDF 阅读器里）、停留秒数自动收起、热键被别的程序占用时的提示、打包版 exe。
 
+## 文件处理合并入口 + PDF 划词修复（2026-12-10）
+- 顶栏/侧栏原先独立的「PPT定图」和「格式转换」与新增的「PDF划词修复」合并为单个入口 **「文件处理」（顶栏简写「文件」）**：前端 `web\src\pages\files.tsx`（顶部 3 标签保活切换，记忆 `files_tab`，拖入文件按扩展名自动切到对应子页：PDF→`files:pdf`、PPT→`files:ppt`、音视频图片→`files:convert`）。
+- **PDF 划词修复**（`web\src\pages\pdffix.tsx` + `py\majing\core\pdffix.py` + `py\majing\core\wpsfix.py`）：
+  - `wpsfix.py` 原样独立存放，后续有新版脚本直接覆盖即可；`pdffix.py` 负责封装（按页回报进度、支持取消、保证关闭 `doc` 释放句柄、校验页数、同目录短名临时文件 + `os.replace` 原地覆盖源文件）。
+  - 依赖：`pymupdf==1.27.2.3`（零额外依赖；不要升到 2.x，否则会拉入 onnxruntime/numpy 等近百 MB）+ `fonttools`；`MajingToolbox.spec` 已补充 `collect_submodules` 收全 `fontTools.ttLib.tables` 等按表名动态 import 的子模块。新增依赖会使运行时 id 变化，发布需连整包一起发。
+  - **已修复检测与占用提示**：预检及运行前扫各页字体资源，出现 `WOV*`（或 `OverlayTT/OverlayCID`）自动跳过；运行前通过独立 `ctypes.WinDLL('kernel32')` 请求 `DELETE` 权限预检 WPS 锁，`os.replace` 遇共享冲突同样返回明确提示（关闭 WPS 后点行内重试按钮即可）；无文字层（扫描件）或全部字体不支持时不覆盖原文件。
+  - **界面区分**：左侧不拆成“上输入+箭头+下输出”，而是中间单个框；修复完成在原文件图标与行上原地播放 3D 翻转刷新 + 扩散波纹 + SVG 打勾 + 光带扫描动画，直观区分“直接覆盖源文件”。
+
 ## 状态（2.0.4，2026-11-22 已发布）
 已验证：PPT 真 PowerPoint 导出、格式转换、SSH 管理、安装→运行→卸载、自动更新替换重启、真实资源管理器拖放（框变色、入队正常）、转换历史写入/重启保留、长文件名下布局无横向滚动。
 **没验证**：WPS 引擎、共享本机时有人来连的审批弹窗、SmartScreen 行为、公网访问共享本机（需网关开端口，用户未决定）、码境账号完整授权链路（2026-11-24 起设置页已显示，`SHOW_ACCOUNT`；服务器 device/start 实测可用，网页授权点“授权”这一步还没走过）。

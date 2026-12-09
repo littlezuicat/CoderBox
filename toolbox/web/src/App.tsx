@@ -14,10 +14,9 @@ import { api, emitLocal, isReal } from './bridge'
 import { NavIcon } from './components/nav-icons'
 import { initSettings, useEvent } from './hooks'
 import { ShareToast } from './components/share-people'
-import ConvertPage from './pages/convert'
+import FilesPage from './pages/files'
 import LibraryPage from './pages/library'
 import OnlinePage from './pages/online'
-import PptPage from './pages/ppt'
 import { Installer, Uninstaller } from './pages/installer'
 import SecurityPage from './pages/security'
 import SettingsPage from './pages/settings'
@@ -34,8 +33,7 @@ const SHOW_LIBRARY = false
 const NAV = [
   { key: 'ssh', label: 'SSH管理', icon: <NavIcon k="ssh" />, Page: memo(SshPage), files: 'files:ssh' },
   { key: 'exp', label: '实验记录', icon: <NavIcon k="exp" />, Page: memo(ExperimentsPage), files: '' },
-  { key: 'ppt', label: 'PPT定图', icon: <NavIcon k="ppt" />, Page: memo(PptPage), files: 'files:ppt' },
-  { key: 'convert', label: '格式转换', icon: <NavIcon k="convert" />, Page: memo(ConvertPage), files: 'files:convert' },
+  { key: 'files', label: '文件处理', icon: <NavIcon k="files" />, Page: memo(FilesPage), files: '' },
   { key: 'security', label: '设备安全', icon: <NavIcon k="security" />, Page: memo(SecurityPage), files: '' },
   ...(SHOW_VAULT ? [{ key: 'vault', label: '密码', icon: <NavIcon k="vault" />, Page: memo(VaultPage), files: '' }] : []),
   ...(SHOW_LIBRARY ? [{ key: 'library', label: '图书馆', icon: <NavIcon k="library" />, Page: memo(LibraryPage), files: '' }] : []),
@@ -44,7 +42,7 @@ const NAV = [
 ]
 
 // 顶部栏（新布局）里每项压成两个字，完整名字放在悬停提示里
-const SHORT: Record<string, string> = { exp: '实验', ppt: '定图', convert: '转换', ssh: '主机', security: '安全', vault: '密码', library: '图书馆', online: '工具', settings: '设置' }
+const SHORT: Record<string, string> = { exp: '实验', files: '文件', ssh: '主机', security: '安全', vault: '密码', library: '图书馆', online: '工具', settings: '设置' }
 
 function NavItem({ selected, icon, children, onClick }: any) {
   return (
@@ -82,7 +80,9 @@ export default function App() {
       const t = i.settings?.theme
       setPref(q.get('dark') ? 'dark' : t === 'dark' || t === 'system' ? t : 'light')
       setTop(q.get('layout') === 'ide' ? true : q.get('layout') === 'side' ? false : i.settings?.layout_demo !== false)
-      const k = NAV.findIndex((n) => n.key === q.get('page')); if (k >= 0) setPage(k)
+      const pq = q.get('page')
+      const pk = pq === 'ppt' || pq === 'convert' || pq === 'pdf' ? 'files' : pq
+      const k = NAV.findIndex((n) => n.key === pk); if (k >= 0) setPage(k)
       setReady(true)
     })
   }, [])
@@ -147,18 +147,28 @@ export default function App() {
   }, [])
   useEvent('update:state', (d: any) => setUpd(d))
 
-  // 拖进窗口的文件：当前页能收就给当前页，否则找第一个能收的页面（演示文稿 → PPT；音视频图片 → 格式转换）
+  // 拖进窗口的文件：SSH 页直接上传；其余页面按文件类型自动切到「文件处理」里对应的子功能（PDF / 演示文稿 / 音视频图片）
   useEvent('drop:files', async (paths: string[]) => {
     const cur = NAV[pageRef.current]
-    let target = -1
     const at = (k: string) => NAV.findIndex((n) => n.key === k)
-    if (cur.key === 'ssh') target = at('ssh')
-    else if ((await api.file_info(paths, 'ppt')).length) target = at('ppt')
-    else if ((await api.file_info(paths, 'media')).length) target = at('convert')
-    else if (cur.key === 'convert' || cur.key === 'ppt') target = pageRef.current
-    if (target < 0) return
-    setPage(target)
-    setTimeout(() => emitLocal(NAV[target].files, paths), 0)
+    if (cur.key === 'ssh') {
+      emitLocal('files:ssh', paths)
+      return
+    }
+    const fIdx = at('files')
+    if (fIdx < 0) return
+    if ((await api.file_info(paths, 'pdf')).length) {
+      setPage(fIdx)
+      setTimeout(() => emitLocal('files:pdf', paths), 0)
+    } else if ((await api.file_info(paths, 'ppt')).length) {
+      setPage(fIdx)
+      setTimeout(() => emitLocal('files:ppt', paths), 0)
+    } else if ((await api.file_info(paths, 'media')).length) {
+      setPage(fIdx)
+      setTimeout(() => emitLocal('files:convert', paths), 0)
+    } else if (cur.key === 'files') {
+      emitLocal('files:active', paths)
+    }
   })
 
   // 新布局用顶部栏当标题栏：去掉系统标题栏（旧布局恢复）；最大化状态要跟着窗口变化，好换最大化/还原图标

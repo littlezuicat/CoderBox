@@ -4,7 +4,7 @@
 import json
 import os
 
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 HERE = os.path.abspath(SPECPATH)
 STAGE = os.path.join(HERE, 'stage')
@@ -16,6 +16,9 @@ datas = [(os.path.join(STAGE, 'payload.zip'), '.'), (os.path.join(STAGE, 'runtim
 binaries = []
 # 我们自己的代码不再被冻进 exe，PyInstaller 看不到它们的 import：把负载包用到的模块全列在这里
 hiddenimports = ['win32com.client', 'pythoncom'] + json.load(open(os.path.join(STAGE, 'hiddenimports.json'), encoding='utf-8'))
+# fontTools 按表名动态 import（glyf/head/OS_2/CFF 等），静态 AST 扫不到，必须显式收全
+for sub in ('fontTools.ttLib.tables', 'fontTools.encodings', 'fontTools.cffLib', 'fontTools.pens'):
+    hiddenimports += collect_submodules(sub)
 for pkg in ('webview', 'pythonnet', 'clr_loader', 'winpty'):
     tmp_ret = collect_all(pkg)
     datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]

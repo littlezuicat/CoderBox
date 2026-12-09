@@ -23,7 +23,7 @@ const chipOf = (s: Q['state'], p: number | null): StateChip =>
   s === 'run' ? { label: p != null ? `转换中 ${Math.round(p)}%` : '转换中', color: 'primary' } : s === 'err' ? { label: '失败', color: 'error' } : s === 'cancel' ? { label: '已取消', color: 'default' } : { label: '等待', color: 'default' }
 const base = (p: string) => p.split(/[\\/]/).pop() || p
 
-export default function PptPage() {
+export default function PptPage({ titleSlot, onBusyChange }: { titleSlot?: React.ReactNode; onBusyChange?: (busy: boolean) => void } = {}) {
   const [items, setItems] = useState<Q[]>([])
   const [results, setResults] = useState<R[]>([])
   const [busy, setBusy] = useState(false)
@@ -37,6 +37,7 @@ export default function PptPage() {
   const lastOut = useRef<string | null>(null)
 
   useEffect(() => { api.ppt_detect().then((e: any) => setEngine(e)) }, [])
+  useEffect(() => { onBusyChange?.(busy) }, [busy, onBusyChange])
 
   const patch = (path: string, p: Partial<Q>) => setItems((a) => a.map((it) => (it.path === path ? { ...it, ...p } : it)))
   const add = async (paths: string[]) => {
@@ -86,7 +87,7 @@ export default function PptPage() {
   const arrowText = busy ? (cur ? `正在转换 ${Math.min(batch.done + 1, batch.n)} / ${batch.n}：${cur.name}` : '准备中…') : status
 
   return (
-    <BasePage contentStyle={{ height: '100%' }} title="PPT定图" info="每页渲染成高清图片再装回 PPT，不缺字体、不错位，备注保留。文件不上传。转完一个，上面就清掉一个，转好的文件在下面，按住可以拖出去保存。" header={engine === undefined ? null : <Chip color={engine ? 'success' : 'warning'} variant="outlined" label={engine ? `已检测到 ${engine}` : '没有检测到 PowerPoint 或 WPS'} sx={{ fontWeight: 700 }} />}>
+    <BasePage contentStyle={{ height: '100%' }} title={titleSlot || 'PPT定图'} info="每页渲染成高清图片再装回 PPT，不缺字体、不错位，备注保留。文件不上传。转完一个，上面就清掉一个，转好的文件在下面，按住可以拖出去保存。" header={engine === undefined ? null : <Chip color={engine ? 'success' : 'warning'} variant="outlined" label={engine ? `已检测到 ${engine}` : '没有检测到 PowerPoint 或 WPS'} sx={{ fontWeight: 700 }} />}>
       <Box sx={{ ...pageGrid, height: '100%', gridTemplateRows: 'minmax(0, 1fr)', alignItems: 'stretch' }}>
         <Box sx={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
           <InputBox title="把 PPT 拖到这里" hint="或点击选择 · .pptx .ppt .ppsx" disabled={busy} files={items.map((x) => ({ key: x.path, chip: 'PPT', color: 'warning', name: x.name, meta: x.meta || x.info, state: x.state === 'idle' ? undefined : chipOf(x.state, x.progress), progress: x.state === 'run' ? x.progress : null }))}

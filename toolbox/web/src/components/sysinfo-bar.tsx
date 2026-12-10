@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../bridge'
 
 export type SysInfo = {
-  ok: boolean; error?: string; family?: 'linux' | 'windows'; name?: string; arch?: string; at?: number
+  ok: boolean; error?: string; family?: 'linux' | 'windows' | 'macos'; name?: string; arch?: string; at?: number
   cpu?: { model: string; cores: number; usage: number }
   mem?: { total: number; used: number }
   container?: boolean; gpus?: number
@@ -81,10 +81,10 @@ type Entry = { id: string; icon: React.ReactNode; label: string; text: string; l
 // 底栏里的几项：CPU / 内存 / 磁盘（系统盘 + 挂载盘） / 云盘。短文字 + 悬停说明
 export function statEntries(info: SysInfo | null): Entry[] {
   if (!info?.ok) return []
-  const linux = info.family === 'linux', cores = info.cpu?.cores || 0
+  const isWin = info.family === 'windows', cores = info.cpu?.cores || 0
   const out: Entry[] = []
   const ic = { fontSize: 14, opacity: 0.8, mr: 0.4, verticalAlign: '-2px' }
-  out.push({ id: 'cpu', icon: <MemoryRounded sx={ic} />, label: 'CPU', text: `${cores ? cores + (linux ? ' 核 ' : ' 线程 ') : ''}${fmtPct(info.cpu?.usage || 0)}%`, lines: [] })
+  out.push({ id: 'cpu', icon: <MemoryRounded sx={ic} />, label: 'CPU', text: `${cores ? cores + (isWin ? ' 线程 ' : ' 核 ') : ''}${fmtPct(info.cpu?.usage || 0)}%`, lines: [] })
   const mu = info.mem?.used || 0, mt = info.mem?.total || 0
   out.push({ id: 'mem', icon: <DeveloperBoardRounded sx={ic} />, label: '内存', text: `${gib(mu)}/${gib(mt)} GB ${fmtPct(pct(mu, mt))}%`, lines: [] })
   const ds = info.disks || []

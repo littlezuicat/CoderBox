@@ -15,7 +15,12 @@ import struct
 import sys
 import threading
 import time
-from ctypes import POINTER, Structure, byref, c_long, c_ubyte, c_ulong, c_ulonglong, c_longlong, c_ushort, c_void_p, wintypes
+from ctypes import POINTER, Structure, byref, c_long, c_ubyte, c_ulong, c_ulonglong, c_longlong, c_ushort, c_void_p
+
+if sys.platform == "win32":
+    from ctypes import wintypes
+else:
+    wintypes = None
 
 HRESULT = c_long
 WINFUNCTYPE = ctypes.WINFUNCTYPE if sys.platform == "win32" else None
@@ -66,20 +71,20 @@ IID_ISequentialStream = _guid("0C733A30-2A1C-11CE-ADE5-00AA0044773D")
 
 
 class FORMATETC(Structure):
-    _fields_ = [("cfFormat", c_ushort), ("ptd", c_void_p), ("dwAspect", wintypes.DWORD), ("lindex", c_long), ("tymed", wintypes.DWORD)]
+    _fields_ = [("cfFormat", c_ushort), ("ptd", c_void_p), ("dwAspect", c_ulong), ("lindex", c_long), ("tymed", c_ulong)]
 
 
 class STGMEDIUM(Structure):
-    _fields_ = [("tymed", wintypes.DWORD), ("u", c_void_p), ("pUnkForRelease", c_void_p)]
+    _fields_ = [("tymed", c_ulong), ("u", c_void_p), ("pUnkForRelease", c_void_p)]
 
 
 class FILETIME(Structure):
-    _fields_ = [("lo", wintypes.DWORD), ("hi", wintypes.DWORD)]
+    _fields_ = [("lo", c_ulong), ("hi", c_ulong)]
 
 
 class STATSTG(Structure):
-    _fields_ = [("pwcsName", c_void_p), ("type", wintypes.DWORD), ("cbSize", c_ulonglong), ("mtime", FILETIME), ("ctime", FILETIME), ("atime", FILETIME),
-                ("grfMode", wintypes.DWORD), ("grfLocksSupported", wintypes.DWORD), ("clsid", GUID), ("grfStateBits", wintypes.DWORD), ("reserved", wintypes.DWORD)]
+    _fields_ = [("pwcsName", c_void_p), ("type", c_ulong), ("cbSize", c_ulonglong), ("mtime", FILETIME), ("ctime", FILETIME), ("atime", FILETIME),
+                ("grfMode", c_ulong), ("grfLocksSupported", c_ulong), ("clsid", GUID), ("grfStateBits", c_ulong), ("reserved", c_ulong)]
 
 
 def _filetime(ts):

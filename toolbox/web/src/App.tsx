@@ -26,7 +26,7 @@ import ExperimentsPage from './pages/experiments'
 import SshPage from './pages/ssh'
 import { buildTheme } from './theme'
 
-// 密码页（本机保险库 + 同步 + 浏览器扩展）先隐藏：后端、页面、扩展都还在，要恢复把它改成 true
+// [已废弃 2026-12-10] 密码保险库功能已停止维护并不再开启（原 /toolbox/api/vault 同步通道改为 PC↔手机 SSH 主机端到端加密同步）
 const SHOW_VAULT = false
 // 图书馆页（检索 + 服务器取 PDF）先关闭：页面还在，要恢复把它改成 true
 const SHOW_LIBRARY = false
@@ -71,12 +71,13 @@ export default function App() {
   const [top, setTop] = useState(true)         // 新布局 demo：功能在顶部，SSH 页是 VS Code 式工作区
   const [upd, setUpd] = useState<{ state: string; text: string }>({ state: 'ok', text: '最新' })
   const [version, setVersion] = useState('')
+  const [platform, setPlatform] = useState('')
   const [appMode, setAppMode] = useState<'app' | 'installer' | 'uninstaller'>('app')
   const pageRef = useRef(0); pageRef.current = page
 
   useEffect(() => {
     api.app_info().then((i: any) => {
-      initSettings(i.settings); setVersion(i.version); setAppMode(i.mode || 'app')
+      initSettings(i.settings); setVersion(i.version); setPlatform(i.platform || ''); setAppMode(i.mode || 'app')
       const q = new URLSearchParams(location.search)
       const t = i.settings?.theme
       setPref(q.get('dark') ? 'dark' : t === 'dark' || t === 'system' ? t : 'light')
@@ -176,10 +177,10 @@ export default function App() {
   const [zoomed, setZoomed] = useState(false)
   // 原生标题栏按钮（最小化/最大化/关闭由 Windows 画在右上角，悬停最大化有贴靠布局浮层）：后端返回按钮区大小（CSS 像素），这里给它留出位置
   const [cap, setCap] = useState<{ w: number; h: number } | null>(null)
-  useEffect(() => { if (ready && appMode === 'app') Promise.resolve(api.win_borderless(top)).then((r: any) => setCap(r && r.w ? r : null)).catch(() => setCap(null)) }, [top, ready, appMode])
+  useEffect(() => { if (ready && appMode === 'app' && platform !== 'darwin') Promise.resolve(api.win_borderless(top)).then((r: any) => setCap(r && r.w ? r : null)).catch(() => setCap(null)) }, [top, ready, appMode, platform])
   // 顶栏空白处：按下 = 交给 Windows 的标题栏拖动（移动 / 最大化时下拖还原 / 拖到屏幕边缘贴边分屏）；系统拖动会吞掉鼠标松开，所以双击自己用时间间隔判断
   const [nativeDrag, setNativeDrag] = useState(false)
-  useEffect(() => { if (ready && appMode === 'app' && isReal()) Promise.resolve(api.win_native_drag()).then((ok: any) => setNativeDrag(!!ok)).catch(() => { /* */ }) }, [ready, appMode])
+  useEffect(() => { if (ready && appMode === 'app' && isReal() && platform !== 'darwin') Promise.resolve(api.win_native_drag()).then((ok: any) => setNativeDrag(!!ok)).catch(() => { /* */ }) }, [ready, appMode, platform])
   // 顶栏空白处（导航和版本号之间）：把它的位置告诉后端，后端把这块从网页控件上挖掉，让 Windows 当真正的标题栏处理（拖动、贴边、顶端布局条、双击最大化）
   const blankRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -218,12 +219,13 @@ export default function App() {
   if (!ready) return null
   if (appMode !== 'app') return <ThemeProvider theme={theme}>{appMode === 'installer' ? <Installer /> : <Uninstaller />}</ThemeProvider>
   if (top) {
+    const showWinBtns = isReal() && !cap && platform !== 'darwin'
     // 新布局（demo）：功能放顶部一行，下面整块给内容；SSH 页是“主机列表 + VS Code 式工作区”
     return (
       <ThemeProvider theme={theme}>
         <Paper square elevation={0} className="windows layout" sx={({ palette }) => ({ bgcolor: palette.background.paper })}>
           <Box onMouseDown={barDown}
-            sx={{ flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 1.5, pr: cap ? `${cap.w}px` : isReal() ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
+            sx={{ flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 1.5, pr: cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
               ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *:not(.btns)': { WebkitAppRegion: 'no-drag' } } : {}) }}>
             <Logo dark={mode === 'dark'} height={17} style={{ display: 'block', marginRight: 12, flexShrink: 0 }} />
             {NAV.map((n, i) => (
@@ -235,11 +237,11 @@ export default function App() {
             ))}
             <Box ref={blankRef} sx={{ flex: 1, alignSelf: 'stretch', ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
             {/* 正常（已是最新）时不显示版本号；只在更新中/更新出错时显示一条状态 */}
-            {upd.state !== 'ok' && <Box title={upd.text} sx={{ display: 'flex', alignItems: 'center', gap: 0.7, color: 'text.secondary', fontSize: 12, flexShrink: 0, mr: isReal() && !cap ? 1.5 : 0, '@media (max-width: 940px)': { display: 'none' }, ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }}>
+            {upd.state !== 'ok' && <Box title={upd.text} sx={{ display: 'flex', alignItems: 'center', gap: 0.7, color: 'text.secondary', fontSize: 12, flexShrink: 0, mr: showWinBtns ? 1.5 : 0, '@media (max-width: 940px)': { display: 'none' }, ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }}>
               {upd.state === 'busy' ? <SyncRounded sx={{ fontSize: 16 }} color="primary" /> : <ErrorOutline sx={{ fontSize: 16 }} color="error" />}
               {upd.text}
             </Box>}
-            {isReal() && !cap && (
+            {showWinBtns && (
               <Box className="btns" sx={{ display: 'flex', alignSelf: 'stretch', flexShrink: 0 }}>
                 {[
                   { t: '最小化', f: () => api.win_cmd('min'), i: <HorizontalRuleRounded sx={{ fontSize: 18 }} /> },

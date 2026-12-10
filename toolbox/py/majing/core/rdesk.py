@@ -41,6 +41,14 @@ DIRECT_PORT = 21118
 RELAY_PORT = 21117
 REND_PORT = 21116
 
+
+def _mac_arch_dmg():
+    try:
+        m = os.uname().machine.lower()
+    except Exception:
+        m = ""
+    return "rustdesk-%s-aarch64.dmg" % RUSTDESK_VER if m in ("arm64", "aarch64") else ("rustdesk-%s-x86_64.dmg" % RUSTDESK_VER)
+
 NOWIN = 0x08000000 if sys.platform == "win32" else 0
 NEW_PGROUP = 0x00000200 if sys.platform == "win32" else 0
 TUN_NAME_RE = re.compile(r"Mihomo|Clash|Wintun|TUN|TAP|WireGuard|Tailscale|ZeroTier|WSL|vEthernet|Meta", re.I)
@@ -63,19 +71,31 @@ _REV_SLOT = 2
 
 # ------------------------------------------------------------------ 路径与隔离环境
 def home_dir():
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    d = os.path.join(base, "MajingToolbox", "rustdesk_home")
+    if sys.platform == "darwin":
+        d = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "MajingToolbox", "rustdesk_home")
+    else:
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
+        d = os.path.join(base, "MajingToolbox", "rustdesk_home")
     os.makedirs(d, exist_ok=True)
     return d
 
 
 def _cfg_dir():
-    d = os.path.join(home_dir(), "AppData", "Roaming", "RustDesk", "config")
+    if sys.platform == "darwin":
+        d = os.path.join(home_dir(), "Library", "Preferences", "com.carriez.RustDesk")
+    else:
+        d = os.path.join(home_dir(), "AppData", "Roaming", "RustDesk", "config")
     os.makedirs(d, exist_ok=True)
     return d
 
 
+def _unpacked_app():
+    return os.path.join(home_dir(), "RustDesk.app")
+
+
 def _unpacked_exe():
+    if sys.platform == "darwin":
+        return os.path.join(_unpacked_app(), "Contents", "MacOS", "RustDesk")
     return os.path.join(home_dir(), "AppData", "Local", "rustdesk", "rustdesk.exe")
 
 
@@ -84,17 +104,37 @@ def _ver_marker():
 
 
 def bundled_installer():
-    """查找内置的 rustdesk-1.5.5-x86_64.exe（打包运行时层 > 开发目录 stage/rustdesk > 环境变量）。"""
-    env_p = os.environ.get("MAJING_RUSTDESK_EXE")
+    """查找内置的 RustDesk 二进制/安装包（Windows: rustdesk-1.5.5-x86_64.exe；macOS: 对应架构 .dmg 或 .app）。"""
+    env_p = os.environ.get("MAJING_RUSTDESK_EXE") or os.environ.get("MAJING_RUSTDESK_DMG")
     if env_p and os.path.isfile(env_p):
         return env_p
-    cands = []
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        cands.append(os.path.join(meipass, "rustdesk", RUSTDESK_BIN_NAME))
-    # 开发模式：从 toolbox/py/majing/core/rdesk.py 往上找 toolbox/stage/rustdesk/
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.abspath(os.path.join(here, "..", "..", ".."))
+    meipass = getattr(sys, "_MEIPASS", None)
+    if sys.platform == "darwin":
+        dmg_name = _mac_arch_dmg()
+        dirs = []
+        if meipass:
+            dirs.append(os.path.join(meipass, "rustdesk"))
+        dirs.append(os.path.join(root, "stage", "rustdesk"))
+        if getattr(sys, "frozen", False):
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            dirs.append(os.path.join(exe_dir, "rustdesk"))
+            dirs.append(os.path.abspath(os.path.join(exe_dir, "..", "Resources", "rustdesk")))
+        for d in dirs:
+            p_dmg = os.path.join(d, dmg_name)
+            if os.path.isfile(p_dmg):
+                return p_dmg
+            p_app = os.path.join(d, "RustDesk.app", "Contents", "MacOS", "RustDesk")
+            if os.path.isfile(p_app):
+                return p_app
+        sys_app = "/Applications/RustDesk.app/Contents/MacOS/RustDesk"
+        if os.path.isfile(sys_app):
+            return sys_app
+        return ""
+    cands = []
+    if meipass:
+        cands.append(os.path.join(meipass, "rustdesk", RUSTDESK_BIN_NAME))
     cands.append(os.path.join(root, "stage", "rustdesk", RUSTDESK_BIN_NAME))
     if getattr(sys, "frozen", False):
         cands.append(os.path.join(os.path.dirname(sys.executable), "rustdesk", RUSTDESK_BIN_NAME))
@@ -105,22 +145,70 @@ def bundled_installer():
 
 
 def available():
-    """本机是否具备可用的内置远程桌面二进制（仅 Windows）。"""
-    if sys.platform != "win32":
+    """本机是否具备可用的内置远程桌面二进制（支持 Windows 与 macOS）。"""
+    if sys.platform not in ("win32", "darwin"):
         return False
     return bool(bundled_installer() or os.path.isfile(_unpacked_exe()))
 
 
 def rd_env():
-    """完全隔离的环境变量：USERPROFILE/APPDATA/LOCALAPPDATA 全部指向 MajingToolbox 专用目录。"""
+    """完全隔离的环境变量：不触碰用户原有 RustDesk 配置（Windows 隔离 USERPROFILE/APPDATA，macOS 隔离 HOME）。"""
     h = home_dir()
     env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI") and k != "_MEIPASS2"}
+    if sys.platform == "darwin":
+        env["HOME"] = h
+        os.makedirs(os.path.join(h, "Library", "Preferences", "com.carriez.RustDesk"), exist_ok=True)
+        return env
     env["USERPROFILE"] = h
     env["APPDATA"] = os.path.join(h, "AppData", "Roaming")
     env["LOCALAPPDATA"] = os.path.join(h, "AppData", "Local")
     os.makedirs(env["APPDATA"], exist_ok=True)
     os.makedirs(env["LOCALAPPDATA"], exist_ok=True)
     return env
+
+
+def mac_permissions():
+    """macOS 检查屏幕录制（Screen Recording）和辅助功能（Accessibility）权限；其他平台恒返回 True。"""
+    if sys.platform != "darwin":
+        return {"supported": False, "screen": True, "accessibility": True}
+    screen = True
+    accessibility = True
+    try:
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+        screen = bool(cg.CGPreflightScreenCaptureAccess())
+    except Exception:
+        pass
+    try:
+        ax = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        ax.AXIsProcessTrusted.restype = ctypes.c_bool
+        accessibility = bool(ax.AXIsProcessTrusted())
+    except Exception:
+        pass
+    return {"supported": True, "screen": screen, "accessibility": accessibility}
+
+
+def open_mac_privacy(kind="screen"):
+    """macOS 一键跳转「系统设置 → 隐私与安全性」对应权限页（屏幕录制 / 辅助功能）。"""
+    if sys.platform != "darwin":
+        return {"ok": False, "error": "仅 macOS 支持"}
+    url = (
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        if kind == "accessibility"
+        else "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+    )
+    try:
+        if kind == "screen":
+            try:
+                cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+                cg.CGRequestScreenCaptureAccess.restype = ctypes.c_bool
+                cg.CGRequestScreenCaptureAccess()
+            except Exception:
+                pass
+        subprocess.Popen(["open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 # ------------------------------------------------------------------ 真实 DNS 与公网出口 IP（防 Fake-IP）
@@ -458,22 +546,60 @@ def clear_tun_bypass():
 # ------------------------------------------------------------------ RustDesk 二进制与隔离配置管理
 def is_unpacked():
     """本机内置 RustDesk 是否已完成首次解压（避免重复提示初始化）。"""
-    if sys.platform != "win32":
+    if sys.platform not in ("win32", "darwin"):
         return False
     exe = _unpacked_exe()
     if not os.path.isfile(exe):
+        if sys.platform == "darwin":
+            src = bundled_installer()
+            return bool(src and not src.endswith(".dmg") and os.path.isfile(src))
         return False
     try:
         with open(_ver_marker(), encoding="ascii") as f:
             return f.read().strip() == RUSTDESK_VER
     except OSError:
-        return False
+        return sys.platform == "darwin"
+
+
+def _extract_mac_dmg(dmg_path):
+    """macOS 静默挂载内置 RustDesk DMG 并拷出保留官方签名的 RustDesk.app 到隔离目录。"""
+    dst_app = _unpacked_app()
+    mnt = tempfile.mkdtemp(prefix="mj_rdmnt_")
+    try:
+        r = subprocess.run(
+            ["hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mnt, dmg_path],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45,
+        )
+        if r.returncode != 0:
+            raise RuntimeError("挂载内置远程桌面镜像失败：%s" % (r.stderr or r.stdout or r.returncode).strip()[:160])
+        src_app = os.path.join(mnt, "RustDesk.app")
+        if not os.path.isdir(src_app):
+            raise RuntimeError("内置远程桌面镜像中缺少 RustDesk.app")
+        tmp_app = dst_app + ".tmp"
+        shutil.rmtree(tmp_app, ignore_errors=True)
+        r2 = subprocess.run(["ditto", src_app, tmp_app], capture_output=True, text=True, timeout=60)
+        if r2.returncode != 0:
+            shutil.rmtree(tmp_app, ignore_errors=True)
+            raise RuntimeError("解压 RustDesk.app 失败：%s" % (r2.stderr or r2.returncode))
+        shutil.rmtree(dst_app, ignore_errors=True)
+        os.replace(tmp_app, dst_app)
+        try:
+            subprocess.run(["xattr", "-dr", "com.apple.quarantine", dst_app], capture_output=True, timeout=15)
+        except Exception:
+            pass
+    finally:
+        try:
+            subprocess.run(["hdiutil", "detach", mnt, "-quiet"], capture_output=True, timeout=15)
+        except Exception:
+            pass
+        shutil.rmtree(mnt, ignore_errors=True)
+    return _unpacked_exe()
 
 
 def ensure_binary():
-    """确保内置 RustDesk 1.5.5 已解压到独立目录，返回 rustdesk.exe 路径。"""
-    if sys.platform != "win32":
-        raise RuntimeError("内置远程桌面目前仅支持 Windows")
+    """确保内置 RustDesk 1.5.5 已解压到独立目录，返回可执行文件路径。"""
+    if sys.platform not in ("win32", "darwin"):
+        raise RuntimeError("内置远程桌面目前仅支持 Windows 与 macOS")
     with _LOCK:
         exe = _unpacked_exe()
         marker = _ver_marker()
@@ -486,6 +612,35 @@ def ensure_binary():
         if os.path.isfile(exe) and have_ver == RUSTDESK_VER:
             return exe
         src = bundled_installer()
+        if sys.platform == "darwin":
+            if os.path.isfile(exe) and (not src or not src.endswith(".dmg")):
+                try:
+                    with open(marker, "w", encoding="ascii") as f:
+                        f.write(RUSTDESK_VER)
+                except OSError:
+                    pass
+                return exe
+            if not src:
+                raise RuntimeError("未找到内置远程桌面组件（%s）" % _mac_arch_dmg())
+            if src.endswith(".dmg"):
+                if not os.path.isfile(exe) or have_ver != RUSTDESK_VER:
+                    log.info("首次初始化 macOS 内置远程桌面组件（v%s）…", RUSTDESK_VER)
+                    exe = _extract_mac_dmg(src)
+                    try:
+                        with open(marker, "w", encoding="ascii") as f:
+                            f.write(RUSTDESK_VER)
+                    except OSError:
+                        pass
+            else:
+                exe = src
+            r = subprocess.run(
+                [exe, "--get-id"],
+                env=rd_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25,
+            )
+            if r.stdout and r.stdout.strip().isdigit():
+                global _HOST_ID
+                _HOST_ID = r.stdout.strip()
+            return exe
         if not src:
             if os.path.isfile(exe):
                 return exe
@@ -507,7 +662,6 @@ def ensure_binary():
         except OSError:
             pass
         if r.stdout and r.stdout.strip().isdigit():
-            global _HOST_ID
             _HOST_ID = r.stdout.strip()
         return exe
 
@@ -736,25 +890,26 @@ class RevBridge:
         self.lan_sock.settimeout(1.0)
         self.lan_port = self.lan_sock.getsockname()[1]
 
-        # 优先绑定 127.0.10.<slot>:21118（target 无冒号，RustDesk 识别最稳），冲突则退回 127.0.0.1:<随机端口>
+        # 优先绑定 127.0.10.<slot>:21118（Windows 上 target 无冒号最稳）；macOS lo0 默认只有 127.0.0.1，直接绑 127.0.0.1:<随机端口>
         self.loc_sock = None
         self.target = ""
-        with _LOCK:
-            start_slot = _REV_SLOT
-            _REV_SLOT = 2 if _REV_SLOT >= 200 else (_REV_SLOT + 1)
-        for off in range(12):
-            slot = 2 + ((start_slot - 2 + off) % 199)
-            ip = "127.0.10.%d" % slot
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            try:
-                s.bind((ip, DIRECT_PORT))
-                s.listen(8)
-                s.settimeout(1.0)
-                self.loc_sock = s
-                self.target = ip
-                break
-            except OSError:
-                s.close()
+        if sys.platform != "darwin":
+            with _LOCK:
+                start_slot = _REV_SLOT
+                _REV_SLOT = 2 if _REV_SLOT >= 200 else (_REV_SLOT + 1)
+            for off in range(12):
+                slot = 2 + ((start_slot - 2 + off) % 199)
+                ip = "127.0.10.%d" % slot
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                try:
+                    s.bind((ip, DIRECT_PORT))
+                    s.listen(8)
+                    s.settimeout(1.0)
+                    self.loc_sock = s
+                    self.target = ip
+                    break
+                except OSError:
+                    s.close()
         if self.loc_sock is None:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.bind(("127.0.0.1", 0))
@@ -971,14 +1126,14 @@ def start_rev_connector(caller_lan_ips, rev_port, rev_token, direct_port=DIRECT_
 def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_port=0, rev_token=""):
     """被控端收到已授权主控的桌面连接请求时调用：确保便携宿主运行、写入本次随机密码并返回连接参数。"""
     global _HOST_PROC, _HOST_PW
-    if sys.platform != "win32":
-        return {"ok": False, "error": "被控端内置远程桌面目前仅支持 Windows"}
+    if sys.platform not in ("win32", "darwin"):
+        return {"ok": False, "error": "被控端内置远程桌面目前仅支持 Windows 与 macOS"}
     with _LOCK:
         exe = ensure_binary()
         srv = resolve_server_ip()
         probe = network_probe()
         # 如果已提权且 TUN 开启，静默帮被控端也加上中控 + 主控公网 IP 的绕过路由（进一步提高公网 P2P 成功率）
-        if probe["tun_active"] and is_admin():
+        if sys.platform == "win32" and probe["tun_active"] and is_admin():
             apply_tun_bypass([caller_public_ip] if caller_public_ip else [], prompt_uac=False)
             probe = network_probe()
 
@@ -996,21 +1151,24 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
         write_config(server_ip=srv, permanent_password=_HOST_PW)
         if not _host_alive():
             log.info("启动便携零管理员远程桌面宿主（ID=%s, server=%s）", rd_id, srv)
-            _HOST_PROC = subprocess.Popen(
-                [exe, "--server"],
+            pop_kw = dict(
                 env=rd_env(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=NOWIN | NEW_PGROUP,
             )
-            # 等待直连监听端口就绪并完成 hbbs 注册（通常 0.8~2 秒）
-            deadline = time.time() + 6.0
+            if sys.platform == "win32":
+                pop_kw["creationflags"] = NOWIN | NEW_PGROUP
+            else:
+                pop_kw["start_new_session"] = True
+            _HOST_PROC = subprocess.Popen([exe, "--server"], **pop_kw)
+            # 等待直连监听端口就绪并完成 hbbs 注册（Windows 约 0.8~2 秒；macOS 会先等 3 秒可选 root ipc_service，随后约 4 秒就绪）
+            deadline = time.time() + (9.5 if sys.platform == "darwin" else 6.0)
             while time.time() < deadline:
                 if not _host_alive():
                     break
                 if _port_open_local(DIRECT_PORT):
-                    time.sleep(0.6)
+                    time.sleep(1.0 if sys.platform == "darwin" else 0.6)
                     break
                 time.sleep(0.15)
         if not _host_alive():
@@ -1023,7 +1181,7 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
         from majing.core import sshserver
         lan_ips = sshserver.local_ips()
         pub_ip = detect_public_ip()
-        return {
+        res = {
             "ok": True,
             "rd_id": rd_id,
             "rd_pw": _HOST_PW,
@@ -1035,6 +1193,9 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
             "tun_active": probe["tun_active"],
             "tun_bypassed": probe["server_bypassed"],
         }
+        if sys.platform == "darwin":
+            res["mac_perms"] = mac_permissions()
+        return res
 
 
 def stop_host(keep_pw=False):
@@ -1063,8 +1224,11 @@ def stop_host(keep_pw=False):
 
 
 def _local_rpc_info_path():
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    d = os.path.join(base, "MajingToolbox")
+    if sys.platform == "darwin":
+        d = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "MajingToolbox")
+    else:
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
+        d = os.path.join(base, "MajingToolbox")
     os.makedirs(d, exist_ok=True)
     return os.path.join(d, "rdesk_local.json")
 
@@ -1147,9 +1311,9 @@ def _rpc_handle(conn, tok):
 
 def start_local_rpc():
     """启动本机回环控制口（仅 127.0.0.1 + 随机 32 字节密钥，纯 socket 实现免新增打包依赖）：
-    让经 Windows OpenSSH（Session 0）连入的同机/局域网主机（如 622）也能通知正在桌面会话（Session 1）运行的工具箱按需拉起便携远程桌面。"""
+    让经系统 OpenSSH 连入的同机/局域网主机（Windows / macOS）也能通知正在桌面会话运行的工具箱按需拉起便携远程桌面。"""
     global _LOCAL_RPC_SOCK, _LOCAL_RPC_STOP, _LOCAL_RPC_TOKEN
-    if sys.platform != "win32":
+    if sys.platform not in ("win32", "darwin"):
         return
     with _LOCK:
         if _LOCAL_RPC_SOCK is not None:
@@ -1168,6 +1332,11 @@ def start_local_rpc():
             tmp = p + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"port": port, "token": tok, "pid": os.getpid()}, f)
+            if sys.platform != "win32":
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
             os.replace(tmp, p)
 
             def _serve():
@@ -1207,7 +1376,7 @@ def stop_local_rpc():
 def host_status():
     """给界面展示的远程桌面状态摘要（不触发 UAC、不启动进程）。"""
     probe = network_probe() if sys.platform == "win32" else {"tun_active": False, "server_bypassed": True}
-    return {
+    res = {
         "available": available(),
         "host_running": _host_alive(),
         "tun_active": probe.get("tun_active", False),
@@ -1216,6 +1385,9 @@ def host_status():
         "server": SERVER_DOMAIN,
         "version": RUSTDESK_VER,
     }
+    if sys.platform == "darwin":
+        res["mac_perms"] = mac_permissions()
+    return res
 
 
 # ------------------------------------------------------------------ 主控端发起远程桌面连接
@@ -1240,8 +1412,8 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     """主控端一键拉起内置隔离 RustDesk 窗口连接目标设备。
     优先局域网/校园网双向直连（正向或反向内网桥） → 其次绕 TUN 公网 P2P 打洞 → 兜底 jing 中转。
     """
-    if sys.platform != "win32":
-        return {"ok": False, "error": "内置远程桌面客户端目前仅支持 Windows"}
+    if sys.platform not in ("win32", "darwin"):
+        return {"ok": False, "error": "内置远程桌面客户端目前仅支持 Windows 与 macOS"}
     rd_id = str(rd_id or "").strip()
     rd_pw = str(rd_pw or "")
     if not rd_id and not rev_target:
@@ -1283,8 +1455,8 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
         mode = "lan"
         peer_ip = rev_peer_ip or ""
 
-    # 2) 非内网直连且本机开了 Clash/Mihomo TUN：自动请求管理员热修复绕过 TUN（让 P2P 打洞成功）
-    if mode != "lan" and not force_relay and auto_bypass and probe["tun_active"]:
+    # 2) 非内网直连且本机开了 Clash/Mihomo TUN（Windows）：自动请求管理员热修复绕过 TUN（让 P2P 打洞成功）
+    if sys.platform == "win32" and mode != "lan" and not force_relay and auto_bypass and probe["tun_active"]:
         need_ip = public_ip if (public_ip and IPV4_RE.match(public_ip) and not _ip_is_bypassed(public_ip, probe["tun_ifs"])) else ""
         if (not probe["server_bypassed"]) or need_ip:
             _emit(88, "正在配置代理 TUN 绕过以加速 P2P 直连…")
@@ -1299,14 +1471,17 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     if rd_pw:
         argv += ["--password", rd_pw]
     log.info("拉起内置远程桌面：target=%s mode=%s peer_ip=%s tun_bypassed=%s", target, mode, peer_ip, bypassed)
-    subprocess.Popen(
-        argv,
+    pop_kw = dict(
         env=rd_env(),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        creationflags=NEW_PGROUP,
     )
+    if sys.platform == "win32":
+        pop_kw["creationflags"] = NEW_PGROUP
+    else:
+        pop_kw["start_new_session"] = True
+    subprocess.Popen(argv, **pop_kw)
     return {
         "ok": True,
         "target": target,

@@ -4,7 +4,11 @@ import ctypes
 import struct
 import sys
 import time
-from ctypes import wintypes
+
+if sys.platform == "win32":
+    from ctypes import wintypes
+else:
+    wintypes = None
 
 CF_HDROP = 15
 GMEM_MOVEABLE = 0x0002

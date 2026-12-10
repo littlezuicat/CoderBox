@@ -83,10 +83,12 @@ def check(current=APP_VERSION):
 
 
 def plan(info, current=APP_VERSION):
-    """怎么更新：'payload' 只下载负载包；'exe' 下载整包；None 没什么可更新的。"""
+    """怎么更新：'payload' 只下载负载包；'exe' 下载整包（仅 Windows）；None 没什么可更新的。"""
     rt = runtime_id()
     if info.payload and rt and info.payload["runtime"] == rt:
         return "payload"
+    if sys.platform != "win32":
+        return None                 # macOS 不下载 Windows .exe 整包（整包走 DMG）
     if parse_version(info.exe_version) > parse_version(current):
         return "exe"                # 整包里的版本比现在新，换整包才有意义（否则会反复下载同一个整包）
     return None

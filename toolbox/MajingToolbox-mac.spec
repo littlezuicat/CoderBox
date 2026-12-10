@@ -62,6 +62,7 @@ hiddenimports += [
     'UniformTypeIdentifiers',
     'PyObjCTools',
     'PyObjCTools.AppHelper',
+    'plistlib',
 ]
 
 # fontTools 按表名动态 import（glyf/head/OS_2/CFF 等），静态 AST 扫不到，必须显式收全

@@ -213,8 +213,15 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
 已验证：PPT 真 PowerPoint 导出、格式转换、SSH 管理、安装→运行→卸载、自动更新替换重启、真实资源管理器拖放（框变色、入队正常）、转换历史写入/重启保留、长文件名下布局无横向滚动。
 **没验证**：WPS 引擎、共享本机时有人来连的审批弹窗、SmartScreen 行为、公网访问共享本机（需网关开端口，用户未决定）、码境账号完整授权链路（2026-11-24 起设置页已显示，`SHOW_ACCOUNT`；服务器 device/start 实测可用，网页授权点“授权”这一步还没走过）。
 
-## 平台范围
-- **只做 Windows，不支持 macOS/Linux 桌面（2026-11-28 用户决定，嫌麻烦）**。评估过：pywebview 本身能在 macOS 跑，但窗口钩子、托盘、DPAPI 保险库、PowerPoint COM、pywinpty、安装器/更新器、剪贴板拖出等约 20 个文件、120 处用了 Windows 接口，要加整层平台适配，还涉及签名公证；没有 Mac 也没法真测。不要再主动提 macOS 兼容，除非用户重新提起。
+## 平台范围与 macOS 适配（2026-12-10 新增双架构 Intel + Apple Silicon）
+- **同时支持 Windows (x64) 与 macOS (Apple Silicon `arm64` + Intel `x86_64`)**：
+  - macOS 使用两层打包 `toolbox/MajingToolbox-mac.spec` + `toolbox/tools/build_mac.sh` + GitHub Actions `.github/workflows/macos-build.yml`（`macos-15` 构建 `arm64`，`macos-15-intel` 构建 `x86_64`，自动下载对应架构 `rustdesk-1.5.5-{aarch64,x86_64}.dmg` 内置进运行时层，执行 `--strict-selftest` 并产出 `.dmg` + `.sha256`）。
+  - 临时云 Mac 调试一键环境脚本：`toolbox/tools/setup_mac.sh`（自动探测国内镜像、安装 Python 3.11 `.venv`、下载并预解压隔离 `RustDesk.app`）。
+  - **跨平台双向远控（Windows ↔ macOS SSH + 远程桌面）**：
+    - `py/majing/core/rdesk.py`：macOS 隔离 `HOME=~/Library/Application Support/MajingToolbox/rustdesk_home`（配置在 `Library/Preferences/com.carriez.RustDesk/`，不触碰用户原有 RustDesk），首次自动挂载内置 DMG 拷出保留官方签名的 `RustDesk.app`，按需零 root 启动 `RustDesk --server`（等 3s 可选 `ipc_service` 后自动监听 `[::]:21118` 并向 `todesk.zuicat.cn` 注册，Apple Silicon 自动启用 `hevc_videotoolbox` 硬编）；同时开启 `rdesk_local.json`（`0600`）本机回环桥，`RevBridge` 在 macOS 直接绑定 `127.0.0.1:0`；内置 `CGPreflightScreenCaptureAccess` / `AXIsProcessTrusted` 权限检测与一键跳转系统设置。
+    - `py/majing/core/sshhosts.py`：新增 `_SYS_DARWIN`（macOS 系统信息、APFS 真实已用空间）及 `Darwin` OpenSSH 远程桌面分支（优先本机回环桥，回退独立 `RustDesk.app`）；`sshserver.py` 补全 macOS `ipconfig` 内网 IP 获取与 `setsid`+`TIOCSCTTY` `zsh -l` 交互终端；`installer.py` 支持 macOS `LaunchAgent` 开机自启；`App.tsx` / `main.py` / `api.py` 在 macOS 使用原生红绿灯标题栏与深浅色 `NSAppearance`。
+    - **Windows 运行时 ID 保洁**：macOS 专用模块（`AppKit`、`plistlib`）采用 `__import__(...)` 动态导入（并在 `MajingToolbox-mac.spec` 显式列入 `hiddenimports`），确保 `build_payload.py` 扫出的 Windows `runtime.txt` 保持不变，Windows 端继续走轻量负载包增量更新。
+  - **2026-12-10 真机验证（租用云主机 Apple M2 · macOS 27.2.1 `arm64`）**：`build_mac.sh --strict-selftest` 51/51 模块 0 失败并成功产出 `CoderBox-2.0.137-macos-arm64.dmg`（94 MB）；实测 Windows ↔ macOS 双向 SSH、SFTP、交互终端、系统信息与 `__MAJING_RDESK_PREP__` / `rdesk_local.json` 远程桌面全链路通过。
 
 ## 用户偏好
 - 追求界面好看、操作少；文案简短，中文。小功能先做出来给他看。

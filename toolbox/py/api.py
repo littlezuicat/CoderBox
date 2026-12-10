@@ -1222,7 +1222,16 @@ class Api:
         u.SetWindowPos(hwnd, None, n[0], n[1], n[2] - n[0], n[3] - n[1], 0x0004 | 0x0010)
 
     def win_front(self):
-        """把窗口叫到最前面（从托盘叫回来、或第二次启动时用）：最小化着就还原。"""
+        """把窗口叫到最前面（从托盘叫回来、收到授权弹窗、或第二次启动时用）：最小化着就还原。"""
+        if sys.platform == "darwin":
+            try:
+                __import__("AppKit").NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+                n = getattr(self._window, "native", None)
+                if n is not None:
+                    n.makeKeyAndOrderFront_(None)
+                return True
+            except Exception:                                # noqa: BLE001
+                return False
         if sys.platform != "win32":
             return False
         import ctypes
@@ -1360,7 +1369,19 @@ class Api:
         return True
 
     def set_titlebar(self, mode):
-        """Win11：把系统标题栏染成和页面同色（文字、按钮也跟着深浅主题），看起来和界面连成一体。Win10 上这几个属性无效，保持原样。"""
+        """Win11：把系统标题栏染成和页面同色；macOS：切换原生 NSWindow 深浅色外观。"""
+        if sys.platform == "darwin":
+            try:
+                appkit = __import__("AppKit")
+                n = getattr(self._window, "native", None)
+                if n is not None:
+                    name = "NSAppearanceNameDarkAqua" if mode == "dark" else "NSAppearanceNameAqua"
+                    app = appkit.NSAppearance.appearanceNamed_(name)
+                    if app is not None:
+                        n.setAppearance_(app)
+                return True
+            except Exception:                                # noqa: BLE001
+                return False
         if sys.platform != "win32":
             return False
         try:
@@ -1951,7 +1972,14 @@ class Api:
         if not alias:
             return {"ok": False, "error": "没有选中主机。"}
         code = shutil.which("code") or shutil.which("code.cmd")
-        if not code:
+        if not code and sys.platform == "darwin":
+            for c in ("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+                      os.path.expanduser("~/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"),
+                      "/usr/local/bin/code", "/opt/homebrew/bin/code"):
+                if os.path.exists(c):
+                    code = c
+                    break
+        if not code and sys.platform == "win32":
             for base in (os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")):
                 for rel in (("Programs", "Microsoft VS Code", "bin", "code.cmd"), ("Microsoft VS Code", "bin", "code.cmd")):
                     c = os.path.join(base, *rel)
@@ -2130,6 +2158,12 @@ class Api:
     def rdesk_status(self):
         return rdesk.host_status()
 
+    def rdesk_mac_perms(self):
+        return rdesk.mac_permissions()
+
+    def rdesk_open_mac_privacy(self, kind="screen"):
+        return rdesk.open_mac_privacy(str(kind or "screen"))
+
     def rdesk_open(self, alias, force_relay=False):
         """对主机列表里任意一台已授权的码境共享设备（或装有 RustDesk 的工作站）一键打开内置远程桌面。"""
         try:
@@ -2234,6 +2268,12 @@ class Api:
                     subprocess.Popen('cmd.exe /k ""%s" -t %s "%s""' % (ssh, alias, cd), creationflags=0x00000010)
                 else:
                     subprocess.Popen('cmd.exe /k ""%s" %s"' % (ssh, alias), creationflags=0x00000010)
+            elif sys.platform == "darwin":
+                import shlex
+                cmd_str = "%s -t %s %s" % (ssh, shlex.quote(alias), shlex.quote(cd)) if cd else ("%s %s" % (ssh, shlex.quote(alias)))
+                esc = cmd_str.replace("\\", "\\\\").replace('"', '\\"')
+                subprocess.Popen(["osascript", "-e", 'tell application "Terminal" to do script "%s"' % esc, "-e", 'tell application "Terminal" to activate'],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             else:
                 subprocess.Popen(["x-terminal-emulator", "-e", ssh] + (["-t", alias, cd] if cd else [alias]))
             return {"ok": True}
@@ -2368,6 +2408,35 @@ class Api:
 
     def vault_sync_disable(self, erase=False):
         return self._v(lambda: (vsync.disable(bool(erase)), {})[1])
+
+    def host_sync_status(self):
+        from majing.core import hostsync
+        return hostsync.status()
+
+    def host_sync_probe(self):
+        from majing.core import hostsync
+        try:
+            return {"ok": True, **hostsync.probe()}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def host_sync_enable(self, password, confirm=None):
+        from majing.core import hostsync
+        try:
+            return hostsync.enable(password, confirm)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def host_sync_now(self):
+        from majing.core import hostsync
+        try:
+            return hostsync.sync_now()
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def host_sync_disable(self):
+        from majing.core import hostsync
+        return hostsync.disable()
 
     def vault_pick_import(self):
         """选一个 Bitwarden 导出文件（.json / .csv），返回路径；取消返回空串。"""

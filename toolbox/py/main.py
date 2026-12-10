@@ -46,8 +46,10 @@ def mark_verified():
 
 
 def run_mode(args):
-    """怎么启动的：--uninstall = 卸载面板；打包后的 exe 旁边没有 install.json（= 刚下载的安装包）= 安装面板；其余是正常运行。
+    """怎么启动的：--uninstall = 卸载面板；Windows 打包版旁边没有 install.json = 安装面板；macOS .app 直接正常运行。
     --portable / --after-update / MAJING_PORTABLE 可以跳过安装面板（绿色运行、更新后重启、开发测试）。"""
+    if sys.platform == "darwin":
+        return "app"
     if "--uninstall" in args:
         return "uninstaller"
     if getattr(sys, "frozen", False) and not installer.is_installed_run() and not os.environ.get("MAJING_PORTABLE") \
@@ -67,6 +69,13 @@ def _dark_theme():
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
                 return winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 0
         except OSError:
+            pass
+    if t == "system" and sys.platform == "darwin":
+        try:
+            import subprocess
+            r = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"], capture_output=True, text=True, timeout=2)
+            return r.returncode == 0 and "dark" in (r.stdout or "").lower()
+        except Exception:                                    # noqa: BLE001
             pass
     return False
 
@@ -107,8 +116,10 @@ def main():
     log.wrap_api(api)
     if mode == "app":
         w, h = settings.get("win_size", [1180, 780])
+        autostart_init = "--autostart" in args
+        start_hidden = True if sys.platform == "win32" else autostart_init
         window = webview.create_window(APP_NAME, web_index(), js_api=api, width=int(w), height=int(h), min_size=(840, 600),
-                                       background_color="#2E303D" if _dark_theme() else "#F5F5F5", text_select=True, hidden=True)
+                                       background_color="#2E303D" if _dark_theme() else "#F5F5F5", text_select=True, hidden=start_hidden)
     else:       # 安装 / 卸载面板：小窗口，不能缩放
         window = webview.create_window("安装 " + APP_NAME if mode == "installer" else "卸载 " + APP_NAME, web_index(), js_api=api, width=760, height=520,
                                        resizable=False, background_color="#FFFFFF", text_select=False)
@@ -136,25 +147,28 @@ def main():
     shown = {"v": False}
 
     def reveal():
-        """窗口先藏着创建；窗体一建好（句柄有了）就先去掉系统标题栏、再显示出来——用户看不到带标题栏的原生窗口，
-        只会先看到一块和开屏动画同底色的空窗口，网页一加载好动画就从头开始放。（试过“全透明显示→渲染好再不透明”：
-        透明期间 WebView2 把窗口当成被遮挡，暂停出画面，动画前半段全丢，所以不用。）"""
+        """Windows：窗口先藏着创建；窗体一建好就去掉系统标题栏再显示。macOS：直接显示并同步原生深浅色外观。"""
         if shown["v"]:
             return
         shown["v"] = True
         try:
-            if mode == "app" and settings.get("layout_demo", True) is not False:
-                api.win_borderless(True)                     # 显示之前就去掉系统标题栏，不然会闪一下
-                api.set_titlebar("dark" if _dark_theme() else "light")   # 标题栏色/边框色也先设好：否则界面就绪前，顶部那几行是系统默认的白
-            try:                                             # 网页控件的底色也设成和开屏动画一样，不闪白
-                from System import Action
-                from System.Drawing import Color
-                form = window.native
-                c = Color.FromArgb(0x2E, 0x30, 0x3D) if _dark_theme() else Color.FromArgb(0xF5, 0xF5, 0xF5)
-                form.Invoke(Action(lambda: setattr(form.webview, "DefaultBackgroundColor", c)))
-            except Exception:                                # noqa: BLE001
-                pass
-            window.show()
+            if sys.platform == "win32":
+                if mode == "app" and settings.get("layout_demo", True) is not False:
+                    api.win_borderless(True)                     # 显示之前就去掉系统标题栏，不然会闪一下
+                    api.set_titlebar("dark" if _dark_theme() else "light")   # 标题栏色/边框色也先设好：否则界面就绪前，顶部那几行是系统默认的白
+                try:                                             # 网页控件的底色也设成和开屏动画一样，不闪白
+                    from System import Action
+                    from System.Drawing import Color
+                    form = window.native
+                    c = Color.FromArgb(0x2E, 0x30, 0x3D) if _dark_theme() else Color.FromArgb(0xF5, 0xF5, 0xF5)
+                    form.Invoke(Action(lambda: setattr(form.webview, "DefaultBackgroundColor", c)))
+                except Exception:                                # noqa: BLE001
+                    pass
+                window.show()
+            else:
+                if mode == "app":
+                    api.set_titlebar("dark" if _dark_theme() else "light")
+                window.show()
         except Exception:                                    # noqa: BLE001
             try:
                 window.show()
@@ -162,7 +176,7 @@ def main():
                 pass
 
     def reveal_when_ready():
-        if autostart_bg:                                     # 开机自启：静默驻留系统托盘，点托盘图标时再显示窗口
+        if autostart_bg or sys.platform != "win32":          # 开机自启静默；macOS 窗口创建即可见无需轮询 WinForms 句柄
             return
         t0 = time.time()
         while time.time() - t0 < 15:
@@ -179,7 +193,13 @@ def main():
         mark_verified()
         if mode == "app" and not autostart_bg:
             reveal()                                         # 兜底：窗体早就绪了这里什么也不做
-        window.dom.document.events.drop += DOMEventHandler(on_drop, True, True)
+        if sys.platform == "win32":
+            window.dom.document.events.drop += DOMEventHandler(on_drop, True, True)
+        else:
+            try:
+                window.dom.document.events.drop += DOMEventHandler(on_drop, True, True)
+            except Exception:                                # noqa: BLE001
+                pass
         # 不要再登记 dragover：pywebview 每次 dragover 都把整个事件发给 Python，拖放时会卡死页面主线程；放行拖放改在前端 App.tsx 里做。
         api._start_background()
         if mode == "app":

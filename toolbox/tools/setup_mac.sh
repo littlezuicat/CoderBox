@@ -56,7 +56,7 @@ if [ "$CN" = "1" ]; then
   export HOMEBREW_BOTTLE_DOMAIN="https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles"
   export PIP_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple"
   export NPM_CONFIG_REGISTRY="https://registry.npmmirror.com"
-  for px in "https://gh-proxy.com/" "https://edgeone.gh-proxy.com/" "https://cdn.gh-proxy.com/" ""; do
+  for px in "https://cdn.gh-proxy.com/" "https://gh-proxy.com/" "https://edgeone.gh-proxy.com/" ""; do
     if curl -fsSI --connect-timeout 2 --max-time 5 "${px}https://raw.githubusercontent.com/littlezuicat/CoderBox/main/LICENSE" >/dev/null 2>&1; then
       GH_PREFIX="$px"
       echo "已选择 GitHub 线路: ${px:-直连}"
@@ -92,7 +92,7 @@ for rc in "$HOME/.zprofile" "$HOME/.zshrc"; do
   fi
 done
 
-log "[2/6] 安装 Python 3.11、Node 20 及常用依赖"
+log "[2/6] 安装 Python 3.11、Node 及常用依赖"
 PY311=""
 for cand in "${BREW_PREFIX}/opt/python@3.11/bin/python3.11" "${BREW_PREFIX}/bin/python3.11" "$(command -v python3.11 2>/dev/null || true)"; do
   if [ -n "$cand" ] && [ -x "$cand" ]; then
@@ -107,22 +107,26 @@ fi
 echo "Python: $("$PY311" --version)"
 
 NEED_NODE=1
-if command -v node >/dev/null 2>&1; then
+if [ "$SKIP_WEB_BUILD" = "1" ]; then
+  NEED_NODE=0
+elif command -v node >/dev/null 2>&1; then
   NODE_MAJOR="$(node -v | sed -E 's/^v([0-9]+).*/\1/')"
   if [ "${NODE_MAJOR:-0}" -ge 20 ]; then
     NEED_NODE=0
   fi
 fi
 if [ "$NEED_NODE" -eq 1 ]; then
-  brew install node@20
-  export PATH="${BREW_PREFIX}/opt/node@20/bin:$PATH"
-  for rc in "$HOME/.zprofile" "$HOME/.zshrc"; do
-    if ! grep -qs 'opt/node@20/bin' "$rc" 2>/dev/null; then
-      printf 'export PATH="%s/opt/node@20/bin:$PATH"\n' "$BREW_PREFIX" >> "$rc"
-    fi
-  done
+  brew install node || brew install node@22
+  if [ -d "${BREW_PREFIX}/opt/node@22/bin" ] && ! command -v node >/dev/null 2>&1; then
+    export PATH="${BREW_PREFIX}/opt/node@22/bin:$PATH"
+    for rc in "$HOME/.zprofile" "$HOME/.zshrc"; do
+      if ! grep -qs 'opt/node@22/bin' "$rc" 2>/dev/null; then
+        printf 'export PATH="%s/opt/node@22/bin:$PATH"\n' "$BREW_PREFIX" >> "$rc"
+      fi
+    done
+  fi
 fi
-echo "Node:   $(node -v)  npm: $(npm -v)"
+command -v node >/dev/null 2>&1 && echo "Node:   $(node -v)  npm: $(npm -v)" || echo "Node:   已跳过 (SKIP_WEB_BUILD=1)"
 
 if [ "$SKIP_FFMPEG" != "1" ] && ! command -v ffmpeg >/dev/null 2>&1; then
   brew install ffmpeg
@@ -150,13 +154,15 @@ fi
 "${VENV}/bin/python" -m pip install -r "${TOOLBOX}/requirements-mac.txt" pyinstaller
 
 log "[5/6] 安装前端依赖并构建 web/dist"
-(
-  cd "${TOOLBOX}/web"
-  npm ci
-  if [ "$SKIP_WEB_BUILD" != "1" ]; then
+if [ "$SKIP_WEB_BUILD" != "1" ]; then
+  (
+    cd "${TOOLBOX}/web"
+    npm ci
     npm run build
-  fi
-)
+  )
+else
+  echo "已跳过前端构建 (SKIP_WEB_BUILD=1)"
+fi
 
 log "[6/6] 准备内置远程桌面组件 (RustDesk ${RUSTDESK_VER} · ${RD_ARCH})"
 STAGE_RD="${TOOLBOX}/stage/rustdesk"
@@ -166,8 +172,21 @@ RD_DMG="${STAGE_RD}/${RD_DMG_NAME}"
 RD_URL="${GH_PREFIX}https://github.com/rustdesk/rustdesk/releases/download/${RUSTDESK_VER}/${RD_DMG_NAME}"
 
 if [ ! -f "$RD_DMG" ] || [ "$(stat -f%z "$RD_DMG" 2>/dev/null || echo 0)" -lt 20000000 ]; then
-  curl -fL -# --connect-timeout 10 --retry 3 -o "${RD_DMG}.part" "$RD_URL"
-  mv -f "${RD_DMG}.part" "$RD_DMG"
+  DL_OK=0
+  for px in "$GH_PREFIX" "https://cdn.gh-proxy.com/" "https://gh-proxy.com/" ""; do
+    RD_TRY="${px}https://github.com/rustdesk/rustdesk/releases/download/${RUSTDESK_VER}/${RD_DMG_NAME}"
+    echo "下载: ${RD_TRY}"
+    if curl -fL -# --connect-timeout 8 --speed-time 15 --speed-limit 100000 -o "${RD_DMG}.part" "$RD_TRY"; then
+      mv -f "${RD_DMG}.part" "$RD_DMG"
+      DL_OK=1
+      break
+    fi
+    rm -f "${RD_DMG}.part"
+  done
+  if [ "$DL_OK" -ne 1 ]; then
+    echo "下载 RustDesk 失败，请检查网络后重试。" >&2
+    exit 1
+  fi
 fi
 echo "已就绪: ${RD_DMG} ($(du -h "$RD_DMG" | awk '{print $1}'))"
 
@@ -181,6 +200,7 @@ if [ ! -d "$RD_APP" ]; then
     if [ -d "${MNT}/RustDesk.app" ]; then
       ditto "${MNT}/RustDesk.app" "$RD_APP"
       xattr -dr com.apple.quarantine "$RD_APP" 2>/dev/null || true
+      printf '%s' "$RUSTDESK_VER" > "${RD_HOME}/.rdesk_ver"
       echo "已预解压隔离客户端: ${RD_APP}"
     fi
     hdiutil detach "$MNT" -quiet 2>/dev/null || hdiutil detach "$MNT" -force -quiet 2>/dev/null || true

@@ -196,6 +196,17 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
   - **已修复检测与界面**：预检及运行前扫各页字体资源，出现 `WOV*`（或 `OverlayTT/OverlayCID`）自动跳过；无文字层（扫描件）或全部字体不支持时跳过。界面与 PPT 定图/格式转换完全统一（全部沿用 Clash Verge Rev 模板 MUI 图标与主题配色，左侧上输入→箭头→下输出可拖出，右侧单句黑字说明 + 默认开启的「完成时自动打开」直接用默认程序打开新生成的 PDF）。PPT 定图（`ppt_auto_open`）和格式转换（`cv_auto_open`）均提供默认开启的「完成时打开位置」开关。
   - **鲁棒打开/定位**（`py\majing\core\winopen.py`）：`api.reveal` 改用三级降级（独立 STA 线程调用 Win32 `SHOpenFolderAndSelectItems` 兼容逗号/长路径并前置窗口 → `explorer.exe /select,"<path>"` + `DEVNULL` → 打开父目录）；`api.open_path` 按 `os.startfile` → `ShellExecuteW(None)` → `reveal` 兜底，解决部分设备自动打开文件位置失效问题。
 
+## 内置远程桌面 + 默认开启共享（2026-12-10）
+- **定位与入口**：合并到现有「共享设备」与主机列表，继续共用固定 9 位用户 ID / 码境用户名。工具箱启动默认开启共享（设置项 `share_enabled`，默认 `True`，取消「长期开启」开关）；有人连接时全局弹窗显示对方码境头像与用户名，点击「允许」才放行，另支持在「我是被控」里设置可选**无人值守密码**（PBKDF2-HMAC-SHA256 存 `%APPDATA%\MajingToolbox\share_unattended.json`，经 `tb-relay` 的 `\x00cl2p\x00` 校验，免弹窗直连）。
+- **内置 RustDesk 1.5.5（AGPL-3.0）**（`py\majing\core\rdesk.py` + `NOTICE-RUSTDESK.txt`）：
+  - `stage\rustdesk\rustdesk-1.5.5-x86_64.exe`（25 MB，`.gitignore` 不入库）在 `MajingToolbox.spec` 进运行时层（`sys._MEIPASS\rustdesk\`），不进日常负载包；运行时隔离在 `%LOCALAPPDATA%\MajingToolbox\rustdesk_home\`（覆盖 `USERPROFILE/APPDATA/LOCALAPPDATA`），不触碰用户原有 RustDesk 配置。
+  - **默认纯便携零管理员**：被控端空闲时 0 进程；主控经已授权 SSH 通道发内部指令 `__MAJING_RDESK_PREP__`（在 `sshserver.py._exec` 直接拦截）时按需隐藏拉起 `rustdesk.exe --server`，生成随机一次性会话密码写进隔离 `RustDesk.toml` 并只经加密 SSH 返回给主控，零二次密码。关闭共享 / 撤销授权 / 退出工具箱时立刻停进程并清空临时密码。高级选项提供可选 Windows 系统服务开关（支持锁屏/UAC 弹窗；若本机已装独立版 RustDesk 自动避让不覆盖）。
+  - **兼容普通 Linux 工作站**：若主机列表里目标不是运行码境工具箱的 Windows 而是装了 RustDesk 的 Linux（如 `worker`），`sshhosts.open_remote_desktop` 自动回退读取远端 `rustdesk --get-id` 与真实公网 IP 拉起内置客户端。
+- **自建中控（`jing`，`todesk.zuicat.cn` / `82.157.113.47`）**：
+  - `rustdesk-hbbs.service`（21115/21116，P2P/直连完全不限并发）、`rustdesk-hbbr.service`（内部 21127）、`rustdesk-relay-guard.service`（`/opt/rustdesk-server/relay-guard.py`，监听 21117 转发到 `10.2.0.6:21127`，`MAX_RELAY_SESSIONS=1` 单路中转并发锁保 5 Mbps 满速，并复用 `:21117` 提供 `GET /myip` 回显客户端真实出口 IP；注意 `hbbr` 把 `127.0.0.1` 当内部管理口，所以转发目标必须走非回环地址 `10.2.0.6`）。
+- **绕过 Clash/Mihomo TUN 热修复（公网 P2P 打洞关键）**：
+  - 客户端用 AliDNS（`223.5.5.5`）直解 `todesk.zuicat.cn` 拿到真实 IP 避开 Fake-IP（`198.18.x.x`）；连接前先探测对端非 TUN 局域网直连，若走公网且检测到本机开着 TUN，触发 Windows UAC 临时写入 `ActiveStore` `/32` 物理网卡路由（中控 IP + 对端公网 IP，不改 Clash 配置、重启失效）；同时自动清理 `peers/<ID>.toml` 里可能残留的 `force-always-relay` 标记。
+
 ## 状态（2.0.4，2026-11-22 已发布）
 已验证：PPT 真 PowerPoint 导出、格式转换、SSH 管理、安装→运行→卸载、自动更新替换重启、真实资源管理器拖放（框变色、入队正常）、转换历史写入/重启保留、长文件名下布局无横向滚动。
 **没验证**：WPS 引擎、共享本机时有人来连的审批弹窗、SmartScreen 行为、公网访问共享本机（需网关开端口，用户未决定）、码境账号完整授权链路（2026-11-24 起设置页已显示，`SHOW_ACCOUNT`；服务器 device/start 实测可用，网页授权点“授权”这一步还没走过）。

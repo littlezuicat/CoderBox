@@ -633,6 +633,7 @@ def _drain(q, pending, n, cur, on_better):
 RELAY_TOKEN_PREFIX = "\x00cl1\x00"
 RELAY_ASK_PREFIX = "\x00cl2\x00"
 RELAY_CHK_PREFIX = "\x00cl2c\x00"
+RELAY_ASK_PW_PREFIX = "\x00cl2p\x00"
 
 
 def is_share_relay(host, port):
@@ -847,7 +848,8 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                 if via == "key":
                     kw["pkey"] = _load_key(kp)
                 elif via == "share_ask":
-                    kw["password"] = RELAY_ASK_PREFIX + relay_tok
+                    upw = (p.get("unattended_pw") or "").strip()
+                    kw["password"] = (RELAY_ASK_PW_PREFIX + relay_tok + "\x00" + upw) if upw else (RELAY_ASK_PREFIX + relay_tok)
                 elif via == "share_check":
                     kw["password"] = RELAY_CHK_PREFIX + relay_tok
                 else:
@@ -907,6 +909,8 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
         except Exception:                                    # noqa: BLE001
             pass
         if allow_ask:
+            if (p.get("unattended_pw") or "").strip():
+                raise AuthError("无人值守密码不正确、对方未开启共享，或用户 ID / 用户名不对。")
             if ask_elapsed >= 55 or "timeout" in str(last).lower():
                 raise AuthError("等待对方点击「允许」超时（60 秒），请提醒对方确认后重试。")
             raise AuthError("连接未通过：对方拒绝了连接、未开启共享，或用户 ID / 用户名不对。")
@@ -1394,11 +1398,12 @@ def connect_share(code, alias="", password="", on_step=None):
         if h["alias"] == alias and not (is_share_relay(h.get("host"), h.get("port")) and (h.get("user") or "").partition("+")[0].lower() == code.lower()):
             return {"ok": False, "error": "备注“%s”已被另一台主机占用，请换一个备注。" % alias}
 
-    # 2) 连接（已有有效密钥直接通过；否则向对方发起授权请求，在对方界面弹窗等待点击「允许」）
+    # 2) 连接（已有有效密钥直接通过；带无人值守密码直接验证；否则在对方界面弹窗等待点击「允许」）
     if on_step:
         on_step("approve")
     test_p = {
         "alias": alias, "host": host, "port": port, "user": code, "password": "",
+        "unattended_pw": (password or "").strip(),
         "identity": (existing or {}).get("identity", ""), "allow_ask": True,
     }
     r = test(test_p)
@@ -1427,6 +1432,68 @@ def connect_share(code, alias="", password="", on_step=None):
         "account": st.get("username") or st.get("name") or "",
         "key_ok": bool(kr.get("ok")), "key_error": kr.get("error", ""), "note": note,
     }
+
+
+def open_remote_desktop(alias, force_relay=False):
+    """通过已连接/已授权的 SSH 主机一键拉起内置远程桌面：
+    · 若对端是运行码境工具箱的电脑：自动触发 __MAJING_RDESK_PREP__ 拿到隔离 ID + 临时会话密码 + 内网/公网 IP，零二次密码直连。
+    · 若对端是装有 RustDesk 的 Linux 主机（如 worker）：自动读取其 RustDesk ID + 公网出口 IP 并拉起内置客户端。
+    """
+    from majing.core import rdesk
+    if not rdesk.available():
+        return {"ok": False, "error": "本机未找到内置远程桌面组件（仅支持 Windows）。"}
+    my_pub = rdesk.detect_public_ip()
+    try:
+        c = _conn(alias, timeout=15)
+    except Exception as e:                                   # noqa: BLE001
+        return {"ok": False, "error": "连不上主机“%s”：%s" % (alias, e)}
+
+    # 1) 优先走码境工具箱内置协议（被控端 ShareServer._exec 直接拦截）
+    cmd = "__MAJING_RDESK_PREP__ " + my_pub if my_pub else "__MAJING_RDESK_PREP__"
+    code, out, err = _run(c, cmd, timeout=18)
+    raw = (out or "").strip()
+    if raw.startswith("{"):
+        try:
+            d = json.loads(raw)
+        except Exception:                                    # noqa: BLE001
+            d = None
+        if isinstance(d, dict):
+            if not d.get("ok"):
+                return {"ok": False, "error": d.get("error") or "对端远程桌面未能就绪。"}
+            r = rdesk.connect_peer(
+                d.get("rd_id", ""),
+                d.get("rd_pw", ""),
+                lan_ips=d.get("lan_ips") or [],
+                public_ip=d.get("public_ip") or "",
+                direct_port=int(d.get("direct_port") or rdesk.DIRECT_PORT),
+                force_relay=bool(force_relay),
+            )
+            if not r.get("ok"):
+                return r
+            return {**r, "alias": alias, "kind": "toolbox"}
+
+    # 2) 兜底：对端是普通 Linux SSH 主机且装了 RustDesk（如工作站）
+    srv_ip = rdesk.resolve_server_ip()
+    probe_cmd = (
+        "if command -v rustdesk >/dev/null 2>&1; then "
+        "RDID=$(rustdesk --get-id 2>/dev/null | tr -dc '0-9'); "
+        "PUB=$(curl -fsS --max-time 2 http://%s:%d/myip 2>/dev/null || true); "
+        "echo \"RDID=$RDID PUB=$PUB\"; "
+        "else echo 'NO_RUSTDESK'; fi"
+    ) % (srv_ip, rdesk.RELAY_PORT)
+    _c2, out2, _e2 = _run(c, probe_cmd, timeout=12)
+    s2 = (out2 or "").strip()
+    if "RDID=" in s2:
+        m_id = re.search(r"RDID=(\d{6,})", s2)
+        m_pub = re.search(r"PUB=(\d+\.\d+\.\d+\.\d+)", s2)
+        if m_id:
+            rd_id = m_id.group(1)
+            pub_ip = m_pub.group(1) if m_pub else ""
+            r = rdesk.connect_peer(rd_id, "", lan_ips=[], public_ip=pub_ip, force_relay=bool(force_relay))
+            if not r.get("ok"):
+                return r
+            return {**r, "alias": alias, "kind": "linux"}
+    return {"ok": False, "error": "这台主机未运行码境工具箱（也未安装 RustDesk），无法直接打开远程桌面。"}
 
 
 def setup_key_all(progress=None):

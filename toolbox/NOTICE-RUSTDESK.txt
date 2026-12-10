@@ -1,0 +1,16 @@
+Third-Party Open-Source Software Notice — RustDesk
+==================================================
+
+CoderBox (码境工具箱) bundles an unmodified binary distribution of RustDesk
+for its built-in remote desktop feature, running in an isolated application
+directory alongside CoderBox.
+
+- Project: RustDesk Client (v1.5.5) & RustDesk Server (v1.1.16)
+- Upstream Source:
+    https://github.com/rustdesk/rustdesk
+    https://github.com/rustdesk/rustdesk-server
+- License: GNU Affero General Public License v3.0 (AGPL-3.0)
+    https://www.gnu.org/licenses/agpl-3.0.en.html
+
+RustDesk is copyright (c) RustDesk contributors. No modifications have been
+made to the bundled RustDesk client executable.

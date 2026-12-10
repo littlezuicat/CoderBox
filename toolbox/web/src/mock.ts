@@ -335,15 +335,47 @@ export const mock: any = {
   ssh_upload: async (alias: string) => { ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'up', sent: k * 4e6, total: 32e6, speed: 16e6, file: 'demo.mp4' }) } emitLocal('ssh:done', { ok: true, kind: 'up', alias, count: 1, secs: 2 }) })(); return { ok: true } },
   ssh_download: async (alias: string, _items?: any) => { ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'down', sent: k * 4e6, total: 32e6, speed: 16e6, file: 'notes.txt' }) } emitLocal('ssh:done', { ok: true, kind: 'down', alias, count: 1, secs: 2, dest: 'C:\\Users\\demo\\Desktop' }) })(); return { ok: true } },
   share_device_id: () => ({ ok: true, id: '482910374' }),
-  share_info: () => S.share || { on: false, device_id: '482910374', device_code: '482910374', auto_start: !!S.shareAuto, approved: [], pending: [], sessions: [] },
+  share_info: () => S.share || {
+    on: true, port: 41873, user: 'zuicat', device_id: '482910374', device_code: '482910374',
+    enabled_pref: true, has_unattended_pw: !!S.unattendedPw,
+    public: { host: 'code.zuicat.cn', port: 41764, user: '482910374', code: '482910374', username: S.acct ? 'renyi' : '' },
+    rdesk: { available: true, host_running: false, service: { supported: true, installed: false, running: false, ours: false, external: false }, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
+    approved: [], pending: [], sessions: [],
+  },
   share_start: async (sec: number) => {
-    const approved = S.shareAuto ? (S.shareApproved || []) : []
-    S.share = { on: true, port: 41873, user: 'zuicat', device_id: '482910374', device_code: '482910374', auto_start: !!S.shareAuto, public: { host: 'code.zuicat.cn', port: 41764, user: '482910374', code: '482910374', username: S.acct ? 'renyi' : '' }, expires: sec ? Date.now() / 1000 + sec : 0, started: Date.now() / 1000, sessions: [], approved, pending: [], log: [{ t: Date.now() / 1000, text: '已开启，用户 ID 482910374，端口 41873' }] }
+    S.share = {
+      on: true, port: 41873, user: 'zuicat', device_id: '482910374', device_code: '482910374',
+      enabled_pref: true, has_unattended_pw: !!S.unattendedPw,
+      public: { host: 'code.zuicat.cn', port: 41764, user: '482910374', code: '482910374', username: S.acct ? 'renyi' : '' },
+      rdesk: (S.share?.rdesk) || { available: true, host_running: false, service: { supported: true, installed: false, running: false, ours: false, external: false }, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
+      expires: sec ? Date.now() / 1000 + sec : 0, started: Date.now() / 1000, sessions: [], approved: [], pending: [],
+      log: [{ t: Date.now() / 1000, text: '已开启，用户 ID 482910374，端口 41873' }],
+    }
     setTimeout(() => emitLocal('share:state', S.share), 50)
     return { ok: true, ...S.share }
   },
-  share_stop: () => { S.share = { on: false, device_id: '482910374', device_code: '482910374', auto_start: !!S.shareAuto, approved: S.shareAuto ? (S.share?.approved || []) : [], pending: [], sessions: [] }; setTimeout(() => emitLocal('share:state', S.share), 50); return true },
-  share_set_auto: (on: boolean) => { S.shareAuto = !!on; S.shareApproved = on ? (S.share?.approved || []) : []; S.share = { ...(S.share || { on: false, device_id: '482910374', device_code: '482910374', approved: [], pending: [], sessions: [] }), auto_start: !!on }; setTimeout(() => emitLocal('share:state', S.share), 20); return { ok: true, ...S.share } },
+  share_stop: () => {
+    S.share = { ...(S.share || {}), on: false, enabled_pref: false, device_id: '482910374', device_code: '482910374', has_unattended_pw: !!S.unattendedPw, approved: [], pending: [], sessions: [] }
+    setTimeout(() => emitLocal('share:state', S.share), 50)
+    return true
+  },
+  share_set_auto: (on: boolean) => ({ ok: true, ...(S.share || {}), enabled_pref: !!on }),
+  share_set_unattended_pw: (pw: string) => {
+    S.unattendedPw = (pw || '').trim()
+    S.share = { ...(S.share || mock.share_info()), has_unattended_pw: !!S.unattendedPw }
+    setTimeout(() => emitLocal('share:state', S.share), 20)
+    return { ok: true, ...S.share }
+  },
+  rdesk_status: () => (S.share?.rdesk) || { available: true, host_running: false, service: { supported: true, installed: false, running: false, ours: false, external: false }, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
+  rdesk_bypass_tun: async () => { await sleep(300); if (S.share?.rdesk) S.share.rdesk.tun_bypassed = true; setTimeout(() => emitLocal('share:state', S.share), 20); return { ok: true, bypassed: true } },
+  rdesk_set_service: async (on: boolean) => { await sleep(300); const cur = mock.share_info(); cur.rdesk.service = { supported: true, installed: !!on, running: !!on, ours: !!on, external: false }; S.share = cur; setTimeout(() => emitLocal('share:state', S.share), 20); return { ok: true, service: cur.rdesk.service } },
+  rdesk_open: async (alias: string) => { await sleep(400); return { ok: true, alias, mode: 'p2p', target: '1262178629', tun_bypassed: true } },
+  rdesk_connect_share: async (code: string, alias = '', pw = '') => {
+    const r = await mock.ssh_connect_share(code, alias, pw)
+    if (!r.ok) return r
+    const rd = await mock.rdesk_open(r.alias)
+    return { ...r, rdesk: rd }
+  },
   share_respond: (id: string, allow: boolean) => {
     const pend = (S.share?.pending || []) as any[]
     const req = pend.find((x) => x.id === id)
@@ -361,7 +393,7 @@ export const mock: any = {
   },
   share_kick: () => true,
   share_reset_password: () => ({ ok: true, ...(S.share || { on: false }) }),
-  ssh_connect_share: async (code: string, alias = '') => {
+  ssh_connect_share: async (code: string, alias = '', _pw = '') => {
     if (!S.acct) return { ok: false, need_login: true, error: '连接共享设备需要先登录码境账号。' }
     emitLocal('ssh:sharestep', { step: 'approve' }); await sleep(600)
     emitLocal('ssh:sharestep', { step: 'save' }); await sleep(200)

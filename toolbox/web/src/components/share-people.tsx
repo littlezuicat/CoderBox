@@ -117,10 +117,10 @@ export function ShareApprovalDialog() {
           </Box>
         </Box>
         <Typography variant="body2" sx={{ lineHeight: 1.75 }}>
-          该码境用户正在请求远程连接你的电脑（允许后可运行命令、读写文件）。
+          该码境用户正在请求远程连接你的电脑（允许后可使用命令行、读写文件及远程桌面）。
         </Typography>
         <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.8 }}>
-          允许后，本次共享期间该用户无需再次确认（剩余 {left} 秒）。
+          允许后，本次会话期间该用户无需再次确认，退出工具箱后自动撤销（剩余 {left} 秒）。
         </Typography>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2, gap: 1 }}>

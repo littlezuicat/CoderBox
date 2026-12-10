@@ -9,7 +9,7 @@ import threading
 import time
 
 from majing import APP_VERSION, history, installer
-from majing.core import account, clashfix, devsec, expmon, ffsetup, gpumon, litrans, media, ppt_engine, sshhosts, sshserver, updater, vscserver, vsync
+from majing.core import account, clashfix, devsec, expmon, ffsetup, gpumon, litrans, media, ppt_engine, rdesk, sshhosts, sshserver, updater, vscserver, vsync
 from majing.core import vault as vault_mod
 from majing.core.vault import VaultError, vault
 from majing.core.remote_agent import RemoteAgent
@@ -144,7 +144,7 @@ class Api:
         expmon.monitor.start(self._emit)             # 实验记录：后台每分钟扫一次各主机上占着显存的训练进程
         gpumon.monitor.start(self._emit)             # GPU 采样只在界面要求时做（gpu_sample_now），这里只记下事件推送函数
         self._lit_apply_hotkey()                     # 文献翻译的划词热键（设置里开了才注册）
-        if settings.get("share_auto_start", False):  # 长期开启共享：启动工具箱后自动开放（沿用固定用户 ID 与已授权列表）
+        if settings.get("share_enabled", True):      # 默认开启远程共享：需对方弹窗点击允许或使用可选无人值守密码
             self._thread(self._share.start, 0)
 
     def _vsync_loop(self):
@@ -1984,9 +1984,11 @@ class Api:
         return self._share.info()
 
     def share_start(self, seconds=0):
+        settings.set("share_enabled", True)
         return self._share.start(int(seconds or 0))
 
     def share_stop(self):
+        settings.set("share_enabled", False)
         self._share.stop("已手动关闭")
         return True
 
@@ -2004,6 +2006,37 @@ class Api:
 
     def share_set_auto(self, on):
         return self._share.set_auto_start(bool(on))
+
+    def share_set_unattended_pw(self, pw):
+        return self._share.set_unattended_password(pw)
+
+    def rdesk_status(self):
+        return rdesk.host_status()
+
+    def rdesk_bypass_tun(self):
+        r = rdesk.apply_tun_bypass(prompt_uac=True)
+        self._share._changed()
+        return r
+
+    def rdesk_set_service(self, enable):
+        r = rdesk.set_service(bool(enable))
+        self._share._changed()
+        return r
+
+    def rdesk_open(self, alias, force_relay=False):
+        """对主机列表里任意一台已授权的码境共享设备（或装有 RustDesk 的工作站）一键打开内置远程桌面。"""
+        try:
+            return sshhosts.open_remote_desktop(alias, bool(force_relay))
+        except Exception as e:                               # noqa: BLE001
+            return {"ok": False, "error": "打开远程桌面失败：%s" % e}
+
+    def rdesk_connect_share(self, code, alias="", password="", force_relay=False):
+        """共享设备主控页一键连接并直接打开远程桌面。"""
+        r = self.ssh_connect_share(code, alias, password)
+        if not r.get("ok"):
+            return r
+        rd = self.rdesk_open(r["alias"], bool(force_relay))
+        return {**r, "rdesk": rd}
 
     def ssh_connect_share(self, code, alias="", password=""):
         """主控连接共享设备（coderland -ssh <ID或用户名>）：校验码境登录 → 请求对方点击允许 → 保存备注 → 自动配置密钥。"""

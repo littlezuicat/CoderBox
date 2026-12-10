@@ -1,0 +1,884 @@
+# -*- coding: utf-8 -*-
+"""内置远程桌面（基于开源 RustDesk 1.5.5，AGPL-3.0）：完全隔离运行，不触碰本机原有 RustDesk 配置。
+
+设计要点：
+  · 零按需下载：rustdesk-1.5.5-x86_64.exe 内置在 MajingToolbox.exe 运行时层（sys._MEIPASS/rustdesk/），
+    日常负载包更新不受体积影响；首次使用时自解压到 %LOCALAPPDATA%\\MajingToolbox\\rustdesk_home\\。
+  · 默认纯便携零管理员：按需隐藏启动 `rustdesk.exe --server`，每次共享会话生成随机临时密码并只经已授权的
+    码境加密 SSH 通道下发；关闭共享或撤销授权时立刻停止进程并清空临时密码。
+  · 可选 Windows 系统服务：用户可在高级选项中一键安装/卸载系统服务（支持锁屏与 UAC 弹窗界面操作），
+    若检测到本机已安装外部独立版 RustDesk 服务则自动避让、不覆盖。
+  · 自建中控：固定指向 todesk.zuicat.cn（AliDNS 直解析避开 Clash Fake-IP），只对 jing 中转做单路并发保护，
+    P2P 与同局域网直连完全不限并发且 0 消耗 jing 带宽。
+  · Windows 管理员热修复绕过 TUN：检测到本机开启 Clash/Mihomo 等 TUN 虚拟网卡时，通过 UAC 临时写入 /32
+    物理网卡路由（ActiveStore，重启自动失效），不改动任何代理配置即可让 P2P 打洞正常穿透。
+"""
+import ctypes
+import ipaddress
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+
+log = logging.getLogger("majing.rdesk")
+
+SERVER_DOMAIN = os.environ.get("MAJING_RDESK_DOMAIN") or "todesk.zuicat.cn"
+SERVER_FALLBACK_IP = os.environ.get("MAJING_RDESK_IP") or "82.157.113.47"
+SERVER_KEY = os.environ.get("MAJING_RDESK_KEY") or "a3XCxhoRzH6kK6lXtD6gjES6xLYHENECSK7s5ES3JL0="
+RUSTDESK_VER = "1.5.5"
+RUSTDESK_BIN_NAME = "rustdesk-1.5.5-x86_64.exe"
+DIRECT_PORT = 21118
+RELAY_PORT = 21117
+REND_PORT = 21116
+
+NOWIN = 0x08000000 if sys.platform == "win32" else 0
+NEW_PGROUP = 0x00000200 if sys.platform == "win32" else 0
+TUN_NAME_RE = re.compile(r"Mihomo|Clash|Wintun|TUN|TAP|WireGuard|Tailscale|ZeroTier|WSL|vEthernet|Meta", re.I)
+IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+
+_LOCK = threading.RLock()
+_DNS_CACHE = {"ip": "", "ts": 0.0}
+_PUB_CACHE = {"ip": "", "ts": 0.0}
+_HOST_PROC = None
+_HOST_PW = ""
+_HOST_ID = ""
+_BYPASSED_IPS = set()
+
+
+# ------------------------------------------------------------------ 路径与隔离环境
+def home_dir():
+    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    d = os.path.join(base, "MajingToolbox", "rustdesk_home")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _cfg_dir():
+    d = os.path.join(home_dir(), "AppData", "Roaming", "RustDesk", "config")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _unpacked_exe():
+    return os.path.join(home_dir(), "AppData", "Local", "rustdesk", "rustdesk.exe")
+
+
+def _ver_marker():
+    return os.path.join(home_dir(), ".rdesk_ver")
+
+
+def bundled_installer():
+    """查找内置的 rustdesk-1.5.5-x86_64.exe（打包运行时层 > 开发目录 stage/rustdesk > 环境变量）。"""
+    env_p = os.environ.get("MAJING_RUSTDESK_EXE")
+    if env_p and os.path.isfile(env_p):
+        return env_p
+    cands = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cands.append(os.path.join(meipass, "rustdesk", RUSTDESK_BIN_NAME))
+    # 开发模式：从 toolbox/py/majing/core/rdesk.py 往上找 toolbox/stage/rustdesk/
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.abspath(os.path.join(here, "..", "..", ".."))
+    cands.append(os.path.join(root, "stage", "rustdesk", RUSTDESK_BIN_NAME))
+    if getattr(sys, "frozen", False):
+        cands.append(os.path.join(os.path.dirname(sys.executable), "rustdesk", RUSTDESK_BIN_NAME))
+    for p in cands:
+        if os.path.isfile(p):
+            return p
+    return ""
+
+
+def available():
+    """本机是否具备可用的内置远程桌面二进制（仅 Windows）。"""
+    if sys.platform != "win32":
+        return False
+    return bool(bundled_installer() or os.path.isfile(_unpacked_exe()))
+
+
+def rd_env():
+    """完全隔离的环境变量：USERPROFILE/APPDATA/LOCALAPPDATA 全部指向 MajingToolbox 专用目录。"""
+    h = home_dir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI") and k != "_MEIPASS2"}
+    env["USERPROFILE"] = h
+    env["APPDATA"] = os.path.join(h, "AppData", "Roaming")
+    env["LOCALAPPDATA"] = os.path.join(h, "AppData", "Local")
+    os.makedirs(env["APPDATA"], exist_ok=True)
+    os.makedirs(env["LOCALAPPDATA"], exist_ok=True)
+    return env
+
+
+# ------------------------------------------------------------------ 真实 DNS 与公网出口 IP（防 Fake-IP）
+def _is_valid_public_ipv4(ip):
+    if not ip or not IPV4_RE.match(ip):
+        return False
+    try:
+        addr = ipaddress.IPv4Address(ip)
+    except ValueError:
+        return False
+    if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved:
+        return False
+    # 排除 Clash Fake-IP 网段 198.18.0.0/15
+    if addr in ipaddress.IPv4Network("198.18.0.0/15"):
+        return False
+    return True
+
+
+def _is_fake_ip(ip):
+    try:
+        return ipaddress.IPv4Address(ip) in ipaddress.IPv4Network("198.18.0.0/15")
+    except ValueError:
+        return False
+
+
+def _dns_a_direct(domain, server="223.5.5.5", timeout=1.5):
+    """直接发 UDP DNS A 查询到公共 DNS，避免拿到 Clash Fake-IP（198.18.x.x）。"""
+    tid = secrets.randbelow(65535)
+    qname = b"".join(bytes([len(p)]) + p.encode("ascii") for p in domain.strip(".").split(".")) + b"\x00"
+    pkt = struct.pack("!HHHHHH", tid, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 1, 1)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    try:
+        s.sendto(pkt, (server, 53))
+        resp, _ = s.recvfrom(512)
+    finally:
+        s.close()
+    if len(resp) < 12 or struct.unpack("!H", resp[:2])[0] != tid:
+        return ""
+    qdcount, ancount = struct.unpack("!HH", resp[4:8])
+    pos = 12
+    # 跳过 Question 区
+    for _ in range(qdcount):
+        while pos < len(resp) and resp[pos] != 0:
+            if resp[pos] & 0xC0 == 0xC0:
+                pos += 2
+                break
+            pos += resp[pos] + 1
+        else:
+            pos += 1
+        pos += 4
+    # 读取 Answer 区里的第一个 A 记录
+    for _ in range(ancount):
+        if pos >= len(resp):
+            break
+        if resp[pos] & 0xC0 == 0xC0:
+            pos += 2
+        else:
+            while pos < len(resp) and resp[pos] != 0:
+                pos += resp[pos] + 1
+            pos += 1
+        if pos + 10 > len(resp):
+            break
+        rtype, rclass, _ttl, rdlen = struct.unpack("!HHIH", resp[pos:pos + 10])
+        pos += 10
+        if rtype == 1 and rclass == 1 and rdlen == 4 and pos + 4 <= len(resp):
+            ip = socket.inet_ntoa(resp[pos:pos + 4])
+            if _is_valid_public_ipv4(ip):
+                return ip
+        pos += rdlen
+    return ""
+
+
+def resolve_server_ip(force=False):
+    """获取中控服务器真实公网 IP（优先 AliDNS 直解，过滤 Fake-IP，兜底 82.157.113.47）。"""
+    now = time.time()
+    if not force and _DNS_CACHE["ip"] and (now - _DNS_CACHE["ts"]) < 600:
+        return _DNS_CACHE["ip"]
+    ip = ""
+    if _is_valid_public_ipv4(SERVER_DOMAIN):
+        ip = SERVER_DOMAIN
+    else:
+        for dns_srv in ("223.5.5.5", "119.29.29.29"):
+            try:
+                ip = _dns_a_direct(SERVER_DOMAIN, dns_srv, timeout=1.2)
+                if ip:
+                    break
+            except Exception:
+                pass
+        if not ip:
+            try:
+                cand = socket.gethostbyname(SERVER_DOMAIN)
+                if _is_valid_public_ipv4(cand):
+                    ip = cand
+            except Exception:
+                pass
+    ip = ip or SERVER_FALLBACK_IP
+    _DNS_CACHE["ip"] = ip
+    _DNS_CACHE["ts"] = now
+    return ip
+
+
+def detect_public_ip(force=False):
+    """通过 jing:21117/myip 探测本机真实公网出口 IP（绕过 TUN 时拿到真实宽带/校网出口 IP，用于对端 P2P 绕 TUN）。"""
+    now = time.time()
+    if not force and _PUB_CACHE["ip"] and (now - _PUB_CACHE["ts"]) < 180:
+        return _PUB_CACHE["ip"]
+    srv = resolve_server_ip()
+    try:
+        req = urllib.request.Request("http://%s:%d/myip" % (srv, RELAY_PORT), headers={"User-Agent": "MajingToolbox"})
+        with urllib.request.urlopen(req, timeout=2.5) as r:
+            ip = r.read(64).decode("ascii", "ignore").strip()
+        if _is_valid_public_ipv4(ip):
+            _PUB_CACHE["ip"] = ip
+            _PUB_CACHE["ts"] = now
+            return ip
+    except Exception:
+        pass
+    return _PUB_CACHE["ip"] or ""
+
+
+# ------------------------------------------------------------------ Windows 管理员与 TUN 绕过热修复
+def is_admin():
+    if sys.platform != "win32":
+        return os.geteuid() == 0 if hasattr(os, "geteuid") else False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _ps_json(script, timeout=8):
+    if sys.platform != "win32":
+        return None
+    try:
+        r = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, creationflags=NOWIN,
+        )
+        out = (r.stdout or "").strip()
+        if not out:
+            return None
+        return json.loads(out)
+    except Exception as e:
+        log.debug("ps_json failed: %s", e)
+        return None
+
+
+def _get_best_if_index(ip_str):
+    """调用 Windows iphlpapi.GetBestInterface（<1ms，零子进程）查某 IPv4 地址实际出站网卡索引。"""
+    if sys.platform != "win32" or not IPV4_RE.match(ip_str or ""):
+        return -1
+    try:
+        packed = struct.unpack("<I", socket.inet_aton(ip_str))[0]
+        idx = ctypes.c_ulong(0)
+        rc = ctypes.windll.iphlpapi.GetBestInterface(ctypes.c_ulong(packed), ctypes.byref(idx))
+        return int(idx.value) if rc == 0 else -1
+    except Exception:
+        return -1
+
+
+def network_probe():
+    """探测 Windows 本机是否存在 TUN 虚拟网卡、物理默认网关，以及中控 IP 是否已绕过 TUN。"""
+    if sys.platform != "win32":
+        return {"tun_active": False, "phys_if": -1, "phys_alias": "", "phys_gw": "", "tun_ifs": [], "server_bypassed": True}
+    ps = r"""
+$routes = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue
+$tunIfs = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+  Where-Object { $_.IPAddress -like '198.18.*' -or $_.InterfaceAlias -match 'Mihomo|Clash|Wintun|TUN|TAP|Meta' } |
+  Select-Object -ExpandProperty InterfaceIndex -Unique)
+$tunRoutes = @($routes | Where-Object { $_.NextHop -like '198.18.*' -or $_.InterfaceAlias -match 'Mihomo|Clash|Wintun|TUN|TAP|Meta' })
+foreach ($r in $tunRoutes) { if ($tunIfs -notcontains $r.InterfaceIndex) { $tunIfs += $r.InterfaceIndex } }
+$phys = $routes | Where-Object {
+  $_.NextHop -ne '0.0.0.0' -and $_.NextHop -notlike '198.18.*' -and
+  $_.InterfaceAlias -notmatch 'Mihomo|Clash|Wintun|TUN|TAP|WireGuard|Tailscale|ZeroTier|WSL|vEthernet|Meta'
+} | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+@{
+  tun_active = ($tunRoutes.Count -gt 0)
+  tun_ifs = @($tunIfs)
+  phys_if = $(if ($phys) { [int]$phys.InterfaceIndex } else { -1 })
+  phys_alias = $(if ($phys) { [string]$phys.InterfaceAlias } else { '' })
+  phys_gw = $(if ($phys) { [string]$phys.NextHop } else { '' })
+} | ConvertTo-Json -Compress
+"""
+    d = _ps_json(ps, timeout=6) or {}
+    tun_ifs = [int(x) for x in (d.get("tun_ifs") or [])]
+    tun_active = bool(d.get("tun_active"))
+    srv_ip = resolve_server_ip()
+    srv_if = _get_best_if_index(srv_ip)
+    server_bypassed = (not tun_active) or (srv_if > 0 and srv_if not in tun_ifs)
+    return {
+        "tun_active": tun_active,
+        "tun_ifs": tun_ifs,
+        "phys_if": int(d.get("phys_if", -1)),
+        "phys_alias": str(d.get("phys_alias") or ""),
+        "phys_gw": str(d.get("phys_gw") or ""),
+        "server_ip": srv_ip,
+        "server_bypassed": server_bypassed,
+    }
+
+
+def _ip_is_bypassed(ip_str, tun_ifs):
+    if not tun_ifs:
+        return True
+    idx = _get_best_if_index(ip_str)
+    return idx > 0 and idx not in tun_ifs
+
+
+def _run_elevated_ps(ps_path, timeout=45):
+    """以管理员权限（UAC）静默执行临时 PowerShell 脚本并等待完成。返回 (launched, exit_code)。"""
+    # 使用 PowerShell Start-Process -Verb RunAs -Wait，方便准确拿到退出码并处理取消 UAC
+    wrapper = (
+        "$p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru "
+        "-ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','%s'); "
+        "exit $p.ExitCode"
+    ) % ps_path.replace("'", "''")
+    try:
+        r = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", wrapper],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, creationflags=NOWIN,
+        )
+        return r.returncode == 0, r.returncode, (r.stderr or r.stdout or "").strip()
+    except subprocess.TimeoutExpired:
+        return False, -2, "等待管理员授权超时"
+    except Exception as e:
+        return False, -1, str(e)
+
+
+def apply_tun_bypass(extra_ips=None, prompt_uac=True):
+    """Windows 管理员热修复：给中控服务器 IP + 对端公网 IP 添加临时 /32 物理网卡路由（ActiveStore，不改 Clash 配置）。"""
+    if sys.platform != "win32":
+        return {"ok": True, "tun_active": False, "bypassed": True, "already": True}
+    probe = network_probe()
+    if not probe["tun_active"]:
+        return {"ok": True, "tun_active": False, "bypassed": True, "already": True, "note": "当前未开启 TUN，无需绕过"}
+    if probe["phys_if"] <= 0 or not probe["phys_gw"]:
+        return {"ok": False, "tun_active": True, "bypassed": False, "error": "未找到物理默认网关，无法自动绕过 TUN"}
+
+    targets = []
+    for ip in [resolve_server_ip()] + list(extra_ips or []):
+        ip = str(ip or "").strip()
+        if _is_valid_public_ipv4(ip) and ip not in targets:
+            targets.append(ip)
+    need = [ip for ip in targets if not _ip_is_bypassed(ip, probe["tun_ifs"])]
+    if not need:
+        _BYPASSED_IPS.update(targets)
+        return {"ok": True, "tun_active": True, "bypassed": True, "already": True, "ips": targets}
+
+    gw = probe["phys_gw"]
+    if_idx = probe["phys_if"]
+    lines = ["$ErrorActionPreference = 'Continue'"]
+    for ip in need:
+        prefix = "%s/32" % ip
+        lines.append(
+            "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '%s' -ErrorAction SilentlyContinue | "
+            "Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue" % prefix
+        )
+        lines.append(
+            "New-NetRoute -AddressFamily IPv4 -DestinationPrefix '%s' -InterfaceIndex %d "
+            "-NextHop '%s' -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null"
+            % (prefix, if_idx, gw)
+        )
+    ps_code = "\r\n".join(lines) + "\r\n"
+
+    if is_admin():
+        r = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_code],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, creationflags=NOWIN,
+        )
+        ok = r.returncode == 0
+        err = (r.stderr or r.stdout or "").strip()
+    elif prompt_uac:
+        ps_file = os.path.join(home_dir(), "tun_bypass.ps1")
+        with open(ps_file, "w", encoding="utf-8") as f:
+            f.write(ps_code)
+        ok, _code, err = _run_elevated_ps(ps_file, timeout=45)
+    else:
+        return {"ok": False, "tun_active": True, "bypassed": False, "need_uac": True, "error": "需要管理员权限添加绕过路由"}
+
+    if not ok:
+        log.info("TUN 绕过热修复未执行：%s", err)
+        return {"ok": False, "tun_active": True, "bypassed": False, "cancelled": True, "error": err or "未授予管理员权限"}
+
+    still = [ip for ip in targets if not _ip_is_bypassed(ip, probe["tun_ifs"])]
+    _BYPASSED_IPS.update(ip for ip in targets if ip not in still)
+    # 路由切回物理网卡后，顺手刷新真实公网出口 IP 缓存
+    _PUB_CACHE["ts"] = 0.0
+    log.info("TUN 绕过热修复生效：%s -> %s (%s)", ", ".join(need), gw, probe["phys_alias"])
+    return {
+        "ok": len(still) == 0,
+        "tun_active": True,
+        "bypassed": len(still) == 0,
+        "ips": targets,
+        "phys_alias": probe["phys_alias"],
+        "phys_gw": gw,
+    }
+
+
+def clear_tun_bypass():
+    """清理本会话添加的临时 /32 绕过路由（仅在已提权时静默清理；未提权时重启也会自动清除）。"""
+    if sys.platform != "win32" or not _BYPASSED_IPS or not is_admin():
+        return
+    lines = []
+    for ip in list(_BYPASSED_IPS):
+        lines.append(
+            "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '%s/32' -ErrorAction SilentlyContinue | "
+            "Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue" % ip
+        )
+    try:
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "\n".join(lines)],
+            capture_output=True, timeout=8, creationflags=NOWIN,
+        )
+        _BYPASSED_IPS.clear()
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------ RustDesk 二进制与隔离配置管理
+def ensure_binary():
+    """确保内置 RustDesk 1.5.5 已解压到独立目录，返回 rustdesk.exe 路径。"""
+    if sys.platform != "win32":
+        raise RuntimeError("内置远程桌面目前仅支持 Windows")
+    with _LOCK:
+        exe = _unpacked_exe()
+        marker = _ver_marker()
+        have_ver = ""
+        try:
+            with open(marker, encoding="ascii") as f:
+                have_ver = f.read().strip()
+        except OSError:
+            pass
+        if os.path.isfile(exe) and have_ver == RUSTDESK_VER:
+            return exe
+        src = bundled_installer()
+        if not src:
+            if os.path.isfile(exe):
+                return exe
+            raise RuntimeError("未找到内置远程桌面组件（%s）" % RUSTDESK_BIN_NAME)
+        log.info("首次初始化内置远程桌面组件（v%s）…", RUSTDESK_VER)
+        # 运行内置单文件 --get-id，自动将便携版文件解压到隔离 LOCALAPPDATA\\rustdesk\\ 并生成隔离 ID
+        r = subprocess.run(
+            [src, "--get-id"],
+            env=rd_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40, creationflags=NOWIN,
+        )
+        if not os.path.isfile(exe):
+            # 兜底：若某些环境未自解压到 Local\rustdesk，直接拷贝一份到隔离 bin 目录
+            alt_dir = os.path.join(home_dir(), "AppData", "Local", "rustdesk")
+            os.makedirs(alt_dir, exist_ok=True)
+            shutil.copy2(src, exe)
+        try:
+            with open(marker, "w", encoding="ascii") as f:
+                f.write(RUSTDESK_VER)
+        except OSError:
+            pass
+        if r.stdout and r.stdout.strip().isdigit():
+            global _HOST_ID
+            _HOST_ID = r.stdout.strip()
+        return exe
+
+
+def get_rd_id():
+    """获取隔离便携版 RustDesk 的 ID（不碰用户自己的 RustDesk）。"""
+    global _HOST_ID
+    if _HOST_ID:
+        return _HOST_ID
+    exe = ensure_binary()
+    r = subprocess.run(
+        [exe, "--get-id"],
+        env=rd_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20, creationflags=NOWIN,
+    )
+    for line in (r.stdout or "").splitlines():
+        s = line.strip()
+        if s.isdigit() and len(s) >= 6:
+            _HOST_ID = s
+            return s
+    return ""
+
+
+def _real_local_ip():
+    try:
+        from majing.core import sshserver
+        ips = sshserver.local_ips()
+        if ips:
+            return ips[0]
+    except Exception:
+        pass
+    return ""
+
+
+def write_config(server_ip=None, permanent_password=None, cfg_dir=None):
+    """写入隔离目录的 RustDesk2.toml（自建中控）和可选的临时密码到 RustDesk.toml。"""
+    cdir = cfg_dir or _cfg_dir()
+    os.makedirs(cdir, exist_ok=True)
+    srv = server_ip or resolve_server_ip()
+    lan_ip = _real_local_ip()
+
+    cfg2_path = os.path.join(cdir, "RustDesk2.toml")
+    nat_type = "1"
+    if os.path.isfile(cfg2_path):
+        try:
+            old = open(cfg2_path, encoding="utf-8", errors="replace").read()
+            m = re.search(r"^\s*nat_type\s*=\s*(\d+)", old, re.M)
+            if m:
+                nat_type = m.group(1)
+        except OSError:
+            pass
+
+    opts = [
+        "custom-rendezvous-server = '%s'" % srv,
+        "relay-server = '%s:%d'" % (srv, RELAY_PORT),
+        "key = '%s'" % SERVER_KEY,
+        "direct-server = 'Y'",
+        "verification-method = 'use-permanent-password'",
+    ]
+    if lan_ip and not _is_fake_ip(lan_ip):
+        opts.append("local-ip-addr = '%s'" % lan_ip)
+
+    cfg2 = (
+        "rendezvous_server = '%s:%d'\n"
+        "nat_type = %s\n"
+        "serial = 0\n\n"
+        "[options]\n"
+        "%s\n"
+    ) % (srv, REND_PORT, nat_type, "\n".join(opts))
+    with open(cfg2_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(cfg2)
+
+    if permanent_password is not None:
+        cfg1_path = os.path.join(cdir, "RustDesk.toml")
+        escaped_pw = permanent_password.replace("'", "")
+        if os.path.isfile(cfg1_path):
+            txt = open(cfg1_path, encoding="utf-8", errors="replace").read()
+            if re.search(r"^\s*password\s*=", txt, re.M):
+                txt = re.sub(r"^\s*password\s*=\s*'[^']*'", "password = '%s'" % escaped_pw, txt, count=1, flags=re.M)
+                txt = re.sub(r'^\s*password\s*=\s*"[^"]*"', "password = '%s'" % escaped_pw, txt, count=1, flags=re.M)
+            else:
+                txt = "password = '%s'\n" % escaped_pw + txt
+            with open(cfg1_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(txt)
+        else:
+            with open(cfg1_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write("password = '%s'\nsalt = ''\n" % escaped_pw)
+
+
+def _clear_peer_force_relay(target_id):
+    """修复 RustDesk 1.5.5 行为：连过一次 /r 强中转后会永久写入 force-always-relay = 'Y'，导致后续普通连接跳过 P2P。"""
+    p = os.path.join(_cfg_dir(), "peers", "%s.toml" % str(target_id).split("/")[0])
+    if not os.path.isfile(p):
+        return
+    try:
+        lines = open(p, encoding="utf-8", errors="replace").readlines()
+        kept = [l for l in lines if "force-always-relay" not in l]
+        if len(kept) != len(lines):
+            with open(p, "w", encoding="utf-8", newline="\n") as f:
+                f.writelines(kept)
+    except OSError:
+        pass
+
+
+# ------------------------------------------------------------------ 可选 Windows 系统服务模式
+def _service_cfg_dir():
+    return os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"),
+        "ServiceProfiles", "LocalService", "AppData", "Roaming", "RustDesk", "config",
+    )
+
+
+def _systemprofile_cfg_dir():
+    return os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"),
+        "System32", "config", "systemprofile", "AppData", "Roaming", "RustDesk", "config",
+    )
+
+
+def service_status():
+    """检查 Windows 系统服务 `RustDesk` 是否已安装、是否属于码境工具箱、是否运行中。"""
+    if sys.platform != "win32":
+        return {"supported": False, "installed": False, "running": False, "ours": False, "external": False}
+    try:
+        q = subprocess.run(["sc.exe", "query", "RustDesk"], capture_output=True, text=True, errors="replace", timeout=5, creationflags=NOWIN)
+        if q.returncode != 0:
+            return {"supported": True, "installed": False, "running": False, "ours": False, "external": False}
+        running = "RUNNING" in (q.stdout or "").upper()
+        qc = subprocess.run(["sc.exe", "qc", "RustDesk"], capture_output=True, text=True, errors="replace", timeout=5, creationflags=NOWIN)
+        bin_line = ""
+        for line in (qc.stdout or "").splitlines():
+            if "BINARY_PATH_NAME" in line.upper():
+                bin_line = line
+                break
+        ours = "majingtoolbox" in bin_line.lower()
+        return {
+            "supported": True,
+            "installed": True,
+            "running": running,
+            "ours": ours,
+            "external": not ours,
+            "bin_path": bin_line.split(":", 1)[-1].strip() if ":" in bin_line else "",
+        }
+    except Exception:
+        return {"supported": True, "installed": False, "running": False, "ours": False, "external": False}
+
+
+def set_service(enable):
+    """安装或卸载码境内置的 Windows 远程桌面系统服务（需要 UAC；绝不覆盖外部独立安装的 RustDesk）。"""
+    if sys.platform != "win32":
+        return {"ok": False, "error": "仅 Windows 支持系统服务模式"}
+    st = service_status()
+    if st.get("external"):
+        return {"ok": False, "error": "检测到本机已安装独立版 RustDesk 系统服务，为避免冲突已保留便携模式。"}
+    exe = ensure_binary()
+    srv = resolve_server_ip()
+    if enable:
+        if st.get("ours") and st.get("running"):
+            return {"ok": True, "service": st}
+        # 停止便携 host，避免 21118 端口冲突
+        stop_host()
+        sys_cfg = _systemprofile_cfg_dir()
+        ps = """
+$ErrorActionPreference = 'Stop'
+& '%s' --install-service
+Start-Sleep -Seconds 2
+$cfgDir = '%s'
+New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
+$toml = @"
+rendezvous_server = '%s:%d'
+nat_type = 1
+serial = 0
+
+[options]
+custom-rendezvous-server = '%s'
+relay-server = '%s:%d'
+key = '%s'
+direct-server = 'Y'
+verification-method = 'use-permanent-password'
+"@
+Set-Content -Path (Join-Path $cfgDir 'RustDesk2.toml') -Value $toml -Encoding UTF8
+Restart-Service -Name 'RustDesk' -ErrorAction SilentlyContinue
+""" % (exe.replace("'", "''"), sys_cfg.replace("'", "''"), srv, REND_PORT, srv, srv, RELAY_PORT, SERVER_KEY)
+        ps_file = os.path.join(home_dir(), "install_service.ps1")
+        with open(ps_file, "w", encoding="utf-8") as f:
+            f.write(ps)
+        ok, _c, err = _run_elevated_ps(ps_file, timeout=45)
+        if not ok:
+            return {"ok": False, "error": err or "未授予管理员权限，安装系统服务已取消。"}
+        return {"ok": True, "service": service_status()}
+    else:
+        if not st.get("installed"):
+            return {"ok": True, "service": st}
+        ps = """
+$ErrorActionPreference = 'Continue'
+Stop-Service -Name 'RustDesk' -Force -ErrorAction SilentlyContinue
+& '%s' --remove-service
+sc.exe delete RustDesk 2>$null | Out-Null
+""" % exe.replace("'", "''")
+        ps_file = os.path.join(home_dir(), "remove_service.ps1")
+        with open(ps_file, "w", encoding="utf-8") as f:
+            f.write(ps)
+        ok, _c, err = _run_elevated_ps(ps_file, timeout=45)
+        if not ok:
+            return {"ok": False, "error": err or "未授予管理员权限，卸载系统服务已取消。"}
+        return {"ok": True, "service": service_status()}
+
+
+# ------------------------------------------------------------------ 被控端宿主生命周期（默认便携零管理员）
+def _port_open_local(port):
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=0.25)
+        s.close()
+        return True
+    except OSError:
+        return False
+
+
+def _host_alive():
+    global _HOST_PROC
+    return _HOST_PROC is not None and _HOST_PROC.poll() is None
+
+
+def prepare_host(caller_public_ip="", rotate_pw=False):
+    """被控端收到已授权主控的桌面连接请求时调用：确保便携宿主运行、写入本次随机密码并返回连接参数。"""
+    global _HOST_PROC, _HOST_PW
+    if sys.platform != "win32":
+        return {"ok": False, "error": "被控端内置远程桌面目前仅支持 Windows"}
+    with _LOCK:
+        exe = ensure_binary()
+        srv = resolve_server_ip()
+        probe = network_probe()
+        # 如果已提权且 TUN 开启，静默帮被控端也加上中控 + 主控公网 IP 的绕过路由（进一步提高公网 P2P 成功率）
+        if probe["tun_active"] and is_admin():
+            apply_tun_bypass([caller_public_ip] if caller_public_ip else [], prompt_uac=False)
+            probe = network_probe()
+
+        if rotate_pw or not _HOST_PW:
+            _HOST_PW = secrets.token_urlsafe(14).replace("-", "a").replace("_", "b")
+
+        rd_id = get_rd_id()
+        if not rd_id:
+            return {"ok": False, "error": "无法获取本机远程桌面 ID"}
+
+        svc = service_status()
+        use_svc = bool(svc.get("ours") and svc.get("running"))
+
+        if use_svc:
+            # 系统服务模式：配置在 systemprofile；如果无管理员权限改不到 systemprofile，则退回便携模式
+            try:
+                write_config(server_ip=srv, permanent_password=_HOST_PW, cfg_dir=_systemprofile_cfg_dir())
+            except OSError:
+                use_svc = False
+
+        if not use_svc:
+            need_restart = rotate_pw and _host_alive()
+            if need_restart:
+                stop_host(keep_pw=True)
+            write_config(server_ip=srv, permanent_password=_HOST_PW)
+            if not _host_alive():
+                log.info("启动便携零管理员远程桌面宿主（ID=%s, server=%s）", rd_id, srv)
+                _HOST_PROC = subprocess.Popen(
+                    [exe, "--server"],
+                    env=rd_env(),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=NOWIN | NEW_PGROUP,
+                )
+                # 等待直连监听端口就绪并完成 hbbs 注册（通常 0.8~2 秒）
+                deadline = time.time() + 6.0
+                while time.time() < deadline:
+                    if not _host_alive():
+                        break
+                    if _port_open_local(DIRECT_PORT):
+                        time.sleep(0.6)
+                        break
+                    time.sleep(0.15)
+            if not _host_alive():
+                return {"ok": False, "error": "便携远程桌面进程未能正常启动"}
+
+        from majing.core import sshserver
+        lan_ips = sshserver.local_ips()
+        pub_ip = detect_public_ip()
+        return {
+            "ok": True,
+            "rd_id": rd_id,
+            "rd_pw": _HOST_PW,
+            "lan_ips": lan_ips,
+            "direct_port": DIRECT_PORT,
+            "public_ip": pub_ip,
+            "server_ip": srv,
+            "service_mode": use_svc,
+            "tun_active": probe["tun_active"],
+            "tun_bypassed": probe["server_bypassed"],
+        }
+
+
+def stop_host(keep_pw=False):
+    """停止便携远程桌面宿主并清空临时密码（关闭共享 / 撤销授权 / 退出工具箱时调用）。"""
+    global _HOST_PROC, _HOST_PW
+    with _LOCK:
+        p = _HOST_PROC
+        _HOST_PROC = None
+        if not keep_pw:
+            _HOST_PW = ""
+        if p is not None and p.poll() is None:
+            try:
+                p.terminate()
+                p.wait(timeout=2.5)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+        # 清空隔离 RustDesk.toml 里的密码，防止关闭后还能直连
+        if not keep_pw and os.path.isdir(_cfg_dir()):
+            try:
+                write_config(permanent_password="")
+            except Exception:
+                pass
+
+
+def host_status():
+    """给界面展示的远程桌面状态摘要（不触发 UAC、不启动进程）。"""
+    probe = network_probe() if sys.platform == "win32" else {"tun_active": False, "server_bypassed": True}
+    svc = service_status()
+    return {
+        "available": available(),
+        "host_running": _host_alive() or bool(svc.get("ours") and svc.get("running")),
+        "service": svc,
+        "tun_active": probe.get("tun_active", False),
+        "tun_bypassed": probe.get("server_bypassed", True),
+        "phys_alias": probe.get("phys_alias", ""),
+        "server": SERVER_DOMAIN,
+        "version": RUSTDESK_VER,
+    }
+
+
+# ------------------------------------------------------------------ 主控端发起远程桌面连接
+def _probe_lan_direct(lan_ips, port, tun_ifs):
+    """250ms 探测对端局域网 IP 是否可物理直连（跳过被 TUN 劫持的假 ACK 路由）。"""
+    for ip in lan_ips or []:
+        ip = str(ip or "").strip()
+        if not ip or not IPV4_RE.match(ip) or _is_fake_ip(ip):
+            continue
+        if tun_ifs and not _ip_is_bypassed(ip, tun_ifs):
+            continue
+        try:
+            s = socket.create_connection((ip, int(port)), timeout=0.25)
+            s.close()
+            return ip
+        except OSError:
+            continue
+    return ""
+
+
+def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PORT, force_relay=False, auto_bypass=True):
+    """主控端一键拉起内置隔离 RustDesk 窗口连接目标设备。
+    优先局域网直连 → 其次绕 TUN 公网 P2P 打洞 → 兜底 jing 中转。
+    """
+    if sys.platform != "win32":
+        return {"ok": False, "error": "内置远程桌面客户端目前仅支持 Windows"}
+    rd_id = str(rd_id or "").strip()
+    rd_pw = str(rd_pw or "")
+    if not rd_id:
+        return {"ok": False, "error": "缺少目标远程桌面 ID"}
+
+    exe = ensure_binary()
+    srv = resolve_server_ip()
+    write_config(server_ip=srv)
+    probe = network_probe()
+
+    mode = "relay" if force_relay else "p2p"
+    target = ("%s/r" % rd_id) if force_relay else rd_id
+    bypassed = probe["server_bypassed"]
+
+    # 1) 同局域网/校园网物理直连探测（0 消耗 jing 带宽）
+    if not force_relay and lan_ips:
+        lan_hit = _probe_lan_direct(lan_ips, direct_port, probe["tun_ifs"])
+        if lan_hit:
+            target = lan_hit if int(direct_port) == DIRECT_PORT else ("%s:%d" % (lan_hit, int(direct_port)))
+            mode = "lan"
+
+    # 2) 非局域网直连且本机开了 Clash/Mihomo TUN：自动请求管理员热修复绕过 TUN（让 P2P 打洞成功）
+    if mode != "lan" and not force_relay and auto_bypass and probe["tun_active"]:
+        br = apply_tun_bypass([public_ip] if public_ip else [], prompt_uac=True)
+        bypassed = bool(br.get("bypassed"))
+
+    if not force_relay:
+        _clear_peer_force_relay(target)
+
+    argv = [exe, "--connect", target]
+    if rd_pw:
+        argv += ["--password", rd_pw]
+    log.info("拉起内置远程桌面：target=%s mode=%s tun_bypassed=%s", target, mode, bypassed)
+    subprocess.Popen(
+        argv,
+        env=rd_env(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=NEW_PGROUP,
+    )
+    return {
+        "ok": True,
+        "target": target,
+        "mode": mode,
+        "tun_active": probe["tun_active"],
+        "tun_bypassed": bypassed,
+    }

@@ -185,7 +185,7 @@ function UserIdCard() {
   }
   return (
     <EnhancedCard title={<Box sx={{ display: 'flex', alignItems: 'center' }}><Typography variant="h6" sx={{ fontWeight: 'medium', fontSize: 16 }}>用户 ID</Typography>
-      <InfoTip text="每台电脑的固定用户 ID（重启不变）。开启共享设备后，对方在码境工具箱输入 coderland -ssh 你的用户 ID（或你的码境用户名）即可发起连接，需你点击「允许」后放行。" /></Box>} icon={<BadgeOutlined />}>
+      <InfoTip text="每台电脑的固定用户 ID（重启不变）。默认已开启共享等待连接，对方在码境工具箱输入你的用户 ID（或码境用户名）即可发起 SSH / 远程桌面连接，需你点击「允许」或输入无人值守密码才放行。" /></Box>} icon={<BadgeOutlined />}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 0.8 }}>
         <Typography sx={{ fontFamily: 'Consolas, monospace', fontWeight: 800, fontSize: 22, letterSpacing: 1.5, userSelect: 'text' }}>
           {id || '—'}
@@ -197,7 +197,7 @@ function UserIdCard() {
         </Button>
       </Box>
       <Typography variant="caption" color="text.secondary" component="div">
-        共享设备时发给对方即可（无需密码，对方连接时会弹窗请你确认）；登录码境账号后也支持用用户名连接。
+        默认已开启共享等待连接（需你点击弹窗允许或输入无人值守密码），支持 SSH 与内置远程桌面；登录码境账号后也支持用用户名连接。
       </Typography>
     </EnhancedCard>
   )
@@ -299,6 +299,9 @@ export default function SettingsPage({ pref, setPref, version, top, setTop }: { 
             <Row label="码境工具箱"><Typography color="text.secondary">v{version}</Typography></Row>
             <Button variant="outlined" size="small" sx={{ ...rounded, alignSelf: 'flex-start', mt: 0.5 }} onClick={() => { waiting.current = true; setUpd('正在检查…'); api.update_check() }}>检查更新</Button>
             {upd && <Typography variant="caption" color="text.secondary" sx={{ mt: 1 }}>{upd}</Typography>}
+            <Typography variant="caption" color="text.disabled" component="div" sx={{ mt: 1.2 }}>
+              内置远程桌面基于开源项目 RustDesk 1.5.5（AGPL-3.0）。
+            </Typography>
           </EnhancedCard>
         </Box>
       </Box>

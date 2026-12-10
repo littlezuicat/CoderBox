@@ -13,6 +13,11 @@ for need in ('payload.zip', 'runtime.txt', 'hiddenimports.json'):
         raise SystemExit('缺少 stage/%s：先运行 python tools/build_payload.py' % need)
 
 datas = [(os.path.join(STAGE, 'payload.zip'), '.'), (os.path.join(STAGE, 'runtime.txt'), '.')]
+# 内置开源远程桌面（RustDesk 1.5.5，AGPL-3.0）放进运行时层，不放进日常负载包（保持增量更新约 3.7 MB）
+RUSTDESK_BIN = os.path.join(STAGE, 'rustdesk', 'rustdesk-1.5.5-x86_64.exe')
+if not os.path.exists(RUSTDESK_BIN):
+    raise SystemExit('缺少 %s：请从 https://github.com/rustdesk/rustdesk/releases/tag/1.5.5 下载 rustdesk-1.5.5-x86_64.exe 放到该路径' % RUSTDESK_BIN)
+datas.append((RUSTDESK_BIN, 'rustdesk'))
 binaries = []
 # 我们自己的代码不再被冻进 exe，PyInstaller 看不到它们的 import：把负载包用到的模块全列在这里
 hiddenimports = ['win32com.client', 'pythoncom'] + json.load(open(os.path.join(STAGE, 'hiddenimports.json'), encoding='utf-8'))

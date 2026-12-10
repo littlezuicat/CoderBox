@@ -5,6 +5,7 @@
 - 首次连接时弹窗显示主控方的码境用户名与头像，点击「允许」后放行并自动配置免密密钥，本次共享期间该用户无需再次授权。
 - 关闭共享后自动删除写入 ~/.ssh/authorized_keys 的临时密钥；重新开启后需再次授权（开启「长期开启」时记住已授权用户及其密钥）。"""
 import getpass
+import hashlib
 import hmac
 import json
 import logging
@@ -81,6 +82,60 @@ def _clear_approved_file():
         os.remove(_approved_path())
     except OSError:
         pass
+
+
+def _unattended_path():
+    return os.path.join(_data_dir(), "share_unattended.json")
+
+
+def has_unattended_password():
+    """本机是否设置了可选的无人值守密码。"""
+    try:
+        with open(_unattended_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return isinstance(d, dict) and bool(d.get("salt")) and bool(d.get("hash"))
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
+def set_unattended_password(pw):
+    """设置或清除可选的无人值守密码（PBKDF2-HMAC-SHA256 加盐存储，不落盘明文）。"""
+    pw = str(pw or "").strip()
+    p = _unattended_path()
+    if not pw:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+        return {"ok": True, "has_unattended_pw": False}
+    if len(pw) < 4:
+        return {"ok": False, "error": "无人值守密码至少 4 位。"}
+    if len(pw) > 64:
+        return {"ok": False, "error": "无人值守密码最长 64 位。"}
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, 200_000)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"salt": salt.hex(), "hash": dk.hex()}, f)
+    os.replace(tmp, p)
+    return {"ok": True, "has_unattended_pw": True}
+
+
+def verify_unattended_password(pw):
+    pw = str(pw or "").strip()
+    if not pw:
+        return False
+    try:
+        with open(_unattended_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        salt = bytes.fromhex(str(d.get("salt") or ""))
+        expect = bytes.fromhex(str(d.get("hash") or ""))
+        if not salt or not expect:
+            return False
+        got = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, 200_000)
+        return hmac.compare_digest(got, expect)
+    except Exception:                                        # noqa: BLE001
+        return False
 
 
 def _auth_keys_path():
@@ -537,8 +592,7 @@ class ShareServer:
         self._limiter = _Limiter(self.MAX_CONNECTIONS, self.MAX_PER_IP)
         self.tunnel = sharetunnel.ShareTunnel(lambda: self._changed())      # 公网入口（反向隧道到 code.zuicat.cn，免登录用固定用户 ID 上线）
         cleanup_temp_keys()                                                 # 若上次异常退出残留共享期间配置的公钥，启动时立刻清掉
-        if not settings.get("share_auto_start", False):
-            _clear_approved_file()
+        _clear_approved_file()                                              # 每次重启工具箱需重新点击弹窗允许（或使用无人值守密码）
 
     # ------------------------------------------------------------ 状态
     @property
@@ -564,11 +618,19 @@ class ShareServer:
 
     def info(self):
         did = self.device_id()
+        rd_info = {}
+        try:
+            from majing.core import rdesk
+            rd_info = rdesk.host_status()
+        except Exception:                                    # noqa: BLE001
+            pass
         with self._lock:
             return {
                 "on": self.on, "port": self.port, "user": self.user,
                 "device_id": did, "device_code": did,
-                "auto_start": bool(settings.get("share_auto_start", False)),
+                "enabled_pref": bool(settings.get("share_enabled", True)),
+                "has_unattended_pw": has_unattended_password(),
+                "rdesk": rd_info,
                 "public": self.tunnel.public if self.on else None,
                 "tunnel_error": self.tunnel.error if self.on else "",
                 "tunnel_running": self.tunnel.running if self.on else False,
@@ -586,17 +648,17 @@ class ShareServer:
                 "log": list(self.log[-8:]),
             }
 
+    def set_unattended_password(self, pw):
+        r = set_unattended_password(pw)
+        if r.get("ok"):
+            self._note("已设置无人值守密码" if r.get("has_unattended_pw") else "已清除无人值守密码")
+            self._changed()
+            return {"ok": True, **self.info()}
+        return r
+
     def set_auto_start(self, on):
-        val = bool(on)
-        settings.set("share_auto_start", val)
-        with self._lock:
-            if val:
-                if self._approved:
-                    _save_approved(self._approved)
-            else:
-                _clear_approved_file()
-                if not self.on:
-                    self._approved.clear()
+        """兼容旧接口：同步更新 share_enabled 开关。"""
+        settings.set("share_enabled", bool(on))
         self._changed()
         return {"ok": True, **self.info()}
 
@@ -665,11 +727,8 @@ class ShareServer:
             self._relay_secret = secrets.token_urlsafe(24)
             self.device_code = sharetunnel.device_id(self._hostkey)
             _snapshot_auth_keys()                              # 记下开启前的 authorized_keys 快照，关闭后自动删掉新增的密钥
-            if settings.get("share_auto_start", False):
-                self._approved = _load_approved()              # 长期开启：沿用已授权用户及其密钥，无需再次弹窗确认
-            else:
-                self._approved.clear()
-                _clear_approved_file()
+            self._approved.clear()
+            _clear_approved_file()
             self._pending.clear()
             self.started = time.time()
             self.expires = (time.time() + int(seconds)) if seconds else 0
@@ -709,12 +768,14 @@ class ShareServer:
                     pass
             self.sessions.clear()
             self._relay_secret = ""
+            try:
+                from majing.core import rdesk
+                rdesk.stop_host()                              # 关闭共享时同时停止便携远程桌面并清空临时密码
+            except Exception:                                  # noqa: BLE001
+                pass
             removed = cleanup_temp_keys()                      # 关闭共享后总是清理写入 authorized_keys 的临时公钥
-            if settings.get("share_auto_start", False):
-                _save_approved(self._approved)                 # 长期开启：记住已授权用户，下次重启/重开免再次授权
-            else:
-                self._approved.clear()
-                _clear_approved_file()
+            self._approved.clear()
+            _clear_approved_file()
             self._note(why + (("（已删除 %d 把临时密钥）" % removed) if removed else ""))
         self._changed()
 
@@ -740,10 +801,7 @@ class ShareServer:
         uid = str(uid or "").strip()
         with self._lock:
             ent = self._approved.pop(uid, None)
-            if settings.get("share_auto_start", False):
-                _save_approved(self._approved)
-            else:
-                _clear_approved_file()
+            _clear_approved_file()
             if ent:
                 _remove_keys_from_auth_file(ent.get("keys") or [])
                 uname = ent.get("username") or ""
@@ -753,6 +811,11 @@ class ShareServer:
                             v["transport"].close()
                         except Exception:
                             pass
+                try:
+                    from majing.core import rdesk
+                    rdesk.stop_host()                          # 撤销授权时立刻断开并轮换远程桌面临时密码
+                except Exception:                              # noqa: BLE001
+                    pass
                 self._note("已取消码境用户 %s 的授权" % (ent.get("name") or uname or uid))
         self._changed()
         return {"ok": True, **self.info()}
@@ -869,9 +932,11 @@ class ShareServer:
         uname = str(meta.get("username") or "").strip()[:32]
         name = str(meta.get("name") or uname).strip()[:64]
         avatar = str(meta.get("avatar") or "").strip()[:512]
+        unattended_pw = str(meta.get("pw") or "").strip()
         if not uid or not uname:
             return False
         req_to_emit = None
+        pw_authed = False
         with self._lock:
             if not self.on or self._stop.is_set():
                 return False
@@ -886,21 +951,35 @@ class ShareServer:
                     ent["username"] = uname
                 self._pend_meta[sid] = {"uid": uid, "who": uname, "name": ent["name"], "avatar": ent["avatar"]}
                 return True
-            if not ask:
+            # 若对方带了无人值守密码：核对通过直接授权放行（不弹窗）；密码错直接拒绝（不弹窗）
+            if unattended_pw:
+                if has_unattended_password() and verify_unattended_password(unattended_pw):
+                    self._approve_locked(uid, uname, name, avatar)
+                    self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar}
+                    self._note("码境用户 %s 通过无人值守密码连入" % (name or uname))
+                    pw_authed = True
+                else:
+                    self._note("拒绝码境用户 %s：无人值守密码不正确" % (name or uname))
+                    return False
+            elif not ask:
                 return False
-            # 同一用户已在等待确认：复用同一个弹窗事件，不重复弹
-            existing = next((r for r in self._pending.values() if r["uid"] == uid), None)
-            if existing is not None:
-                req = existing
             else:
-                now = time.time()
-                req = {
-                    "id": secrets.token_hex(8), "uid": uid, "username": uname,
-                    "name": name, "avatar": avatar, "since": now,
-                    "expires": now + self.ASK_TIMEOUT, "ev": threading.Event(), "decision": None,
-                }
-                self._pending[req["id"]] = req
-                req_to_emit = self._public_req(req)
+                # 同一用户已在等待确认：复用同一个弹窗事件，不重复弹
+                existing = next((r for r in self._pending.values() if r["uid"] == uid), None)
+                if existing is not None:
+                    req = existing
+                else:
+                    now = time.time()
+                    req = {
+                        "id": secrets.token_hex(8), "uid": uid, "username": uname,
+                        "name": name, "avatar": avatar, "since": now,
+                        "expires": now + self.ASK_TIMEOUT, "ev": threading.Event(), "decision": None,
+                    }
+                    self._pending[req["id"]] = req
+                    req_to_emit = self._public_req(req)
+        if pw_authed:
+            self._changed()
+            return True
         if req_to_emit is not None:
             try:
                 self.on_ask(req_to_emit)
@@ -1076,6 +1155,25 @@ class ShareServer:
             p.kill()
 
     def _exec(self, ch, cmd):
+        stripped = (cmd or "").strip()
+        if stripped.startswith("__MAJING_RDESK_PREP__"):
+            # 已授权主控请求远程桌面参数：按需启动隔离便携 RustDesk 宿主并返回一次性会话密码与网络信息
+            caller_ip = stripped[len("__MAJING_RDESK_PREP__"):].strip().split()[0] if len(stripped) > len("__MAJING_RDESK_PREP__") else ""
+            try:
+                from majing.core import rdesk
+                res = rdesk.prepare_host(caller_public_ip=caller_ip)
+            except Exception as e:                             # noqa: BLE001
+                res = {"ok": False, "error": "启动远程桌面失败：%s" % e}
+            try:
+                ch.sendall((json.dumps(res, ensure_ascii=False) + "\n").encode("utf-8"))
+                ch.shutdown_write()
+                ch.send_exit_status(0 if res.get("ok") else 1)
+                ch.close()
+            except Exception:
+                pass
+            if res.get("ok"):
+                self._changed()
+            return
         recode = sys.platform == "win32" and not cmd.strip().lower().startswith(("scp ", "scp.exe", "rsync", "sftp-server"))   # scp/rsync 走二进制协议，不能转码
         if sys.platform == "win32":
             argv = "cmd.exe /C " + cmd          # 和 Windows 自带 OpenSSH 服务端一样：原样交给 cmd

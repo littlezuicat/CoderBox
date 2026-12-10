@@ -38,6 +38,8 @@ export default function Explorer({ alias, active, cloudPath, onOpen, onTerm, onR
   const [busy, setBusy] = useState<Set<string>>(new Set())
   const [sel, setSel] = useState<Set<string>>(new Set())
   const [err, setErr] = useState('')
+  const [initBusy, setInitBusy] = useState(true)
+  const [sftpProg, setSftpProg] = useState<null | { pct: number; text: string }>(null)
   const [info, setInfo] = useState('')
   const [work, setWork] = useState(false)
   const [prog, setProg] = useState<null | { sent: number; total: number; file: string }>(null)
@@ -53,25 +55,73 @@ export default function Explorer({ alias, active, cloudPath, onOpen, onTerm, onR
   const upDir = useRef('')                    // 正在上传到哪个文件夹（传完刷新它）
   const mine = useRef(false)                  // 这个面板自己发起的传输（别的主机面板收到同样的事件要忽略）
 
-  const load = async (p: string) => {
+  const aliveRef = useRef(true)
+  const runSeq = useRef(0)
+  useEvent('sftp:progress', (d: any) => {
+    if (d?.alias !== alias) return
+    setSftpProg(d.done ? null : { pct: Number(d.pct) || 0, text: d.text || '正在配置 SFTP 文件服务…' })
+  })
+
+  const loadEx = async (p: string, silentErr = false) => {
     const t = setTimeout(() => setBusy((b) => new Set(b).add(p)), 500)           // 很快就读完的不显示转圈；等了半秒还没好才出现
     const r = await api.ssh_ls(alias, p)
     clearTimeout(t)
     setBusy((b) => { if (!b.has(p)) return b; const n = new Set(b); n.delete(p); return n })
-    onResult?.(!!r.ok, !!r.conn, r.error)
-    if (!r.ok) { setErr(r.error || '读取失败'); return null }
-    setErr(''); setDirs((d) => ({ ...d, [r.path]: r.entries })); return r.path as string
+    if (!silentErr || r.ok) onResult?.(!!r.ok, !!r.conn, r.error)
+    if (!r.ok) {
+      if (!silentErr) setErr(r.error || '读取失败')
+      return { ok: false as const, r }
+    }
+    setErr(''); setSftpProg(null); setDirs((d) => ({ ...d, [r.path]: r.entries }))
+    return { ok: true as const, path: r.path as string, r }
   }
-  useEffect(() => {
-    setUndos([]); setEdit(null); setSel(new Set()); setDirs({})
+  const load = async (p: string) => {
+    const res = await loadEx(p, false)
+    return res.ok ? res.path : null
+  }
+  const loadRoot = async () => {
+    const seq = ++runSeq.current
+    setInitBusy(true); setErr('')
     const saved = getSetting('ide.folder.' + alias, '') as string
     defaultRoot.current = !saved; switched.current = false
-    const go = async () => {
-      let p = saved ? await load(saved) : null
-      if (!p) p = await load('')
-      if (p) { setRoot(p); setOpen(new Set([p])) }
+    let lastErr = ''
+    for (let round = 0; round < 3; round++) {
+      if (!aliveRef.current || seq !== runSeq.current) return
+      if (round > 0) {
+        setSftpProg((cur) => cur || { pct: round === 1 ? 55 : 80, text: '正在准备文件服务并重试连接…' })
+        await new Promise((res) => setTimeout(res, 1500))
+        if (!aliveRef.current || seq !== runSeq.current) return
+      }
+      const trySaved = saved ? await loadEx(saved, true) : null
+      if (trySaved?.ok) {
+        setRoot(trySaved.path); setOpen(new Set([trySaved.path])); setInitBusy(false); return
+      }
+      // 仅当 saved 不存在/无权限时立刻退回主目录；若因连接或 SFTP 尚未就绪，走静默等待重试
+      if (trySaved && !trySaved.r?.nosftp && !trySaved.r?.conn) {
+        const home = await loadEx('', true)
+        if (home.ok) { setRoot(home.path); setOpen(new Set([home.path])); setInitBusy(false); return }
+        lastErr = home.r?.error || '读取失败'
+        if (!home.r?.nosftp && !home.r?.conn) break
+        continue
+      }
+      if (!saved) {
+        const home = await loadEx('', true)
+        if (home.ok) { setRoot(home.path); setOpen(new Set([home.path])); setInitBusy(false); return }
+        lastErr = home.r?.error || '读取失败'
+        if (!home.r?.nosftp && !home.r?.conn) break
+      } else {
+        lastErr = trySaved?.r?.error || '读取失败'
+      }
     }
-    go()
+    if (!aliveRef.current || seq !== runSeq.current) return
+    setInitBusy(false); setSftpProg(null)
+    if (lastErr) { setErr(lastErr); onResult?.(false, true, lastErr) }
+  }
+  useEffect(() => {
+    aliveRef.current = true
+    setRoot(''); setUndos([]); setEdit(null); setSel(new Set()); setDirs({}); setSftpProg(null)
+    loadRoot()
+    return () => { aliveRef.current = false }
   }, [alias])
   // 识别到云盘就默认打开云盘目录（只在没手动选过文件夹、也还没动过树的时候；不写进设置，以后换了云盘位置会跟着变）
   const defaultRoot = useRef(false), switched = useRef(false)
@@ -403,15 +453,27 @@ export default function Explorer({ alias, active, cloudPath, onOpen, onTerm, onR
         <Tooltip title="新建文件"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('file')}><NoteAddOutlined sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
         <Tooltip title="新建文件夹"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('dir')}><CreateNewFolderOutlined sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
         <Tooltip title={undos.length ? `撤销：${undos[undos.length - 1].label}（Ctrl+Z）` : '没有可撤销的操作'}><span><IconButton size="small" disabled={!undos.length || work} onClick={doUndo}><UndoRounded sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
-        <Tooltip title="刷新"><IconButton size="small" disabled={!root} onClick={() => open.forEach((p) => refresh(p))}><RefreshRounded sx={{ fontSize: 17 }} /></IconButton></Tooltip>
+        <Tooltip title="刷新"><span><IconButton size="small" disabled={initBusy} onClick={() => (root ? open.forEach((p) => refresh(p)) : loadRoot())}><RefreshRounded sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
       </Box>
       {root && <Box data-exrow={root} data-dir="1" onClick={() => toggle(root)} sx={{ outline: dropOn === root ? '1px solid' : 'none', outlineColor: 'primary.main', outlineOffset: -1, display: 'flex', alignItems: 'center', px: 0.8, height: 24, flexShrink: 0, cursor: 'pointer', fontSize: 12.5, fontWeight: 700, '&:hover': { bgcolor: 'action.hover' } }}>
         {open.has(root) ? <ExpandMoreRounded sx={{ fontSize: 18 }} /> : <ChevronRightRounded sx={{ fontSize: 18 }} />}<span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{baseOf(root).toUpperCase()}</span>
       </Box>}
       {prog ? <LinearProgress variant={prog.total ? 'determinate' : 'indeterminate'} value={pct} sx={{ height: 2, flexShrink: 0 }} />
-        : (busy.size > 0 || work) && <LinearProgress sx={{ height: 2, flexShrink: 0 }} />}
+        : (root && (busy.size > 0 || work)) && <LinearProgress sx={{ height: 2, flexShrink: 0 }} />}
       <Box onClick={(e) => { if (e.target === e.currentTarget) { setSel(new Set()); anchor.current = ''; box.current?.focus() } }} sx={{ flex: 1, minHeight: 0, overflow: 'auto', pb: 1 }}>   {/* 点空白处 = 取消选中，新建/粘贴就落在最外层 */}
-        {err && <Typography sx={{ m: 1, fontSize: 12.5, color: 'text.secondary' }}>{err}</Typography>}
+        {!root && (initBusy || sftpProg) ? (
+          <Box sx={{ px: 2, py: 4, display: 'flex', flexDirection: 'column', gap: 1 }}>
+            <LinearProgress variant={sftpProg?.pct ? 'determinate' : 'indeterminate'} value={sftpProg?.pct || 0} sx={{ borderRadius: 1, height: 5 }} />
+            <Typography variant="caption" color="text.secondary" sx={{ textAlign: 'center' }}>
+              {sftpProg?.text || '正在连接文件服务…'}{sftpProg?.pct ? ` ${sftpProg.pct}%` : ''}
+            </Typography>
+          </Box>
+        ) : err && (
+          <Box sx={{ m: 1.5, display: 'flex', flexDirection: 'column', gap: 0.8 }}>
+            <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>{err}</Typography>
+            {!root && <Typography onClick={loadRoot} sx={{ fontSize: 12.5, color: 'primary.main', cursor: 'pointer', fontWeight: 600, width: 'fit-content' }}>重试连接</Typography>}
+          </Box>
+        )}
         {view.map((v, vi) => 'edit' in v ? editRow(v.depth, edit?.kind === 'dir', 'edit' + vi) : (edit?.kind === 'rename' && edit.dir === parentOf(v.path) && edit.old === v.ent.name) ? editRow(v.depth, v.ent.dir, v.path) : (({ path, ent, depth }) => (
           <Box key={path} data-exrow={path} data-dir={ent.dir ? '1' : '0'} onClick={(e) => clickRow(e, path, ent)} onMouseDown={(e) => startDrag(e, path, ent)}
             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); box.current?.focus(); if (!sel.has(path)) { setSel(new Set([path])); anchor.current = path } setMenu({ x: e.clientX, y: e.clientY }) }}

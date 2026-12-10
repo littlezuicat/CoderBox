@@ -259,7 +259,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
             <>
               <TextField {...field} label="SSH 命令" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={onCmd} autoFocus disabled={!!busy || loginBusy}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && (shareCode || filled.length)) { e.preventDefault(); connectSave() } }}
-                inputProps={{ spellCheck: false, style: { fontFamily: 'Consolas, monospace', fontSize: 13 } }} sx={{ ...field.sx, mb: cmdHint ? 0.3 : 1.2 }} />
+                inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13 } }} sx={{ ...field.sx, mb: cmdHint ? 0.3 : 1.2 }} />
               {cmdHint && <Typography variant="caption" color="error" component="div" sx={{ mb: 1.2, ml: 0.5 }}>{cmdHint}</Typography>}
               {!shareCode && (
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1.6, color: 'text.disabled', fontSize: 12, userSelect: 'none' }}>
@@ -619,7 +619,7 @@ function FilesPane({ alias, active, onResult }: { alias: string; active: boolean
         <Tooltip title="上一级"><span><IconButton size="small" disabled={!path || path === '/'} onClick={() => ls(parentOf(path))}><ArrowUpwardRounded fontSize="small" /></IconButton></span></Tooltip>
         <Tooltip title="刷新"><IconButton size="small" onClick={() => ls(path)}><RefreshRounded fontSize="small" /></IconButton></Tooltip>
         <TextField size="small" fullWidth value={pathText} onChange={(e) => setPathText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ls(pathText)}
-          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2, fontFamily: 'Consolas, monospace', fontSize: 13 } }} />
+          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2, fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13 } }} />
         <Tooltip title="新建文件夹"><IconButton size="small" onClick={() => setMk('')}><CreateNewFolderOutlined fontSize="small" /></IconButton></Tooltip>
         <Tooltip title={undoTop ? `撤销：${undoTop.label}（Ctrl+Z）` : '撤销（Ctrl+Z）'}><span><IconButton size="small" disabled={!undoTop || busy} onClick={doUndo}><UndoRounded fontSize="small" /></IconButton></span></Tooltip>
       </Box>
@@ -748,7 +748,7 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
   }
   useEffect(() => {
     const term = new Terminal({
-      fontFamily: 'Consolas, "Cascadia Mono", "Microsoft YaHei UI", "SimSun", monospace', fontSize: 13.5, cursorBlink: true, scrollback: 5000, allowProposedApi: true,
+      fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace', fontSize: 13.5, cursorBlink: true, scrollback: 5000, allowProposedApi: true,
       theme: TERM_THEME[darkRef.current ? 'dark' : 'light'],
     })
     const fit = new FitAddon(); term.loadAddon(fit); term.open(box.current!)
@@ -884,7 +884,7 @@ function CopyRow({ label, value, mono = true, big = false, extra }: { label: str
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', py: 0.5 }}>
       <Typography variant="body2" color="text.secondary" sx={{ width: 72, flexShrink: 0 }}>{label}</Typography>
-      <Typography sx={{ flex: 1, fontFamily: mono ? 'Consolas, monospace' : undefined, fontWeight: 700, fontSize: big ? 16.5 : 14.5, userSelect: 'text', wordBreak: 'break-all' }}>{value}</Typography>
+      <Typography sx={{ flex: 1, fontFamily: mono ? 'Menlo, Monaco, Consolas, monospace' : undefined, fontWeight: 700, fontSize: big ? 16.5 : 14.5, userSelect: 'text', wordBreak: 'break-all' }}>{value}</Typography>
       {extra}
       <Tooltip title={ok ? '已复制' : '复制'}><IconButton size="small" onClick={() => { copy(value); setOk(true); setTimeout(() => setOk(false), 1200) }}>{ok ? <CheckCircleOutline fontSize="small" color="success" /> : <ContentCopyOutlined fontSize="small" />}</IconButton></Tooltip>
     </Box>
@@ -1142,7 +1142,7 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
               onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(false) }} />
             <TextField {...field} label="用户 ID / 用户名" placeholder="482910374 或 码境用户名" value={inputId} onChange={onIdChange} disabled={busy || loginBusy}
               onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(false) }}
-              inputProps={{ spellCheck: false, style: { fontFamily: 'Consolas, monospace', fontSize: 13 } }} />
+              inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13 } }} />
             <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
               label="密码（选填）" placeholder="临时密码或长期密码，留空则弹窗授权" type={ctlPwShow ? 'text' : 'password'} autoComplete="new-password" value={ctlPw}
               onChange={(e) => { setCtlPw(e.target.value); setCtlErr('') }} disabled={busy || loginBusy}

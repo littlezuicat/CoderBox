@@ -209,7 +209,7 @@ export default function VaultPage({ active }: { active?: boolean }) {
                 <Field label="密码" actions={detail.password ? <>
                   <Act tip={showPw ? '隐藏' : '显示'} onClick={() => setShowPw((v) => !v)}>{showPw ? <VisibilityOffRounded fontSize="small" /> : <VisibilityRounded fontSize="small" />}</Act>
                   <Act tip="复制密码" onClick={() => copy('password', '密码')}><ContentCopyRounded fontSize="small" /></Act></> : null}>
-                  <span style={{ fontFamily: showPw ? 'Consolas, monospace' : undefined, letterSpacing: showPw ? 0 : 1 }}>{detail.password ? (showPw ? detail.password : dot) : '—'}</span></Field>
+                  <span style={{ fontFamily: showPw ? 'Menlo, Monaco, Consolas, monospace' : undefined, letterSpacing: showPw ? 0 : 1 }}>{detail.password ? (showPw ? detail.password : dot) : '—'}</span></Field>
                 <Field label="网址" actions={detail.url ? <>
                   <Act tip="在浏览器打开" onClick={() => api.open_url(/^https?:\/\//i.test(detail.url) ? detail.url : 'https://' + detail.url)}><OpenInNewRounded fontSize="small" /></Act>
                   <Act tip="复制网址" onClick={() => copy('url', '网址')}><ContentCopyRounded fontSize="small" /></Act></> : null}>{detail.url || '—'}</Field>
@@ -261,7 +261,7 @@ export default function VaultPage({ active }: { active?: boolean }) {
               </Box>
               <Typography sx={{ fontWeight: 700 }}>第 2 步：把扩展装进浏览器</Typography>
               <Typography variant="body2" sx={{ lineHeight: 1.9 }}>打开浏览器的扩展管理页 → 打开右上角<b>开发者模式</b> → 点<b>加载已解压的扩展程序</b> → 选择下面这个文件夹。</Typography>
-              <Typography variant="body2" sx={{ fontFamily: 'Consolas, monospace', wordBreak: 'break-all', userSelect: 'text', bgcolor: alpha(theme.palette.primary.main, 0.08), borderRadius: 1.5, px: 1.2, py: 0.8 }}>{ext.st.ext_dir}</Typography>
+              <Typography variant="body2" sx={{ fontFamily: 'Menlo, Monaco, Consolas, monospace', wordBreak: 'break-all', userSelect: 'text', bgcolor: alpha(theme.palette.primary.main, 0.08), borderRadius: 1.5, px: 1.2, py: 0.8 }}>{ext.st.ext_dir}</Typography>
               <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
                 <Button size="small" variant="outlined" sx={{ ...rounded, textTransform: 'none' }} onClick={() => api.open_path(ext.st.ext_dir)}>打开扩展文件夹</Button>
                 <Button size="small" variant="outlined" sx={{ ...rounded, textTransform: 'none' }} onClick={() => api.ext_open_browser('chrome')}>打开 Chrome 扩展页</Button>

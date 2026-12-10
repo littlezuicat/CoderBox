@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 码境官方 M 标（来自 toolbox/brand/SVG-02.svg），居中缩放至自适应图标安全区 -->
+    <group
+        android:translateX="13.0"
+        android:translateY="-41.0"
+        android:scaleX="0.185"
+        android:scaleY="0.185">
+        <group android:translateX="-80">
+            <path
+                android:fillColor="#5DB7FD"
+                android:pathData="M464.39,579.78h-49.32c-5.53,0-10.95-3.23-13.85-8.22l-43.39-75.6c-2.88-4.99-3.04-11.19-0.4-16.55c7.5-15.27,22.44-45.56,22.68-45.16l84.29,145.52Z" />
+            <path
+                android:fillColor="#172B4C"
+                android:pathData="M337.2,418.55c-8.57,0-16.59,4.89-20.65,12.6l-61.22,116.14h-21.61c-5.61,0-10.85,3.2-13.52,8.24l-12.81,24.28h78.42c6.98,0,13.49-4.06,16.68-10.39l75.95-150.88h-41.23Z" />
+            <path
+                android:fillColor="#172B4C"
+                android:pathData="M243.3,445.19c-6.49-10.89-20.89-14.31-31.99-7.23c-6.5,4.14-13.39,11.03-19.37,22.36l-62.95,119.33h52.43c5.58,0,10.81-3.19,13.45-8.22l57.88-110.25l-9.46-15.99Z" />
+            <path
+                android:fillColor="#5DB7FD"
+                android:pathData="M297.67,450.09l-14.72-24.7c-2.62-4.25-7.25-6.8-12.34-6.8h-22.98l-20.21-0.01c-8.2,0-15.87,4.68-19.76,12.05l-15.72,29.8c6.05-9.67,12.86-18.22,19.37-22.36c11.1-7.07,25.5-3.65,31.99,7.23l21,35.23l-2.11-2.6l11.04,18.38l24.44-46.23Z" />
+        </group>
+    </group>
+</vector>

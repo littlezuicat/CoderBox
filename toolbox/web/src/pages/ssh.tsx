@@ -910,16 +910,19 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   const [ctlPwShow, setCtlPwShow] = useState(false)
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState('')
+  const [ctlProg, setCtlProg] = useState<{ pct: number; text: string } | null>(null)
   const [ctlErr, setCtlErr] = useState('')
   const [needLogin, setNeedLogin] = useState(false)
   const [loginBusy, setLoginBusy] = useState(false)
   const wantDesktopRef = useRef(false)
+  const busyRef = useRef(false); busyRef.current = busy
+  const ctlPwRef = useRef(''); ctlPwRef.current = ctlPw
 
   useEffect(() => {
     if (!open) {
       setUnPw(''); setUnShow(false); setUnMsg(null)
       setAlias(''); setInputId(''); setCtlPw(''); setCtlPwShow(false)
-      setBusy(false); setStep(''); setCtlErr(''); setNeedLogin(false); setLoginBusy(false)
+      setBusy(false); setStep(''); setCtlProg(null); setCtlErr(''); setNeedLogin(false); setLoginBusy(false)
       wantDesktopRef.current = false
     }
   }, [open])
@@ -948,16 +951,49 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
     }
   }
 
-  useEvent('ssh:sharestep', (d: any) => { if (open && role === 1 && d?.step) setStep(d.step) })
+  useEvent('ssh:sharestep', (d: any) => {
+    if (!open || role !== 1 || !d?.step) return
+    const s = String(d.step)
+    setStep(s)
+    const desktop = wantDesktopRef.current
+    const hasPw = !!ctlPwRef.current.trim()
+    const mapDesktop: Record<string, { pct: number; text: string }> = {
+      approve: { pct: 12, text: hasPw ? '正在验证密码并连接对方…' : '正在等待对方点击「允许」…' },
+      save: { pct: 28, text: '正在保存主机配置…' },
+      key: { pct: 36, text: '正在配置 SSH 免密登录…' },
+      key_login: { pct: 40, text: '正在登录对方并检测系统环境…' },
+      key_write: { pct: 48, text: '正在写入免密公钥…' },
+      key_verify: { pct: 54, text: '正在验证免密密钥…' },
+      rdesk: { pct: 58, text: 'SSH 已就绪，正在准备远程桌面…' },
+    }
+    const mapSsh: Record<string, { pct: number; text: string }> = {
+      approve: { pct: 20, text: hasPw ? '正在验证密码并连接对方…' : '正在等待对方点击「允许」…' },
+      save: { pct: 48, text: '正在保存主机配置…' },
+      key: { pct: 62, text: '正在配置 SSH 免密登录…' },
+      key_login: { pct: 68, text: '正在登录对方并检测系统环境…' },
+      key_write: { pct: 80, text: '正在写入免密公钥…' },
+      key_verify: { pct: 92, text: '正在验证免密密钥…' },
+    }
+    const next = (desktop ? mapDesktop : mapSsh)[s]
+    if (next) setCtlProg(next)
+  })
+  useEvent('rdesk:progress', (d: any) => {
+    if (!open || role !== 1 || !busyRef.current || !wantDesktopRef.current) return
+    if (d && !d.done && typeof d.pct === 'number') {
+      const mapped = Math.min(99, 58 + Math.round(d.pct * 0.41))
+      setCtlProg({ pct: mapped, text: d.text || '正在准备远程桌面…' })
+    }
+  })
   const doConnect = async (openDesktop = false) => {
     const targetCode = parseShareTarget(inputId)
     if (!targetCode) { setCtlErr('请输入对方的用户 ID 或码境用户名。'); return }
     wantDesktopRef.current = openDesktop
     setBusy(true); setStep('approve'); setCtlErr(''); setNeedLogin(false)
+    setCtlProg({ pct: openDesktop ? 8 : 12, text: ctlPw.trim() ? '正在验证密码并连接对方…' : '正在等待对方点击「允许」…' })
     const r = openDesktop
       ? await api.rdesk_connect_share(targetCode, alias.trim(), ctlPw.trim())
       : await api.ssh_connect_share(targetCode, alias.trim(), ctlPw.trim())
-    setBusy(false); setStep('')
+    setBusy(false); setStep(''); setCtlProg(null)
     if (!r?.ok) {
       if (r?.need_login) { setNeedLogin(true); setCtlErr(r.error || '连接共享设备需要先登录码境账号。'); return }
       setCtlErr(r?.error || '连接失败')
@@ -966,7 +1002,7 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
     let finalNote = r.note || ''
     if (openDesktop && r.rdesk) {
       finalNote = r.rdesk.ok
-        ? `已打开远程桌面（${r.rdesk.mode === 'lan' ? '局域网直连' : r.rdesk.mode === 'relay' ? '中转' : 'P2P 直连'}）`
+        ? `已打开远程桌面（${r.rdesk.mode === 'lan' ? (r.rdesk.peer_ip ? `内网直连 · ${r.rdesk.peer_ip}` : '内网直连') : r.rdesk.mode === 'relay' ? '中转' : 'P2P 直连'}）`
         : `${finalNote ? finalNote + '；' : ''}远程桌面未打开：${r.rdesk.error || '未知错误'}`
     }
     onConnected(r.host, finalNote)
@@ -1105,10 +1141,14 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
                   </InputAdornment>
                 ),
               }} />
-            {busy && step === 'approve' && (
-              <Alert severity="info" sx={{ borderRadius: 2, mb: 1 }}>
-                {ctlPw.trim() ? '正在验证密码…' : '正在等待对方点击「允许」…'}
-              </Alert>
+            {busy && ctlProg && (
+              <Box sx={{ mt: 0.5, mb: 1.2, px: 1.5, py: 1.1, borderRadius: 2, bgcolor: 'action.hover' }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.6 }}>
+                  <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.primary' }}>{ctlProg.text}</Typography>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'Consolas, monospace', ml: 1, flexShrink: 0 }}>{ctlProg.pct}%</Typography>
+                </Box>
+                <LinearProgress variant="determinate" value={ctlProg.pct} sx={{ borderRadius: 1, height: 6 }} />
+              </Box>
             )}
             {needLogin && (
               <Alert severity="warning" sx={{ borderRadius: 2, mb: 1 }} action={
@@ -1130,10 +1170,10 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
           <>
             <Button onClick={onClose} sx={rounded} disabled={busy}>取消</Button>
             <Button variant="outlined" sx={rounded} disabled={busy || loginBusy || !parsedTarget} onClick={() => doConnect(false)}>
-              {busy && !wantDesktopRef.current ? (step === 'key' ? '配置密钥中…' : step === 'save' ? '保存中…' : '等待授权…') : '连接 SSH'}
+              {busy && !wantDesktopRef.current ? (step.startsWith('key') ? '配置密钥中…' : step === 'save' ? '保存中…' : '连接中…') : '连接 SSH'}
             </Button>
             <Button variant="contained" startIcon={<DesktopWindowsOutlined />} sx={rounded} disabled={busy || loginBusy || !parsedTarget} onClick={() => doConnect(true)}>
-              {busy && wantDesktopRef.current ? (step === 'key' ? '打开桌面中…' : '等待授权…') : '连接并打开桌面'}
+              {busy && wantDesktopRef.current ? (step === 'rdesk' ? '准备桌面中…' : step.startsWith('key') ? '配置密钥中…' : '连接中…') : '连接并打开桌面'}
             </Button>
           </>
         )}
@@ -1160,10 +1200,16 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
   const [vscNote, setVscNote] = useState<Record<string, string>>({})      // 后台自动装 VS Code Server 的进度小字（按主机）
   const [vscBusy, setVscBusy] = useState<Record<string, boolean>>({})      // 正在“准备环境并用 VS Code 打开”的主机
   const [rdBusy, setRdBusy] = useState<Record<string, boolean>>({})        // 正在拉起内置远程桌面的主机
+  const [rdProg, setRdProg] = useState<Record<string, { pct: number; text: string }>>({})   // 拉起远程桌面的实时进度
   const [rdSetup, setRdSetup] = useState<{ alias: string; installed: boolean; installed_ver: string; running: boolean } | null>(null)
   const [rdSetupBusy, setRdSetupBusy] = useState(false)
   const [rdSetupProg, setRdSetupProg] = useState<{ pct: number; text: string }>({ pct: 0, text: '' })
   const [rdSetupErr, setRdSetupErr] = useState('')
+  useEvent('rdesk:progress', (e: any) => {
+    if (!e?.alias) return
+    if (e.done) setRdProg((m) => { const n = { ...m }; delete n[e.alias]; return n })
+    else if (typeof e.pct === 'number') setRdProg((m) => ({ ...m, [e.alias]: { pct: e.pct, text: e.text || '' } }))
+  })
   useEvent('rdesk:setup', (e: any) => {
     if (e && typeof e.pct === 'number') setRdSetupProg({ pct: e.pct, text: e.text || '' })
   })
@@ -1262,6 +1308,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
   // 一键打开这台主机的内置远程桌面（支持码境共享设备免二次密码直连，以及装有 RustDesk 的 Linux 主机）
   const openDesktop = async (alias: string) => {
     setRdBusy((m) => ({ ...m, [alias]: true })); setNote('')
+    setRdProg((m) => ({ ...m, [alias]: { pct: 5, text: '正在准备远程桌面…' } }))
     try {
       const r = await api.rdesk_open(alias)
       if (r?.ok) {
@@ -1276,6 +1323,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
       }
     } finally {
       setRdBusy((m) => ({ ...m, [alias]: false }))
+      setRdProg((m) => { const n = { ...m }; delete n[alias]; return n })
     }
   }
   const runRemoteSetup = async () => {
@@ -1451,6 +1499,19 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                 </span></Tooltip>
                 <Tooltip title="在系统终端里打开"><IconButton size="small" onClick={() => api.open_terminal(cur.alias, CUR_DIR[cur.alias] || '')}><TerminalOutlined fontSize="small" /></IconButton></Tooltip>
               </Box>
+              {rdBusy[cur.alias] && (
+                <Box sx={{ px: 1.5, py: 0.75, borderBottom: 1, borderColor: 'divider', bgcolor: 'action.hover', flex: '0 0 auto' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.45 }}>
+                    <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.primary' }} noWrap>
+                      {rdProg[cur.alias]?.text || '正在准备远程桌面…'}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'Consolas, monospace', ml: 1, flexShrink: 0 }}>
+                      {rdProg[cur.alias]?.pct ?? 5}%
+                    </Typography>
+                  </Box>
+                  <LinearProgress variant="determinate" value={rdProg[cur.alias]?.pct ?? 5} sx={{ borderRadius: 1, height: 5 }} />
+                </Box>
+              )}
               <Box sx={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
                 {ideHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => (
                   <IdePane key={a} alias={a} active={!!active && a === sel} dark={dark} info={a === sel ? sysInfo : null}
@@ -1494,6 +1555,19 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                   <Tooltip title="在系统终端里打开"><IconButton size="small" onClick={() => api.open_terminal(cur.alias, CUR_DIR[cur.alias] || '')}><TerminalOutlined fontSize="small" /></IconButton></Tooltip>
                 </>}
               </Box>
+              {rdBusy[cur.alias] && (
+                <Box sx={{ mb: 1, px: 1.5, py: 0.75, borderRadius: 2, bgcolor: 'action.hover', flex: '0 0 auto' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.45 }}>
+                    <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.primary' }} noWrap>
+                      {rdProg[cur.alias]?.text || '正在准备远程桌面…'}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'Consolas, monospace', ml: 1, flexShrink: 0 }}>
+                      {rdProg[cur.alias]?.pct ?? 5}%
+                    </Typography>
+                  </Box>
+                  <LinearProgress variant="determinate" value={rdProg[cur.alias]?.pct ?? 5} sx={{ borderRadius: 1, height: 5 }} />
+                </Box>
+              )}
               <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
                 <Box sx={{ display: tab === 2 ? 'block' : 'none', position: 'absolute', inset: 0 }}>
                   <GpuBoard aliases={sorted.map((h) => h.alias)} connected={Object.fromEntries(hosts.map((h) => [h.alias, chk[h.alias]?.st === 'ok']))} samples={gpuSamples}

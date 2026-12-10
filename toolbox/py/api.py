@@ -148,12 +148,22 @@ class Api:
         self._thread(self._share.start, 0)           # 共享默认常开（弹窗授权 / 可选无人值守密码，不支持关闭）
         self._thread(rdesk.start_local_rpc)          # 本机 Session-1 回环桥（支持经 Windows OpenSSH 直接拉起远程桌面）
         self._thread(self._auto_tun_bypass)          # 启动后台静默自动绕过代理 TUN（无需用户点按钮）
+        self._thread(self._warmup_rdesk)             # 首次启动后后台预解压内置远程桌面，缩短首次远控等待
 
     def _auto_tun_bypass(self):
         time.sleep(3)
         r = rdesk.auto_bypass_tun_silent()
         if r.get("bypassed"):
             self._share._changed()
+
+    def _warmup_rdesk(self):
+        """启动 12 秒后在后台静默预解压内置远程桌面组件（仅首次运行，不驻留后台进程），避免第一次远控时等待 15-25 秒解压。"""
+        time.sleep(12)
+        try:
+            if rdesk.available() and not rdesk.is_unpacked():
+                rdesk.ensure_binary()
+        except Exception:                                    # noqa: BLE001
+            pass
 
     def _vsync_loop(self):
         """开了密码同步就每 3 分钟同步一次（浏览器扩展保存的新密码、别的电脑的修改都靠它带过去/带回来）。"""
@@ -627,16 +637,80 @@ class Api:
         except Exception:                                    # noqa: BLE001
             return None
 
+    @staticmethod
+    def _is_win11():
+        try:
+            return sys.platform == "win32" and sys.getwindowsversion().build >= 22000
+        except Exception:                                    # noqa: BLE001
+            return False
+
+    @staticmethod
+    def _dpi_for_window(hwnd):
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u = ctypes.windll.user32
+            u.GetDpiForWindow.argtypes = [wintypes.HWND]
+            u.GetDpiForWindow.restype = wintypes.UINT
+            return int(u.GetDpiForWindow(hwnd) or 96)
+        except Exception:                                    # noqa: BLE001
+            return 96
+
+    @staticmethod
+    def _extend_frame_win10(hwnd, top_px):
+        """Win10 无标题栏模式：向客户区扩展 1px 顶部边框，保留原生阴影与细边而不触发系统标题栏绘制。"""
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _MARGINS(ctypes.Structure):
+                _fields_ = [("cxLeftWidth", ctypes.c_int), ("cxRightWidth", ctypes.c_int),
+                            ("cyTopHeight", ctypes.c_int), ("cyBottomHeight", ctypes.c_int)]
+            fn = ctypes.windll.dwmapi.DwmExtendFrameIntoClientArea
+            fn.argtypes = [wintypes.HWND, ctypes.POINTER(_MARGINS)]
+            m = _MARGINS(0, 0, int(top_px), 0)
+            fn(hwnd, ctypes.byref(m))
+        except Exception:                                    # noqa: BLE001
+            pass
+
+    def _run_on_ui(self, fn):
+        """在 WinForms 主界面线程同步执行（跨线程调 SetWindowLongPtr/SetWindowPos/RedrawWindow 易与窗体初始化竞态）。"""
+        form = getattr(self._window, "native", None) if self._window is not None else None
+        if form is None:
+            return fn()
+        need_invoke = False
+        try:
+            need_invoke = bool(getattr(form, "InvokeRequired", False))
+        except Exception:                                    # noqa: BLE001
+            need_invoke = False
+        if not need_invoke:
+            return fn()
+        box, err = {}, []
+        try:
+            from System import Action
+
+            def _wrap():
+                try:
+                    box["v"] = fn()
+                except Exception as e:                       # noqa: BLE001
+                    err.append(e)
+            form.Invoke(Action(_wrap))
+        except Exception:                                    # noqa: BLE001
+            return fn()
+        if err:
+            raise err[0]
+        return box.get("v")
+
     def _install_nc_hook(self, hwnd):
         """子类化窗口过程，做“客户区铺满整个窗口、顶栏当标题栏”的自绘标题栏：
-        - 保留 WS_CAPTION 等样式：Windows 仍把它当有标题栏的窗口（拖动、贴边、贴靠布局都是原生的）。
-        - WM_NCCALCSIZE：客户区从窗口最顶端（留几个像素当上边缘缩放把手）开始，盖住标题栏；最大化时从屏幕顶开始。
-        - 网页的 WebView2 子窗口盖住整个客户区，系统拿不到右上角的鼠标命中，所以给它设“挖掉右上角三个按钮”的窗口区域（SetWindowRgn），
-          按钮自己用 GDI 画（Segoe Fluent Icons 字形），命中测试返回系统的 HTMINBUTTON/HTMAXBUTTON/HTCLOSE，
-          于是悬停最大化按钮时 Win11 会弹出原生“贴靠布局”浮层。（DWM 不会替我们画按钮：客户区盖住标题栏后试过，没有。）"""
+        - Win11：保留 WS_CAPTION（留 4px 顶边缩放把手），命中测试返回系统 HTMINBUTTON/HTMAXBUTTON/HTCLOSE，悬停最大化弹原生贴靠布局。
+        - Win10：去掉 WS_CAPTION（保留 WS_THICKFRAME/WS_SYSMENU/WS_MINBOX/WS_MAXBOX 以保留拖边贴靠/阴影/动画），
+          WM_NCCALCSIZE 顶部归零（top+0）并返回 0，彻底杜绝 Win10 DWM 回退画出双层白色标题栏与系统三键；顶边 4px 交给 WM_NCHITTEST 负责上边缘缩放。
+        - 网页的 WebView2 子窗口盖住整个客户区，所以给它设“挖掉右上角三个按钮（及顶栏空白拖动区）”的窗口区域（SetWindowRgn），按钮自己用 GDI 画。"""
         import ctypes
         from ctypes import wintypes
         u = ctypes.windll.user32
+        is_win11 = self._is_win11()
 
         class NCSP(ctypes.Structure):
             _fields_ = [("rgrc", wintypes.RECT * 3), ("lppos", ctypes.c_void_p)]
@@ -652,6 +726,7 @@ class Api:
             _fields_ = [("cbSize", wintypes.DWORD), ("dwFlags", wintypes.DWORD), ("hwndTrack", wintypes.HWND), ("dwHoverTime", wintypes.DWORD)]
         u.TrackMouseEvent.argtypes = [ctypes.POINTER(TME)]
         u.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+        u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         old = u.GetWindowLongPtrW(hwnd, -4)
 
         class MMI(ctypes.Structure):
@@ -676,6 +751,17 @@ class Api:
                 if r == 1 and hole:
                     pt = wintypes.POINT(ctypes.c_short(lp & 0xFFFF).value, ctypes.c_short((lp >> 16) & 0xFFFF).value)
                     u.ScreenToClient(h, ctypes.byref(pt))
+                    if not is_win11 and not u.IsZoomed(h):
+                        grip = self._top_grip(h)
+                        if 0 <= pt.y < grip:
+                            cr = wintypes.RECT()
+                            u.GetClientRect(h, ctypes.byref(cr))
+                            edge = max(8, grip * 2)
+                            if pt.x < edge:
+                                return 13                                                  # HTTOPLEFT
+                            if pt.x >= cr.right - edge:
+                                return 14                                                  # HTTOPRIGHT
+                            return 12                                                      # HTTOP
                     if hole[0] <= pt.x < hole[2] and hole[1] <= pt.y < hole[3]:
                         return (8, 9, 20)[min(2, (pt.x - hole[0]) * 3 // max(1, hole[2] - hole[0]))]
                     bl = getattr(self, "_blank_hole", None)
@@ -690,6 +776,8 @@ class Api:
                     if code:
                         tme = TME(ctypes.sizeof(TME), 0x2 | 0x10, h, 0)                    # TME_LEAVE | TME_NONCLIENT：鼠标移出才会收到 WM_NCMOUSELEAVE
                         u.TrackMouseEvent(ctypes.byref(tme))
+                if not is_win11 and wp in (8, 9, 20):
+                    return 0                                                               # Win10 吞掉按钮区非客户区移动，避免 DefWindowProc 重绘经典按钮
             elif msg == 0x02A2:                                                            # WM_NCMOUSELEAVE
                 if getattr(self, "_cap_hover", 0) or getattr(self, "_cap_press", 0):
                     self._cap_hover = self._cap_press = 0
@@ -704,6 +792,10 @@ class Api:
                 if pressed == wp:
                     self._thread(lambda: self.win_cmd({8: "min", 9: "toggle", 20: "close"}[wp]))
                 return 0
+            elif msg == 0x0086 and not is_win11:                                           # WM_NCACTIVATE：Win10 传 lParam=-1 抑制焦点切换时的系统非客户区重绘
+                r = u.CallWindowProcW(old, h, msg, wp, -1)
+                self._paint_caption(h)
+                return r
             elif msg == 0x000F:                                                            # WM_PAINT：系统画完后在挖开的区域上画按钮
                 r = u.CallWindowProcW(old, h, msg, wp, lp)
                 self._paint_caption(h)
@@ -714,8 +806,11 @@ class Api:
                 r = u.CallWindowProcW(old, h, msg, wp, lp)
                 if u.IsZoomed(h):
                     prm.rgrc[0].top = top + (prm.rgrc[0].left - left)                       # 最大化：窗口比屏幕大一圈边框，客户区从屏幕顶开始（不留标题栏）
+                elif is_win11:
+                    prm.rgrc[0].top = top + self._top_grip(h)                               # Win11：盖住标题栏，留几像素当上边缘缩放把手
                 else:
-                    prm.rgrc[0].top = top + self._top_grip(h)                               # 盖住标题栏，只留几像素当上边缘缩放把手
+                    prm.rgrc[0].top = top                                                   # Win10：顶部彻底归零，杜绝 DWM 回退画系统标题栏
+                    return 0
                 return r
             if msg == 0x0024:                                                              # WM_GETMINMAXINFO：系统最大化时占满“工作区”，不盖任务栏
                 r = u.CallWindowProcW(old, h, msg, wp, lp)
@@ -744,6 +839,7 @@ class Api:
             return u.CallWindowProcW(old, h, msg, wp, lp)
         cb = WNDPROC(proc)
         self._nc_hook = cb                              # 留着引用，别被回收
+        self._nc_hwnd = hwnd
         u.SetWindowLongPtrW(hwnd, -4, ctypes.cast(cb, ctypes.c_void_p).value)
 
     def _apply_caption_hole(self, hwnd):
@@ -759,8 +855,7 @@ class Api:
             return 0
         u.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
         u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        u.GetDpiForWindow.argtypes = [wintypes.HWND]
-        u.GetDpiForWindow.restype = wintypes.UINT
+        u.IsZoomed.argtypes = [wintypes.HWND]
         g.CreateRectRgn.restype = wintypes.HANDLE
         g.CreateRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
         g.CombineRgn.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.HANDLE, ctypes.c_int]
@@ -768,17 +863,18 @@ class Api:
         cr = wintypes.RECT()
         if not u.GetClientRect(wv, ctypes.byref(cr)) or cr.right < 300:
             return 0
-        bw = int(round(46 * (u.GetDpiForWindow(hwnd) or 96) / 96.0))
+        bw = int(round(46 * self._dpi_for_window(hwnd) / 96.0))
         hole = (cr.right - 3 * bw, 0, cr.right, bw)
-        full = g.CreateRectRgn(0, 0, cr.right, cr.bottom)
+        top_cut = 0 if (self._is_win11() or u.IsZoomed(hwnd)) else self._top_grip(hwnd)     # Win10 顶边留出 4px 给窗体接管 HTTOP 缩放
+        full = g.CreateRectRgn(0, top_cut, cr.right, cr.bottom)
         cut = g.CreateRectRgn(*hole)
         g.CombineRgn(full, full, cut, 4)                                                    # RGN_DIFF
         g.DeleteObject(cut)
         self._blank_hole = None
         bk = getattr(self, "_blank", None)                                                  # 网页报来的顶栏空白区（导航和版本号之间）：也挖掉，让系统把它当真正的标题栏
         if bk and bk[2] - bk[0] > 8 and bk[3] > bk[1]:
-            bl = (max(0, bk[0]), max(0, bk[1]), min(hole[0], bk[2]), min(cr.bottom, bk[3]))
-            if bl[2] - bl[0] > 8:
+            bl = (max(0, bk[0]), max(top_cut, bk[1]), min(hole[0], bk[2]), min(cr.bottom, bk[3]))
+            if bl[2] - bl[0] > 8 and bl[3] > bl[1]:
                 cut = g.CreateRectRgn(*bl)
                 g.CombineRgn(full, full, cut, 4)
                 g.DeleteObject(cut)
@@ -793,14 +889,13 @@ class Api:
         try:
             import ctypes
             from ctypes import wintypes
-            from System import Action
             form = self._window.native
             wv = int(form.webview.Handle.ToInt64())
             u = ctypes.windll.user32
             u.RedrawWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.HANDLE, wintypes.UINT]
             u.RedrawWindow.restype = wintypes.BOOL
             # RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW；在界面线程里做（跨线程直接发消息容易卡住）
-            form.Invoke(Action(lambda: u.RedrawWindow(wv, None, None, 0x0001 | 0x0080 | 0x0100)))
+            self._run_on_ui(lambda: u.RedrawWindow(wv, None, None, 0x0001 | 0x0080 | 0x0100))
         except Exception:                                  # noqa: BLE001
             pass
 
@@ -819,8 +914,6 @@ class Api:
             u.FillRect.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.HBRUSH]
             u.DrawTextW.argtypes = [wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(wintypes.RECT), wintypes.UINT]
             u.IsZoomed.argtypes = [wintypes.HWND]
-            u.GetDpiForWindow.argtypes = [wintypes.HWND]
-            u.GetDpiForWindow.restype = wintypes.UINT
             g.CreateSolidBrush.restype = wintypes.HBRUSH
             g.CreateSolidBrush.argtypes = [wintypes.DWORD]
             g.CreateFontW.restype = wintypes.HFONT
@@ -844,11 +937,11 @@ class Api:
                 hov, prs, fg = half(hov), half(prs), half(fg)
             hover, press = getattr(self, "_cap_hover", 0), getattr(self, "_cap_press", 0)
             zoomed = bool(u.IsZoomed(hwnd))
-            scale = (u.GetDpiForWindow(hwnd) or 96) / 96.0
+            scale = self._dpi_for_window(hwnd) / 96.0
             hdc = u.GetDC(hwnd)
             if not hdc:
                 return
-            font = g.CreateFontW(-int(round(10 * scale)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe Fluent Icons" if sys.getwindowsversion().build >= 22000 else "Segoe MDL2 Assets")     # CLEARTYPE_QUALITY
+            font = g.CreateFontW(-int(round(10 * scale)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe Fluent Icons" if self._is_win11() else "Segoe MDL2 Assets")     # CLEARTYPE_QUALITY
             old_font = g.SelectObject(hdc, font)
             g.SetBkMode(hdc, 1)
             bw = (hole[2] - hole[0]) // 3
@@ -976,12 +1069,11 @@ class Api:
     def _set_form_back(self):
         """窗体底色 = 顶栏底色：按钮区下面露出的就是它（网页的 WebView 被挖掉了这一块）。"""
         try:
-            from System import Action
             from System.Drawing import Color
             form = self._window.native
             r, g, b = self._cap_bg()
             c = Color.FromArgb(r, g, b)
-            form.Invoke(Action(lambda: setattr(form, "BackColor", c)))
+            self._run_on_ui(lambda: setattr(form, "BackColor", c))
         except Exception:                                  # noqa: BLE001
             pass
 
@@ -1002,54 +1094,59 @@ class Api:
     def _top_grip(self, hwnd):
         """窗口上边缘可拖着缩放的那条（物理像素，随缩放）。客户区一直铺到窗口最顶的话，网页子窗口盖住了整条边，上边缘就抓不到了。"""
         try:
-            import ctypes
-            from ctypes import wintypes
-            ctypes.windll.user32.GetDpiForWindow.argtypes = [wintypes.HWND]
-            ctypes.windll.user32.GetDpiForWindow.restype = wintypes.UINT
-            return max(3, int(round(4 * (ctypes.windll.user32.GetDpiForWindow(hwnd) or 96) / 96.0)))
+            return max(3, int(round(4 * self._dpi_for_window(hwnd) / 96.0)))
         except Exception:                                    # noqa: BLE001
             return 4
 
     def win_borderless(self, on):
-        """新布局：客户区铺满窗口、顶部功能栏当标题栏。保留系统标题栏样式（所以最小化/最大化/关闭是 Windows 原生按钮，悬停最大化弹贴靠布局浮层），
-        标题栏本身被客户区盖住；按钮区靠 SetWindowRgn 从网页控件上挖开（见 _install_nc_hook）。
-        返回 {w, h}（原生按钮区的宽高，CSS 像素，前端据此给右上角留位置）；关闭新布局返回 False。"""
+        """新布局：客户区铺满窗口、顶部功能栏当标题栏。Win11 保留系统标题栏样式以支持贴靠布局浮层；
+        Win10 去掉 WS_CAPTION 并将 WM_NCCALCSIZE 顶部归零，彻底杜绝双层标题栏与系统按钮重影。
+        返回 {w, h}（按钮区的宽高，CSS 像素，前端据此给右上角留位置）；关闭新布局返回 False。"""
         if sys.platform != "win32":
             return False
         try:
             import ctypes
             from ctypes import wintypes
-            u = ctypes.windll.user32
-            hwnd = self._hwnd()
-            if not hwnd:
-                return False
-            GWL_STYLE = -16
-            WS_CAPTION, WS_THICKFRAME, WS_SYSMENU, WS_MINBOX, WS_MAXBOX = 0x00C00000, 0x00040000, 0x00080000, 0x00020000, 0x00010000
-            u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-            u.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
-            u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-            u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
-            u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
-            u.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
-            u.GetDpiForWindow.argtypes = [wintypes.HWND]
-            u.GetDpiForWindow.restype = wintypes.UINT
-            self._nc_on = bool(on)
-            style = u.GetWindowLongPtrW(hwnd, GWL_STYLE) | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINBOX | WS_MAXBOX
-            u.SetWindowLongPtrW(hwnd, GWL_STYLE, style)
-            if on and not getattr(self, "_nc_hook", None):
-                self._install_nc_hook(hwnd)
-            if not on:
-                try:
-                    u.SetWindowRgn(int(self._window.native.webview.Handle.ToInt64()), None, True)       # 还原网页控件的完整区域
-                except Exception:                                                                       # noqa: BLE001
-                    pass
-            u.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)         # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
-            if not on:
-                return False
-            self._set_form_back()
-            w = self._apply_caption_hole(hwnd)
-            self._paint_caption(hwnd)
-            return {"w": 138, "h": 46} if w else False
+
+            def _apply():
+                u = ctypes.windll.user32
+                hwnd = self._hwnd()
+                if not hwnd:
+                    return False
+                is_win11 = self._is_win11()
+                GWL_STYLE = -16
+                WS_CAPTION, WS_THICKFRAME, WS_SYSMENU, WS_MINBOX, WS_MAXBOX = 0x00C00000, 0x00040000, 0x00080000, 0x00020000, 0x00010000
+                u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+                u.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+                u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+                u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+                u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+                u.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
+                self._nc_on = bool(on)
+                cur_style = u.GetWindowLongPtrW(hwnd, GWL_STYLE)
+                if on and not is_win11:
+                    style = (cur_style & ~WS_CAPTION) | WS_THICKFRAME | WS_SYSMENU | WS_MINBOX | WS_MAXBOX
+                else:
+                    style = cur_style | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINBOX | WS_MAXBOX
+                u.SetWindowLongPtrW(hwnd, GWL_STYLE, style)
+                if on and (not getattr(self, "_nc_hook", None) or getattr(self, "_nc_hwnd", None) != hwnd):
+                    self._install_nc_hook(hwnd)
+                if not is_win11:
+                    self._extend_frame_win10(hwnd, 1 if on else 0)
+                if not on:
+                    try:
+                        u.SetWindowRgn(int(self._window.native.webview.Handle.ToInt64()), None, True)       # 还原网页控件的完整区域
+                    except Exception:                                                                       # noqa: BLE001
+                        pass
+                u.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)         # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
+                if not on:
+                    return False
+                self._set_form_back()
+                w = self._apply_caption_hole(hwnd)
+                self._paint_caption(hwnd)
+                return {"w": 138, "h": 46} if w else False
+
+            return self._run_on_ui(_apply)
         except Exception as e:                               # noqa: BLE001
             import logging
             logging.getLogger("majing.api").warning("win_borderless 失败: %r", e)
@@ -1170,8 +1267,6 @@ class Api:
         u.GetAsyncKeyState.argtypes = [ctypes.c_int]
         u.GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WP)]
         u.SetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WP)]
-        u.GetDpiForWindow.argtypes = [wintypes.HWND]
-        u.GetDpiForWindow.restype = wintypes.UINT
         u.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
         u.MonitorFromPoint.restype = wintypes.HANDLE
         u.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
@@ -1183,7 +1278,7 @@ class Api:
             self._normal_rect = r                                                   # 普通状态：记下大小，贴边/最大化后拖开要还原成它
         p0 = wintypes.POINT()
         u.GetCursorPos(ctypes.byref(p0))
-        scale = (u.GetDpiForWindow(hwnd) or 96) / 96.0
+        scale = self._dpi_for_window(hwnd) / 96.0
 
         def snap_target(p):
             """鼠标当前顶着哪条边：返回 (动作, 预览矩形, 贴边后的窗口矩形)，没顶着返回 None。"""
@@ -2038,9 +2133,15 @@ class Api:
     def rdesk_open(self, alias, force_relay=False):
         """对主机列表里任意一台已授权的码境共享设备（或装有 RustDesk 的工作站）一键打开内置远程桌面。"""
         try:
-            return sshhosts.open_remote_desktop(alias, bool(force_relay))
+            return sshhosts.open_remote_desktop(
+                alias,
+                bool(force_relay),
+                on_progress=lambda pct, text: self._emit("rdesk:progress", {"alias": alias, "pct": pct, "text": text, "done": False}),
+            )
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": "打开远程桌面失败：%s" % e}
+        finally:
+            self._emit("rdesk:progress", {"alias": alias, "pct": 100, "text": "", "done": True})
 
     def rdesk_setup(self, alias):
         """在远程 Windows 主机上自动安装或更新最新版码境工具箱、在桌面会话静默启动并打开远程桌面。"""
@@ -2057,6 +2158,7 @@ class Api:
         r = self.ssh_connect_share(code, alias, password)
         if not r.get("ok"):
             return r
+        self._emit("ssh:sharestep", {"step": "rdesk"})
         rd = self.rdesk_open(r["alias"], bool(force_relay))
         return {**r, "rdesk": rd}
 

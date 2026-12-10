@@ -371,7 +371,14 @@ export const mock: any = {
     return { ok: true, ...S.share }
   },
   rdesk_status: () => (S.share?.rdesk) || { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
-  rdesk_open: async (alias: string) => { await sleep(400); return { ok: true, alias, mode: 'p2p', target: '1262178629', tun_bypassed: true } },
+  rdesk_open: async (alias: string) => {
+    emitLocal('rdesk:progress', { alias, pct: 18, text: `正在通过 SSH 连接 ${alias}…`, done: false }); await sleep(260)
+    emitLocal('rdesk:progress', { alias, pct: 48, text: `正在 ${alias} 上初始化远程桌面（首次连接需解压组件，请稍候）…`, done: false }); await sleep(360)
+    emitLocal('rdesk:progress', { alias, pct: 82, text: '正在探测内网直连 / P2P 通道…', done: false }); await sleep(240)
+    emitLocal('rdesk:progress', { alias, pct: 95, text: '正在打开远程桌面窗口（P2P 直连）…', done: false }); await sleep(180)
+    emitLocal('rdesk:progress', { alias, pct: 100, text: '', done: true })
+    return { ok: true, alias, mode: 'p2p', target: '1262178629', tun_bypassed: true }
+  },
   rdesk_setup: async (alias: string) => {
     emitLocal('rdesk:setup', { alias, pct: 30, text: '正在下载最新版码境工具箱…' }); await sleep(400)
     emitLocal('rdesk:setup', { alias, pct: 85, text: '正在启动码境工具箱…' }); await sleep(400)
@@ -380,6 +387,7 @@ export const mock: any = {
   rdesk_connect_share: async (code: string, alias = '', pw = '') => {
     const r = await mock.ssh_connect_share(code, alias, pw)
     if (!r.ok) return r
+    emitLocal('ssh:sharestep', { step: 'rdesk' })
     const rd = await mock.rdesk_open(r.alias)
     return { ...r, rdesk: rd }
   },

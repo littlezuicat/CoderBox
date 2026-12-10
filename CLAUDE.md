@@ -223,6 +223,17 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
     - **Windows 运行时 ID 保洁**：macOS 专用模块（`AppKit`、`plistlib`）采用 `__import__(...)` 动态导入（并在 `MajingToolbox-mac.spec` 显式列入 `hiddenimports`），确保 `build_payload.py` 扫出的 Windows `runtime.txt` 保持不变，Windows 端继续走轻量负载包增量更新。
   - **2026-12-10 真机验证（租用云主机 Apple M2 · macOS 27.2.1 `arm64`）**：`build_mac.sh --strict-selftest` 51/51 模块 0 失败并成功产出 `CoderBox-2.0.137-macos-arm64.dmg`（94 MB）；实测 Windows ↔ macOS 双向 SSH、SFTP、交互终端、系统信息与 `__MAJING_RDESK_PREP__` / `rdesk_local.json` 远程桌面全链路通过。
 
+## 码境工具箱 Android 手机端（2026-12-10，目录 `android/`）
+- **定位与架构**：包名 `cn.zuicat.majing`（显示名「码境工具箱」，GPL-3.0），UI 100% 基于 `tiann/KernelSU` Manager 最新架构（Kotlin + Jetpack Compose + Miuix 0.9.5 澎湃液态玻璃默认 + Material 3 Expressive 自由切换 + 完整调色板/莫奈取色/AMOLED/平板 NavigationRail/4 Tab `HorizontalPager`）。不包含 PPT/格式转换/PDF 本地文件处理（保留网页版在线工具入口）。
+- **核心模块**：
+  - **Tab 1 主机**：本机 9 位用户 ID（BouncyCastle Ed25519，与 PC `sharetunnel.py` 算法一致）、多地址局域网优先 + ProxyJump + 通用 Ed25519 密钥 SSH/SFTP/交互终端（`mwiede:jsch` + BouncyCastle）、GPU/系统信息实时采样、共享设备连接（`code.zuicat.cn:41764` `tb-relay`）、**一步到位内置 RustDesk 1.5.5 远程桌面渲染**（Flutter Add-to-App AAR + 官方 `librustdesk.so` + 零依赖 `RdClipboardManager` + `rustls-platform-verifier-0.1.1.aar` + `RDeskBridge` 反向内网桥/AliDNS 直解 `todesk.zuicat.cn`，同时支持手机端被控屏幕共享）。
+  - **Tab 2 实验**：通过 SSH 扫描 Linux+NVIDIA 训练进程与 `/proc` fd，1:1 移植 `logprog.py` 纯规则进度解析（`LogProg.kt`）、日志实时查看、邮件结束提醒订阅（`POST /api/notify/experiment`）及底部栏运行数角标。
+  - **Tab 3 工具**：19 项 Claude 设备安全检测（`DevSecEngine.kt`，含纯 UDP STUN 泄露探测）+ 6 个内置 `OnlineWebActivity` 在线工具卡片。
+  - **Tab 4 设置**：码境账号 Device Flow 登录、**方式 B（零改服务器）PC ↔ 手机端到端加密 SSH 主机与通用密钥同步**（复用 `/toolbox/api/vault`，`schema: "majing-hosts-v1"`，Argon2id `t=3/m=64MiB/p=4` + AES-256-GCM，PC 端实现在 `toolbox/py/majing/core/hostsync.py` + `settings.tsx`；原 PC 密码保险库 `vault.py`/`vsync.py`/`SHOW_VAULT=false` 已正式标记废弃，不再启用维护）。
+- **构建与真机验证**：
+  - 巨型二进制（`android/rustdesk-repo/`、`android/app/src/main/jniLibs/arm64-v8a/*.so`、`*.apk`）均已 `.gitignore` 不入库；重建 RustDesk AAR 见 `android/scripts/build_rustdesk_aar.ps1`；未放 `rustdesk-repo/` 时主工程仍可独立编译通过。
+  - **2026-12-10 已验证**：5/5 Kotlin 单元测试通过（含 PC `hostsync.py` 真实密文向量跨端解密、9 位设备 ID 跨端一致性、BouncyCastle Ed25519 签验、`LogProg` 规则解析、SSH 命令解析）；PC `tsc --noEmit` 与 `py_compile` 0 错；在真机 `PLQ110`（Android 17 / API 37 `arm64-v8a`）ADB 安装并实测 4 个主界面（Miuix 液态玻璃）、内置 `RemoteDesktopActivity`（RustDesk 1.5.5 引擎启动与返回）均 0 崩溃。
+
 ## 用户偏好
 - 追求界面好看、操作少；文案简短，中文。小功能先做出来给他看。
 - 他自己做真人测试；你要做真机验证时别抢他的鼠标/键盘太久，别留后台进程（测完 kill 自己起的测试实例，别动他正在用的那个）。

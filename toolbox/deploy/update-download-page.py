@@ -70,5 +70,5 @@ if __name__ == "__main__":
     if args.release_metadata:
         release = json.loads(args.release_metadata.read_text(encoding="utf-8"))
         data = manifest(release, args.version)
-        args.manifest.write_text(json.dumps(data) + "\\n", encoding="utf-8")
+        args.manifest.write_text(json.dumps(data) + "\n", encoding="utf-8")
     update(args.page, args.version)

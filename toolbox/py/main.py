@@ -86,7 +86,7 @@ def main():
     args = sys.argv[1:]
     mode = run_mode(args)
     tray_key = None
-    if mode == "app" and sys.platform == "win32":
+    if mode == "app" and sys.platform in ("win32", "darwin"):
         # 单实例：已经有一个在跑（可能正藏在托盘里）就把它叫出来，自己退出。更新后重启时旧进程马上就退，等它最多 15 秒。
         from majing import tray as tray_mod
         tray_key = tray_mod.instance_key(HERE)
@@ -249,8 +249,13 @@ def main():
 
     if mode == "app":
         if tray_key:
-            tray_icon = tray_mod.Tray(tray_key, APP_NAME, os.path.join(HERE, "res", "app.ico"), show_window, really_quit)
+            if sys.platform == "darwin":
+                tray_icon = tray_mod.MacTray(tray_key, APP_NAME, os.path.join(HERE, "res", "app-256.png"), show_window, really_quit)
+            else:
+                tray_icon = tray_mod.Tray(tray_key, APP_NAME, os.path.join(HERE, "res", "app.ico"), show_window, really_quit)
             tray_icon.start()
+            if sys.platform == "darwin" and not tray_icon._added and autostart_bg:
+                window.events.loaded += show_window
         threading.Thread(target=reveal_when_ready, daemon=True).start()
         window.events.loaded += on_loaded      # 去标题栏由前端按“新布局”开关决定（调 api.win_borderless）
         window.events.closing += on_closing

@@ -3,7 +3,7 @@ limit_req_zone $binary_remote_addr zone=vaultsync:2m rate=60r/m;
 
 # ② 追加到 /etc/nginx/snippets/toolbox.conf 的 `location ^~ /toolbox/ {` 之前
 #    （精确匹配 = 优先于下面的 ^~ 前缀匹配；注意这个 location 不要开请求头/请求体日志：里面有登录凭证）
-# 密码保险库同步（后端 vaultsync.service，127.0.0.1:8795，只存密文；deploy/vault-sync）
+# SSH 主机配置同步（后端 vaultsync.service，127.0.0.1:8795，只存密文；deploy/host-sync）
 location = /toolbox/api/vault {
     limit_req zone=vaultsync burst=20 nodelay;
     limit_req_status 429;

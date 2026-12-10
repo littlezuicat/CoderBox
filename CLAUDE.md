@@ -8,7 +8,6 @@ Windows 桌面软件，React(Vite+MUI，Clash Verge Rev 风格，GPL-3.0) + pywe
 - **PPT定图**：每页渲染成高清图片再装回 PPT（真 PowerPoint/WPS COM 导出），备注保留、可跳过隐藏页。
 - **格式转换**：视频/音频/图片互转（ffmpeg，组件约 76MB，页面右上角一键安装，从服务器 `ffmpeg-8.1-win64.zip` 下）。
 - **SSH管理**：主机列表同步 ~/.ssh/config、通用密钥、SFTP、内嵌终端(xterm.js)、IP 池、「共享本机」(内置 SSH 服务)。
-- **密码**（本机加密保险库，`py\majing\core\vault.py`；密钥由 Windows DPAPI 保护，日常不上锁，复制后 15 秒清剪贴板；后续：导入 Bitwarden、同步到服务器、浏览器扩展）。
 - **在线工具**（外链卡片）、**设置**（主题/下载目录/关于）。PPT 和格式转换页下有**转换历史**（长期保存，%APPDATA%\MajingToolbox\history.json）。
 - exe 本身就是**安装包**（旁边没有 install.json 时出安装面板，装到 %LOCALAPPDATA%\Programs\ClaudeToolbox，免管理员）。开发自测一律加 `--portable`，否则会进安装面板。
 
@@ -22,8 +21,7 @@ toolbox\
   web\src\              pages\(ppt convert ssh online settings installer) components\ bridge.ts(api 代理，浏览器里走 mock.ts) hooks.ts
   brand\                LOGO 素材（M 标 + “码境”字标）
   deploy\server-publish.sh   服务器端发布脚本的副本（线上那份在服务器 /home/zuicat/toolbox-release/publish.sh）
-  extension\            Chrome/Edge 密码自动填充扩展（MV3，见其 README.md）；原生主机 py\nmhost.py，注册 py\majing\core\nmreg.py（打包版主机未做）
-  deploy\vault-sync\    密码保险库同步服务（服务器侧脚本+部署说明；已部署在服务器 vaultsync.service，改它要用户授权）
+  deploy\host-sync\    SSH 主机密文同步服务（服务器侧脚本+部署说明；已部署在服务器 vaultsync.service，改它要用户授权）
   setup.ps1  release.ps1  MajingToolbox.spec  requirements.txt  release.config.example.json
 ```
 

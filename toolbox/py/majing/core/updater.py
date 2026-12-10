@@ -10,6 +10,7 @@ version.json：{version, exe, size, sha256, exe_version?, runtime?, payload?: {f
 import hashlib
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -92,6 +93,42 @@ def plan(info, current=APP_VERSION):
     if parse_version(info.exe_version) > parse_version(current):
         return "exe"                # 整包里的版本比现在新，换整包才有意义（否则会反复下载同一个整包）
     return None
+
+
+
+MAC_REPO = "littlezuicat/CoderBox"
+MAC_RELEASES = "https://github.com/" + MAC_REPO + "/releases"
+
+
+def mac_release(current="0", arch=None, require_digest=False):
+    """Find the newest published DMG for a specific architecture."""
+    arch = arch or platform.machine()
+    if arch not in ("arm64", "x86_64"):
+        raise ValueError("未识别的 macOS 架构")
+    response = requests.get("https://api.github.com/repos/" + MAC_REPO + "/releases",
+                            params={"per_page": 30}, timeout=12,
+                            headers={"Accept": "application/vnd.github+json", "User-Agent": "CoderBox-Updater"})
+    response.raise_for_status()
+    candidates = []
+    for release in response.json():
+        tag = release.get("tag_name", "")
+        match = re.fullmatch(r"v(\d+\.\d+\.\d+)(?:-macos)?", tag)
+        if release.get("draft") or not match:
+            continue
+        version = match.group(1)
+        if parse_version(version) <= parse_version(current):
+            continue
+        name = "CoderBox-%s-macos-%s.dmg" % (version, arch)
+        for asset in release.get("assets", []):
+            if asset.get("name") != name or asset.get("state") != "uploaded":
+                continue
+            digest = str(asset.get("digest") or "").removeprefix("sha256:")
+            if require_digest and not SHA_RE.fullmatch(digest):
+                continue
+            candidates.append({"version": version, "size": int(asset["size"]), "sha256": digest,
+                               "url": MAC_RELEASES + "/download/" + tag + "/" + name,
+                               "release_url": MAC_RELEASES + "/tag/" + tag})
+    return max(candidates, key=lambda item: parse_version(item["version"]), default=None)
 
 
 def download_payload(info, progress=lambda got, total: None, cancelled=lambda: False):

@@ -127,6 +127,7 @@ def release():
     之后哪怕这个进程还要花几秒收尾，重新点开的新实例也能直接起来，不会被“旧实例还在”挡住。"""
     global _mutex, _lock_fd
     if sys.platform != "win32":
+        remove()
         if _lock_fd is not None:
             try:
                 os.close(_lock_fd)
@@ -154,6 +155,10 @@ def release():
 
 def signal_existing(key):
     """叫已经在跑的那个实例把窗口显示出来（它可能正藏在托盘里）。"""
+    if sys.platform == "darwin":
+        center = __import__("Foundation").NSDistributedNotificationCenter.defaultCenter()
+        center.postNotificationName_object_userInfo_deliverImmediately_("cn.zuicat.coderbox.show." + key, None, None, True)
+        return True
     if sys.platform != "win32":
         return False
     u = _u()
@@ -290,3 +295,81 @@ def remove():
             _tray.remove()
         except Exception:                                                  # noqa: BLE001
             pass
+
+
+class MacTray:
+    def __init__(self, key, tip, icon_path, on_open, on_quit):
+        self.name = "cn.zuicat.coderbox.show." + key
+        self.tip, self.icon_path = tip, icon_path
+        self.on_open, self.on_quit = on_open, on_quit
+        self._added = False
+        self.item = self.target = self.center = None
+
+    def start(self):
+        global _tray
+        _tray = self
+        import logging
+        try:
+            appkit = __import__("AppKit")
+            foundation = __import__("Foundation")
+            objc = __import__("objc")
+            from webview.platforms.cocoa import BrowserView
+            tray = self
+
+            class CoderBoxAppDelegate(BrowserView.AppDelegate):
+                @objc.typedSelector(objc._C_NSBOOL + b"@:@" + objc._C_NSBOOL)
+                def applicationShouldHandleReopen_hasVisibleWindows_(self, app, visible):
+                    tray.on_open()
+                    return False
+
+                def applicationShouldTerminate_(self, app):
+                    # Cmd+Q 与菜单栏的“退出”都走同一套关闭流程。
+                    tray.on_quit()
+                    return foundation.NO
+
+            class CoderBoxStatusTarget(foundation.NSObject):
+                def showCoderBox_(self, sender):
+                    tray.on_open()
+
+                def quitCoderBox_(self, sender):
+                    tray.on_quit()
+
+            BrowserView.AppDelegate = CoderBoxAppDelegate
+            self.target = CoderBoxStatusTarget.alloc().init()
+            self.center = foundation.NSDistributedNotificationCenter.defaultCenter()
+            self.center.addObserver_selector_name_object_(self.target, "showCoderBox:", self.name, None)
+
+            self.item = appkit.NSStatusBar.systemStatusBar().statusItemWithLength_(appkit.NSVariableStatusItemLength)
+            button = self.item.button()
+            image = appkit.NSImage.alloc().initWithContentsOfFile_(self.icon_path)
+            if image:
+                image.setSize_((18, 18))
+                button.setImage_(image)
+            else:
+                button.setTitle_("码境")
+            button.setToolTip_(self.tip)
+            menu = appkit.NSMenu.alloc().init()
+            for title, action in (("打开工具箱", "showCoderBox:"), ("退出", "quitCoderBox:")):
+                entry = appkit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
+                entry.setTarget_(self.target)
+                menu.addItem_(entry)
+            self.item.setMenu_(menu)
+            self._added = True
+        except Exception:
+            logging.getLogger("majing.tray").exception("初始化 macOS 菜单栏图标失败")
+            self.remove()
+
+    def remove(self):
+        def remove_on_main():
+            if self.item is not None:
+                __import__("AppKit").NSStatusBar.systemStatusBar().removeStatusItem_(self.item)
+                self.item = None
+            if self.center is not None:
+                self.center.removeObserver_(self.target)
+                self.center = None
+            self._added = False
+
+        if threading.current_thread() is threading.main_thread():
+            remove_on_main()
+        else:
+            __import__("PyObjCTools.AppHelper", fromlist=["callAfter"]).callAfter(remove_on_main)

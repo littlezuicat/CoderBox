@@ -9,9 +9,7 @@ import threading
 import time
 
 from majing import APP_VERSION, history, installer
-from majing.core import account, clashfix, devsec, expmon, ffsetup, gpumon, litrans, media, ppt_engine, rdesk, sshhosts, sshserver, updater, vscserver, vsync
-from majing.core import vault as vault_mod
-from majing.core.vault import VaultError, vault
+from majing.core import account, clashfix, devsec, expmon, ffsetup, gpumon, media, ppt_engine, rdesk, sshhosts, sshserver, updater, vscserver
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -98,12 +96,8 @@ class Api:
         self._agent = RemoteAgent()
         self._agent.on_event = lambda ev: self._emit("remote:event", ev)
         self._update_pending = None
+        self._mac_update_notified = None
         self._web_index = None            # main.py 填：界面入口文件（划词弹窗要另开一个窗口）
-        self._lit_pop = None              # 文献翻译的划词弹窗（第二个窗口，藏着备用）
-        self._lit_hwnd = 0
-        self._lit_pop_lock = threading.Lock()
-        self._lit_rid = 100
-        self._lit_hk = litrans.Hotkey(self._lit_on_press)
         self._vsc_opening = set()          # 正在“准备环境并打开 VS Code”的主机
         self._upd_lock = threading.Lock()                 # 同一时间只允许一轮更新（检查+下载）
         self._acct_code = None
@@ -141,10 +135,8 @@ class Api:
     def _start_background(self):
         """窗口加载完成后调用：自动更新。（旧的“设备 ID 远程连接”组件不再随工具箱启动，被连功能改为 SSH 管理里的“共享本机 SSH”。）"""
         self._thread(self._update_loop)
-        self._thread(self._vsync_loop)
         expmon.monitor.start(self._emit)             # 实验记录：后台每分钟扫一次各主机上占着显存的训练进程
         gpumon.monitor.start(self._emit)             # GPU 采样只在界面要求时做（gpu_sample_now），这里只记下事件推送函数
-        self._lit_apply_hotkey()                     # 文献翻译的划词热键（设置里开了才注册）
         self._thread(self._share.start, 0)           # 共享默认常开（弹窗授权 / 可选无人值守密码，不支持关闭）
         self._thread(rdesk.start_local_rpc)          # 本机 Session-1 回环桥（支持经 Windows OpenSSH 直接拉起远程桌面）
         self._thread(self._auto_tun_bypass)          # 启动后台静默自动绕过代理 TUN（无需用户点按钮）
@@ -165,33 +157,11 @@ class Api:
         except Exception:                                    # noqa: BLE001
             pass
 
-    def _vsync_loop(self):
-        """开了密码同步就每 3 分钟同步一次（浏览器扩展保存的新密码、别的电脑的修改都靠它带过去/带回来）。"""
-        time.sleep(20)
-        while True:
-            try:
-                if vsync.status()["enabled"] and vsync.status()["account"]:
-                    self._vsync_run()
-            except Exception:                            # noqa: BLE001
-                pass
-            time.sleep(180)
-
     def _shutdown(self):
-        try:
-            vault_mod.clear_clipboard_if_ours()          # 退出时剪贴板里还留着复制的密码就清掉
-        except Exception:                                # noqa: BLE001
-            pass
         self._share.stop("工具箱已退出")
         rdesk.stop_local_rpc()
         rdesk.stop_all_bridges()
         self._agent.stop()
-        try:
-            self._lit_hk.stop()
-            if self._lit_pop is not None:                # 弹窗窗口不销毁的话 webview.start 不会返回，进程退不掉
-                self._lit_pop.destroy()
-        except Exception:                                # noqa: BLE001
-            pass
-
     # ------------------------------------------------------------------ 通用
     # ---------------- 论文检索/下载（paperdl-service） ----------------
     @staticmethod
@@ -295,138 +265,6 @@ class Api:
     def app_info(self):
         return {"version": APP_VERSION, "platform": sys.platform, "settings": {k: v for k, v in settings.data.items() if k != "lit_key"}, "mode": self.mode,
                 "installed": installer.is_installed_run(), "remote": {}}
-
-    # ------------------------------------------------------------------ 文献翻译（移植自 FlashTrans 的在线 API 路径，见 core/litrans.py）
-    def lit_get(self):
-        return {"cfg": litrans.get_cfg(), "has_key": litrans.has_key(), "langs": [[a, b] for a, b, _ in litrans.LANGS],
-                "hotkey_error": self._lit_hk.error}
-
-    def lit_set(self, d):
-        d = dict(d or {})
-        if d.get("api_key") is not None:                 # 只有填了才改密钥（界面不回显密钥）
-            litrans.set_key(d["api_key"])
-        d.pop("api_key", None)
-        litrans.set_cfg(d)
-        self._lit_apply_hotkey()
-        litrans.translator.warmup()
-        return self.lit_get()
-
-    def _lit_apply_hotkey(self):
-        c = litrans.get_cfg()
-        if sys.platform != "win32":
-            return
-        if not litrans.ENABLED:                          # 功能暂时关闭：不注册热键（以前开过的也要撤掉）
-            self._lit_hk.stop()
-            return
-        if c["hotkey_on"]:
-            self._lit_hk.start(c["hotkey"])
-            litrans.translator.warmup()
-        else:
-            self._lit_hk.stop()
-            self._lit_hk.error = ""
-
-    def lit_translate(self, rid, text):
-        """工作台里的翻译：结果用 lit:delta / lit:done / lit:error 事件推回来（带 id，新请求会作废旧的）。"""
-        litrans.translator.cancel_all()
-        self._thread(litrans.translator.run, rid, text, lambda typ, d: self._emit("lit:" + typ, d))
-        return True
-
-    def lit_cancel(self, rid):
-        litrans.translator.cancel(rid)
-        return True
-
-    def lit_warmup(self):
-        litrans.translator.warmup()
-        return True
-
-    def lit_test(self):
-        return litrans.translator.test()
-
-    def lit_copy(self, text):
-        return litrans.set_clipboard_text(text or "")
-
-    # ---- 划词弹窗
-    def _lit_popup_win(self):
-        import webview
-        with self._lit_pop_lock:
-            if self._lit_pop is not None:
-                return self._lit_pop
-            dark = settings.get("theme", "light") == "dark"
-            # 弹窗用主窗口同一个本地网页服务的地址，加上 ?lit=popup 让前端只渲染译文（不能先开再改地址：create_window 一调用就开始加载了）
-            base = (getattr(self._window, "real_url", "") or "").split("?")[0]
-            url = base + "?lit=popup" if base.startswith("http") else self._web_index()
-            w = webview.create_window("文献翻译", url, js_api=self, width=440, height=140, frameless=True, on_top=True,
-                                      resizable=False, hidden=True, easy_drag=False, shadow=True, focus=False, text_select=True,
-                                      background_color="#282A36" if dark else "#FFFFFF")
-            loaded = threading.Event()
-            w.events.loaded += lambda *a: loaded.set()
-            loaded.wait(20)
-            self._lit_hwnd = int(w.native.Handle.ToInt64())
-            litrans.round_corners(self._lit_hwnd)
-            litrans.style_popup(self._lit_hwnd)
-            self._lit_pop = w
-            return w
-
-    def _lit_pop_emit(self, typ, data):
-        w = self._lit_pop
-        if w is None:
-            return
-        try:
-            w.evaluate_js("window.__lit && window.__lit(%s, %s)" % (json.dumps(typ), json.dumps(data, ensure_ascii=False)))
-        except Exception:                                # noqa: BLE001
-            pass
-
-    def _lit_on_press(self, mod_vks):
-        text = litrans.grab_selection(mod_vks)
-        self._lit_show(text)
-
-    def _lit_show(self, text):
-        """在鼠标旁边弹出译文窗口（不抢焦点），并开始翻译。"""
-        w = self._lit_popup_win()
-        litrans.translator.cancel_all()
-        sc = litrans.window_scale(self._lit_hwnd)
-        pw, ph = int(440 * sc), int(130 * sc)
-        x, y, (l, t, r, b) = litrans.cursor_and_work()
-        px = max(l + 8, min(x + 14, r - pw - 8))
-        py = y + int(20 * sc)
-        if py + ph > b:
-            py = max(t, y - ph - int(14 * sc))
-        try:                                             # 用窗体自己的 Show()：只调 SetWindowPos 显示的话，藏着创建的 WebView2 不知道自己可见了，整个窗口是空白
-            w.show()
-        except Exception:                                # noqa: BLE001
-            pass
-        litrans.place(self._lit_hwnd, pw, ph, px, py)
-        self._lit_rid += 1
-        rid = self._lit_rid
-        self._lit_pop_emit("start", {"id": rid, "text": text, "stay": litrans.get_cfg()["stay"]})
-        if not (text or "").strip():
-            self._lit_pop_emit("error", {"id": rid, "message": "没有取到选中的文字：先选中文字再按热键。"})
-            return
-        self._thread(litrans.translator.run, rid, text, lambda typ, d: self._lit_pop_emit(typ, d))
-
-    def lit_popup_info(self):
-        return {"theme": settings.get("theme", "light")}
-
-    def lit_popup_resize(self, css_h):
-        hwnd = self._lit_hwnd
-        if not hwnd:
-            return False
-        sc = litrans.window_scale(hwnd)
-        h = int(max(70, min(float(css_h), 560)) * sc)
-        l, t, r, b = litrans.window_rect(hwnd)
-        _, _, (wl, wt, wr, wb) = litrans.cursor_and_work()
-        y = t if t + h <= wb else max(wt, wb - h)         # 译文变长时别超出屏幕下沿
-        litrans.place(hwnd, r - l, h, l, y)
-        return True
-
-    def lit_popup_hide(self):
-        litrans.translator.cancel_all()
-        if self._lit_pop is not None:
-            try:
-                self._lit_pop.hide()
-            except Exception:                            # noqa: BLE001
-                litrans.hide(self._lit_hwnd)
-        return True
 
     # ------------------------------------------------------------------ 安装 / 卸载面板
     def installer_state(self):
@@ -1225,10 +1063,15 @@ class Api:
         """把窗口叫到最前面（从托盘叫回来、收到授权弹窗、或第二次启动时用）：最小化着就还原。"""
         if sys.platform == "darwin":
             try:
-                __import__("AppKit").NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
-                n = getattr(self._window, "native", None)
-                if n is not None:
-                    n.makeKeyAndOrderFront_(None)
+                def front():
+                    n = getattr(self._window, "native", None)
+                    if n is not None:
+                        if n.isMiniaturized():
+                            n.deminiaturize_(None)
+                        __import__("AppKit").NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+                        n.makeKeyAndOrderFront_(None)
+
+                __import__("PyObjCTools.AppHelper", fromlist=["callAfter"]).callAfter(front)
                 return True
             except Exception:                                # noqa: BLE001
                 return False
@@ -1413,11 +1256,9 @@ class Api:
 
     # ------------------------------------------------------------------ PPT
     def ppt_detect(self):
-        if sys.platform == "darwin":
-            return None
-        if sys.platform != "win32":
-            return "模拟引擎（开发）"
-        return ppt_engine.detect()
+        if sys.platform in ("win32", "darwin"):
+            return ppt_engine.detect()
+        return "模拟引擎（开发）"
 
     def _drop_old(self, paths):
         """重新转换前，删掉这个会话里上一次生成的输出（只删自己生成过的），免得每调一次参数桌面上就多一份“xxx (2)”。"""
@@ -1433,7 +1274,11 @@ class Api:
     def start_drag(self, paths):
         """把输出文件从窗口里用鼠标拖出去（拖到资源管理器、桌面、聊天窗口都行）：在窗口线程上发起系统拖放，只允许复制。前端在鼠标按下并移动后调用。"""
         paths = [p for p in (paths or []) if isinstance(p, str) and os.path.isfile(p)]
-        if sys.platform != "win32" or not paths or self._dragging or self._window is None:
+        if not paths or self._dragging or self._window is None:
+            return False
+        if sys.platform == "darwin":
+            return self._mac_drag(paths=paths)["ok"]
+        if sys.platform != "win32":
             return False
         import logging
         lg = logging.getLogger("majing.drag")
@@ -1968,12 +1813,39 @@ class Api:
         dest = self.download_dir()
         return self._ssh_transfer("down", alias, lambda emit, cancelled: {**sshhosts.download(alias, items, dest, emit, cancelled), "dest": dest})
 
+    def _mac_drag(self, **kwargs):
+        from majing.core import macfiles
+
+        def done():
+            self._drag_end = time.time()
+            self._dragging = False
+
+        self._dragging = True
+        started = False
+        try:
+            started = macfiles.start_drag(self._window, done, **kwargs)
+            if started:
+                return {"ok": True}
+            return {"ok": False, "error": "请按住鼠标左键拖出文件。"}
+        except Exception as e:
+            return {"ok": False, "error": "拖放失败：%s" % e}
+        finally:
+            if not started:
+                self._dragging = False
+
     def ssh_clip_copy(self, alias, items):
         """“复制”服务器上的文件到 Windows 剪贴板：只在剪贴板上放一份“虚拟文件”清单（vclip），本机什么都不下载；
         到资源管理器/桌面里 Ctrl+V 粘贴的那一刻，系统才来读文件内容，这时才从服务器读，资源管理器自己弹出复制进度框。items 同下载：[{path, name, dir}]。"""
-        from majing.core import vclip
         if not items:
             return {"ok": False, "error": "没有选中文件。"}
+        if sys.platform == "darwin":
+            from majing.core import macfiles
+            try:
+                macfiles.copy_remote(alias, items)
+                return {"ok": True, "count": len(items)}
+            except Exception as e:
+                return {"ok": False, "error": "复制到 Finder 失败：%s" % e}
+        from majing.core import vclip
         ok, err = vclip.offer(sshhosts.ClipSource(alias, items))
         return {"ok": True, "count": len(items)} if ok else {"ok": False, "error": err}
 
@@ -2069,9 +1941,11 @@ class Api:
     def ssh_drag(self, alias, items):
         """把服务器上选中的文件从窗口里拖出去（拖到资源管理器/桌面）：虚拟文件，拖的时候不下载，放下的那一刻系统才来读，资源管理器自己出进度框。
         前端在文件树里按下并移动后调用（此时左键还按着）。"""
-        from majing.core import vclip
         if not items or self._dragging:
             return {"ok": False, "error": "没有选中文件。" if not items else "正在拖放。"}
+        if sys.platform == "darwin":
+            return self._mac_drag(alias=alias, items=items)
+        from majing.core import vclip
         self._dragging = True
 
         def done(hr, eff):
@@ -2315,115 +2189,6 @@ class Api:
     def devsec_dns(self):
         return self._dev(devsec.dns_leak)
 
-    # ------------------------------------------------------------------ 密码保险库（本机加密，日常不上锁）
-    def _v(self, fn):
-        try:
-            return {"ok": True, **fn()}
-        except VaultError as e:
-            return {"ok": False, "error": str(e)}
-        except Exception as e:                           # noqa: BLE001
-            logging.getLogger("majing.vault").exception("保险库操作出错")
-            return {"ok": False, "error": "操作失败：%s" % type(e).__name__}
-
-    def vault_list(self, query="", folder=""):
-        def go():
-            items = vault.list(query, folder)
-            st = vault.status()
-            return {"items": items, "count": st["count"], "folders": st["folders"], "exists": st["exists"], "recovered": st["recovered"]}
-        return self._v(go)
-
-    def vault_get(self, iid):
-        return self._v(lambda: {"item": vault.get(iid)})
-
-    def vault_save(self, item):
-        r = self._v(lambda: {"id": vault.save(dict(item))})
-        if r.get("ok"):
-            self._vsync_kick()
-        return r
-
-    def vault_delete(self, iid):
-        r = self._v(lambda: (vault.delete(iid), {})[1])
-        if r.get("ok"):
-            self._vsync_kick()
-        return r
-
-    # ---- 浏览器扩展（Chrome / Edge 自动填充；原生通信主机见 py\nmhost.py、majing\core\nmreg.py）
-    def ext_status(self):
-        def go():
-            from majing.core import nmreg
-            return nmreg.status()
-        return self._v(go)
-
-    def ext_install(self):
-        def go():
-            from majing.core import nmreg
-            return nmreg.register()
-        return self._v(go)
-
-    def ext_uninstall(self):
-        def go():
-            from majing.core import nmreg
-            return nmreg.unregister()
-        return self._v(go)
-
-    def ext_open_browser(self, browser="chrome", page="extensions"):
-        """用对应浏览器打开它的扩展管理页 / 密码管理页（chrome:// 这类地址不能走系统默认打开，要直接启动浏览器）。"""
-        scheme = "edge" if browser == "edge" else "chrome"
-        target = {"extensions": scheme + "://extensions", "passwords": "chrome://password-manager/settings" if scheme == "chrome" else "edge://settings/passwords"}.get(page, scheme + "://extensions")
-        cands = {"chrome": [r"%ProgramFiles%\Google\Chrome\Application\chrome.exe", r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe", r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"],
-                 "edge": [r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe", r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"]}.get(browser, [])
-        for c in cands:
-            p = os.path.expandvars(c)
-            if os.path.exists(p):
-                subprocess.Popen([p, target], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return {"ok": True}
-        return {"ok": False, "error": "没找到这个浏览器。"}
-
-    # ---- 同步到服务器（用码境账号；细节见 majing\core\vsync.py）
-    _vs_timer = None
-    _vs_lock = threading.Lock()
-
-    def _vsync_kick(self, delay=3.0):
-        """开了同步才有用：本地改完过几秒（合并多次改动）后台同步一次，结果用 vault:sync 事件告诉界面。"""
-        if not vsync.status()["enabled"]:
-            return
-        with self._vs_lock:
-            if self._vs_timer:
-                self._vs_timer.cancel()
-            self._vs_timer = threading.Timer(delay, self._vsync_run)
-            self._vs_timer.daemon = True
-            self._vs_timer.start()
-
-    def _vsync_run(self):
-        self._emit("vault:sync", {"state": "busy"})
-        try:
-            r = vsync.sync()
-            self._emit("vault:sync", {"state": "ok", "changed": r["changed"], "last_ok": r["last_ok"]})
-        except VaultError as e:
-            self._emit("vault:sync", {"state": "err", "error": str(e)})
-        except Exception as e:                           # noqa: BLE001
-            logging.getLogger("majing.vault").exception("同步出错")
-            self._emit("vault:sync", {"state": "err", "error": "同步失败：%s" % type(e).__name__})
-
-    def vault_sync_status(self):
-        return {"ok": True, **vsync.status()}
-
-    def vault_sync_kick(self):
-        self._vsync_kick(0.3)
-        return {"ok": True}
-
-    def vault_sync_probe(self):
-        return self._v(vsync.probe)
-
-    def vault_sync_enable(self, password, confirm=None):
-        return self._v(lambda: vsync.enable(str(password or ""), confirm))
-
-    def vault_sync_now(self):
-        return self._v(vsync.sync)
-
-    def vault_sync_disable(self, erase=False):
-        return self._v(lambda: (vsync.disable(bool(erase)), {})[1])
-
     def host_sync_status(self):
         from majing.core import hostsync
         return hostsync.status()
@@ -2452,60 +2217,6 @@ class Api:
     def host_sync_disable(self):
         from majing.core import hostsync
         return hostsync.disable()
-
-    def vault_pick_import(self):
-        """选一个 Bitwarden 导出文件（.json / .csv），返回路径；取消返回空串。"""
-        import webview
-        dlg = getattr(webview, "FileDialog", None)
-        mode = dlg.OPEN if dlg else webview.OPEN_DIALOG
-        r = self._window.create_file_dialog(mode, directory=settings.get("last_dir", ""), allow_multiple=False,
-                                            file_types=("密码导出文件 (*.json;*.csv)", "所有文件 (*.*)"))
-        files = list(r or [])
-        if files:
-            settings.set("last_dir", os.path.dirname(files[0]))
-        return files[0] if files else ""
-
-    def vault_import(self, path, password="", delete_after=False):
-        """导入 Bitwarden / Chrome / Edge / Firefox 的导出文件。需要文件密码时返回 need_password。
-        delete_after：导入成功后删除这个导出文件（里面可能是明文密码；直接删除，不进回收站）。内容不写日志，只记条数。"""
-        from majing.core import bwimport
-        try:
-            items, source = bwimport.load_ex(path, password or "")
-        except bwimport.NeedPassword as e:
-            return {"ok": False, "need_password": True, "error": str(e)}
-        except VaultError as e:
-            return {"ok": False, "error": str(e)}
-        except Exception as e:                           # noqa: BLE001
-            logging.getLogger("majing.vault").exception("导入出错")
-            return {"ok": False, "error": "导入失败：%s" % type(e).__name__}
-        def go():
-            added = vault.import_items(items)
-            return {"added": added, "total": len(items), "skipped": len(items) - added, "source": source}
-        r = self._v(go)
-        logging.getLogger("majing.vault").info("导入（%s）：共 %s 条，新增 %s 条", source, r.get("total"), r.get("added"))
-        if r.get("ok") and r.get("added"):
-            self._vsync_kick()
-        if r.get("ok") and delete_after:
-            try:
-                os.remove(path)
-                r["deleted"] = True
-            except OSError as e:
-                r["deleted"] = False
-                r["delete_error"] = "没能删除导出文件（%s），请手动删除。" % type(e).__name__
-        return r
-
-    def vault_copy(self, iid, field):
-        """复制用户名/密码到剪贴板；密码 15 秒后自动清空。"""
-        def go():
-            if field not in ("username", "password", "url", "notes"):
-                raise VaultError("不能复制这一项。")
-            val = vault.get(iid).get(field, "")
-            if not val:
-                raise VaultError("这一项是空的。")
-            secs = vault_mod.CLIP_SECS if field == "password" else 0
-            vault_mod.copy_secret(val, secs)
-            return {"secs": secs}
-        return self._v(go)
 
     def devsec_fix(self, kind):
         """一键修复 DNS / WebRTC 泄露（改本机 Clash Verge 的配置，会先备份）。"""
@@ -2617,7 +2328,29 @@ class Api:
         cur = os.environ.get("MAJING_FAKE_VERSION") or APP_VERSION
         try:
             info = updater.check(cur)
+            feed_error = False
         except Exception:
+            info = None
+            feed_error = True
+        mode = updater.plan(info, cur) if info else None
+        if sys.platform == "darwin" and mode != "payload":
+            try:
+                release = updater.mac_release(cur)
+            except Exception:
+                ulog.exception("获取 macOS 整包版本失败")
+                self._emit("update:state", {"state": "err", "text": "检查 macOS 整包更新失败"})
+                return
+            if release:
+                text = "macOS 新版 v%s 可下载" % release["version"]
+                self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"]})
+                if self._mac_update_notified != release["version"]:
+                    self._mac_update_notified = release["version"]
+                    self._emit("update:mac-release", {"text": text, "url": release["release_url"]})
+                return
+            if info or feed_error:
+                self._emit("update:state", {"state": "ok", "text": "暂无可下载的 macOS 新版"})
+                return
+        if feed_error:
             self._emit("update:state", {"state": "err", "text": "检查更新失败"})
             return
         if not info:
@@ -2626,7 +2359,6 @@ class Api:
         if not updater.exe_path():
             self._emit("update:state", {"state": "ok", "text": "有新版 v%s" % info.version})
             return
-        mode = updater.plan(info, cur)
         ulog.info("发现新版本 %s（当前 %s），更新方式：%s", info.version, cur, mode)
         if mode is None:
             self._emit("update:state", {"state": "ok", "text": "最新"})

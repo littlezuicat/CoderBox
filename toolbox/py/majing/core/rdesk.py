@@ -562,6 +562,25 @@ def write_config(server_ip=None, permanent_password=None, cfg_dir=None):
     with open(cfg2_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(cfg2)
 
+    # 默认启用自适应缩放（避免高分屏/小窗口按 1:1 原始比例裁剪）
+    def_path = os.path.join(cdir, "RustDesk_default.toml")
+    try:
+        if os.path.isfile(def_path):
+            dtxt = open(def_path, encoding="utf-8", errors="replace").read()
+            if re.search(r"^\s*view_style\s*=", dtxt, re.M):
+                dtxt = re.sub(r"^\s*view_style\s*=\s*['\"][^'\"]*['\"]", "view_style = 'adaptive'", dtxt, flags=re.M)
+            elif "[options]" in dtxt:
+                dtxt = dtxt.replace("[options]", "[options]\nview_style = 'adaptive'", 1)
+            else:
+                dtxt = dtxt.rstrip() + "\n\n[options]\nview_style = 'adaptive'\n"
+            with open(def_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(dtxt)
+        else:
+            with open(def_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write("[options]\nview_style = 'adaptive'\n")
+    except OSError:
+        pass
+
     if permanent_password is not None:
         cfg1_path = os.path.join(cdir, "RustDesk.toml")
         escaped_pw = permanent_password.replace("'", "")
@@ -579,17 +598,29 @@ def write_config(server_ip=None, permanent_password=None, cfg_dir=None):
                 f.write("password = '%s'\nsalt = ''\n" % escaped_pw)
 
 
-def _clear_peer_force_relay(target_id):
-    """修复 RustDesk 1.5.5 行为：连过一次 /r 强中转后会永久写入 force-always-relay = 'Y'，导致后续普通连接跳过 P2P。"""
-    p = os.path.join(_cfg_dir(), "peers", "%s.toml" % str(target_id).split("/")[0])
-    if not os.path.isfile(p):
-        return
+def _prepare_peer_prefs(target_id, force_relay=False):
+    """连接前预处理该节点的 peers/<id>.toml：
+    1) 自动设置 view_style = 'adaptive'（自适应窗口缩放比，不按 1:1 裁剪画面）；
+    2) 非强制中转时清除可能残留的 force-always-relay = 'Y'（修复 RustDesk 1.5.5 曾走 /r 后永久跳过 P2P 的问题）。"""
+    pdir = os.path.join(_cfg_dir(), "peers")
+    os.makedirs(pdir, exist_ok=True)
+    stem = str(target_id).split("/")[0].replace(":", "_")
+    p = os.path.join(pdir, "%s.toml" % stem)
     try:
-        lines = open(p, encoding="utf-8", errors="replace").readlines()
-        kept = [l for l in lines if "force-always-relay" not in l]
-        if len(kept) != len(lines):
+        if os.path.isfile(p):
+            txt = open(p, encoding="utf-8", errors="replace").read()
+            if not force_relay:
+                lines = [l for l in txt.splitlines(True) if "force-always-relay" not in l]
+                txt = "".join(lines)
+            if re.search(r"^\s*view_style\s*=", txt, re.M):
+                txt = re.sub(r"^\s*view_style\s*=\s*['\"][^'\"]*['\"]", "view_style = 'adaptive'", txt, count=1, flags=re.M)
+            else:
+                txt = "view_style = 'adaptive'\n" + txt
             with open(p, "w", encoding="utf-8", newline="\n") as f:
-                f.writelines(kept)
+                f.write(txt)
+        else:
+            with open(p, "w", encoding="utf-8", newline="\n") as f:
+                f.write("view_style = 'adaptive'\n")
     except OSError:
         pass
 
@@ -898,8 +929,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
         br = apply_tun_bypass([public_ip] if public_ip else [], prompt_uac=True)
         bypassed = bool(br.get("bypassed"))
 
-    if not force_relay:
-        _clear_peer_force_relay(target)
+    _prepare_peer_prefs(target, force_relay=bool(force_relay))
 
     argv = [exe, "--connect", target]
     if rd_pw:

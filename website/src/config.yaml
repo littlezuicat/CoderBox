@@ -1,0 +1,66 @@
+site:
+  name: 码境工具箱
+  site: 'https://www.zuicat.cn'
+  base: '/'
+  trailingSlash: false
+
+# Default SEO metadata
+metadata:
+  title:
+    default: 码境工具箱 · 把常用的小工具装进一个程序
+    template: '%s · 码境工具箱'
+  description: 码境工具箱（CoderBox）：PPT 定图、PDF 划词修复、格式转换、SSH 管理与 GPU 实验记录，装在一个程序里。在你自己的电脑上运行，文件不上传，开源免费。
+  robots:
+    index: true
+    follow: true
+  openGraph:
+    site_name: 码境工具箱
+    images:
+      - url: '~/assets/images/default.png'
+        width: 1200
+        height: 628
+    type: website
+
+i18n:
+  language: zh-CN
+  textDirection: ltr
+
+apps:
+  blog:
+    isEnabled: false
+    postsPerPage: 8
+
+    post:
+      isEnabled: false
+      permalink: '/%slug%'
+      robots:
+        index: false
+
+    list:
+      isEnabled: false
+      pathname: 'blog'
+      robots:
+        index: false
+
+    category:
+      isEnabled: false
+      pathname: 'category'
+      robots:
+        index: false
+
+    tag:
+      isEnabled: false
+      pathname: 'tag'
+      robots:
+        index: false
+
+    isRelatedPostsEnabled: false
+    relatedPostsCount: 4
+
+analytics:
+  vendors:
+    googleAnalytics:
+      id: null
+
+ui:
+  theme: 'system' # Values: "system" | "light" | "dark" | "light:only" | "dark:only"

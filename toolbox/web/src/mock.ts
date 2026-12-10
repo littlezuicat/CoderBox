@@ -33,10 +33,10 @@ const S: any = {
   settings: {}, busy: false, autoKey: true, key: { exists: false },
   hosts: [
     { alias: 'nas', host: '192.168.1.20', user: 'demo', port: 22, identity: '', has_password: true, managed: true },
-    { alias: 'workstation', host: '192.168.1.105', user: 'zuicat', port: 22, identity: '~/.ssh/id_ed25519', has_password: false, managed: false },
+    { alias: 'workstation', host: '192.168.1.50', user: 'demo', port: 22, identity: '~/.ssh/id_ed25519', has_password: false, managed: false },
     { alias: 'cloud-hk', host: 'hk.example.com', user: 'root', port: 2222, identity: '', has_password: true, managed: true },
     { alias: 'a100-lab', host: '10.0.0.8', user: 'lixiang', port: 22, identity: '', has_password: true, managed: true },
-    { alias: '4090-box', host: '10.0.0.9', user: 'zuicat', port: 22, identity: '', has_password: false, managed: true },
+    { alias: '4090-box', host: '10.0.0.9', user: 'demo', port: 22, identity: '', has_password: false, managed: true },
   ],
 }
 let remoteState: any = { ev: 'state', id: '799093', has_password: false, allow: false, confirm: true, online: false }
@@ -211,7 +211,7 @@ export const mock: any = {
   ] }),
   paperdl_submit: async (doi: string, title?: string) => ({ ok: true, job_id: 'mock-' + Date.now(), doi, provider: doi.includes('10.1109') ? 'ieee' : doi.includes('10.1016') ? 'elsevier' : 'springer' }),
   paperdl_status: async (id: string) => ({ ok: true, id, status: 'running', bytes: null }),
-  paperdl_download: async (id: string) => ({ ok: true, path: 'C:////Users////zuicat////AppData////Roaming////MajingToolbox////papers////' + id + '.pdf' }),
+  paperdl_download: async (id: string) => ({ ok: true, path: 'C:////Users////demo////AppData////Roaming////MajingToolbox////papers////' + id + '.pdf' }),
   paperdl_open_folder: async () => ({ ok: true, path: 'papers' }),
   paperdl_open_file: async (p: string) => ({ ok: true, path: p }),
   // 实验记录的示例数据（浏览器里调界面用）
@@ -297,22 +297,22 @@ export const mock: any = {
   ssh_clip_copy: async (_alias: string, items?: any[]) => ({ ok: true, count: items?.length || 0 }),
   ssh_upload: async (alias: string) => { ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'up', sent: k * 4e6, total: 32e6, speed: 16e6, file: 'demo.mp4' }) } emitLocal('ssh:done', { ok: true, kind: 'up', alias, count: 1, secs: 2 }) })(); return { ok: true } },
   ssh_download: async (alias: string, _items?: any) => { ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'down', sent: k * 4e6, total: 32e6, speed: 16e6, file: 'notes.txt' }) } emitLocal('ssh:done', { ok: true, kind: 'down', alias, count: 1, secs: 2, dest: 'C:\\Users\\demo\\Desktop' }) })(); return { ok: true } },
-  share_device_id: () => ({ ok: true, id: '482910374' }),
+  share_device_id: () => ({ ok: true, id: '100200300' }),
   share_info: () => S.share || {
-    on: true, port: 41873, user: 'zuicat', device_id: '482910374', device_code: '482910374',
+    on: true, port: 41873, user: 'demo', device_id: '100200300', device_code: '100200300',
     enabled_pref: true, temp_pw: S.tempPw || 'k7M9pQ', has_unattended_pw: !!S.unattendedPw,
-    public: { host: 'code.zuicat.cn', port: 41764, user: '482910374', code: '482910374', username: S.acct ? 'renyi' : '' },
+    public: { host: 'code.zuicat.cn', port: 41764, user: '100200300', code: '100200300', username: S.acct ? 'demo' : '' },
     rdesk: { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
     approved: [], pending: [], sessions: [],
   },
   share_start: async (sec: number) => {
     S.share = {
-      on: true, port: 41873, user: 'zuicat', device_id: '482910374', device_code: '482910374',
+      on: true, port: 41873, user: 'demo', device_id: '100200300', device_code: '100200300',
       enabled_pref: true, temp_pw: S.tempPw || 'k7M9pQ', has_unattended_pw: !!S.unattendedPw,
-      public: { host: 'code.zuicat.cn', port: 41764, user: '482910374', code: '482910374', username: S.acct ? 'renyi' : '' },
+      public: { host: 'code.zuicat.cn', port: 41764, user: '100200300', code: '100200300', username: S.acct ? 'demo' : '' },
       rdesk: (S.share?.rdesk) || { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
       expires: sec ? Date.now() / 1000 + sec : 0, started: Date.now() / 1000, sessions: [], approved: [], pending: [],
-      log: [{ t: Date.now() / 1000, text: '已开启，用户 ID 482910374，端口 41873' }],
+      log: [{ t: Date.now() / 1000, text: '已开启，用户 ID 100200300，端口 41873' }],
     }
     setTimeout(() => emitLocal('share:state', S.share), 50)
     return { ok: true, ...S.share }
@@ -376,7 +376,7 @@ export const mock: any = {
     const al = alias.trim() || code
     const h = { alias: al, host: 'code.zuicat.cn', user: code, port: 41764, identity: '~/.ssh/claude_toolbox_ed25519', has_password: false, common_key: true, managed: true }
     S.hosts = [...S.hosts.filter((x: any) => x.alias !== al), h]
-    return { ok: true, host: h, alias: al, code, account: 'renyi', key_ok: true, key_error: '', note: `已连接并配好免密密钥，可直接 ssh ${al}` }
+    return { ok: true, host: h, alias: al, code, account: 'demo', key_ok: true, key_error: '', note: `已连接并配好免密密钥，可直接 ssh ${al}` }
   },
   ssh_cancel: () => true,
   term_open: async () => {
@@ -409,10 +409,10 @@ export const mock: any = {
   update_check: () => true,
   set_titlebar: () => true,
   win_dim: () => true,
-  account_status: () => (S.acct ? { bound: true, name: '任义', username: 'renyi', avatar: '' } : { bound: false }),
-  account_login: () => { setTimeout(() => { S.acct = true; emitLocal('account:event', { state: 'ok', status: { bound: true, name: '任义', username: 'renyi', avatar: '' } }) }, 4000); return { ok: true, user_code: 'K7XM-4P9Q', url: 'https://code.zuicat.cn/toolbox-auth.html?code=K7XM-4P9Q' } },
+  account_status: () => (S.acct ? { bound: true, name: '任义', username: 'demo', avatar: '' } : { bound: false }),
+  account_login: () => { setTimeout(() => { S.acct = true; emitLocal('account:event', { state: 'ok', status: { bound: true, name: '任义', username: 'demo', avatar: '' } }) }, 4000); return { ok: true, user_code: 'K7XM-4P9Q', url: 'https://code.zuicat.cn/toolbox-auth.html?code=K7XM-4P9Q' } },
   account_cancel: () => true,
-  account_detail: () => ({ ok: true, username: 'renyi', name: '任义', avatar: '', bio: '', email: S.mail ? 're****yi@qq.com' : '', has_email: !!S.mail, email_verified: !!S.mailOk }),
+  account_detail: () => ({ ok: true, username: 'demo', name: '任义', avatar: '', bio: '', email: S.mail ? 're****yi@qq.com' : '', has_email: !!S.mail, email_verified: !!S.mailOk }),
   account_set_username: async (n: string) => ({ ok: true, username: n }),
   account_set_bio: async (b: string) => ({ ok: true, bio: b }),
   account_avatar_pick: async () => ({ ok: true }),

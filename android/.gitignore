@@ -1,0 +1,11 @@
+.gradle/
+.idea/
+local.properties
+build/
+app/build/
+*.apk
+*.aab
+*.keystore
+*.jks
+rustdesk-repo/
+app/src/main/jniLibs/arm64-v8a/*.so

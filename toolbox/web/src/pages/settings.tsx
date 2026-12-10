@@ -7,6 +7,7 @@ import VpnKeyOutlined from '@mui/icons-material/VpnKeyOutlined'
 import InfoOutlined from '@mui/icons-material/InfoOutlined'
 import BugReportOutlined from '@mui/icons-material/BugReportOutlined'
 import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined'
+import SyncOutlined from '@mui/icons-material/SyncOutlined'
 import OpenInNew from '@mui/icons-material/OpenInNew'
 import EditOutlined from '@mui/icons-material/EditOutlined'
 import BadgeOutlined from '@mui/icons-material/BadgeOutlined'
@@ -204,6 +205,59 @@ function UserIdCard() {
   )
 }
 
+function HostSyncCard() {
+  const [st, setSt] = useState<{ account: boolean; enabled: boolean; user: string; last_ok: number } | null>(null)
+  const [pw, setPw] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null)
+  const load = () => api.host_sync_status().then(setSt).catch(() => { /* */ })
+  useEffect(() => { load() }, [])
+  const enable = async () => {
+    setBusy(true); setMsg(null)
+    const r = await api.host_sync_enable(pw)
+    setBusy(false)
+    if (r?.ok) { setPw(''); setMsg({ ok: true, t: r.message || '已开启主机同步' }); load() }
+    else setMsg({ ok: false, t: r?.error || '开启同步失败' })
+  }
+  const syncNow = async () => {
+    setBusy(true); setMsg(null)
+    const r = await api.host_sync_now()
+    setBusy(false)
+    setMsg(r?.ok ? { ok: true, t: r.message || '同步完成' } : { ok: false, t: r?.error || '同步失败' })
+    if (r?.ok) load()
+  }
+  const disable = async () => {
+    await api.host_sync_disable(); setMsg({ ok: true, t: '已关闭本机同步' }); load()
+  }
+  return (
+    <EnhancedCard title={<Box sx={{ display: 'flex', alignItems: 'center' }}><Typography variant="h6" sx={{ fontWeight: 'medium', fontSize: 16 }}>主机云同步（PC ↔ 手机）</Typography>
+      <InfoTip text="端到端加密（Argon2id + AES-256-GCM）同步 SSH 主机列表、密码与通用 Ed25519 密钥到码境云端，服务器只存密文；手机端登录同一码境账号并输入同步口令即可一键同步。" /></Box>} icon={<SyncOutlined />}>
+      {!st ? null : !st.account ? (
+        <Typography variant="body2" color="text.secondary">请先在上方登录码境账号后开启主机云同步。</Typography>
+      ) : st.enabled ? (
+        <Box>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+            已开启端到端加密同步{st.last_ok ? ` · 上次同步：${new Date(st.last_ok * 1000).toLocaleString()}` : ''}
+          </Typography>
+          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+            <Button size="small" variant="contained" sx={rounded} disabled={busy} onClick={syncNow}>{busy ? '同步中…' : '立即同步'}</Button>
+            <Button size="small" variant="outlined" color="error" sx={rounded} disabled={busy} onClick={disable}>关闭同步</Button>
+          </Box>
+        </Box>
+      ) : (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+          <Typography variant="caption" color="text.secondary">输入至少 4 位同步口令（用于本机与手机端本地加解密，服务器不保存口令）。</Typography>
+          <Box sx={{ display: 'flex', gap: 1 }}>
+            <TextField size="small" type="password" fullWidth placeholder="输入同步口令" value={pw} onChange={(e) => setPw(e.target.value)} />
+            <Button variant="contained" sx={{ ...rounded, whiteSpace: 'nowrap' }} disabled={busy || pw.length < 4} onClick={enable}>{busy ? '处理中…' : '开启并同步'}</Button>
+          </Box>
+        </Box>
+      )}
+      {msg && <Typography variant="caption" color={msg.ok ? 'success.main' : 'error.main'} sx={{ display: 'block', mt: 1 }}>{msg.t}</Typography>}
+    </EnhancedCard>
+  )
+}
+
 function DownloadCard() {
   const [d, setD] = useState<{ path: string; custom: boolean } | null>(null)
   useEffect(() => { api.download_dir_info().then(setD) }, [])
@@ -300,6 +354,7 @@ export default function SettingsPage({ pref, setPref, version, top, setTop }: { 
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
           {SHOW_ACCOUNT && <Account />}
           <UserIdCard />
+          <HostSyncCard />
         </Box>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
           <EnhancedCard title="常规与外观" icon={<PaletteOutlined />}>

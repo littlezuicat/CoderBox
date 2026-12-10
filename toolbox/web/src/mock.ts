@@ -83,6 +83,8 @@ const vfsDel = (p: string) => { for (const k of [...VFS.keys()]) if (k === p || 
 })()
 
 export const mock: any = {
+  autostart_get: () => ({ enabled: !!S.autostart, supported: true, exe: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox\\ClaudeToolbox.exe' }),
+  autostart_set: (on: boolean) => { S.autostart = !!on; return { ok: true, enabled: !!S.autostart, supported: true } },
   app_info: () => ({ version: '2.0.0', platform: 'win32', settings: S.settings, remote: {}, mode: new URLSearchParams(location.search).get('mode') || 'app', installed: false }),
   installer_state: () => ({ mode: new URLSearchParams(location.search).get('mode') || 'installer', version: '2.0.0', default_dir: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox', existing: new URLSearchParams(location.search).get('existing') ? { dir: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox', version: '1.4.2' } : null }),
   installer_pick_dir: () => 'D:\\软件\\ClaudeToolbox',
@@ -347,17 +349,12 @@ export const mock: any = {
       on: true, port: 41873, user: 'zuicat', device_id: '482910374', device_code: '482910374',
       enabled_pref: true, has_unattended_pw: !!S.unattendedPw,
       public: { host: 'code.zuicat.cn', port: 41764, user: '482910374', code: '482910374', username: S.acct ? 'renyi' : '' },
-      rdesk: (S.share?.rdesk) || { available: true, host_running: false, service: { supported: true, installed: false, running: false, ours: false, external: false }, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
+      rdesk: (S.share?.rdesk) || { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
       expires: sec ? Date.now() / 1000 + sec : 0, started: Date.now() / 1000, sessions: [], approved: [], pending: [],
       log: [{ t: Date.now() / 1000, text: '已开启，用户 ID 482910374，端口 41873' }],
     }
     setTimeout(() => emitLocal('share:state', S.share), 50)
     return { ok: true, ...S.share }
-  },
-  share_stop: () => {
-    S.share = { ...(S.share || {}), on: false, enabled_pref: false, device_id: '482910374', device_code: '482910374', has_unattended_pw: !!S.unattendedPw, approved: [], pending: [], sessions: [] }
-    setTimeout(() => emitLocal('share:state', S.share), 50)
-    return true
   },
   share_set_auto: (on: boolean) => ({ ok: true, ...(S.share || {}), enabled_pref: !!on }),
   share_set_unattended_pw: (pw: string) => {
@@ -366,9 +363,7 @@ export const mock: any = {
     setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },
-  rdesk_status: () => (S.share?.rdesk) || { available: true, host_running: false, service: { supported: true, installed: false, running: false, ours: false, external: false }, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
-  rdesk_bypass_tun: async () => { await sleep(300); if (S.share?.rdesk) S.share.rdesk.tun_bypassed = true; setTimeout(() => emitLocal('share:state', S.share), 20); return { ok: true, bypassed: true } },
-  rdesk_set_service: async (on: boolean) => { await sleep(300); const cur = mock.share_info(); cur.rdesk.service = { supported: true, installed: !!on, running: !!on, ours: !!on, external: false }; S.share = cur; setTimeout(() => emitLocal('share:state', S.share), 20); return { ok: true, service: cur.rdesk.service } },
+  rdesk_status: () => (S.share?.rdesk) || { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
   rdesk_open: async (alias: string) => { await sleep(400); return { ok: true, alias, mode: 'p2p', target: '1262178629', tun_bypassed: true } },
   rdesk_connect_share: async (code: string, alias = '', pw = '') => {
     const r = await mock.ssh_connect_share(code, alias, pw)

@@ -859,12 +859,13 @@ function parseShareTarget(text: string): string | null {
   return parseCoderlandShare(first) || (/^[A-Za-z0-9][A-Za-z0-9._-]{1,31}$/.test(first) ? first : null)
 }
 
-function CopyRow({ label, value, mono = true, big = false }: { label: string; value: string; mono?: boolean; big?: boolean }) {
+function CopyRow({ label, value, mono = true, big = false, extra }: { label: string; value: string; mono?: boolean; big?: boolean; extra?: React.ReactNode }) {
   const [ok, setOk] = useState(false)
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', py: 0.5 }}>
       <Typography variant="body2" color="text.secondary" sx={{ width: 72, flexShrink: 0 }}>{label}</Typography>
       <Typography sx={{ flex: 1, fontFamily: mono ? 'Consolas, monospace' : undefined, fontWeight: 700, fontSize: big ? 16.5 : 14.5, userSelect: 'text', wordBreak: 'break-all' }}>{value}</Typography>
+      {extra}
       <Tooltip title={ok ? '已复制' : '复制'}><IconButton size="small" onClick={() => { copy(value); setOk(true); setTimeout(() => setOk(false), 1200) }}>{ok ? <CheckCircleOutline fontSize="small" color="success" /> : <ContentCopyOutlined fontSize="small" />}</IconButton></Tooltip>
     </Box>
   )
@@ -967,6 +968,7 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
 
   const pub = st.public as { host: string; port: number; user: string; code?: string; username?: string } | undefined
   const uidCode = pub?.code || pub?.user || st.device_id || st.device_code || ''
+  const tempPw: string = st.temp_pw || ''
   const hasUnPw = !!st.has_unattended_pw
   const sessGroups = groupSessions(st.sessions || [])
   const onlineUids = new Set(sessGroups.map((g) => g.uid).filter(Boolean))
@@ -987,7 +989,10 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
         {role === 0 ? (
           <Box>
             {uidCode && <CopyRow label="用户 ID" value={uidCode} big />}
-            {pub?.username && <CopyRow label="用户名" value={pub.username} />}
+            {tempPw && (
+              <CopyRow label="临时密码" value={tempPw} big
+                extra={<Tooltip title="刷新临时密码"><IconButton size="small" onClick={() => api.share_reset_password()}><RefreshRounded fontSize="small" /></IconButton></Tooltip>} />
+            )}
             {!pub && st.tunnel_error && (
               <Typography variant="caption" color="warning.main" component="div" sx={{ ml: '72px', mt: 0.4 }}>{st.tunnel_error}</Typography>
             )}
@@ -996,22 +1001,22 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
 
             <Box sx={{ mb: 1.2 }}>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.6 }}>
-                <Typography sx={{ fontSize: 13.5, fontWeight: 700 }}>无人值守密码</Typography>
+                <Typography sx={{ fontSize: 13.5, fontWeight: 700 }}>长期密码</Typography>
                 <Box component="span" sx={{ px: 0.8, borderRadius: 1, fontSize: 11, fontWeight: 700, bgcolor: 'action.hover', color: hasUnPw ? 'success.main' : 'text.secondary', lineHeight: 1.7 }}>
                   {hasUnPw ? '已设置' : '未设置'}
                 </Box>
               </Box>
               <Box sx={{ display: 'flex', gap: 0.8, alignItems: 'center' }}>
-                <TextField size="small" fullWidth type={unShow ? 'text' : 'password'}
+                <TextField size="small" fullWidth type={unShow ? 'text' : 'password'} autoComplete="new-password"
                   placeholder={hasUnPw ? '新密码（至少 4 位）' : '可选，至少 4 位'}
                   value={unPw} onChange={(e) => { setUnPw(e.target.value); setUnMsg(null) }}
                   onKeyDown={(e) => { if (e.key === 'Enter' && unPw.trim().length >= 4 && !unBusy) saveUnattended(unPw) }}
-                  sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+                  sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
                   InputProps={{
                     endAdornment: (
                       <InputAdornment position="end">
-                        <IconButton size="small" onClick={() => setUnShow((s) => !s)} edge="end">
-                          {unShow ? <VisibilityOffRounded fontSize="small" /> : <VisibilityRounded fontSize="small" />}
+                        <IconButton size="small" tabIndex={-1} title={unShow ? '隐藏密码' : '显示密码'} onClick={() => setUnShow((s) => !s)} edge="end">
+                          {unShow ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}
                         </IconButton>
                       </InputAdornment>
                     ),
@@ -1067,21 +1072,22 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
             <TextField {...field} label="用户 ID / 用户名" placeholder="482910374 或 码境用户名" value={inputId} onChange={onIdChange} disabled={busy || loginBusy}
               onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(false) }}
               inputProps={{ spellCheck: false, style: { fontFamily: 'Consolas, monospace', fontSize: 13 } }} />
-            <TextField {...field} label="无人值守密码（选填）" placeholder="未设则留空" type={ctlPwShow ? 'text' : 'password'} value={ctlPw}
+            <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
+              label="密码（选填）" placeholder="临时密码或长期密码，留空则弹窗授权" type={ctlPwShow ? 'text' : 'password'} autoComplete="new-password" value={ctlPw}
               onChange={(e) => { setCtlPw(e.target.value); setCtlErr('') }} disabled={busy || loginBusy}
               onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(false) }}
               InputProps={{
                 endAdornment: (
                   <InputAdornment position="end">
-                    <IconButton size="small" onClick={() => setCtlPwShow((s) => !s)} edge="end">
-                      {ctlPwShow ? <VisibilityOffRounded fontSize="small" /> : <VisibilityRounded fontSize="small" />}
+                    <IconButton size="small" tabIndex={-1} title={ctlPwShow ? '隐藏密码' : '显示密码'} onClick={() => setCtlPwShow((s) => !s)} edge="end">
+                      {ctlPwShow ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}
                     </IconButton>
                   </InputAdornment>
                 ),
               }} />
             {busy && step === 'approve' && (
               <Alert severity="info" sx={{ borderRadius: 2, mb: 1 }}>
-                {ctlPw.trim() ? '正在验证无人值守密码…' : '正在等待对方点击「允许」…'}
+                {ctlPw.trim() ? '正在验证密码…' : '正在等待对方点击「允许」…'}
               </Alert>
             )}
             {needLogin && (

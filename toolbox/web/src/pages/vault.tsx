@@ -234,7 +234,8 @@ export default function VaultPage({ active }: { active?: boolean }) {
             {edit.type === 'login' && <>
               <TextField size="small" label="用户名" value={edit.username} onChange={(e) => setEdit({ ...edit, username: e.target.value })} autoComplete="off" />
               <TextField size="small" label="密码" type={showPw ? 'text' : 'password'} value={edit.password} onChange={(e) => setEdit({ ...edit, password: e.target.value })} autoComplete="new-password"
-                InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" onClick={() => setShowPw((v) => !v)}>{showPw ? <VisibilityOffRounded fontSize="small" /> : <VisibilityRounded fontSize="small" />}</IconButton></InputAdornment> }} />
+                sx={{ '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
+                InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} onClick={() => setShowPw((v) => !v)}>{showPw ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
               <TextField size="small" label="网址" value={edit.url} onChange={(e) => setEdit({ ...edit, url: e.target.value })} />
             </>}
             <Autocomplete freeSolo size="small" options={folders} inputValue={edit.folder} onInputChange={(_, v) => setEdit((e) => (e ? { ...e, folder: v } : e))} renderInput={(p) => <TextField {...p} label="文件夹（可选）" />} />

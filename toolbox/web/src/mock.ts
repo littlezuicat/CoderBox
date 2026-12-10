@@ -339,21 +339,28 @@ export const mock: any = {
   share_device_id: () => ({ ok: true, id: '482910374' }),
   share_info: () => S.share || {
     on: true, port: 41873, user: 'zuicat', device_id: '482910374', device_code: '482910374',
-    enabled_pref: true, has_unattended_pw: !!S.unattendedPw,
+    enabled_pref: true, temp_pw: S.tempPw || 'k7M9pQ', has_unattended_pw: !!S.unattendedPw,
     public: { host: 'code.zuicat.cn', port: 41764, user: '482910374', code: '482910374', username: S.acct ? 'renyi' : '' },
-    rdesk: { available: true, host_running: false, service: { supported: true, installed: false, running: false, ours: false, external: false }, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
+    rdesk: { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
     approved: [], pending: [], sessions: [],
   },
   share_start: async (sec: number) => {
     S.share = {
       on: true, port: 41873, user: 'zuicat', device_id: '482910374', device_code: '482910374',
-      enabled_pref: true, has_unattended_pw: !!S.unattendedPw,
+      enabled_pref: true, temp_pw: S.tempPw || 'k7M9pQ', has_unattended_pw: !!S.unattendedPw,
       public: { host: 'code.zuicat.cn', port: 41764, user: '482910374', code: '482910374', username: S.acct ? 'renyi' : '' },
       rdesk: (S.share?.rdesk) || { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
       expires: sec ? Date.now() / 1000 + sec : 0, started: Date.now() / 1000, sessions: [], approved: [], pending: [],
       log: [{ t: Date.now() / 1000, text: '已开启，用户 ID 482910374，端口 41873' }],
     }
     setTimeout(() => emitLocal('share:state', S.share), 50)
+    return { ok: true, ...S.share }
+  },
+  share_reset_password: () => {
+    const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    S.tempPw = Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join('')
+    S.share = { ...(S.share || mock.share_info()), temp_pw: S.tempPw }
+    setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },
   share_set_auto: (on: boolean) => ({ ok: true, ...(S.share || {}), enabled_pref: !!on }),
@@ -387,7 +394,6 @@ export const mock: any = {
     return { ok: true, ...S.share }
   },
   share_kick: () => true,
-  share_reset_password: () => ({ ok: true, ...(S.share || { on: false }) }),
   ssh_connect_share: async (code: string, alias = '', _pw = '') => {
     if (!S.acct) return { ok: false, need_login: true, error: '连接共享设备需要先登录码境账号。' }
     emitLocal('ssh:sharestep', { step: 'approve' }); await sleep(600)

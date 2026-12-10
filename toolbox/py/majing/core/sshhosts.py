@@ -910,7 +910,7 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
             pass
         if allow_ask:
             if (p.get("unattended_pw") or "").strip():
-                raise AuthError("无人值守密码不正确、对方未开启共享，或用户 ID / 用户名不对。")
+                raise AuthError("密码不正确、对方未开启共享，或用户 ID / 用户名不对。")
             if ask_elapsed >= 55 or "timeout" in str(last).lower():
                 raise AuthError("等待对方点击「允许」超时（60 秒），请提醒对方确认后重试。")
             raise AuthError("连接未通过：对方拒绝了连接、未开启共享，或用户 ID / 用户名不对。")

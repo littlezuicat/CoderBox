@@ -1313,12 +1313,14 @@ def _verify_key(p):
         return False
 
 
-def setup_key_for(alias):
+def setup_key_for(alias, on_step=None):
     """给一个主机配上通用密钥：写公钥、验证能用密钥登录、把 ssh config 里的 IdentityFile 指向它。返回 {ok, error, note}。"""
     log.info("配置通用密钥 [%s] 开始", alias)
     p = _params(alias)
     st = ensure_key()
     log.info("  通用密钥：%s 指纹 %s；该主机地址池 %s，当前 identity=%r", st.get("path"), st.get("fingerprint"), [(x["host"], x["port"]) for x in p.get("addrs", [])], p.get("identity"))
+    if on_step:
+        on_step("key_login")
     try:
         c, via = connect(p, timeout=10)
     except ConnectionError as e:
@@ -1337,10 +1339,14 @@ def setup_key_for(alias):
         if via == "key" and _verify_key(p):
             log.info("  通用密钥本来就能登录，跳过写入")
         else:
+            if on_step:
+                on_step("key_write")
             _install_pub(c, pub, os_name)
             log.info("  第3步 公钥已写入 authorized_keys")
+            if on_step:
+                on_step("key_verify")
             ok = _verify_key(p)
-            if not ok and os_name == "Windows":
+            if not ok and os_name == "Windows" and not relay_conn:
                 code, out, err = _run(c, _ps_cmd(_PS_ADMIN.format(k=pub)), 40)
                 log.info("  第3b步 Windows 管理员组：写 administrators_authorized_keys code=%s out=%r err=%r", code, out.strip()[:200], err.strip()[:300])
                 ok = _verify_key(p)
@@ -1424,7 +1430,7 @@ def connect_share(code, alias="", password="", on_step=None):
     # 4) 自动配置免密密钥（绑定公钥到主控码境账号 + 写入被控端 authorized_keys + 写 IdentityFile）
     if on_step:
         on_step("key")
-    kr = setup_key_for(alias)
+    kr = setup_key_for(alias, on_step=on_step)
     saved = next((x for x in list_hosts() if x["alias"] == alias), saved)
     note = ("已连接并配好免密密钥，可直接 ssh %s" % alias) if kr.get("ok") else ("已连接，但密钥配置未完成：%s" % kr.get("error", ""))
     return {
@@ -1583,7 +1589,7 @@ def _spawn_win_rev_fallback(c, lan_ips, rev_port, rev_tok, direct_port):
     threading.Thread(target=_bg, daemon=True).start()
 
 
-def open_remote_desktop(alias, force_relay=False):
+def open_remote_desktop(alias, force_relay=False, on_progress=None):
     """通过已连接/已授权的 SSH 主机一键拉起内置远程桌面：
     · 自动尝试双向内网直连（含跨路由器校园网反向内网桥，60+ Mbps / 2-3ms，0 消耗 jing 带宽），不通时无缝回退公网 P2P / jing 中转。
     · 若对端是运行码境工具箱共享通道的电脑：直接触发 __MAJING_RDESK_PREP__ 拿到隔离 ID + 临时会话密码 + 内网/公网 IP，零二次密码直连。
@@ -1593,6 +1599,38 @@ def open_remote_desktop(alias, force_relay=False):
     from majing.core import rdesk, sshserver
     if not rdesk.available():
         return {"ok": False, "error": "本机未找到内置远程桌面组件（仅支持 Windows）。"}
+
+    def _prog(pct, text):
+        if on_progress:
+            try:
+                on_progress(int(pct), str(text))
+            except Exception:                                # noqa: BLE001
+                pass
+
+    def _run_ticked(fn, start_pct, max_pct, first_msg, wait_msg):
+        """执行可能较慢的对端初始化步骤（如首次连接解压 RustDesk 15~30 秒），每 2 秒平滑推进进度并展示等待提示。"""
+        _prog(start_pct, first_msg)
+        done = threading.Event()
+        t0 = time.time()
+
+        def _tick():
+            cur = start_pct
+            while not done.wait(2.0):
+                el = int(time.time() - t0)
+                if cur < max_pct:
+                    cur = min(max_pct, cur + max(1, (max_pct - cur) // 5))
+                if el >= 3:
+                    _prog(cur, "%s（已等待 %d 秒）…" % (wait_msg, el))
+                else:
+                    _prog(cur, first_msg)
+
+        threading.Thread(target=_tick, daemon=True).start()
+        try:
+            return fn()
+        finally:
+            done.set()
+
+    _prog(8, "正在准备本机网络通道…")
     my_pub = rdesk.detect_public_ip()
     my_lan_ips = [ip for ip in sshserver.local_ips() if not ip.startswith(("127.", "169.254.", "198.18.", "198.19."))][:4]
     bridge = None
@@ -1615,8 +1653,14 @@ def open_remote_desktop(alias, force_relay=False):
         code, out, err = -1, "", ""
         for attempt in range(2):
             try:
+                _prog(16, "正在通过 SSH 连接 %s…" % alias)
                 c = exec_client(alias)
-                code, out, err = _run(c, cmd, timeout=18)
+                code, out, err = _run_ticked(
+                    lambda: _run(c, cmd, timeout=55),
+                    24, 64,
+                    "正在通知 %s 启动远程桌面…" % alias,
+                    "正在 %s 上初始化远程桌面（首次连接需解压组件，请稍候）" % alias,
+                )
                 break
             except Exception as e:                           # noqa: BLE001
                 drop_exec(alias)
@@ -1635,8 +1679,10 @@ def open_remote_desktop(alias, force_relay=False):
                 if not d.get("ok"):
                     return {"ok": False, "error": d.get("error") or "对端远程桌面未能就绪。"}
                 rev_target, rev_peer = "", ""
-                if bridge and d.get("rev_started") and bridge.wait_ready(1.5):
-                    rev_target, rev_peer = bridge.target, bridge.peer_ip
+                if bridge and d.get("rev_started"):
+                    _prog(70, "正在探测内网直连 / P2P 通道…")
+                    if bridge.wait_ready(1.5):
+                        rev_target, rev_peer = bridge.target, bridge.peer_ip
                 r = rdesk.connect_peer(
                     d.get("rd_id", ""),
                     d.get("rd_pw", ""),
@@ -1646,11 +1692,13 @@ def open_remote_desktop(alias, force_relay=False):
                     force_relay=bool(force_relay),
                     rev_target=rev_target,
                     rev_peer_ip=rev_peer,
+                    on_progress=_prog,
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
                 if not r.get("ok"):
                     return r
+                _prog(100, "远程桌面已启动")
                 return {**r, "alias": alias, "kind": "toolbox"}
 
         # 2) Windows OpenSSH 主机（兼容默认 cmd.exe 或 powershell.exe）：通过 Session-1 工具箱本地回环桥拉起便携宿主
@@ -1670,7 +1718,7 @@ def open_remote_desktop(alias, force_relay=False):
                 "    $j = Get-Content $p -Raw | ConvertFrom-Json; "
                 "    $body = '%s'; "
                 "    $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/prep') -Method Post "
-                "      -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json' -Body $body -TimeoutSec 30; "
+                "      -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json' -Body $body -TimeoutSec 55; "
                 "    $r | ConvertTo-Json -Compress; exit 0 "
                 "  } catch {} "
                 "} "
@@ -1701,7 +1749,12 @@ def open_remote_desktop(alias, force_relay=False):
                 "@{ ok = $false; need_setup = $true; os = 'windows'; installed = $hasExe; installed_ver = $instVer; install_dir = $instDir; running = $running } | ConvertTo-Json -Compress"
             ) % (body_json.replace("'", "''"))
             enc = base64.b64encode(ps_rpc.encode("utf-16-le")).decode("ascii")
-            _cr, out_r, _er = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, timeout=36)
+            _cr, out_r, _er = _run_ticked(
+                lambda: _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, timeout=62),
+                32, 64,
+                "正在 %s 上检查并启动远程桌面…" % alias,
+                "正在 %s 上初始化远程桌面（首次连接需解压组件，请稍候）" % alias,
+            )
             raw_r = (out_r or "").strip()
             m_json = re.search(r"\{.*\}", raw_r, re.S)
             if m_json:
@@ -1717,10 +1770,12 @@ def open_remote_desktop(alias, force_relay=False):
                     rev_target, rev_peer = "", ""
                     if bridge:
                         if dw.get("rev_started"):
+                            _prog(70, "正在探测内网直连 / P2P 通道…")
                             if bridge.wait_ready(1.5):
                                 rev_target, rev_peer = bridge.target, bridge.peer_ip
                         else:
                             # 对端尚未更新到 v2.0.136（或独立版 RustDesk）：SSH 后台拉起反向内网直连器
+                            _prog(68, "正在建立内网直连桥接通道…")
                             _spawn_win_rev_fallback(c, my_lan_ips, bridge.lan_port, bridge.token, dport)
                             if bridge.wait_ready(6.0):
                                 rev_target, rev_peer = bridge.target, bridge.peer_ip
@@ -1733,11 +1788,13 @@ def open_remote_desktop(alias, force_relay=False):
                         force_relay=bool(force_relay),
                         rev_target=rev_target,
                         rev_peer_ip=rev_peer,
+                        on_progress=_prog,
                     )
                     if r.get("ok") and rev_target and r.get("target") == rev_target:
                         used_bridge = True
                     if not r.get("ok"):
                         return r
+                    _prog(100, "远程桌面已启动")
                     return {**r, "alias": alias, "kind": dw.get("kind") or "toolbox-win-ssh"}
                 if isinstance(dw, dict) and dw.get("need_setup"):
                     return {
@@ -1754,6 +1811,7 @@ def open_remote_desktop(alias, force_relay=False):
             return {"ok": False, "error": "“%s”当前未运行最新版码境工具箱（请先在对方电脑更新并打开码境工具箱）。" % alias}
 
         # 3) 兜底：对端是普通 Linux SSH 主机且装了 RustDesk（如工作站）
+        _prog(38, "正在检测 %s 的远程桌面服务…" % alias)
         import secrets
         srv_ip = rdesk.resolve_server_ip()
         sess_pw = secrets.token_urlsafe(14).replace("-", "a").replace("_", "b")
@@ -1795,16 +1853,20 @@ def open_remote_desktop(alias, force_relay=False):
                         if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", tok) and not tok.startswith(("127.", "169.254.", "198.18.", "172.17.")):
                             lan_ips.append(tok)
                 rev_target, rev_peer = "", ""
-                if bridge and bridge.wait_ready(1.5):
-                    rev_target, rev_peer = bridge.target, bridge.peer_ip
+                if bridge:
+                    _prog(70, "正在探测内网直连 / P2P 通道…")
+                    if bridge.wait_ready(1.5):
+                        rev_target, rev_peer = bridge.target, bridge.peer_ip
                 r = rdesk.connect_peer(
                     rd_id, rd_pw, lan_ips=lan_ips, public_ip=pub_ip,
                     force_relay=bool(force_relay), rev_target=rev_target, rev_peer_ip=rev_peer,
+                    on_progress=_prog,
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
                 if not r.get("ok"):
                     return r
+                _prog(100, "远程桌面已启动")
                 return {**r, "alias": alias, "kind": "linux"}
         return {"ok": False, "error": "这台主机未运行码境工具箱（也未安装 RustDesk），无法直接打开远程桌面。"}
     finally:

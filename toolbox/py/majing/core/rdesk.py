@@ -456,6 +456,20 @@ def clear_tun_bypass():
 
 
 # ------------------------------------------------------------------ RustDesk 二进制与隔离配置管理
+def is_unpacked():
+    """本机内置 RustDesk 是否已完成首次解压（避免重复提示初始化）。"""
+    if sys.platform != "win32":
+        return False
+    exe = _unpacked_exe()
+    if not os.path.isfile(exe):
+        return False
+    try:
+        with open(_ver_marker(), encoding="ascii") as f:
+            return f.read().strip() == RUSTDESK_VER
+    except OSError:
+        return False
+
+
 def ensure_binary():
     """确保内置 RustDesk 1.5.5 已解压到独立目录，返回 rustdesk.exe 路径。"""
     if sys.platform != "win32":
@@ -1222,7 +1236,7 @@ def _probe_lan_direct(lan_ips, port, tun_ifs):
     return ""
 
 
-def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PORT, force_relay=False, auto_bypass=True, rev_target="", rev_peer_ip=""):
+def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PORT, force_relay=False, auto_bypass=True, rev_target="", rev_peer_ip="", on_progress=None):
     """主控端一键拉起内置隔离 RustDesk 窗口连接目标设备。
     优先局域网/校园网双向直连（正向或反向内网桥） → 其次绕 TUN 公网 P2P 打洞 → 兜底 jing 中转。
     """
@@ -1233,6 +1247,17 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     if not rd_id and not rev_target:
         return {"ok": False, "error": "缺少目标远程桌面 ID"}
 
+    def _emit(pct, text):
+        if on_progress:
+            try:
+                on_progress(int(pct), str(text))
+            except Exception:                                # noqa: BLE001
+                pass
+
+    if not is_unpacked():
+        _emit(76, "首次连接正在解压本机远程桌面组件（约 10 秒）…")
+    else:
+        _emit(78, "正在检测本机网络环境…")
     exe = ensure_binary()
     srv = resolve_server_ip()
     write_config(server_ip=srv)
@@ -1245,6 +1270,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
 
     # 1) 优先正向局域网直连探测（同网段直接连对端 :21118，0 消耗 jing 带宽）
     if not force_relay and lan_ips:
+        _emit(83, "正在探测局域网直连…")
         lan_hit = _probe_lan_direct(lan_ips, direct_port, probe["tun_ifs"])
         if lan_hit:
             target = lan_hit if int(direct_port) == DIRECT_PORT else ("%s:%d" % (lan_hit, int(direct_port)))
@@ -1259,10 +1285,15 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
 
     # 2) 非内网直连且本机开了 Clash/Mihomo TUN：自动请求管理员热修复绕过 TUN（让 P2P 打洞成功）
     if mode != "lan" and not force_relay and auto_bypass and probe["tun_active"]:
+        need_ip = public_ip if (public_ip and IPV4_RE.match(public_ip) and not _ip_is_bypassed(public_ip, probe["tun_ifs"])) else ""
+        if (not probe["server_bypassed"]) or need_ip:
+            _emit(88, "正在配置代理 TUN 绕过以加速 P2P 直连…")
         br = apply_tun_bypass([public_ip] if public_ip else [], prompt_uac=True)
         bypassed = bool(br.get("bypassed"))
 
     _prepare_peer_prefs(target, force_relay=bool(force_relay))
+    mode_zh = "内网直连" if mode == "lan" else ("中转" if mode == "relay" else "P2P 直连")
+    _emit(95, "正在打开远程桌面窗口（%s）…" % mode_zh)
 
     argv = [exe, "--connect", target]
     if rd_pw:

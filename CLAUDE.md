@@ -236,3 +236,10 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
 - 追求界面好看、操作少；文案简短，中文。小功能先做出来给他看。
 - 他自己做真人测试；你要做真机验证时别抢他的鼠标/键盘太久，别留后台进程（测完 kill 自己起的测试实例，别动他正在用的那个）。
 - 不要把他在聊天里贴的密码/密钥写进文件。
+
+## 官网 www.zuicat.cn（2026-12-10，目录 `website\`）
+- 用户要求：www.zuicat.cn **只做官网**，产品级（参考 cc-switch 的 ccswitch.io），不做产品截图而是**可点击的演示**，并且**用现成标杆模板，不自己写组件**。底子是 AstroWind（MIT，Astro 7 + Tailwind 4，许可证在 `website\LICENSE.md`，保留）；只改了配置、导航、Logo、品牌色（深蓝 #172b4c + 天蓝 #5db7fd）、中文字体栈、首页 `src\pages\index.astro`、下载页 `download.astro`、隐私页 `privacy.md`，删掉了博客/定价/示例页。
+- **演示 = 工具箱真实网页界面（mock 数据）**：`npm run build:demo` 把 `toolbox\web` 用 vite 构建到 `website\public\demo\`（已 gitignore，9MB），首页用 iframe（1180×740 按容器宽缩放）嵌入，章节按钮切换 `?page=`，主题跟官网（`&dark=1`）。改了工具箱界面后要重新 `build:demo`。`toolbox\web\src\mock.ts` 里的演示数据已脱敏（IP、用户名、用户 ID 都是虚构的），别再放真实信息，因为它会进公开网站。
+- 下载页：Windows 链接 `/toolbox/MajingToolbox.exe`；版本号/大小/SHA-256/更新说明在页面加载时读 `/toolbox/version.json`；macOS 的 .dmg 链接从 GitHub `releases/latest` 的资产里取（读不到用页面里的兜底版本）。
+- 部署：`website\deploy.sh`（`ssh worker`）——先在服务器 `~` 备份整个 `/var/www/zuicat` 为 `zuicat-www-backup-<时间>.tgz`，再只覆盖官网自己的文件（index.html、download、privacy、demo、_astro、robots、sitemap）。**不动** agg/ me/ pay/ birthday/ assets/ nav.css nav.js（它们还活着，只是首页不再链接）和 nginx。回滚：解开备份的 tgz。2026-12-10 已上线并验证。
+- 本地预览：`npx astro preview` 在这台机器上监听不通，改用 `python -m http.server 4322 --bind 127.0.0.1`（在 `dist\` 里）；截图用 puppeteer-core + Edge（`[class*="intersect"]` 的进入动画要强制显示才拍得全）。

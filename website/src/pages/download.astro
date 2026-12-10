@@ -1,0 +1,149 @@
+---
+import Layout from '~/layouts/PageLayout.astro';
+import { Icon } from 'astro-icon/components';
+import Headline from '~/components/ui/Headline.astro';
+import WidgetWrapper from '~/components/ui/WidgetWrapper.astro';
+
+const metadata = {
+  title: '下载',
+  description: '下载码境工具箱 Windows 版与 macOS 版（Apple 芯片 / Intel）。免费、开源、免管理员安装。',
+};
+
+const REPO = 'https://github.com/littlezuicat/CoderBox';
+// 兜底版本：页面加载后会去读最新版本号，读不到就用这里的。
+const FALLBACK_MAC = '2.0.139';
+
+const cards = [
+  {
+    id: 'win',
+    icon: 'tabler:brand-windows',
+    name: 'Windows',
+    sub: 'Windows 10 / 11 · 64 位',
+    href: '/toolbox/MajingToolbox.exe',
+    download: 'CoderBox-Setup.exe',
+    label: '下载安装包 (.exe)',
+    note: '全部功能。双击安装，免管理员权限。',
+  },
+  {
+    id: 'mac-arm',
+    icon: 'tabler:brand-apple',
+    name: 'macOS · Apple 芯片',
+    sub: 'M1 / M2 / M3 / M4 · macOS 12+',
+    href: `${REPO}/releases/download/v${FALLBACK_MAC}/CoderBox-${FALLBACK_MAC}-macos-arm64.dmg`,
+    download: '',
+    label: '下载 .dmg',
+    note: 'SSH 管理、实验记录、文件转换、PDF 修复。',
+  },
+  {
+    id: 'mac-x64',
+    icon: 'tabler:brand-apple',
+    name: 'macOS · Intel',
+    sub: 'Intel 处理器 · macOS 12+',
+    href: `${REPO}/releases/download/v${FALLBACK_MAC}/CoderBox-${FALLBACK_MAC}-macos-x86_64.dmg`,
+    download: '',
+    label: '下载 .dmg',
+    note: '功能同 Apple 芯片版。',
+  },
+];
+---
+
+<Layout metadata={metadata}>
+  <WidgetWrapper containerClass="max-w-5xl mx-auto">
+    <Headline
+      tagline="下载"
+      title="选择你的系统"
+      subtitle="免费、开源，没有广告。"
+      classes={{ container: 'mb-10 md:mb-12 text-center max-w-3xl mx-auto', title: 'text-4xl md:text-5xl font-bold font-heading' }}
+    />
+
+    <p class="mb-8 text-center text-sm text-muted">
+      最新版本 <span id="dl-ver" class="font-semibold text-heading">加载中…</span>
+      <span id="dl-size" class="ml-1"></span>
+    </p>
+
+    <div class="grid gap-5 md:grid-cols-3">
+      {
+        cards.map((c) => (
+          <div class="flex flex-col rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-900/60">
+            <Icon name={c.icon} class="mb-4 h-10 w-10 text-primary" />
+            <h2 class="text-xl font-bold text-heading">{c.name}</h2>
+            <p class="mt-1 text-sm text-muted">{c.sub}</p>
+            <p class="mt-4 flex-1 text-sm text-muted">{c.note}</p>
+            <a
+              id={`dl-${c.id}`}
+              href={c.href}
+              {...(c.download ? { download: c.download } : {})}
+              class="btn-primary mt-6 inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 font-semibold"
+            >
+              <Icon name="tabler:download" class="h-5 w-5" />
+              {c.label}
+            </a>
+          </div>
+        ))
+      }
+    </div>
+
+    <div class="mt-12 grid gap-5 md:grid-cols-2">
+      <div class="rounded-2xl border border-slate-200 p-6 dark:border-slate-700">
+        <h3 class="mb-2 flex items-center gap-2 text-lg font-bold text-heading">
+          <Icon name="tabler:alert-triangle" class="h-5 w-5 text-amber-500" /> 第一次运行的提示
+        </h3>
+        <p class="text-sm leading-6 text-muted">
+          程序暂未做数字签名，系统还不认识它。<br />
+          <strong>Windows：</strong>出现“已保护你的电脑”时，点“更多信息”→“仍要运行”。<br />
+          <strong>macOS：</strong>右键点击应用，选择“打开”，再确认一次。
+        </p>
+      </div>
+      <div class="rounded-2xl border border-slate-200 p-6 dark:border-slate-700">
+        <h3 class="mb-2 flex items-center gap-2 text-lg font-bold text-heading">
+          <Icon name="tabler:fingerprint" class="h-5 w-5 text-primary" /> 校验下载文件
+        </h3>
+        <p class="text-sm leading-6 text-muted">
+          Windows 安装包的 SHA-256：
+        </p>
+        <code id="dl-sha" class="mt-1 block break-all rounded bg-slate-100 p-2 text-xs dark:bg-slate-800">加载中…</code>
+        <p class="mt-3 text-sm text-muted">
+          源码与历史版本都在 <a class="underline" href={`${REPO}/releases`} target="_blank" rel="noopener">GitHub Releases</a>。
+        </p>
+      </div>
+    </div>
+
+    <div class="mt-12 rounded-2xl border border-slate-200 p-6 dark:border-slate-700">
+      <h3 class="mb-2 flex items-center gap-2 text-lg font-bold text-heading">
+        <Icon name="tabler:notes" class="h-5 w-5 text-primary" /> 本次更新
+      </h3>
+      <p id="dl-notes" class="whitespace-pre-line text-sm leading-6 text-muted">加载中…</p>
+    </div>
+  </WidgetWrapper>
+</Layout>
+
+<script define:vars={{ REPO, FALLBACK_MAC }}>
+  const $ = (id) => document.getElementById(id);
+  const mb = (n) => (n / 1048576).toFixed(0) + ' MB';
+
+  // 版本号、大小、校验值、更新说明：来自分发服务器上的 version.json（和程序自动更新读的是同一份）
+  fetch('/toolbox/version.json', { cache: 'no-store' })
+    .then((r) => r.json())
+    .then((v) => {
+      $('dl-ver').textContent = 'v' + v.version;
+      if (v.size) $('dl-size').textContent = '· Windows 安装包 ' + mb(v.size);
+      $('dl-sha').textContent = v.sha256 || '—';
+      $('dl-notes').textContent = v.notes || '—';
+    })
+    .catch(() => {
+      $('dl-ver').textContent = '—';
+      $('dl-sha').textContent = '暂时读取不到，请到 GitHub Releases 查看。';
+      $('dl-notes').textContent = '暂时读取不到更新说明。';
+    });
+
+  // macOS 安装包放在 GitHub Releases，文件名带版本号：读最新版本，读不到就用页面里的兜底链接
+  fetch('https://api.github.com/repos/littlezuicat/CoderBox/releases/latest')
+    .then((r) => r.json())
+    .then((rel) => {
+      for (const a of rel.assets || []) {
+        if (/macos-arm64\.dmg$/.test(a.name)) $('dl-mac-arm').href = a.browser_download_url;
+        if (/macos-x86_64\.dmg$/.test(a.name)) $('dl-mac-x64').href = a.browser_download_url;
+      }
+    })
+    .catch(() => {});
+</script>

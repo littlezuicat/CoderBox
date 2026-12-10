@@ -402,32 +402,43 @@ def cmd_share_ssh(ctx, a):
         else:
             alias = default_alias
 
+    upw = (getattr(a, "password", None) or "").strip()
     step_msg = {
-        "approve": "正在连接，若首次连接请等待对方在码境工具箱中点击「允许」…",
+        "approve": "正在验证无人值守密码…" if upw else "正在连接，若首次连接请等待对方在码境工具箱中点击「允许」…",
         "save": "正在保存主机备注「%s」…" % alias,
         "key": "正在绑定并配置免密密钥…",
     }
-    r = sshhosts.connect_share(code, alias=alias, on_step=lambda s: ctx.note(step_msg.get(s, "")))
+    r = sshhosts.connect_share(code, alias=alias, password=upw, on_step=lambda s: ctx.note(step_msg.get(s, "")))
     if not r.get("ok"):
         err = r.get("error") or "连接失败。"
         if r.get("need_login"):
             raise CliError("E_NOT_BOUND", err, "运行 coderland account login 重新登录码境账号。")
-        ecode = "E_AUTH" if ("拒绝" in err or "认证" in err or "授权" in err) else "E_USAGE" if ("占用" in err or "格式" in err or "别名" in err) else "E_CONNECT"
-        raise CliError(ecode, err, "确认对方已开启共享、在弹窗里点击「允许」，且用户 ID / 用户名正确。")
+        ecode = "E_AUTH" if ("拒绝" in err or "认证" in err or "授权" in err or "密码" in err) else "E_USAGE" if ("占用" in err or "格式" in err or "别名" in err) else "E_CONNECT"
+        raise CliError(ecode, err, "确认对方已开启共享、在弹窗里点击「允许」（或无人值守密码正确），且用户 ID / 用户名正确。")
+
+    rd = None
+    if getattr(a, "desktop", False):
+        ctx.note("正在拉起内置远程桌面…")
+        rd = sshhosts.open_remote_desktop(r["alias"])
 
     def text():
         head = "✓ 已连接共享设备「%s」（%s）%s" % (r["alias"], r["code"], "，已自动配置免密密钥" if r["key_ok"] else "（密钥配置未完成：%s）" % r["key_error"])
         lines = [head]
         if r.get("account"):
             lines.append("  主控账号：%s" % r["account"])
+        if rd is not None:
+            lines.append("  远程桌面：%s" % ("已打开（%s）" % rd.get("mode", "p2p") if rd.get("ok") else "未打开：%s" % rd.get("error", "")))
         if r["key_ok"]:
             lines.append("  之后可直接：")
             lines.append("    ssh %s" % r["alias"])
             lines.append("    coderland exec %s -- <命令>" % r["alias"])
         return "\n".join(lines)
 
-    ctx.out({"alias": r["alias"], "code": r["code"], "account": r["account"], "key_ok": r["key_ok"],
-             "key_error": r["key_error"], "host": r["host"], "note": r["note"]}, text)
+    out_d = {"alias": r["alias"], "code": r["code"], "account": r["account"], "key_ok": r["key_ok"],
+             "key_error": r["key_error"], "host": r["host"], "note": r["note"]}
+    if rd is not None:
+        out_d["rdesk"] = rd
+    ctx.out(out_d, text)
     if a.shell and interactive:
         return subprocess.call(["ssh", r["alias"]])
     return 0
@@ -537,6 +548,8 @@ def register(sub, parent, Fmt):
                                "--json 输出：{\"ok\":true,\"alias\":\"bro2\",\"code\":\"482910374\",\"account\":\"...\",\"key_ok\":true,\"host\":{...}}\n")
     sp.add_argument("code", help="对方的用户 ID（设置页可见，如 482910374）或码境用户名")
     sp.add_argument("-a", "--alias", help="主机备注/别名（如 bro2，用于 ssh bro2；留空交互输入）")
+    sp.add_argument("-p", "--password", default="", help="可选：对方设置的无人值守密码（免弹窗直接连接）")
+    sp.add_argument("--desktop", action="store_true", help="连接完成后直接打开内置远程桌面")
     sp.add_argument("--shell", action="store_true", help="配置完成后直接进入交互式 ssh 终端")
     sp.add_argument("--no-browser", action="store_true", help="需要登录时不自动打开浏览器，只打印授权链接")
     sp.add_argument("--login-timeout", type=int, default=300, metavar="秒", help="等待浏览器登录授权的超时秒数（默认 300）")

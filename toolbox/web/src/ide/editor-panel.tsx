@@ -90,7 +90,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, onStatus 
 
   useEffect(() => {
     const e = monaco.editor.create(box.current!, {
-      theme: themeOf(dark), automaticLayout: true, fontSize: 15, lineHeight: 24, fontFamily: 'Consolas, "Cascadia Mono", "Microsoft YaHei UI", monospace',
+      theme: themeOf(dark), automaticLayout: true, fontSize: 15, lineHeight: 24, fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace',
       minimap: { enabled: false }, scrollBeyondLastLine: false, renderWhitespace: 'selection', smoothScrolling: true, padding: { top: 6 },
     })
     ed.current = e

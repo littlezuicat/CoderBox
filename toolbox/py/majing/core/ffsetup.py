@@ -28,6 +28,10 @@ def find():
     for d in (here, os.path.join(here, "ffmpeg"), install_dir()):
         if os.path.exists(os.path.join(d, "ffmpeg" + exe)) and os.path.exists(os.path.join(d, "ffprobe" + exe)):
             return d
+    if sys.platform == "darwin":
+        for d in ("/opt/homebrew/bin", "/usr/local/bin"):
+            if os.path.exists(os.path.join(d, "ffmpeg")) and os.path.exists(os.path.join(d, "ffprobe")):
+                return d
     f, p = shutil.which("ffmpeg"), shutil.which("ffprobe")
     if f and p:
         return os.path.dirname(f)
@@ -35,6 +39,8 @@ def find():
 
 
 def download(progress=lambda got, total: None, cancelled=lambda: False):
+    if sys.platform == "darwin":
+        raise IOError("macOS 请在终端运行 brew install ffmpeg 安装（安装完成后重新打开格式转换页即可识别）")
     d = install_dir()
     os.makedirs(os.path.dirname(d), exist_ok=True)
     part = d + ".tar.xz.part"

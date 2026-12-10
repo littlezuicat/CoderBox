@@ -71,8 +71,11 @@ _REV_SLOT = 2
 
 # ------------------------------------------------------------------ 路径与隔离环境
 def home_dir():
+    # 注意：macOS 版 RustDesk 内部对配置目录路径执行 `replace("Application Support", "Preferences")`，
+    # 若 HOME 自身含 "Application Support" 会把整段 HOME 替换跑偏导致读不到 RustDesk2.toml；
+    # 因此 macOS 固定放在 ~/.local/share/MajingToolbox/rustdesk_home（与 payload 目录一致且不含该字样）。
     if sys.platform == "darwin":
-        d = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "MajingToolbox", "rustdesk_home")
+        d = os.path.join(os.path.expanduser("~"), ".local", "share", "MajingToolbox", "rustdesk_home")
     else:
         base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
         d = os.path.join(base, "MajingToolbox", "rustdesk_home")

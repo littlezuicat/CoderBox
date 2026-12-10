@@ -1,0 +1,13 @@
+---
+import { SITE } from 'astrowind:config';
+import light from '~/assets/images/logo-light.svg';
+import dark from '~/assets/images/logo-dark.svg';
+---
+
+<span class="flex items-center gap-1.5 ml-1 rtl:ml-0 rtl:mr-1">
+  <img src={light.src} alt="" width="57" height="28" class="h-7 w-auto dark:hidden" />
+  <img src={dark.src} alt="" width="57" height="28" class="hidden h-7 w-auto dark:block" />
+  <span class="text-xl md:text-lg font-bold text-gray-900 whitespace-nowrap dark:text-white tracking-tight">
+    {SITE?.name}
+  </span>
+</span>

@@ -1140,6 +1140,13 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
   const [vscNote, setVscNote] = useState<Record<string, string>>({})      // 后台自动装 VS Code Server 的进度小字（按主机）
   const [vscBusy, setVscBusy] = useState<Record<string, boolean>>({})      // 正在“准备环境并用 VS Code 打开”的主机
   const [rdBusy, setRdBusy] = useState<Record<string, boolean>>({})        // 正在拉起内置远程桌面的主机
+  const [rdSetup, setRdSetup] = useState<{ alias: string; installed: boolean; installed_ver: string; running: boolean } | null>(null)
+  const [rdSetupBusy, setRdSetupBusy] = useState(false)
+  const [rdSetupProg, setRdSetupProg] = useState<{ pct: number; text: string }>({ pct: 0, text: '' })
+  const [rdSetupErr, setRdSetupErr] = useState('')
+  useEvent('rdesk:setup', (e: any) => {
+    if (e && typeof e.pct === 'number') setRdSetupProg({ pct: e.pct, text: e.text || '' })
+  })
   useEvent('vsc:progress', (e: any) => setVscNote((m) => ({ ...m, [e.alias]: e.auto ? `正在后台给服务器装 VS Code Server ${e.pct ? e.pct + '%' : ''}` : `准备 VS Code 环境：${e.text}` })))
   useEvent('vsc:done', (e: any) => { if (e.auto) setVscNote((m) => { const n = { ...m }; delete n[e.alias]; return n }) })
   useEvent('vsc:open', (e: any) => {
@@ -1240,11 +1247,32 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
       if (r?.ok) {
         const modeLabel = r.mode === 'lan' ? '局域网直连' : r.mode === 'relay' ? '中转' : (r.tun_active && r.tun_bypassed ? 'P2P 直连 · 已绕过 TUN' : 'P2P 直连')
         setNote(`已打开 ${alias} 远程桌面（${modeLabel}）`)
+      } else if (r?.need_setup) {
+        setRdSetupErr('')
+        setRdSetupProg({ pct: 0, text: '' })
+        setRdSetup({ alias, installed: !!r.installed, installed_ver: r.installed_ver || '', running: !!r.running })
       } else {
         setNote(`${alias}：${r?.error || '没能打开远程桌面'}`)
       }
     } finally {
       setRdBusy((m) => ({ ...m, [alias]: false }))
+    }
+  }
+  const runRemoteSetup = async () => {
+    if (!rdSetup || rdSetupBusy) return
+    const targetAlias = rdSetup.alias
+    setRdSetupBusy(true); setRdSetupErr(''); setRdSetupProg({ pct: 2, text: '正在准备…' })
+    try {
+      const r = await api.rdesk_setup(targetAlias)
+      if (r?.ok) {
+        const modeLabel = r.mode === 'lan' ? '局域网直连' : r.mode === 'relay' ? '中转' : (r.tun_active && r.tun_bypassed ? 'P2P 直连 · 已绕过 TUN' : 'P2P 直连')
+        setNote(`已打开 ${targetAlias} 远程桌面（${modeLabel}）`)
+        setRdSetup(null)
+      } else {
+        setRdSetupErr(r?.error || '自动安装或启动失败')
+      }
+    } finally {
+      setRdSetupBusy(false)
     }
   }
   const choose = (a: string) => { if (a === sel) return; picked.current = true; setSel(a); if (ide) return; if (tab === 1) openTerm(a); else if (tab === 0) openFiles(a) }
@@ -1352,6 +1380,31 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
     <>
       <HostDialog open={!!dlg} host={dlg?.host || null} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} />
       <ShareDialog open={shareOpen} st={share} hosts={hosts} onClose={() => setShareOpen(false)} onConnected={onSaved} />
+      <Dialog open={!!rdSetup} onClose={() => !rdSetupBusy && setRdSetup(null)} PaperProps={{ sx: { borderRadius: 3, width: 440 } }}>
+        <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>
+          {rdSetup?.installed ? '更新并启动码境工具箱' : '安装码境工具箱'}
+        </DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" sx={{ mb: rdSetupBusy || rdSetupErr ? 1.5 : 0 }}>
+            {rdSetup?.installed
+              ? `主机“${rdSetup.alias}”已安装码境工具箱${rdSetup.installed_ver ? `（v${rdSetup.installed_ver}）` : ''}，但未运行或版本过旧。是否自动更新到最新版并打开远程桌面？`
+              : `主机“${rdSetup?.alias || ''}”尚未安装码境工具箱，是否自动安装最新版并打开远程桌面？`}
+          </Typography>
+          {rdSetupBusy && (
+            <Box sx={{ mt: 1 }}>
+              <LinearProgress variant={rdSetupProg.pct > 0 ? 'determinate' : 'indeterminate'} value={rdSetupProg.pct} sx={{ borderRadius: 1, height: 6, mb: 0.8 }} />
+              <Typography variant="caption" color="text.secondary">{rdSetupProg.text || '正在处理…'}</Typography>
+            </Box>
+          )}
+          {rdSetupErr && <Alert severity="error" sx={{ borderRadius: 2, mt: 1 }}>{rdSetupErr}</Alert>}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setRdSetup(null)} sx={rounded} disabled={rdSetupBusy}>取消</Button>
+          <Button variant="contained" onClick={runRemoteSetup} sx={rounded} disabled={rdSetupBusy}>
+            {rdSetupBusy ? '处理中…' : (rdSetup?.installed ? '更新并连接' : '安装并连接')}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </>
   )
   if (ide) {

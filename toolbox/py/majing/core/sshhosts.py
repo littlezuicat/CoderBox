@@ -1491,7 +1491,7 @@ def open_remote_desktop(alias, force_relay=False):
             "    $j = Get-Content $p -Raw | ConvertFrom-Json; "
             "    $body = @{ caller_ip = '%s' } | ConvertTo-Json -Compress; "
             "    $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/prep') -Method Post "
-            "      -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json' -Body $body -TimeoutSec 15; "
+            "      -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json' -Body $body -TimeoutSec 30; "
             "    $r | ConvertTo-Json -Compress; exit 0 "
             "  } catch {} "
             "} "
@@ -1505,10 +1505,24 @@ def open_remote_desktop(alias, force_relay=False):
             "    @{ ok = $true; kind = 'win-rustdesk'; rd_id = $id; rd_pw = ''; lan_ips = $ips } | ConvertTo-Json -Compress; exit 0 "
             "  } "
             "} "
-            "'{\"ok\":false,\"reason\":\"not_running\"}'"
+            "$instDir = ''; $instVer = ''; "
+            "try { "
+            "  $k = Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ClaudeToolbox' -ErrorAction Stop; "
+            "  if ($k.InstallLocation) { $instDir = [string]$k.InstallLocation }; "
+            "  if ($k.DisplayVersion) { $instVer = [string]$k.DisplayVersion } "
+            "} catch {}; "
+            "if (-not $instDir) { $instDir = Join-Path $env:LOCALAPPDATA 'Programs\\ClaudeToolbox' }; "
+            "$exeP = Join-Path $instDir 'ClaudeToolbox.exe'; "
+            "$metaP = Join-Path $instDir 'install.json'; "
+            "$hasExe = Test-Path $exeP; "
+            "if ($hasExe -and (Test-Path $metaP)) { "
+            "  try { $mj = Get-Content $metaP -Raw | ConvertFrom-Json; if ($mj.version) { $instVer = [string]$mj.version } } catch {} "
+            "}; "
+            "$running = @(Get-Process -Name 'ClaudeToolbox' -ErrorAction SilentlyContinue).Count -gt 0; "
+            "@{ ok = $false; need_setup = $true; os = 'windows'; installed = $hasExe; installed_ver = $instVer; install_dir = $instDir; running = $running } | ConvertTo-Json -Compress"
         ) % (my_pub.replace("'", ""))
         enc = base64.b64encode(ps_rpc.encode("utf-16-le")).decode("ascii")
-        _cr, out_r, _er = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, timeout=22)
+        _cr, out_r, _er = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, timeout=36)
         raw_r = (out_r or "").strip()
         m_json = re.search(r"\{.*\}", raw_r, re.S)
         if m_json:
@@ -1531,6 +1545,18 @@ def open_remote_desktop(alias, force_relay=False):
                 if not r.get("ok"):
                     return r
                 return {**r, "alias": alias, "kind": dw.get("kind") or "toolbox-win-ssh"}
+            if isinstance(dw, dict) and dw.get("need_setup"):
+                return {
+                    "ok": False,
+                    "need_setup": True,
+                    "os": "windows",
+                    "alias": alias,
+                    "installed": bool(dw.get("installed")),
+                    "installed_ver": str(dw.get("installed_ver") or ""),
+                    "install_dir": str(dw.get("install_dir") or ""),
+                    "running": bool(dw.get("running")),
+                    "error": "“%s”当前未运行最新版码境工具箱。" % alias,
+                }
         return {"ok": False, "error": "“%s”当前未运行最新版码境工具箱（请先在对方电脑更新并打开码境工具箱）。" % alias}
 
     # 3) 兜底：对端是普通 Linux SSH 主机且装了 RustDesk（如工作站）
@@ -1570,6 +1596,383 @@ def open_remote_desktop(alias, force_relay=False):
                 return r
             return {**r, "alias": alias, "kind": "linux"}
     return {"ok": False, "error": "这台主机未运行码境工具箱（也未安装 RustDesk），无法直接打开远程桌面。"}
+
+
+_REMOTE_WIN_SETUP_PS = r"""
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+$TargetVer = '__TARGET_VER__'
+$ExeVer    = '__EXE_VER__'
+$ExeUrl    = '__EXE_URL__'
+$ExeSha    = '__EXE_SHA__'
+$ExeSize   = [int64]__EXE_SIZE__
+$PlUrl     = '__PL_URL__'
+$PlSha     = '__PL_SHA__'
+$PlSize    = [int64]__PL_SIZE__
+
+function Emit-Prog([int]$pct, [string]$msg) {
+  [Console]::Out.WriteLine("PROG $pct $msg")
+  [Console]::Out.Flush()
+}
+
+function Download-Checked([string]$url, [string]$dest, [string]$expectSha, [int64]$expectSize, [int]$pStart, [int]$pEnd, [string]$label) {
+  $part = $dest + '.part'
+  New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent) | Out-Null
+  $req = [System.Net.HttpWebRequest]::Create($url)
+  $req.UserAgent = 'MajingToolbox-RemoteSetup'
+  $req.Timeout = 30000
+  $req.ReadWriteTimeout = 60000
+  $resp = $req.GetResponse()
+  $total = $resp.ContentLength
+  if ($total -le 0) { $total = $expectSize }
+  $stream = $resp.GetResponseStream()
+  $fs = [System.IO.File]::Create($part)
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $buf = New-Object byte[] 262144
+  [int64]$got = 0
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $lastMs = -1000
+  try {
+    while (($n = $stream.Read($buf, 0, $buf.Length)) -gt 0) {
+      $fs.Write($buf, 0, $n)
+      $sha.TransformBlock($buf, 0, $n, $null, 0) | Out-Null
+      $got += $n
+      if ($sw.ElapsedMilliseconds - $lastMs -ge 600) {
+        $lastMs = $sw.ElapsedMilliseconds
+        $frac = if ($total -gt 0) { [Math]::Min(1.0, $got / [double]$total) } else { 0.0 }
+        $pct = [int]($pStart + ($pEnd - $pStart) * $frac)
+        $gMB = [Math]::Round($got / 1048576.0, 1)
+        $tMB = [Math]::Round($total / 1048576.0, 1)
+        Emit-Prog $pct ("{0} ({1:0.0} / {2:0.0} MB)" -f $label, $gMB, $tMB)
+      }
+    }
+    $sha.TransformFinalBlock($buf, 0, 0) | Out-Null
+  } finally {
+    $fs.Close(); $stream.Close(); $resp.Close()
+  }
+  $gotSha = ([System.BitConverter]::ToString($sha.Hash) -replace '-', '').ToLowerInvariant()
+  if ($expectSize -gt 0 -and $got -ne $expectSize) {
+    Remove-Item $part -Force -ErrorAction SilentlyContinue
+    throw ("下载不完整 ({0}/{1} 字节)" -f $got, $expectSize)
+  }
+  if ($expectSha -and $gotSha -ne $expectSha.ToLowerInvariant()) {
+    Remove-Item $part -Force -ErrorAction SilentlyContinue
+    throw "下载文件校验失败（SHA-256 不匹配）"
+  }
+  Move-Item -Force $part $dest
+}
+
+try {
+  Emit-Prog 4 '正在检查目标主机安装状态…'
+  $instDir = ''
+  try {
+    $k = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeToolbox' -ErrorAction Stop
+    if ($k.InstallLocation) { $instDir = [string]$k.InstallLocation }
+  } catch {}
+  if (-not $instDir) { $instDir = Join-Path $env:LOCALAPPDATA 'Programs\ClaudeToolbox' }
+  $exePath = Join-Path $instDir 'ClaudeToolbox.exe'
+  $installed = Test-Path $exePath
+  $needExe = $true
+  if ($installed -and $ExeSha) {
+    $curSha = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($curSha -eq $ExeSha.ToLowerInvariant()) { $needExe = $false }
+  }
+
+  $updDir = Join-Path $env:LOCALAPPDATA 'MajingToolbox\update'
+  New-Item -ItemType Directory -Force -Path $updDir | Out-Null
+
+  if ($needExe) {
+    $lbl = if ($installed) { '检测到旧版工具箱，正在下载最新版' } else { '未安装码境工具箱，正在下载最新版' }
+    Emit-Prog 8 ($lbl + '…')
+    $dlExe = Join-Path $updDir ("MajingToolbox-{0}.exe" -f $ExeVer)
+    $useCache = $false
+    if (Test-Path $dlExe) {
+      $cSha = (Get-FileHash $dlExe -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($cSha -eq $ExeSha.ToLowerInvariant()) { $useCache = $true }
+    }
+    if (-not $useCache) {
+      Download-Checked $ExeUrl $dlExe $ExeSha $ExeSize 10 66 $lbl
+    }
+    Emit-Prog 70 '正在安装最新版码境工具箱…'
+    Get-Process -Name 'ClaudeToolbox' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 600
+    New-Item -ItemType Directory -Force -Path $instDir | Out-Null
+    if (Test-Path $exePath) {
+      try { Remove-Item $exePath -Force -ErrorAction Stop } catch {
+        $old = $exePath + '.old'
+        Remove-Item $old -Force -ErrorAction SilentlyContinue
+        Move-Item -Force $exePath $old
+      }
+    }
+    Copy-Item -Force $dlExe $exePath
+    Remove-Item $dlExe -Force -ErrorAction SilentlyContinue
+    $unixNow = [int64]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
+    $meta = @{ version = $TargetVer; installed_at = $unixNow; dir = $instDir; from = 'remote-setup' } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText((Join-Path $instDir 'install.json'), $meta, [Text.UTF8Encoding]::new($false))
+
+    # 快捷方式与卸载注册表项（纯当前用户，无需管理员）
+    try {
+      $ws = New-Object -ComObject WScript.Shell
+      $deskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '码境工具箱.lnk'
+      if (-not $installed -or -not (Test-Path $deskLnk)) {
+        $s = $ws.CreateShortcut($deskLnk); $s.TargetPath = $exePath; $s.WorkingDirectory = $instDir; $s.IconLocation = "$exePath,0"; $s.Description = '码境工具箱'; $s.Save()
+      }
+      $smDir = Join-Path ([Environment]::GetFolderPath('Programs')) '码境工具箱'
+      New-Item -ItemType Directory -Force -Path $smDir | Out-Null
+      $smLnk = Join-Path $smDir '码境工具箱.lnk'
+      $s2 = $ws.CreateShortcut($smLnk); $s2.TargetPath = $exePath; $s2.WorkingDirectory = $instDir; $s2.IconLocation = "$exePath,0"; $s2.Description = '码境工具箱'; $s2.Save()
+    } catch {}
+    try {
+      $reg = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeToolbox'
+      New-Item -Path $reg -Force | Out-Null
+      Set-ItemProperty -Path $reg -Name 'DisplayName' -Value '码境工具箱'
+      Set-ItemProperty -Path $reg -Name 'DisplayVersion' -Value $TargetVer
+      Set-ItemProperty -Path $reg -Name 'Publisher' -Value 'zuicat'
+      Set-ItemProperty -Path $reg -Name 'InstallLocation' -Value $instDir
+      Set-ItemProperty -Path $reg -Name 'DisplayIcon' -Value "$exePath,0"
+      Set-ItemProperty -Path $reg -Name 'UninstallString' -Value "`"$exePath`" --uninstall"
+      Set-ItemProperty -Path $reg -Name 'URLInfoAbout' -Value 'https://www.zuicat.cn/'
+      Set-ItemProperty -Path $reg -Name 'NoModify' -Type DWord -Value 1
+      Set-ItemProperty -Path $reg -Name 'NoRepair' -Type DWord -Value 1
+      Set-ItemProperty -Path $reg -Name 'EstimatedSize' -Type DWord -Value ([int]($ExeSize / 1024))
+    } catch {}
+  } else {
+    Emit-Prog 50 '检测到已安装最新核心程序，检查增量更新…'
+  }
+
+  $plStore = Join-Path $env:LOCALAPPDATA 'MajingToolbox\payload'
+  $plDir = Join-Path $plStore $TargetVer
+  $plOk = Join-Path $plDir '.ok'
+  if ($PlUrl -and $TargetVer -ne $ExeVer -and -not (Test-Path $plOk)) {
+    Emit-Prog 74 ("正在同步最新更新包 (v{0})…" -f $TargetVer)
+    $dlPl = Join-Path $updDir ("payload-{0}.zip" -f $TargetVer)
+    Download-Checked $PlUrl $dlPl $PlSha $PlSize 75 84 '正在下载更新包'
+    $plTmp = $plDir + '.tmp'
+    if (Test-Path $plTmp) { Remove-Item $plTmp -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $plStore | Out-Null
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($dlPl, $plTmp)
+    if (Test-Path $plDir) { Remove-Item $plDir -Recurse -Force }
+    Move-Item -Force $plTmp $plDir
+    $unixNow2 = [int64]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
+    [IO.File]::WriteAllText($plOk, $unixNow2.ToString(), [Text.Encoding]::ASCII)
+    Remove-Item $dlPl -Force -ErrorAction SilentlyContinue
+  }
+  if (Test-Path $plDir) {
+    $lch = Join-Path $plDir '.launching'
+    $ver = Join-Path $plDir '.verified'
+    if ((Test-Path $lch) -and -not (Test-Path $ver)) { Remove-Item $lch -Force -ErrorAction SilentlyContinue }
+  }
+
+  # 确保重启为最新版并清理旧回环桥文件
+  Get-Process -Name 'ClaudeToolbox' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 400
+  $rpcFile = Join-Path $env:LOCALAPPDATA 'MajingToolbox\rdesk_local.json'
+  Remove-Item $rpcFile -Force -ErrorAction SilentlyContinue
+
+  Emit-Prog 88 '正在目标主机桌面会话启动码境工具箱…'
+  $taskName = 'MajingToolboxRemoteLaunch'
+  $escapedExe = [System.Security.SecurityElement]::Escape($exePath)
+  $escapedDir = [System.Security.SecurityElement]::Escape($instDir)
+  $xml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>$escapedExe</Command>
+      <Arguments>--autostart</Arguments>
+      <WorkingDirectory>$escapedDir</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"@
+  $xmlFile = Join-Path $env:TEMP 'mj_remote_launch.xml'
+  [IO.File]::WriteAllText($xmlFile, $xml, [Text.Encoding]::Unicode)
+  schtasks.exe /Create /TN $taskName /XML $xmlFile /F | Out-Null
+  schtasks.exe /Run /TN $taskName | Out-Null
+  Start-Sleep -Milliseconds 600
+  schtasks.exe /Delete /TN $taskName /F | Out-Null
+  Remove-Item $xmlFile -Force -ErrorAction SilentlyContinue
+
+  Emit-Prog 92 '正在等待远程桌面服务就绪…'
+  $ready = $false
+  for ($i = 0; $i -lt 90; $i++) {
+    Start-Sleep -Milliseconds 500
+    if (Test-Path $rpcFile) {
+      try {
+        $j = Get-Content $rpcFile -Raw | ConvertFrom-Json
+        if ($j.port -and $j.token) {
+          $tc = New-Object System.Net.Sockets.TcpClient
+          $ar = $tc.BeginConnect('127.0.0.1', [int]$j.port, $null, $null)
+          if ($ar.AsyncWaitHandle.WaitOne(400, $false)) {
+            $tc.EndConnect($ar); $tc.Close(); $ready = $true; break
+          }
+          $tc.Close()
+        }
+      } catch {}
+    }
+  }
+  if ($ready) {
+    [Console]::Out.WriteLine('DONE_OK')
+    [Console]::Out.Flush()
+  } else {
+    $alive = @(Get-Process -Name 'ClaudeToolbox' -ErrorAction SilentlyContinue).Count -gt 0
+    if ($alive) {
+      [Console]::Out.WriteLine('DONE_ERR 码境工具箱已启动但初始化超时，请稍后再点一次「远程桌面」。')
+    } else {
+      [Console]::Out.WriteLine('DONE_ERR 已完成安装/更新，但目标主机当前没有已登录的桌面会话，请在对方电脑登录后重试。')
+    }
+    [Console]::Out.Flush()
+  }
+} catch {
+  [Console]::Out.WriteLine('DONE_ERR ' + $_.Exception.Message)
+  [Console]::Out.Flush()
+  exit 1
+}
+"""
+
+
+def setup_remote_desktop(alias, on_progress=None):
+    """在远程 Windows SSH 主机上全自动检查→安装或更新最新版码境工具箱→在桌面会话静默启动→打开远程桌面。"""
+    import requests
+    from majing import APP_VERSION
+    from majing.core import updater
+
+    def emit(pct, text):
+        if on_progress:
+            try:
+                on_progress(int(pct), str(text))
+            except Exception:                                # noqa: BLE001
+                pass
+
+    emit(2, "正在获取最新版本信息…")
+    try:
+        resp = requests.get(
+            updater.BASE_URL + "version.json",
+            params={"t": int(time.time())},
+            timeout=12,
+            headers={"User-Agent": "MajingToolbox/" + APP_VERSION, "Cache-Control": "no-cache"},
+        )
+        resp.raise_for_status()
+        meta = json.loads(resp.content[:16384].decode("utf-8"))
+        target_ver = str(meta["version"])
+        exe_name = str(meta["exe"])
+        exe_sha = str(meta["sha256"]).lower()
+        exe_size = int(meta["size"])
+        exe_ver = str(meta.get("exe_version") or target_ver)
+        if not updater.EXE_RE.match(exe_name) or not updater.SHA_RE.match(exe_sha):
+            raise ValueError("版本信息格式异常")
+        exe_url = updater.BASE_URL + exe_name
+        pl = meta.get("payload") if isinstance(meta.get("payload"), dict) else None
+        pl_url, pl_sha, pl_size = "", "", 0
+        if pl and updater.PAYLOAD_RE.match(str(pl.get("file") or "")) and updater.SHA_RE.match(str(pl.get("sha256") or "").lower()):
+            pl_url = updater.BASE_URL + "payload/" + str(pl["file"])
+            pl_sha = str(pl["sha256"]).lower()
+            pl_size = int(pl.get("size") or 0)
+    except Exception as e:                                   # noqa: BLE001
+        return {"ok": False, "error": "获取最新版下载信息失败：%s" % e}
+
+    try:
+        c = exec_client(alias)
+    except Exception as e:                                   # noqa: BLE001
+        drop_exec(alias)
+        return {"ok": False, "error": "连不上主机“%s”：%s" % (alias, e)}
+
+    ps = (
+        _REMOTE_WIN_SETUP_PS
+        .replace("__TARGET_VER__", target_ver)
+        .replace("__EXE_VER__", exe_ver)
+        .replace("__EXE_URL__", exe_url)
+        .replace("__EXE_SHA__", exe_sha)
+        .replace("__EXE_SIZE__", str(exe_size))
+        .replace("__PL_URL__", pl_url)
+        .replace("__PL_SHA__", pl_sha)
+        .replace("__PL_SIZE__", str(pl_size))
+    )
+    # 用极短的 -EncodedCommand 引导器从 stdin 接收 UTF-8 BOM 的 Base64 脚本并落地执行（绕开 Windows cmd.exe 8191 字符命令行上限与 GBK 编码问题）
+    loader_ps = (
+        "$b = [Console]::In.ReadToEnd().Trim(); "
+        "$f = Join-Path $env:TEMP ('mj_setup_' + $PID + '.ps1'); "
+        "[IO.File]::WriteAllBytes($f, [Convert]::FromBase64String($b)); "
+        "try { & $f } finally { Remove-Item $f -Force -ErrorAction SilentlyContinue }"
+    )
+    loader_enc = base64.b64encode(loader_ps.encode("utf-16-le")).decode("ascii")
+    payload_b64 = base64.b64encode(ps.encode("utf-8-sig")).decode("ascii") + "\n"
+    try:
+        chan = c.get_transport().open_session()
+        chan.settimeout(360)
+        chan.exec_command("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + loader_enc)
+        chan.sendall(payload_b64.encode("ascii"))
+        chan.shutdown_write()
+        done_ok = False
+        done_err = ""
+        buf = b""
+        err_chunks = []
+        while True:
+            got_any = False
+            while chan.recv_ready():
+                chunk = chan.recv(4096)
+                if not chunk:
+                    break
+                got_any = True
+                buf += chunk
+                while b"\n" in buf:
+                    raw_ln, buf = buf.split(b"\n", 1)
+                    line = raw_ln.decode("utf-8", "replace").strip()
+                    if line.startswith("PROG "):
+                        parts = line.split(" ", 2)
+                        if len(parts) == 3 and parts[1].isdigit():
+                            emit(int(parts[1]), parts[2])
+                    elif line == "DONE_OK":
+                        done_ok = True
+                    elif line.startswith("DONE_ERR "):
+                        done_err = line[9:].strip()
+            while chan.recv_stderr_ready():
+                ec = chan.recv_stderr(4096)
+                if not ec:
+                    break
+                got_any = True
+                if len(err_chunks) < 16:
+                    err_chunks.append(ec)
+            if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
+                break
+            if not got_any:
+                time.sleep(0.08)
+        if buf:
+            line = buf.decode("utf-8", "replace").strip()
+            if line == "DONE_OK":
+                done_ok = True
+            elif line.startswith("DONE_ERR "):
+                done_err = line[9:].strip()
+        try:
+            chan.close()
+        except Exception:                                    # noqa: BLE001
+            pass
+        err_txt = b"".join(err_chunks).decode("utf-8", "replace").strip()
+        if not done_ok:
+            return {"ok": False, "error": done_err or err_txt[:240] or "远程安装/更新未完成。"}
+    except Exception as e:                                   # noqa: BLE001
+        drop_exec(alias)
+        return {"ok": False, "error": "远程安装过程出错：%s" % e}
+
+    emit(96, "工具箱已就绪，正在打开远程桌面…")
+    return open_remote_desktop(alias)
 
 
 def setup_key_all(progress=None):

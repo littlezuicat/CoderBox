@@ -152,7 +152,7 @@ function SheetView({ pv, onMeta }: { pv: Loaded; onMeta: (s: string) => void }) 
         {grid.rows.length === 0 ? (
           <Typography sx={{ p: 3, color: 'text.disabled', fontSize: 14 }}>这个工作表是空的</Typography>
         ) : (
-          <Box component="table" sx={{ borderCollapse: 'separate', borderSpacing: 0, fontSize: 12.5, fontFamily: 'Consolas, "Microsoft YaHei UI", monospace',
+          <Box component="table" sx={{ borderCollapse: 'separate', borderSpacing: 0, fontSize: 12.5, fontFamily: 'Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
             '& td, & th': { border: 0, borderRight: 1, borderBottom: 1, borderColor: 'divider', px: 1, py: '3px', whiteSpace: 'pre', maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', height: 24 },
             '& th': { position: 'sticky', top: 0, zIndex: 2, bgcolor: 'background.default', color: 'text.secondary', fontWeight: 500, textAlign: 'center' },
             '& th.rn': { position: 'sticky', left: 0, zIndex: 1, top: 'auto', minWidth: 42 }, '& th.corner': { left: 0, zIndex: 3 } }}>
@@ -209,7 +209,7 @@ export function MdView({ text, dark }: { text: string; dark: boolean }) {
         '& h1': { fontSize: '2em', pb: 0.6, borderBottom: 1, borderColor: 'divider' }, '& h2': { fontSize: '1.5em', pb: 0.5, borderBottom: 1, borderColor: 'divider' }, '& h3': { fontSize: '1.2em' },
         '& p, & ul, & ol, & blockquote, & pre, & table': { my: 1.4 }, '& ul, & ol': { pl: 3.2 }, '& li': { my: 0.3 },
         '& a': { color: 'primary.main', textDecoration: 'none', '&:hover': { textDecoration: 'underline' } },
-        '& code': { fontFamily: 'Consolas, "Cascadia Mono", monospace', fontSize: '0.88em', bgcolor: code, px: 0.7, py: 0.15, borderRadius: 0.8 },
+        '& code': { fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", monospace', fontSize: '0.88em', bgcolor: code, px: 0.7, py: 0.15, borderRadius: 0.8 },
         '& pre': { bgcolor: code, p: 1.6, borderRadius: 1.2, overflow: 'auto', '& code': { bgcolor: 'transparent', p: 0, fontSize: '0.86em' } },
         '& blockquote': { m: 0, my: 1.4, pl: 2, borderLeft: 4, borderColor: 'divider', color: 'text.secondary' },
         '& table': { borderCollapse: 'collapse', display: 'block', overflow: 'auto', '& th, & td': { border: 1, borderColor: 'divider', px: 1.4, py: 0.6 }, '& th': { bgcolor: code } },

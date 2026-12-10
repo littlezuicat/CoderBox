@@ -197,9 +197,9 @@ function LogDialog({ id, name, onClose }: { id: string | null; name: string; onC
         <IconButton size="small" onClick={load} disabled={busy}>{busy ? <CircularProgress size={16} /> : <RefreshRounded fontSize="small" />}</IconButton>
       </DialogTitle>
       <DialogContent>
-        {path && <Typography sx={{ fontSize: 12, color: 'text.secondary', mb: 1, fontFamily: 'Consolas, monospace', wordBreak: 'break-all' }}>{path}</Typography>}
+        {path && <Typography sx={{ fontSize: 12, color: 'text.secondary', mb: 1, fontFamily: 'Menlo, Monaco, Consolas, monospace', wordBreak: 'break-all' }}>{path}</Typography>}
         {err ? <Typography color="error">{err}</Typography> : (
-          <Box component="pre" ref={box} sx={{ m: 0, height: '60vh', overflow: 'auto', fontSize: 12.5, lineHeight: 1.5, fontFamily: 'Consolas, "Cascadia Mono", monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-all', userSelect: 'text', bgcolor: (t) => (t.palette.mode === 'dark' ? '#1e1f27' : '#f5f5f5'), p: 1.2, borderRadius: 1 }}>{text || '正在读取…'}</Box>
+          <Box component="pre" ref={box} sx={{ m: 0, height: '60vh', overflow: 'auto', fontSize: 12.5, lineHeight: 1.5, fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-all', userSelect: 'text', bgcolor: (t) => (t.palette.mode === 'dark' ? '#1e1f27' : '#f5f5f5'), p: 1.2, borderRadius: 1 }}>{text || '正在读取…'}</Box>
         )}
       </DialogContent>
       <DialogActions><Button onClick={onClose}>关闭</Button></DialogActions>

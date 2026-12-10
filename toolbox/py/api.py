@@ -1413,6 +1413,8 @@ class Api:
 
     # ------------------------------------------------------------------ PPT
     def ppt_detect(self):
+        if sys.platform == "darwin":
+            return None
         if sys.platform != "win32":
             return "模拟引擎（开发）"
         return ppt_engine.detect()
@@ -1810,10 +1812,23 @@ class Api:
         except OSError as e:
             return {"ok": False, "error": "写入 ssh 配置失败：%s" % e}
         note = ""            # 2.0.6 起不再保存时自动配密钥：要用通用密钥，点主机右边的“+密钥”图标
+        try:
+            from majing.core import hostsync
+            if old_alias and old_alias != saved.get("alias"):
+                hostsync.mark_host_deleted(old_alias)
+            if saved.get("alias"):
+                hostsync.mark_host_updated(saved["alias"])
+        except Exception:
+            pass
         return {"ok": True, "host": saved, "note": note}
 
     def ssh_delete(self, alias):
         sshhosts.delete_host(alias)
+        try:
+            from majing.core import hostsync
+            hostsync.mark_host_deleted(alias)
+        except Exception:
+            pass
         return True
 
     def ssh_key_all(self):

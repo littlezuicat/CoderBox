@@ -319,5 +319,19 @@ class FakeEngine:
             shutil.rmtree(work, ignore_errors=True)
 
 
+class _UnsupportedEngine:
+    name = ""
+
+    def start(self):
+        raise RuntimeError("macOS 暂不支持本地 PPT 定图（依赖 Windows PowerPoint / WPS COM 接口）")
+
+    def close(self):
+        pass
+
+
 def make_engine():
-    return PptEngine() if sys.platform == "win32" else FakeEngine()
+    if sys.platform == "win32":
+        return PptEngine()
+    if sys.platform == "darwin":
+        return _UnsupportedEngine()
+    return FakeEngine()

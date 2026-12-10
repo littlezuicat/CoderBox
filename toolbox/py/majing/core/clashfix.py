@@ -24,7 +24,15 @@ class ClashFixError(Exception):
 
 
 def clash_dir():
-    d = os.environ.get("MAJING_CLASH_DIR") or os.path.join(os.environ.get("APPDATA", ""), "io.github.clash-verge-rev.clash-verge-rev")
+    env_d = os.environ.get("MAJING_CLASH_DIR")
+    if env_d:
+        d = env_d
+    elif os.name == "nt":
+        d = os.path.join(os.environ.get("APPDATA", ""), "io.github.clash-verge-rev.clash-verge-rev")
+    else:
+        d = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "io.github.clash-verge-rev.clash-verge-rev")
+        if not os.path.isdir(d):
+            d = os.path.join(os.path.expanduser("~"), ".config", "io.github.clash-verge-rev.clash-verge-rev")
     if not d or not os.path.isdir(d) or not os.path.exists(os.path.join(d, "verge.yaml")):
         raise ClashFixError("没找到 Clash Verge 的配置（只支持 Clash Verge Rev），请手动修改。")
     return d

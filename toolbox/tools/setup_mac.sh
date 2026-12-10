@@ -190,8 +190,8 @@ if [ ! -f "$RD_DMG" ] || [ "$(stat -f%z "$RD_DMG" 2>/dev/null || echo 0)" -lt 20
 fi
 echo "已就绪: ${RD_DMG} ($(du -h "$RD_DMG" | awk '{print $1}'))"
 
-# 预解压一份隔离 RustDesk.app 到工具箱专用目录（不污染系统 /Applications）
-RD_HOME="$HOME/Library/Application Support/MajingToolbox/rustdesk_home"
+# 预解压一份隔离 RustDesk.app 到工具箱专用目录（不污染系统 /Applications，路径不含 Application Support 以避开 RustDesk replace 缺陷）
+RD_HOME="$HOME/.local/share/MajingToolbox/rustdesk_home"
 RD_APP="${RD_HOME}/RustDesk.app"
 if [ ! -d "$RD_APP" ]; then
   mkdir -p "$RD_HOME"

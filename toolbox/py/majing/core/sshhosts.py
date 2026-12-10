@@ -1871,6 +1871,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                 "fi; "
                 "RD=''; "
                 "for cand in '/Applications/RustDesk.app/Contents/MacOS/RustDesk' "
+                "  \"$HOME/.local/share/MajingToolbox/rustdesk_home/RustDesk.app/Contents/MacOS/RustDesk\" "
                 "  \"$HOME/Library/Application Support/MajingToolbox/rustdesk_home/RustDesk.app/Contents/MacOS/RustDesk\"; do "
                 "  [ -x \"$cand\" ] && RD=\"$cand\" && break; "
                 "done; "

@@ -327,6 +327,7 @@ function KeyCard() {
 
 export default function SettingsPage({ pref, setPref, version, top, setTop }: { pref: 'light' | 'dark' | 'system'; setPref: (m: 'light' | 'dark' | 'system') => void; version: string; top?: boolean; setTop?: (v: boolean) => void }) {
   const [upd, setUpd] = useState('')
+  const [updateUrl, setUpdateUrl] = useState('')
   const [autoSt, setAutoSt] = useState<{ enabled: boolean; supported: boolean }>({ enabled: false, supported: true })
   const [autoBusy, setAutoBusy] = useState(false)
   const [autoErr, setAutoErr] = useState('')
@@ -343,8 +344,10 @@ export default function SettingsPage({ pref, setPref, version, top, setTop }: { 
   }
   // 点“检查更新”后，在这里直接给结果：最新就说最新；有新版就说发现新版并自动更新（后台下载、换好后自己重启）
   useEvent('update:state', (d: any) => {
+    setUpdateUrl(d.state === 'download' ? d.url : '')
     if (!waiting.current) return
-    if (d.state === 'ok') { waiting.current = false; setUpd(String(d.text).startsWith('有新版') ? `发现${String(d.text).slice(2)}（源码版不自动更新）` : '已是最新版本。') }
+    if (d.state === 'download') { waiting.current = false; setUpd(d.text) }
+    else if (d.state === 'ok') { waiting.current = false; setUpd(String(d.text).startsWith('有新版') ? `发现${String(d.text).slice(2)}（源码版不自动更新）` : d.text === '最新' ? '已是最新版本。' : d.text) }
     else if (d.state === 'busy') setUpd(`发现新版本，正在自动更新…${d.text.includes('%') ? ' ' + d.text.replace('更新中 ', '') : ''}`)
     else { waiting.current = false; setUpd('检查更新失败，稍后再试。') }
   })
@@ -369,6 +372,7 @@ export default function SettingsPage({ pref, setPref, version, top, setTop }: { 
           <EnhancedCard title="关于" icon={<InfoOutlined />}>
             <Row label="码境工具箱"><Typography color="text.secondary">v{version}</Typography></Row>
             <Button variant="outlined" size="small" sx={{ ...rounded, alignSelf: 'flex-start', mt: 0.5 }} onClick={() => { waiting.current = true; setUpd('正在检查…'); api.update_check() }}>检查更新</Button>
+            {updateUrl && <Button size="small" sx={{ alignSelf: 'flex-start' }} onClick={() => api.open_url(updateUrl)}>打开 macOS 下载页</Button>}
             {upd && <Typography variant="caption" color="text.secondary" sx={{ mt: 1 }}>{upd}</Typography>}
             <Typography variant="caption" color="text.disabled" component="div" sx={{ mt: 1.2 }}>
               内置远程桌面基于开源项目 RustDesk 1.5.5（AGPL-3.0）。

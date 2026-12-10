@@ -2,7 +2,7 @@
 """PC ↔ 手机端 SSH 主机配置端到端加密同步（方式 B：零改服务器，复用 /toolbox/api/vault）。
 
 设计要点：
-· 复用服务器上已运行的 vault_sync_server.py（密码保险库功能已废弃，不再维护），只上传本地加密后的密文。
+· 通过现有的同步服务上传本地加密后的 SSH 主机配置。
 · 与手机端 Android `HostSyncCrypto.kt` / `HostRepository.kt` 100% 字节级兼容：
   - KDF: Argon2id(t=3, m=64 MiB, p=4, len=32)
   - 加密: AES-256-GCM (WRAP_AAD=b"majing-sync-wrap-v1", BLOB_AAD=b"majing-sync-blob-v1")

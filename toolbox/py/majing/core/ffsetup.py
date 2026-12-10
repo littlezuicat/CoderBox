@@ -1,15 +1,26 @@
 # -*- coding: utf-8 -*-
 """ffmpeg 放在 %LOCALAPPDATA%\\MajingToolbox\\ffmpeg-8.1；进入工具箱时自动从 www.zuicat.cn 下载并校验 sha256。
 下载的是 .tar.xz（x86 BCJ + LZMA2 极限压缩，tools/pack_ffmpeg.py 生成），比原来的 zip 小四成，用标准库 tarfile/lzma 解压。"""
+import gzip
 import hashlib
 import os
+import platform
 import shutil
 import sys
 import tarfile
+import tempfile
 
 import requests
 
 from .. import APP_VERSION
+
+MAC_RELEASE = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/"
+MAC_BUILDS = {
+    "arm64": ("arm64", (19246198, "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa"),
+              (19207077, "d986a8ec7b030899fe66a8a288ed809a3543338705a3ce178cfb85869c5d80be")),
+    "x86_64": ("x64", (25296431, "929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106"),
+               (25239438, "d4da574d6e2e197bd259b47d69cf262df9e312af24ad960444f6d806d3d4c186")),
+}
 
 URL = os.environ.get("MAJING_FFMPEG_URL") or "https://www.zuicat.cn/toolbox/ffmpeg-8.1-win64.tar.xz"      # 测试时可用环境变量指到本地服务器
 SHA256 = "d2e5906655a89ea3b57a8ca2d64ed13f82e11e6e5b12e7caaea59065abba487a"
@@ -17,6 +28,8 @@ SIZE = 47004496
 
 
 def install_dir():
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/MajingToolbox/ffmpeg-6.1.1-" + platform.machine())
     base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
     return os.path.join(base, "MajingToolbox", "ffmpeg-8.1")
 
@@ -40,7 +53,7 @@ def find():
 
 def download(progress=lambda got, total: None, cancelled=lambda: False):
     if sys.platform == "darwin":
-        raise IOError("macOS 请在终端运行 brew install ffmpeg 安装（安装完成后重新打开格式转换页即可识别）")
+        return _download_mac(progress, cancelled)
     d = install_dir()
     os.makedirs(os.path.dirname(d), exist_ok=True)
     part = d + ".tar.xz.part"
@@ -72,3 +85,50 @@ def download(progress=lambda got, total: None, cancelled=lambda: False):
     shutil.rmtree(d, ignore_errors=True)
     os.replace(tmp, d)
     os.remove(part)
+
+
+
+def _download_mac(progress, cancelled):
+    build = MAC_BUILDS.get(platform.machine())
+    if not build:
+        raise OSError("该 macOS 架构没有对应的 FFmpeg 安装包")
+    arch, ffmpeg, ffprobe = build
+    dest = install_dir()
+    parent = os.path.dirname(dest)
+    os.makedirs(parent, exist_ok=True)
+    total = ffmpeg[0] + ffprobe[0]
+    got = 0
+    with tempfile.TemporaryDirectory(prefix=".ffmpeg-", dir=parent) as temp:
+        stage = os.path.join(temp, "bin")
+        os.mkdir(stage)
+        for name, (size, digest) in zip(("ffmpeg", "ffprobe"), (ffmpeg, ffprobe)):
+            asset = "%s-darwin-%s.gz" % (name, arch)
+            archive = os.path.join(temp, asset)
+            sha = hashlib.sha256()
+            count = 0
+            with requests.get(MAC_RELEASE + asset, stream=True, timeout=30) as response:
+                response.raise_for_status()
+                with open(archive, "wb") as output:
+                    for block in response.iter_content(1 << 16):
+                        if cancelled():
+                            raise InterruptedError("已取消")
+                        count += len(block)
+                        if count > size:
+                            raise OSError("FFmpeg 安装包大小不符")
+                        output.write(block)
+                        sha.update(block)
+                        progress(got + count, total)
+            if count != size or sha.hexdigest() != digest:
+                raise OSError("FFmpeg 安装包校验失败，请重试")
+            got += count
+            binary = os.path.join(stage, name)
+            with gzip.open(archive, "rb") as source, open(binary, "wb") as output:
+                shutil.copyfileobj(source, output)
+            os.chmod(binary, 0o755)
+        if cancelled():
+            raise InterruptedError("已取消")
+        if os.path.isdir(dest):
+            for name in ("ffmpeg", "ffprobe"):
+                os.replace(os.path.join(stage, name), os.path.join(dest, name))
+        else:
+            os.replace(stage, dest)

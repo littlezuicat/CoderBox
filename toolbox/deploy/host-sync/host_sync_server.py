@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""码境工具箱「密码保险库同步」服务（放在 www.zuicat.cn 的服务器上，只用 Python 标准库）。
+"""码境工具箱 SSH 主机配置同步服务（放在 www.zuicat.cn 的服务器上，只用 Python 标准库）。
 
-它只存**密文**：工具箱在本机用随机密钥加密整个保险库再上传，服务器不知道内容，也不知道主密码。
+它只存**密文**：桌面和手机客户端在本机加密 SSH 主机配置，再通过此服务交换密文。
 身份用码境账号：工具箱在 Authorization 头里带码境的登录凭证，本服务拿它去 code.zuicat.cn 的 /api/auth/me 核对是谁，
 每个账号一个文件。接口（nginx 把 /toolbox/api/vault 转到这里，见 README.md）：
   GET    /  → {exists:false,user} 或 {exists:true,user,rev,wrap,blob,updated}

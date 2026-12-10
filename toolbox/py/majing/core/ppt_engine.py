@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """用本机的 PowerPoint（没有就试 WPS 演示）把每页导出成图片，再打包成图片版 PPTX。
 渲染完全由用户自己的 Office 完成：字体、特效和放映时一样，文件也不出本机。
-只能在 Windows 上用（COM）；其他系统用 FakeEngine 方便开发调试。
+Windows 用 Office COM，macOS 用 LibreOffice。
 必须在工作线程里调用，且线程里先 pythoncom.CoInitialize()（engine.run_in_thread 已处理）。"""
 import os
+from pathlib import Path
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 import shutil
 import sys
@@ -77,6 +79,8 @@ def _has_progid(pid):
 
 def detect():
     """看看装了什么（不启动）：'Microsoft PowerPoint' / 'WPS 演示' / None。"""
+    if sys.platform == "darwin":
+        return "LibreOffice" if _libreoffice() else None
     if powerpoint_exe():
         return "Microsoft PowerPoint"
     if any(_has_progid(i) for i in PROG_IDS):
@@ -319,19 +323,98 @@ class FakeEngine:
             shutil.rmtree(work, ignore_errors=True)
 
 
-class _UnsupportedEngine:
-    name = ""
+def _libreoffice():
+    for app in (Path("/Applications/LibreOffice.app"), Path.home() / "Applications/LibreOffice.app"):
+        path = app / "Contents/MacOS/soffice"
+        if os.access(path, os.X_OK):
+            return str(path)
+    return shutil.which("soffice")
+
+
+class LibreOfficeEngine:
+    name = "LibreOffice"
 
     def start(self):
-        raise RuntimeError("macOS 暂不支持本地 PPT 定图（依赖 Windows PowerPoint / WPS COM 接口）")
+        self.binary = _libreoffice()
+        if not self.binary:
+            raise RuntimeError("请先安装 LibreOffice，再打开 PPT 定图。")
 
     def close(self):
         pass
+
+    def _export(self, source, work, file_type, cancelled):
+        profile = (work / "profile").as_uri()
+        cmd = [self.binary, "-env:UserInstallation=" + profile, "--headless", "--convert-to", file_type,
+               "--outdir", str(work), str(source)]
+        with tempfile.TemporaryFile() as output:
+            process = subprocess.Popen(cmd, stdout=output, stderr=subprocess.STDOUT)
+            deadline = time.monotonic() + 240
+            try:
+                while process.poll() is None:
+                    if cancelled():
+                        raise Cancelled()
+                    if time.monotonic() > deadline:
+                        raise RuntimeError("LibreOffice 转换超时。")
+                    time.sleep(0.2)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+            target = work / (source.stem + "." + file_type.split(":")[0])
+            if process.returncode or not target.is_file():
+                output.seek(0)
+                detail = output.read(4096).decode("utf-8", "replace").strip()
+                raise RuntimeError("LibreOffice 无法导出" + ("：" + detail if detail else "，请检查文件是否加密或损坏。"))
+            return target
+
+    def convert(self, path, opt, progress, cancelled):
+        from pptx import Presentation
+        import pymupdf
+
+        source = Path(path).resolve()
+        res = PptResult()
+        with tempfile.TemporaryDirectory(prefix="majing-ppt-") as folder:
+            work = Path(folder)
+            metadata = source
+            if source.suffix.lower() not in (".pptx", ".pptm", ".ppsx", ".potx"):
+                metadata = self._export(source, work, "pptx:Impress MS PowerPoint 2007 XML", cancelled)
+            pres = Presentation(str(metadata))
+            emu = (int(pres.slide_width), int(pres.slide_height))
+            pdf_filter = 'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}'
+            pdf = pymupdf.open(self._export(source, work, pdf_filter, cancelled))
+            slides = []
+            try:
+                if len(pdf) != len(pres.slides):
+                    raise RuntimeError("LibreOffice 导出的页数和源文件不一致，无法匹配页面与备注。")
+                for i, slide in enumerate(pres.slides):
+                    if cancelled():
+                        raise Cancelled()
+                    if not opt.skip_hidden or slide.element.get("show") not in ("0", "false"):
+                        page = pdf[i]
+                        pix = page.get_pixmap(matrix=pymupdf.Matrix(opt.width / page.rect.width, opt.width / page.rect.width))
+                        png = str(work / ("%d.png" % i))
+                        pix.save(png)
+                        image, size = _post_image(png, opt.jpeg)
+                        notes = None
+                        if opt.notes and slide.has_notes_slide:
+                            frame = slide.notes_slide.notes_text_frame
+                            notes = frame.text if frame else None
+                        slides.append((image, notes))
+                        res.img_w, res.img_h = size
+                    progress(i + 1, len(pres.slides))
+            finally:
+                pdf.close()
+            if not slides:
+                raise RuntimeError("没有可转换的页面（全是隐藏页？）")
+            res.output, res.warning = pptx_writer.save_robust(
+                pptx_writer.fallback_dirs(opt.out_dir, str(source.parent)), source.stem, "_图片版", *emu, slides)
+            res.pages = len(slides)
+        return res
 
 
 def make_engine():
     if sys.platform == "win32":
         return PptEngine()
     if sys.platform == "darwin":
-        return _UnsupportedEngine()
+        return LibreOfficeEngine()
     return FakeEngine()

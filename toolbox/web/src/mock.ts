@@ -29,10 +29,6 @@ const mockExpHosts = () => {
 const mockExp = () => ({ items: S.exp || (S.exp = mockExpItems()), hosts: mockExpHosts(), last_poll: Math.floor(Date.now() / 1000) - 12, busy: false, enabled: true, ai: { mode: S.expAi || 'haiku', ok: null, error: '', kind: '' } })
 
 // 浏览器里调界面用的假保险库数据（只在 mock 里，和真实保险库无关）
-const MOCK_VAULT: any[] = [
-  { id: 'a1', type: 'login', name: 'GitHub', username: 'demo@example.com', password: 'demo-password-1', url: 'https://github.com', notes: '示例', folder: '开发', updated: 1700000000 },
-  { id: 'a2', type: 'note', name: '示例笔记', username: '', password: '', url: '', notes: '这是一条安全笔记', folder: '', updated: 1700000100 },
-]
 const S: any = {
   settings: {}, busy: false, autoKey: true, key: { exists: false },
   hosts: [
@@ -102,26 +98,7 @@ export const mock: any = {
   history_remove: (id: string) => { S.history = (S.history || []).filter((e: any) => e.id !== id); emitLocal('history:changed', {}); return true },
   history_clear: (kind: string) => { S.history = (S.history || []).filter((e: any) => e.kind !== kind); emitLocal('history:changed', {}); return true },
   reveal: () => true, start_drag: () => true,
-  vault_list: (q = '', folder = '') => {
-    const all = MOCK_VAULT.filter((i) => (!folder || i.folder === folder) && (!q || [i.name, i.username, i.url, i.folder, i.notes].some((s) => String(s).toLowerCase().includes(q.toLowerCase()))))
-    return { ok: true, items: all.map(({ password, notes, ...r }) => ({ ...r, has_password: !!password, has_notes: !!notes })), count: MOCK_VAULT.length, folders: [...new Set(MOCK_VAULT.map((i) => i.folder).filter(Boolean))], exists: true, recovered: false }
-  },
-  vault_get: (id: string) => { const i = MOCK_VAULT.find((x) => x.id === id); return i ? { ok: true, item: { ...i } } : { ok: false, error: '没有这个条目。' } },
-  vault_save: (it: any) => { if (!it.name) return { ok: false, error: '名称不能为空。' }; if (it.id) { Object.assign(MOCK_VAULT.find((x) => x.id === it.id)!, it, { updated: Date.now() / 1000 }); return { ok: true, id: it.id } } const id = Math.random().toString(16).slice(2); MOCK_VAULT.push({ ...it, id, updated: Date.now() / 1000 }); return { ok: true, id } },
-  vault_delete: (id: string) => { const k = MOCK_VAULT.findIndex((x) => x.id === id); if (k >= 0) MOCK_VAULT.splice(k, 1); return { ok: true } },
-  ext_status: () => ({ ok: true, ext_dir: 'C:\\Users\\demo\\toolbox\\extension', ext_id: 'fckanncbkfgihdooginknddjhgkigjnd', files: !!(S as any).ext, chrome: !!(S as any).ext, edge: !!(S as any).ext }),
-  ext_install: () => { (S as any).ext = true; return { ok: true, ext_dir: 'C:\\Users\\demo\\toolbox\\extension', ext_id: 'fckanncbkfgihdooginknddjhgkigjnd', files: true, chrome: true, edge: true } },
-  ext_uninstall: () => { (S as any).ext = false; return { ok: true, files: false, chrome: false, edge: false } },
-  ext_open_browser: () => ({ ok: true }),
-  vault_sync_status: () => ({ ok: true, account: !!S.acct, enabled: !!(S as any).vsync, user: '7', last_ok: (S as any).vsync ? Math.floor(Date.now() / 1000) : 0, url: '' }),
-  vault_sync_kick: () => ({ ok: true }),
-  vault_sync_probe: () => ({ ok: true, exists: false, user: '7' }),
-  vault_sync_enable: (pw: string, confirm?: string) => (pw.length < 8 ? { ok: false, error: '主密码至少 8 位。' } : confirm !== undefined && confirm !== pw ? { ok: false, error: '两次输入的主密码不一样。' } : ((S as any).vsync = true, { ok: true, mode: 'created', changed: false, pushed: true })),
-  vault_sync_now: () => ({ ok: true, changed: false, pushed: true }),
-  vault_sync_disable: () => { (S as any).vsync = false; return { ok: true } },
-  vault_pick_import: () => 'C:\\Users\\demo\\Downloads\\bitwarden_export.json',
-  vault_import: (_p: string, pw = '', del = false) => (!pw ? { ok: false, need_password: true, error: '这个导出文件有密码，请输入导出时设置的文件密码。' } : pw === 'bad' ? { ok: false, error: '文件密码不对。' } : { ok: true, added: 12, skipped: 3, total: 15, source: 'browser', deleted: del }),
-  vault_copy: (_id: string, field: string) => ({ ok: true, secs: field === 'password' ? 15 : 0 }), open_url: (u: string) => { window.open(u, '_blank'); return true },
+  open_url: (u: string) => { window.open(u, '_blank'); return true },
   file_info: (paths: string[], kind: string) => paths.filter((p) => kind === 'any' || (kind === 'ppt' ? /\.(pptx?|ppsx)$/i.test(p) : kind === 'pdf' ? /\.pdf$/i.test(p) : /\.(mp4|mp3|wav|png|jpg)$/i.test(p))).map((p) => ({ path: p, name: p.split(/[\\/]/).pop(), size: kind === 'pdf' ? 2_450_000 : 48_000_000, kind: kind === 'ppt' ? 'ppt' : kind === 'pdf' ? 'pdf' : kind === 'media' ? 'video' : 'file' })),
   busy_text: () => [],
   ppt_detect: () => 'Microsoft PowerPoint',
@@ -237,22 +214,6 @@ export const mock: any = {
   paperdl_download: async (id: string) => ({ ok: true, path: 'C:////Users////zuicat////AppData////Roaming////MajingToolbox////papers////' + id + '.pdf' }),
   paperdl_open_folder: async () => ({ ok: true, path: 'papers' }),
   paperdl_open_file: async (p: string) => ({ ok: true, path: p }),
-  lit_get: async () => ({ cfg: S.lit || { base_url: 'https://api.deepseek.com', model: 'deepseek-flash', target: 'zh', auto_swap: true, domain: '', hotkey_on: false, hotkey: 'F1', stay: 10 }, has_key: !!S.litKey, hotkey_error: '', langs: [['zh', '中文（简体）'], ['zh-Hant', '中文（繁体）'], ['en', '英语'], ['ja', '日语'], ['ko', '韩语'], ['fr', '法语'], ['de', '德语']] }),
-  lit_set: async (d: any) => { const { api_key, ...rest } = d || {}; if (api_key !== undefined) S.litKey = api_key; S.lit = { ...(await mock.lit_get()).cfg, ...rest }; return mock.lit_get() },
-  lit_warmup: async () => true,
-  lit_test: async () => { await sleep(500); return S.litKey ? { ok: true, ms: 312, text: '你好' } : { ok: false, error: '还没填接口地址和密钥，先到“文献”页的设置里填一下。' } },
-  lit_copy: async () => true,
-  lit_cancel: async () => true,
-  lit_translate: async (id: number, text: string) => {
-    ;(async () => {
-      await sleep(250)
-      if (!S.litKey) { emitLocal('lit:error', { id, message: '还没填接口地址和密钥，先到“文献”页的设置里填一下。' }); return }
-      const full = '【模拟译文】' + text
-      for (let i = 0; i < full.length; i += 3) { emitLocal('lit:delta', { id, text: full.slice(i, i + 3) }); await sleep(40) }
-      emitLocal('lit:done', { id, full, cached: false })
-    })()
-    return true
-  },
   // 实验记录的示例数据（浏览器里调界面用）
   exp_state: () => mockExp(),
   exp_subscribe: async (id: string, on: boolean) => { const it = (S.exp || (S.exp = mockExpItems())).find((x: any) => x.id === id); if (it) it.sub = on; emitLocal('exp:update', mockExp()); return { ok: true, sub: on } },

@@ -220,7 +220,11 @@ jobs:
             TAG="v${VER}-macos"
             PRERELEASE_FLAG="--prerelease"
           fi
-          FILES=(artifacts/*/CoderBox-*-macos-*.dmg artifacts/*/CoderBox-*-macos-*.dmg.sha256)
+          mapfile -t FILES < <(find artifacts -type f \( -name "CoderBox-${VER}-macos-*.dmg" -o -name "CoderBox-${VER}-macos-*.dmg.sha256" \) | sort)
+          test "${#FILES[@]}" -gt 0
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            test "${#FILES[@]}" -eq 4
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${FILES[@]}" --clobber
           else

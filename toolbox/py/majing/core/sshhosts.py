@@ -1534,30 +1534,38 @@ def open_remote_desktop(alias, force_relay=False):
         return {"ok": False, "error": "“%s”当前未运行最新版码境工具箱（请先在对方电脑更新并打开码境工具箱）。" % alias}
 
     # 3) 兜底：对端是普通 Linux SSH 主机且装了 RustDesk（如工作站）
+    import secrets
     srv_ip = rdesk.resolve_server_ip()
+    sess_pw = secrets.token_urlsafe(14).replace("-", "a").replace("_", "b")
     probe_cmd = (
         "if command -v rustdesk >/dev/null 2>&1; then "
         "RDID=$(rustdesk --get-id 2>/dev/null | tr -dc '0-9'); "
         "PUB=$(curl -fsS --max-time 2 http://%s:%d/myip 2>/dev/null || true); "
         "LANS=$(hostname -I 2>/dev/null || true); "
-        "echo \"RDID=$RDID PUB=$PUB LANS=$LANS\"; "
+        "PWOK=0; "
+        "if [ \"$(id -u)\" = \"0\" ]; then rustdesk --password %s >/dev/null 2>&1 && PWOK=1; "
+        "elif sudo -n rustdesk --password %s >/dev/null 2>&1; then PWOK=1; "
+        "elif rustdesk --password %s >/dev/null 2>&1; then PWOK=1; fi; "
+        "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\"; "
         "else echo 'NO_RUSTDESK'; fi"
-    ) % (srv_ip, rdesk.RELAY_PORT)
-    _c2, out2, _e2 = _run(c, probe_cmd, timeout=12)
+    ) % (srv_ip, rdesk.RELAY_PORT, sess_pw, sess_pw, sess_pw)
+    _c2, out2, _e2 = _run(c, probe_cmd, timeout=14)
     s2 = (out2 or "").strip()
     if "RDID=" in s2:
         m_id = re.search(r"RDID=(\d{6,})", s2)
         m_pub = re.search(r"PUB=(\d+\.\d+\.\d+\.\d+)", s2)
+        m_pwok = re.search(r"PWOK=(\d)", s2)
         m_lans = re.search(r"LANS=(.*)$", s2)
         if m_id:
             rd_id = m_id.group(1)
             pub_ip = m_pub.group(1) if m_pub else ""
+            rd_pw = sess_pw if (m_pwok and m_pwok.group(1) == "1") else ""
             lan_ips = []
             if m_lans:
                 for tok in m_lans.group(1).split():
                     if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", tok) and not tok.startswith(("127.", "169.254.", "198.18.", "172.17.")):
                         lan_ips.append(tok)
-            r = rdesk.connect_peer(rd_id, "", lan_ips=lan_ips, public_ip=pub_ip, force_relay=bool(force_relay))
+            r = rdesk.connect_peer(rd_id, rd_pw, lan_ips=lan_ips, public_ip=pub_ip, force_relay=bool(force_relay))
             if not r.get("ok"):
                 return r
             return {**r, "alias": alias, "kind": "linux"}

@@ -12,11 +12,16 @@ import ctypes
 import json
 import logging
 import re
+import sys
 import threading
 import time
 from collections import OrderedDict
-from ctypes import wintypes
 from urllib.parse import urlparse
+
+if sys.platform == "win32":
+    from ctypes import wintypes
+else:
+    wintypes = None
 
 from majing.core import account
 from majing.settings import settings
@@ -419,7 +424,7 @@ class _RECT(ctypes.Structure):
 
 
 class _MI(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", _RECT), ("rcWork", _RECT), ("dwFlags", wintypes.DWORD)]
+    _fields_ = [("cbSize", ctypes.c_uint32), ("rcMonitor", _RECT), ("rcWork", _RECT), ("dwFlags", ctypes.c_uint32)]
 
 
 def cursor_and_work():

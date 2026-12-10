@@ -903,6 +903,7 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   const [unShow, setUnShow] = useState(false)
   const [unBusy, setUnBusy] = useState(false)
   const [unMsg, setUnMsg] = useState<{ ok: boolean; t: string } | null>(null)
+  const [macPerms, setMacPerms] = useState<{ supported: boolean; screen: boolean; accessibility: boolean } | null>(null)
   // 我是主控表单
   const [alias, setAlias] = useState('')
   const [inputId, setInputId] = useState('')
@@ -919,7 +920,9 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   const ctlPwRef = useRef(''); ctlPwRef.current = ctlPw
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      api.rdesk_mac_perms?.().then((p: any) => { if (p && typeof p.supported === 'boolean') setMacPerms(p) }).catch(() => {})
+    } else {
       setUnPw(''); setUnShow(false); setUnMsg(null)
       setAlias(''); setInputId(''); setCtlPw(''); setCtlPwShow(false)
       setBusy(false); setStep(''); setCtlProg(null); setCtlErr(''); setNeedLogin(false); setLoginBusy(false)
@@ -1051,6 +1054,18 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
             )}
             {!pub && st.tunnel_error && (
               <Typography variant="caption" color="warning.main" component="div" sx={{ ml: '72px', mt: 0.4 }}>{st.tunnel_error}</Typography>
+            )}
+            {macPerms?.supported && (!macPerms.screen || !macPerms.accessibility) && (
+              <Alert severity="warning" sx={{ borderRadius: 2, mt: 1, py: 0.4, '& .MuiAlert-message': { width: '100%' } }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.6 }}>
+                  <Typography variant="caption" sx={{ flex: 1, minWidth: 160 }}>
+                    macOS 远程桌面被控需授予{!macPerms.screen ? '「屏幕录制」' : ''}{!macPerms.screen && !macPerms.accessibility ? '和' : ''}{!macPerms.accessibility ? '「辅助功能」' : ''}权限
+                  </Typography>
+                  {!macPerms.screen && <Button size="small" color="inherit" sx={{ py: 0, fontWeight: 700 }} onClick={() => api.rdesk_open_mac_privacy('screen')}>屏幕录制</Button>}
+                  {!macPerms.accessibility && <Button size="small" color="inherit" sx={{ py: 0, fontWeight: 700 }} onClick={() => api.rdesk_open_mac_privacy('accessibility')}>辅助功能</Button>}
+                  <IconButton size="small" title="重新检测权限" onClick={() => api.rdesk_mac_perms().then((p: any) => p && setMacPerms(p))}><RefreshRounded sx={{ fontSize: 15 }} /></IconButton>
+                </Box>
+              </Alert>
             )}
 
             <Divider sx={{ my: 1.4 }} />

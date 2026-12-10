@@ -6,7 +6,11 @@ import hashlib
 import os
 import sys
 import threading
-from ctypes import wintypes
+
+if sys.platform == "win32":
+    from ctypes import wintypes
+else:
+    wintypes = None
 
 WM_USER = 0x0400
 WM_TRAY = WM_USER + 1
@@ -19,26 +23,28 @@ CLASS_NAME = "MajingToolboxTray"
 ERROR_ALREADY_EXISTS = 183
 
 _mutex = None                       # 互斥量句柄要一直拿着，进程结束才放
+_lock_fd = None                     # macOS/Linux 单实例 flock 句柄
 _tray = None
 
 
-class _GUID(ctypes.Structure):
-    _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD), ("c", wintypes.WORD), ("d", ctypes.c_ubyte * 8)]
+if sys.platform == "win32":
+    class _GUID(ctypes.Structure):
+        _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD), ("c", wintypes.WORD), ("d", ctypes.c_ubyte * 8)]
 
+    class NOTIFYICONDATAW(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uID", wintypes.UINT), ("uFlags", wintypes.UINT), ("uCallbackMessage", wintypes.UINT),
+                    ("hIcon", wintypes.HICON), ("szTip", wintypes.WCHAR * 128), ("dwState", wintypes.DWORD), ("dwStateMask", wintypes.DWORD),
+                    ("szInfo", wintypes.WCHAR * 256), ("uTimeout", wintypes.UINT), ("szInfoTitle", wintypes.WCHAR * 64), ("dwInfoFlags", wintypes.DWORD),
+                    ("guidItem", _GUID), ("hBalloonIcon", wintypes.HICON)]
 
-class NOTIFYICONDATAW(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uID", wintypes.UINT), ("uFlags", wintypes.UINT), ("uCallbackMessage", wintypes.UINT),
-                ("hIcon", wintypes.HICON), ("szTip", wintypes.WCHAR * 128), ("dwState", wintypes.DWORD), ("dwStateMask", wintypes.DWORD),
-                ("szInfo", wintypes.WCHAR * 256), ("uTimeout", wintypes.UINT), ("szInfoTitle", wintypes.WCHAR * 64), ("dwInfoFlags", wintypes.DWORD),
-                ("guidItem", _GUID), ("hBalloonIcon", wintypes.HICON)]
+    WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
-
-WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-
-
-class WNDCLASSW(ctypes.Structure):
-    _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE),
-                ("hIcon", wintypes.HICON), ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH), ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR)]
+    class WNDCLASSW(ctypes.Structure):
+        _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE),
+                    ("hIcon", wintypes.HICON), ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH), ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR)]
+else:
+    WNDPROC = None
+    WNDCLASSW = None
 
 
 def _u():
@@ -79,9 +85,24 @@ def instance_key(app_dir):
 
 def acquire(key, wait=0):
     """抢单实例互斥量。wait>0：已有实例时最多等这么多秒（更新后重启，旧进程马上退出）。抢到返回 True。"""
-    global _mutex
+    global _mutex, _lock_fd
     if sys.platform != "win32":
-        return True
+        import fcntl
+        import tempfile
+        import time
+        p = os.path.join(tempfile.gettempdir(), "majing-toolbox-%s.lock" % key)
+        deadline = time.time() + wait
+        while True:
+            fd = os.open(p, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _lock_fd = fd
+                return True
+            except OSError:
+                os.close(fd)
+                if time.time() >= deadline:
+                    return False
+                time.sleep(0.2)
     import time
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.CreateMutexW.restype = wintypes.HANDLE
@@ -104,8 +125,14 @@ def acquire(key, wait=0):
 def release():
     """退出流程一开始就调用：放开单实例互斥量、摘掉托盘图标并销毁托盘窗口。
     之后哪怕这个进程还要花几秒收尾，重新点开的新实例也能直接起来，不会被“旧实例还在”挡住。"""
-    global _mutex
+    global _mutex, _lock_fd
     if sys.platform != "win32":
+        if _lock_fd is not None:
+            try:
+                os.close(_lock_fd)
+            except OSError:
+                pass
+            _lock_fd = None
         return
     remove()
     t = _tray
@@ -145,11 +172,13 @@ class Tray:
         self.on_open, self.on_quit = on_open, on_quit
         self.hwnd = None
         self._nid = None
-        self._proc = WNDPROC(self._wndproc)          # 留着引用别被回收
+        self._proc = WNDPROC(self._wndproc) if (sys.platform == "win32" and WNDPROC) else None
         self._ready = threading.Event()
         self._added = False
 
     def start(self):
+        if sys.platform != "win32":
+            return
         global _tray
         _tray = self
         threading.Thread(target=self._run, daemon=True, name="tray").start()

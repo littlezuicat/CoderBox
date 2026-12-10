@@ -6,15 +6,15 @@ on:
       arch:
         description: '目标架构（arm64 = Apple Silicon / x86_64 = Intel / both = 双架构）'
         type: choice
-        default: arm64
+        default: both
         options:
+          - both
           - arm64
           - x86_64
-          - both
       strict_selftest:
         description: '严格自检（任一模块在 macOS 导入失败即判定构建失败）'
         type: boolean
-        default: false
+        default: true
       publish_release:
         description: '构建完成后同时发布到 GitHub Release（预发布）'
         type: boolean
@@ -48,7 +48,7 @@ jobs:
       - id: set
         shell: bash
         run: |
-          ARCH="${{ inputs.arch || 'arm64' }}"
+          ARCH="${{ inputs.arch || 'both' }}"
           DO_RELEASE="false"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             ARCH="both"
@@ -83,7 +83,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: toolbox/web/package-lock.json
 
@@ -97,6 +97,23 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install -r toolbox/requirements-mac.txt pyinstaller
+
+      - name: 下载内置 RustDesk 1.5.5 (${{ matrix.arch }})
+        run: |
+          mkdir -p toolbox/stage/rustdesk
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            RD_NAME="rustdesk-1.5.5-aarch64.dmg"
+          else
+            RD_NAME="rustdesk-1.5.5-x86_64.dmg"
+          fi
+          URL="https://github.com/rustdesk/rustdesk/releases/download/1.5.5/${RD_NAME}"
+          curl -fSL --retry 3 --retry-delay 3 -o "toolbox/stage/rustdesk/${RD_NAME}" "$URL"
+          SZ="$(stat -f%z "toolbox/stage/rustdesk/${RD_NAME}")"
+          if [ "$SZ" -lt 20000000 ]; then
+            echo "RustDesk DMG 大小异常 (${SZ} bytes)" >&2
+            exit 1
+          fi
+          ls -lh "toolbox/stage/rustdesk/${RD_NAME}"
 
       - name: 导入 Apple 开发者签名证书（如已配置 Secrets）
         id: cert

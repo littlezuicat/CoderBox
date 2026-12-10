@@ -16,7 +16,7 @@ def update(page, version):
         raise ValueError("版本号无效")
     base = "%s/v%s/CoderBox-%s-macos-" % (RELEASE, version, version)
     block = f"""    <!-- macOS downloads -->
-    <div class="get-body" style="flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem">
+    <div class="get-body" style="grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem">
       <span class="get-meta">macOS · v{version}</span>
       <a class="btn" href="{base}arm64.dmg"><span class="zh">Apple 芯片</span><span class="en">Apple Silicon</span></a>
       <a class="btn" href="{base}x86_64.dmg">Intel</a>

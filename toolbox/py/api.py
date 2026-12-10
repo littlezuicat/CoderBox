@@ -2040,6 +2040,16 @@ class Api:
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": "打开远程桌面失败：%s" % e}
 
+    def rdesk_setup(self, alias):
+        """在远程 Windows 主机上自动安装或更新最新版码境工具箱、在桌面会话静默启动并打开远程桌面。"""
+        try:
+            return sshhosts.setup_remote_desktop(
+                alias,
+                on_progress=lambda pct, text: self._emit("rdesk:setup", {"alias": alias, "pct": pct, "text": text}),
+            )
+        except Exception as e:                               # noqa: BLE001
+            return {"ok": False, "error": "自动安装/更新失败：%s" % e}
+
     def rdesk_connect_share(self, code, alias="", password="", force_relay=False):
         """共享设备主控页一键连接并直接打开远程桌面。"""
         r = self.ssh_connect_share(code, alias, password)

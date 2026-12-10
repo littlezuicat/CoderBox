@@ -372,6 +372,11 @@ export const mock: any = {
   },
   rdesk_status: () => (S.share?.rdesk) || { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
   rdesk_open: async (alias: string) => { await sleep(400); return { ok: true, alias, mode: 'p2p', target: '1262178629', tun_bypassed: true } },
+  rdesk_setup: async (alias: string) => {
+    emitLocal('rdesk:setup', { alias, pct: 30, text: '正在下载最新版码境工具箱…' }); await sleep(400)
+    emitLocal('rdesk:setup', { alias, pct: 85, text: '正在启动码境工具箱…' }); await sleep(400)
+    return { ok: true, alias, mode: 'p2p', target: '82370191', tun_bypassed: true }
+  },
   rdesk_connect_share: async (code: string, alias = '', pw = '') => {
     const r = await mock.ssh_connect_share(code, alias, pw)
     if (!r.ok) return r

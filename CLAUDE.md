@@ -197,7 +197,7 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
   - **鲁棒打开/定位**（`py\majing\core\winopen.py`）：`api.reveal` 改用三级降级（独立 STA 线程调用 Win32 `SHOpenFolderAndSelectItems` 兼容逗号/长路径并前置窗口 → `explorer.exe /select,"<path>"` + `DEVNULL` → 打开父目录）；`api.open_path` 按 `os.startfile` → `ShellExecuteW(None)` → `reveal` 兜底，解决部分设备自动打开文件位置失效问题。
 
 ## 内置远程桌面 + 常开共享 + 开机自启（2026-12-10）
-- **定位与入口**：合并到现有「共享设备」与主机列表，继续共用固定 9 位用户 ID / 码境用户名。工具箱启动常开共享（不再提供手动关闭共享按钮，也不显示 `coderland -ssh` 远控命令及灰字提示）；有人连接时全局弹窗显示对方码境头像与用户名，点击「允许」才放行，另支持在「我是被控」里设置可选**无人值守密码**（PBKDF2-HMAC-SHA256 存 `%APPDATA%\MajingToolbox\share_unattended.json`，经 `tb-relay` 的 `\x00cl2p\x00` 校验，免弹窗直连）。「我是主控」顺序为：第 1 行「被控备注」→ 第 2 行「用户 ID / 用户名」→ 第 3 行「无人值守密码（选填）」。
+- **定位与入口**：合并到现有「共享设备」与主机列表，继续共用固定 9 位用户 ID / 码境用户名。工具箱启动常开共享（不再提供手动关闭共享按钮，也不显示 `coderland -ssh` 远控命令及灰字提示；「我是被控」面板仅展示 `用户 ID` 和自动生成的 6 位**临时密码**——每次连接结束自动更新并支持手动刷新）。有人连接时全局弹窗显示对方码境头像与用户名，点击「允许」才放行，另支持在「我是被控」里设置可选**长期密码**（PBKDF2-HMAC-SHA256 存 `%APPDATA%\MajingToolbox\share_unattended.json`）；主控填临时密码或长期密码均经 `tb-relay` 的 `\x00cl2p\x00` 校验，免弹窗直连。「我是主控」顺序为：第 1 行「被控备注」→ 第 2 行「用户 ID / 用户名」→ 第 3 行「密码（选填）」。
 - **内置 RustDesk 1.5.5（AGPL-3.0）**（`py\majing\core\rdesk.py` + `NOTICE-RUSTDESK.txt`）：
   - `stage\rustdesk\rustdesk-1.5.5-x86_64.exe`（25 MB，`.gitignore` 不入库）在 `MajingToolbox.spec` 进运行时层（`sys._MEIPASS\rustdesk\`），不进日常负载包；运行时隔离在 `%LOCALAPPDATA%\MajingToolbox\rustdesk_home\`（覆盖 `USERPROFILE/APPDATA/LOCALAPPDATA`），不触碰用户原有 RustDesk 配置。
   - **纯便携零管理员（已取消系统服务模式）**：被控端空闲时 0 进程；主控经已授权 SSH 通道发内部指令 `__MAJING_RDESK_PREP__`（在 `sshserver.py._exec` 直接拦截）时按需隐藏拉起 `rustdesk.exe --server`，生成随机一次性会话密码写进隔离 `RustDesk.toml` 并只经加密 SSH 返回给主控，零二次密码。撤销授权或退出工具箱时立刻停进程并清空临时密码。

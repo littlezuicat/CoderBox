@@ -21,6 +21,7 @@ import stat as statmod
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 
 import paramiko
@@ -1861,8 +1862,8 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
             mac_rpc_cmd = (
                 "P=\"$HOME/Library/Application Support/MajingToolbox/rdesk_local.json\"; "
                 "if [ -f \"$P\" ]; then "
-                "  PORT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"port\"])' \"$P\" 2>/dev/null); "
-                "  TOK=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"token\"])' \"$P\" 2>/dev/null); "
+                "  PORT=$(/usr/bin/sed -En 's/.*\"port\"[[:space:]]*:[[:space:]]*([0-9]+).*/\\1/p' \"$P\"); "
+                "  TOK=$(/usr/bin/sed -En 's/.*\"token\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9_-]+)\".*/\\1/p' \"$P\"); "
                 "  if [ -n \"$PORT\" ] && [ -n \"$TOK\" ]; then "
                 "    curl -fsS --max-time 55 -X POST \"http://127.0.0.1:${PORT}/prep\" "
                 "      -H \"X-Majing-Token: ${TOK}\" -H 'Content-Type: application/json' "
@@ -1895,6 +1896,9 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                 except Exception:                            # noqa: BLE001
                     dm = None
                 if isinstance(dm, dict) and dm.get("ok"):
+                    permissions = dm.get("mac_perms") or {}
+                    if not permissions.get("screen", True) or not permissions.get("accessibility", True):
+                        return {"ok": False, "error": "请在远端 Mac 的「系统设置 → 隐私与安全性」为远程桌面启用屏幕录制和辅助功能，再重试。"}
                     lan_list = dm.get("lan_ips") or []
                     dport = int(dm.get("direct_port") or rdesk.DIRECT_PORT)
                     rev_target, rev_peer = "", ""
@@ -1955,7 +1959,8 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                         return r
                     _prog(100, "远程桌面已启动")
                     return {**r, "alias": alias, "kind": "mac-rustdesk"}
-            return {"ok": False, "error": "“%s”当前未运行码境工具箱（也未安装 RustDesk），请先在对方 Mac 上打开码境工具箱。" % alias}
+            _, installed, _ = _run(c, _MAC_APP_FIND, timeout=6)
+            return {"ok": False, "need_setup": True, "installed": bool(installed.strip()), "platform": "darwin"}
 
         # 3) 兜底：对端是普通 Linux SSH 主机且装了 RustDesk（如工作站）
         _prog(38, "正在检测 %s 的远程桌面服务…" % alias)
@@ -2271,6 +2276,92 @@ try {
 """
 
 
+_MAC_APP_FIND = """
+for app in "$HOME/Applications/MajingToolbox.app" /Applications/MajingToolbox.app; do
+    if [ -x "$app/Contents/MacOS/MajingToolbox" ]; then
+        printf '%s\\n' "$app"
+        break
+    fi
+done
+"""
+
+_MAC_INSTALL = """
+set -eu
+umask 077
+dest="$HOME/Applications/MajingToolbox.app"
+mkdir -p "$HOME/Applications"
+stage=$(/usr/bin/mktemp -d "$HOME/Applications/.coderbox-install.XXXXXXXX")
+mounted=
+cleanup() {
+    if [ -n "$mounted" ]; then
+        /usr/bin/hdiutil detach "$stage/mount" -quiet || return
+    fi
+    /bin/rm -f "$stage/setup.dmg"
+    /bin/rmdir "$stage/mount" "$stage" 2>/dev/null || true
+}
+trap cleanup EXIT
+/usr/bin/curl --proto '=https' -fLsS --connect-timeout 15 --max-time 220 -o "$stage/setup.dmg" "$1"
+printf '%s  %s\\n' "$2" "$stage/setup.dmg" | /usr/bin/shasum -a 256 -c - >&2
+mkdir "$stage/mount"
+/usr/bin/hdiutil attach "$stage/setup.dmg" -readonly -nobrowse -quiet -mountpoint "$stage/mount"
+mounted=yes
+app="$stage/mount/MajingToolbox.app"
+test -x "$app/Contents/MacOS/MajingToolbox"
+/usr/bin/ditto "$app" "$stage/MajingToolbox.app"
+if [ ! -e "$dest" ]; then
+    /bin/mv "$stage/MajingToolbox.app" "$dest"
+fi
+test -x "$dest/Contents/MacOS/MajingToolbox"
+"""
+
+
+def _setup_remote_mac(c, alias, emit):
+    from majing.core import updater
+
+    try:
+        emit(12, "正在检查远端 Mac 的桌面会话…")
+        rc, out, err = _run(c, '/bin/launchctl print "gui/$(/usr/bin/id -u)" >/dev/null', timeout=8)
+        if rc:
+            return {"ok": False, "error": "请先在远端 Mac 登录同一个 macOS 用户的图形桌面。"}
+        _, app, _ = _run(c, _MAC_APP_FIND, timeout=8)
+        app = app.strip()
+        if not app:
+            rc, arch, err = _run(c, "/usr/bin/uname -m", timeout=8)
+            if rc or arch.strip() not in ("arm64", "x86_64"):
+                return {"ok": False, "error": "无法识别远端 Mac 的架构。"}
+            release = updater.mac_release(arch=arch.strip(), require_digest=True)
+            if not release:
+                return {"ok": False, "error": "当前架构的 macOS 安装包尚未发布。"}
+            emit(30, "正在远端 Mac 下载并校验安装包…")
+            cmd = "/bin/bash -c %s coderbox-install %s %s" % (
+                shlex.quote(_MAC_INSTALL), shlex.quote(release["url"]), shlex.quote(release["sha256"]))
+            rc, out, err = _run(c, cmd, timeout=300)
+            if rc:
+                return {"ok": False, "error": "远端 Mac 安装失败：" + (err.strip()[-260:] or str(rc))}
+            _, app, _ = _run(c, _MAC_APP_FIND, timeout=8)
+            app = app.strip()
+        if not app:
+            return {"ok": False, "error": "远端 Mac 安装后未找到工具箱。"}
+        emit(85, "正在远端桌面会话启动工具箱…")
+        cmd = '/bin/launchctl asuser "$(/usr/bin/id -u)" /usr/bin/open -gj -a %s --args --autostart' % shlex.quote(app)
+        rc, out, err = _run(c, cmd, timeout=15)
+        if rc:
+            return {"ok": False, "error": "无法在远端桌面启动工具箱：" + (err.strip()[-200:] or str(rc))}
+        cmd = 'test -s "$HOME/Library/Application Support/MajingToolbox/rdesk_local.json"'
+        deadline = time.monotonic() + 18
+        while time.monotonic() < deadline:
+            rc, _, _ = _run(c, cmd, timeout=5)
+            if not rc:
+                emit(96, "工具箱已就绪，正在打开远程桌面…")
+                result = open_remote_desktop(alias)
+                if not result.get("need_setup"):
+                    return result
+            time.sleep(0.7)
+        return {"ok": False, "error": "远端工具箱未就绪。请在远端 Mac 检查是否有首次启动的系统确认。"}
+    except Exception as exc:
+        return {"ok": False, "error": "远端 Mac 安装或启动失败：%s" % exc}
+
+
 def setup_remote_desktop(alias, on_progress=None):
     """在远程 Windows SSH 主机上全自动检查→安装或更新最新版码境工具箱→在桌面会话静默启动→打开远程桌面。"""
     import requests
@@ -2284,7 +2375,20 @@ def setup_remote_desktop(alias, on_progress=None):
             except Exception:                                # noqa: BLE001
                 pass
 
-    emit(2, "正在获取最新版本信息…")
+    emit(2, "正在连接远端主机…")
+    try:
+        c = exec_client(alias)
+        remote_os = detect_os(c)
+    except Exception as e:
+        drop_exec(alias)
+        return {"ok": False, "error": "连不上主机“%s”：%s" % (alias, e)}
+
+    if remote_os == "Darwin":
+        return _setup_remote_mac(c, alias, emit)
+    if remote_os != "Windows":
+        return {"ok": False, "error": "仅支持为 Windows 与 macOS 主机自动安装工具箱。"}
+
+    emit(5, "正在获取最新版本信息…")
     try:
         resp = requests.get(
             updater.BASE_URL + "version.json",
@@ -2310,12 +2414,6 @@ def setup_remote_desktop(alias, on_progress=None):
             pl_size = int(pl.get("size") or 0)
     except Exception as e:                                   # noqa: BLE001
         return {"ok": False, "error": "获取最新版下载信息失败：%s" % e}
-
-    try:
-        c = exec_client(alias)
-    except Exception as e:                                   # noqa: BLE001
-        drop_exec(alias)
-        return {"ok": False, "error": "连不上主机“%s”：%s" % (alias, e)}
 
     ps = (
         _REMOTE_WIN_SETUP_PS
@@ -3572,8 +3670,8 @@ def _unique_remote(sftp, p):
     return "%s (%d)%s" % (base, k, ext)
 
 
-def _unique_local(p):
-    if not os.path.exists(p):
+def _unique_local(p, reserved=()):
+    if not os.path.lexists(p) and os.path.normcase(p) not in reserved:
         return p
     base, ext = os.path.splitext(p)
     k = 2
@@ -3778,18 +3876,30 @@ def download(alias, items, local_dir, emit, cancelled):
         sftp = c.open_sftp()
         plan = []
         stack = []
+        chosen = set()
+
+        def child(parent, name):
+            if not name or name in (".", "..") or os.path.basename(name) != name or "\\x00" in name:
+                raise ValueError("无效的远端文件名。")
+            target = os.path.join(parent, name)
+            if os.path.dirname(os.path.abspath(target)) != os.path.abspath(parent):
+                raise ValueError("无效的远端文件路径。")
+            return target
+
         for it in items:
+            target = child(local_dir, it["name"])
+            dest = _unique_local(target, chosen)
+            chosen.add(os.path.normcase(dest))
             if it["dir"]:
-                top = _unique_local(os.path.join(local_dir, it["name"]))
-                stack.append((it["path"], top))
+                stack.append((it["path"], dest))
             else:
-                plan.append((it["path"], _unique_local(os.path.join(local_dir, it["name"])), sftp.stat(it["path"]).st_size or 0))
+                plan.append((it["path"], dest, sftp.stat(it["path"]).st_size or 0))
         while stack:
             rdir, ldir = stack.pop()
             os.makedirs(ldir, exist_ok=True)
             for a in sftp.listdir_attr(rdir):
                 rp = posixpath.join(rdir, a.filename)
-                lp = os.path.join(ldir, a.filename)
+                lp = child(ldir, a.filename)
                 if statmod.S_ISDIR(a.st_mode or 0):
                     stack.append((rp, lp))
                 else:
@@ -3803,7 +3913,8 @@ def download(alias, items, local_dir, emit, cancelled):
             def cb(done, _t, last=last):
                 m.step(done - last[0]); last[0] = done
             os.makedirs(os.path.dirname(lp), exist_ok=True)
-            tmp = lp + ".part"
+            fd, tmp = tempfile.mkstemp(prefix=".coderbox-", suffix=".part", dir=os.path.dirname(lp))
+            os.close(fd)
             try:
                 sftp.get(rp, tmp, callback=cb)
                 os.replace(tmp, lp)

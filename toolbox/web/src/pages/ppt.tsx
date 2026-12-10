@@ -88,7 +88,7 @@ export default function PptPage({ titleSlot, onBusyChange }: { titleSlot?: React
   const arrowText = busy ? (cur ? `正在转换 ${Math.min(batch.done + 1, batch.n)} / ${batch.n}：${cur.name}` : '准备中…') : status
 
   return (
-    <BasePage contentStyle={{ height: '100%' }} title={titleSlot || 'PPT定图'} info="每页渲染成高清图片再装回 PPT，不缺字体、不错位，备注保留。文件不上传。转完一个，上面就清掉一个，转好的文件在下面，按住可以拖出去保存。" header={engine === undefined ? null : <Chip color={engine ? 'success' : 'warning'} variant="outlined" label={engine ? `已检测到 ${engine}` : '没有检测到 PowerPoint 或 WPS'} sx={{ fontWeight: 700 }} />}>
+    <BasePage contentStyle={{ height: '100%' }} title={titleSlot || 'PPT定图'} info="使用本机演示文稿引擎把每页渲染成高清图片并装回 PPT，可保留备注。文件不上传。转完一个，上面就清掉一个，转好的文件在下面，按住可以拖出去保存。" header={engine === undefined ? null : <Chip color={engine ? 'success' : 'warning'} variant="outlined" label={engine ? `已检测到 ${engine}` : '未找到演示文稿引擎'} sx={{ fontWeight: 700 }} />}>
       <Box sx={{ ...pageGrid, height: '100%', gridTemplateRows: 'minmax(0, 1fr)', alignItems: 'stretch' }}>
         <Box sx={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
           <InputBox title="把 PPT 拖到这里" hint="或点击选择 · .pptx .ppt .ppsx" disabled={busy} files={items.map((x) => ({ key: x.path, chip: 'PPT', color: 'warning', name: x.name, meta: x.meta || x.info, state: x.state === 'idle' ? undefined : chipOf(x.state, x.progress), progress: x.state === 'run' ? x.progress : null }))}

@@ -1216,7 +1216,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
   const [vscBusy, setVscBusy] = useState<Record<string, boolean>>({})      // 正在“准备环境并用 VS Code 打开”的主机
   const [rdBusy, setRdBusy] = useState<Record<string, boolean>>({})        // 正在拉起内置远程桌面的主机
   const [rdProg, setRdProg] = useState<Record<string, { pct: number; text: string }>>({})   // 拉起远程桌面的实时进度
-  const [rdSetup, setRdSetup] = useState<{ alias: string; installed: boolean; installed_ver: string; running: boolean } | null>(null)
+  const [rdSetup, setRdSetup] = useState<{ alias: string; installed: boolean; installed_ver: string; running: boolean; platform?: string } | null>(null)
   const [rdSetupBusy, setRdSetupBusy] = useState(false)
   const [rdSetupProg, setRdSetupProg] = useState<{ pct: number; text: string }>({ pct: 0, text: '' })
   const [rdSetupErr, setRdSetupErr] = useState('')
@@ -1332,7 +1332,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
       } else if (r?.need_setup) {
         setRdSetupErr('')
         setRdSetupProg({ pct: 0, text: '' })
-        setRdSetup({ alias, installed: !!r.installed, installed_ver: r.installed_ver || '', running: !!r.running })
+        setRdSetup({ alias, installed: !!r.installed, installed_ver: r.installed_ver || '', running: !!r.running, platform: r.platform })
       } else {
         setNote(`${alias}：${r?.error || '没能打开远程桌面'}`)
       }
@@ -1465,12 +1465,14 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
       <ShareDialog open={shareOpen} st={share} hosts={hosts} onClose={() => setShareOpen(false)} onConnected={onSaved} />
       <Dialog open={!!rdSetup} onClose={() => !rdSetupBusy && setRdSetup(null)} PaperProps={{ sx: { borderRadius: 3, width: 440 } }}>
         <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>
-          {rdSetup?.installed ? '更新并启动码境工具箱' : '安装码境工具箱'}
+          {rdSetup?.installed ? (rdSetup.platform === 'darwin' ? '启动码境工具箱' : '更新并启动码境工具箱') : '安装码境工具箱'}
         </DialogTitle>
         <DialogContent>
           <Typography variant="body2" sx={{ mb: rdSetupBusy || rdSetupErr ? 1.5 : 0 }}>
             {rdSetup?.installed
-              ? `主机“${rdSetup.alias}”已安装码境工具箱${rdSetup.installed_ver ? `（v${rdSetup.installed_ver}）` : ''}，但未运行或版本过旧。是否自动更新到最新版并打开远程桌面？`
+              ? rdSetup.platform === 'darwin'
+                ? '将在远端 Mac 已登录的桌面会话启动工具箱，首次连接需要在系统设置允许屏幕录制和辅助功能。'
+                : `主机“${rdSetup.alias}”已安装码境工具箱${rdSetup.installed_ver ? `（v${rdSetup.installed_ver}）` : ''}，但未运行或版本过旧。是否自动更新到最新版并打开远程桌面？`
               : `主机“${rdSetup?.alias || ''}”尚未安装码境工具箱，是否自动安装最新版并打开远程桌面？`}
           </Typography>
           {rdSetupBusy && (
@@ -1484,7 +1486,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
         <DialogActions sx={{ px: 3, pb: 2 }}>
           <Button onClick={() => setRdSetup(null)} sx={rounded} disabled={rdSetupBusy}>取消</Button>
           <Button variant="contained" onClick={runRemoteSetup} sx={rounded} disabled={rdSetupBusy}>
-            {rdSetupBusy ? '处理中…' : (rdSetup?.installed ? '更新并连接' : '安装并连接')}
+            {rdSetupBusy ? '处理中…' : (rdSetup?.installed ? (rdSetup.platform === 'darwin' ? '启动并连接' : '更新并连接') : '安装并连接')}
           </Button>
         </DialogActions>
       </Dialog>

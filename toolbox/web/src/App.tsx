@@ -7,7 +7,7 @@ import HorizontalRuleRounded from '@mui/icons-material/HorizontalRuleRounded'
 import CheckCircleOutline from '@mui/icons-material/CheckCircleOutline'
 import ErrorOutline from '@mui/icons-material/ErrorOutline'
 import SyncRounded from '@mui/icons-material/SyncRounded'
-import { alpha, Box, List, ListItem, ListItemButton, ListItemIcon, ListItemText, Paper, ThemeProvider, Typography } from '@mui/material'
+import { alpha, Box, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, List, ListItem, ListItemButton, ListItemIcon, ListItemText, Paper, ThemeProvider, Typography } from '@mui/material'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import Logo from './components/logo'
@@ -21,13 +21,10 @@ import OnlinePage from './pages/online'
 import { Installer, Uninstaller } from './pages/installer'
 import SecurityPage from './pages/security'
 import SettingsPage from './pages/settings'
-import VaultPage from './pages/vault'
 import ExperimentsPage from './pages/experiments'
 import SshPage from './pages/ssh'
 import { buildTheme } from './theme'
 
-// [已废弃 2026-12-10] 密码保险库功能已停止维护并不再开启（原 /toolbox/api/vault 同步通道改为 PC↔手机 SSH 主机端到端加密同步）
-const SHOW_VAULT = false
 // 图书馆页（检索 + 服务器取 PDF）先关闭：页面还在，要恢复把它改成 true
 const SHOW_LIBRARY = false
 
@@ -36,14 +33,13 @@ const NAV = [
   { key: 'exp', label: '实验记录', icon: <NavIcon k="exp" />, Page: memo(ExperimentsPage), files: '' },
   { key: 'files', label: '文件处理', icon: <DescriptionOutlined />, Page: memo(FilesPage), files: '' },
   { key: 'security', label: '设备安全', icon: <NavIcon k="security" />, Page: memo(SecurityPage), files: '' },
-  ...(SHOW_VAULT ? [{ key: 'vault', label: '密码', icon: <NavIcon k="vault" />, Page: memo(VaultPage), files: '' }] : []),
   ...(SHOW_LIBRARY ? [{ key: 'library', label: '图书馆', icon: <NavIcon k="library" />, Page: memo(LibraryPage), files: '' }] : []),
   { key: 'online', label: '在线工具', icon: <NavIcon k="online" />, Page: memo(OnlinePage), files: '' },
   { key: 'settings', label: '设置', icon: <NavIcon k="settings" />, Page: memo(SettingsPage), files: '' },
 ]
 
 // 顶部栏（新布局）里每项压成两个字，完整名字放在悬停提示里
-const SHORT: Record<string, string> = { exp: '实验', files: '文件', ssh: '主机', security: '安全', vault: '密码', library: '图书馆', online: '工具', settings: '设置' }
+const SHORT: Record<string, string> = { exp: '实验', files: '文件', ssh: '主机', security: '安全', library: '图书馆', online: '工具', settings: '设置' }
 
 function NavItem({ selected, icon, children, onClick }: any) {
   return (
@@ -70,6 +66,7 @@ export default function App() {
   const [page, setPage] = useState(0)
   const [top, setTop] = useState(true)         // 新布局 demo：功能在顶部，SSH 页是 VS Code 式工作区
   const [upd, setUpd] = useState<{ state: string; text: string }>({ state: 'ok', text: '最新' })
+  const [macRelease, setMacRelease] = useState<{ text: string; url: string } | null>(null)
   const [version, setVersion] = useState('')
   const [platform, setPlatform] = useState('')
   const [appMode, setAppMode] = useState<'app' | 'installer' | 'uninstaller'>('app')
@@ -148,6 +145,15 @@ export default function App() {
     mq.addEventListener('change', f); return () => mq.removeEventListener('change', f)
   }, [])
   useEvent('update:state', (d: any) => setUpd(d))
+  useEvent('update:mac-release', (d: any) => setMacRelease(d))
+  const releaseDialog = <Dialog open={!!macRelease} onClose={() => setMacRelease(null)}>
+    <DialogTitle>{macRelease?.text}</DialogTitle>
+    <DialogContent><DialogContentText>打开发布页，下载 Apple 芯片或 Intel 的安装包，然后替换「应用程序」里的工具箱。</DialogContentText></DialogContent>
+    <DialogActions>
+      <Button onClick={() => setMacRelease(null)}>稍后</Button>
+      <Button variant="contained" onClick={() => { if (macRelease) void api.open_url(macRelease.url); setMacRelease(null) }}>打开下载页</Button>
+    </DialogActions>
+  </Dialog>
 
   // 拖进窗口的文件：SSH 页直接上传；其余页面按文件类型自动切到「文件处理」里对应的子功能（PDF / 演示文稿 / 音视频图片）
   useEvent('drop:files', async (paths: string[]) => {
@@ -223,6 +229,7 @@ export default function App() {
     // 新布局（demo）：功能放顶部一行，下面整块给内容；SSH 页是“主机列表 + VS Code 式工作区”
     return (
       <ThemeProvider theme={theme}>
+        {releaseDialog}
         <Paper square elevation={0} className="windows layout" sx={({ palette }) => ({ bgcolor: palette.background.paper })}>
           <Box onMouseDown={barDown}
             sx={{ flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 1.5, pr: cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
@@ -238,7 +245,7 @@ export default function App() {
             <Box ref={blankRef} sx={{ flex: 1, alignSelf: 'stretch', ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
             {/* 正常（已是最新）时不显示版本号；只在更新中/更新出错时显示一条状态 */}
             {upd.state !== 'ok' && <Box title={upd.text} sx={{ display: 'flex', alignItems: 'center', gap: 0.7, color: 'text.secondary', fontSize: 12, flexShrink: 0, mr: showWinBtns ? 1.5 : 0, '@media (max-width: 940px)': { display: 'none' }, ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }}>
-              {upd.state === 'busy' ? <SyncRounded sx={{ fontSize: 16 }} color="primary" /> : <ErrorOutline sx={{ fontSize: 16 }} color="error" />}
+              {upd.state === 'busy' ? <SyncRounded sx={{ fontSize: 16 }} color="primary" /> : upd.state === 'err' ? <ErrorOutline sx={{ fontSize: 16 }} color="error" /> : null}
               {upd.text}
             </Box>}
             {showWinBtns && (
@@ -266,6 +273,7 @@ export default function App() {
   }
   return (
     <ThemeProvider theme={theme}>
+      {releaseDialog}
       <Paper square elevation={0} className="windows layout" sx={({ palette }) => ({ bgcolor: palette.background.paper })}>
         <div className="layout-content">
           <div className="layout-content__left">

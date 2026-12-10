@@ -21,6 +21,7 @@ import queue
 import re
 import secrets
 import shutil
+import shlex
 import socket
 import struct
 import subprocess
@@ -322,7 +323,8 @@ def detect_public_ip(force=False):
     srv = resolve_server_ip()
     try:
         req = urllib.request.Request("http://%s:%d/myip" % (srv, RELAY_PORT), headers={"User-Agent": "MajingToolbox"})
-        with urllib.request.urlopen(req, timeout=2.5) as r:
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with direct.open(req, timeout=2.5) as r:
             ip = r.read(64).decode("ascii", "ignore").strip()
         if _is_valid_public_ipv4(ip):
             _PUB_CACHE["ip"] = ip
@@ -373,8 +375,76 @@ def _get_best_if_index(ip_str):
         return -1
 
 
+def _mac_route_command(*argv):
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=3)
+        return result.stdout if result.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _mac_route_interface(ip):
+    output = _mac_route_command("/sbin/route", "-n", "get", "-inet", ip)
+    match = re.search(r"^\s*interface:\s*(\S+)", output, re.M)
+    return match.group(1) if match else ""
+
+
+def _mac_network_probe():
+    routes = _mac_route_command("/usr/sbin/netstat", "-rn", "-f", "inet")
+    phy, gateway, tun = "", "", set()
+    for line in routes.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        dest, gw, flags, interface = parts[:4]
+        if not phy and dest == "default" and "G" in flags and re.fullmatch(r"en[0-9]+", interface) and IPV4_RE.fullmatch(gw):
+            phy, gateway = interface, gw
+        if re.fullmatch(r"utun[0-9]+", interface) and (dest in ("default", "0/1", "128.0/1") or dest.startswith(("198.18.", "198.19."))):
+            tun.add(interface)
+    server = resolve_server_ip()
+    current = _mac_route_interface(server)
+    if current.startswith("utun"):
+        tun.add(current)
+    return {"tun_active": bool(tun), "tun_ifs": sorted(tun), "phys_if": phy, "phys_alias": phy, "phys_gw": gateway,
+            "server_ip": server, "server_bypassed": not tun or bool(current and current not in tun)}
+
+
+def _mac_apply_tun_bypass(extra_ips, prompt):
+    probe = network_probe()
+    targets = list(dict.fromkeys(ip for ip in [probe["server_ip"], *(extra_ips or [])] if _is_valid_public_ipv4(ip)))
+    tun = probe["tun_ifs"]
+    if not tun:
+        return {"ok": True, "tun_active": False, "bypassed": True, "already": True}
+    need = [ip for ip in targets if not _ip_is_bypassed(ip, tun)]
+    if not need:
+        return {"ok": True, "tun_active": True, "bypassed": True, "already": True, "ips": targets}
+    gw = probe["phys_gw"]
+    if not gw:
+        return {"ok": False, "tun_active": True, "bypassed": False, "error": "未找到物理默认网关"}
+    if not prompt and not is_admin():
+        return {"ok": False, "tun_active": True, "bypassed": False, "need_uac": True, "error": "绕过 TUN 需要 macOS 管理员授权"}
+
+    commands = [["/sbin/route", "-n", "add", "-host", ip, gw] for ip in need]
+    try:
+        if is_admin():
+            for argv in commands:
+                subprocess.run(argv, capture_output=True, timeout=5)
+        else:
+            cmd = "; ".join(shlex.join(argv) for argv in commands)
+            script = "do shell script " + json.dumps(cmd) + " with administrator privileges"
+            subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.info("macOS TUN 路由配置失败：%s", exc)
+    ok = all(_mac_route_interface(ip) == probe["phys_alias"] for ip in targets)
+    _PUB_CACHE["ts"] = 0.0
+    return {"ok": ok, "tun_active": True, "bypassed": ok, "ips": targets,
+            "error": "" if ok else "未能将远程桌面流量切换至物理网卡"}
+
+
 def network_probe():
-    """探测 Windows 本机是否存在 TUN 虚拟网卡、物理默认网关，以及中控 IP 是否已绕过 TUN。"""
+    """探测默认网关、TUN 虚拟网卡以及中控的实际出站接口。"""
+    if sys.platform == "darwin":
+        return _mac_network_probe()
     if sys.platform != "win32":
         return {"tun_active": False, "phys_if": -1, "phys_alias": "", "phys_gw": "", "tun_ifs": [], "server_bypassed": True}
     ps = r"""
@@ -416,6 +486,9 @@ $phys = $routes | Where-Object {
 def _ip_is_bypassed(ip_str, tun_ifs):
     if not tun_ifs:
         return True
+    if sys.platform == "darwin":
+        interface = _mac_route_interface(ip_str)
+        return bool(interface and not interface.startswith("utun"))
     idx = _get_best_if_index(ip_str)
     return idx > 0 and idx not in tun_ifs
 
@@ -442,6 +515,8 @@ def _run_elevated_ps(ps_path, timeout=45):
 
 def apply_tun_bypass(extra_ips=None, prompt_uac=True):
     """Windows 管理员热修复：给中控服务器 IP + 对端公网 IP 添加临时 /32 物理网卡路由（ActiveStore，不改 Clash 配置）。"""
+    if sys.platform == "darwin":
+        return _mac_apply_tun_bypass(extra_ips, prompt_uac)
     if sys.platform != "win32":
         return {"ok": True, "tun_active": False, "bypassed": True, "already": True}
     probe = network_probe()
@@ -1136,7 +1211,7 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
         srv = resolve_server_ip()
         probe = network_probe()
         # 如果已提权且 TUN 开启，静默帮被控端也加上中控 + 主控公网 IP 的绕过路由（进一步提高公网 P2P 成功率）
-        if sys.platform == "win32" and probe["tun_active"] and is_admin():
+        if probe["tun_active"] and is_admin():
             apply_tun_bypass([caller_public_ip] if caller_public_ip else [], prompt_uac=False)
             probe = network_probe()
 
@@ -1378,7 +1453,7 @@ def stop_local_rpc():
 
 def host_status():
     """给界面展示的远程桌面状态摘要（不触发 UAC、不启动进程）。"""
-    probe = network_probe() if sys.platform == "win32" else {"tun_active": False, "server_bypassed": True}
+    probe = network_probe()
     res = {
         "available": available(),
         "host_running": _host_alive(),
@@ -1458,8 +1533,8 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
         mode = "lan"
         peer_ip = rev_peer_ip or ""
 
-    # 2) 非内网直连且本机开了 Clash/Mihomo TUN（Windows）：自动请求管理员热修复绕过 TUN（让 P2P 打洞成功）
-    if sys.platform == "win32" and mode != "lan" and not force_relay and auto_bypass and probe["tun_active"]:
+    # 2) 非内网直连且本机开了 Clash/Mihomo TUN：自动请求管理员热修复绕过 TUN（让 P2P 打洞成功）
+    if mode != "lan" and not force_relay and auto_bypass and probe["tun_active"]:
         need_ip = public_ip if (public_ip and IPV4_RE.match(public_ip) and not _ip_is_bypassed(public_ip, probe["tun_ifs"])) else ""
         if (not probe["server_bypassed"]) or need_ip:
             _emit(88, "正在配置代理 TUN 绕过以加速 P2P 直连…")

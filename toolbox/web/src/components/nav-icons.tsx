@@ -53,10 +53,6 @@ const GLYPH: Record<string, React.ReactNode> = {
     <path d="M8.9 12.1l2.2 2.2 4.1-4.3" />
   </>),
   // 密码：钥匙
-  vault: (<>
-    <circle cx="8.2" cy="12" r="3.6" />
-    <path d="M11.8 12H20.4M17.4 12v3M20.4 12v2.2" />
-  </>),
   // 设置：三条滑杆
   settings: (<>
     <path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1" />

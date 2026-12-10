@@ -105,6 +105,27 @@ def mac_release(current="0", arch=None, require_digest=False):
     arch = arch or platform.machine()
     if arch not in ("arm64", "x86_64"):
         raise ValueError("未识别的 macOS 架构")
+    try:
+        response = requests.get(BASE_URL + "macos.json", timeout=6, headers={"Cache-Control": "no-cache"})
+        response.raise_for_status()
+        manifest = response.json()
+        version = manifest["version"]
+        asset = manifest["assets"][arch]
+        digest = asset["sha256"]
+        size = int(asset["size"])
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not SHA_RE.fullmatch(digest) or size < 10_000_000:
+            raise ValueError("macOS 发布清单无效")
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        pass
+    else:
+        if parse_version(version) <= parse_version(current):
+            return None
+        tag = "v" + version
+        name = "CoderBox-%s-macos-%s.dmg" % (version, arch)
+        return {"version": version, "size": size, "sha256": digest,
+                "url": MAC_RELEASES + "/download/" + tag + "/" + name,
+                "release_url": MAC_RELEASES + "/tag/" + tag}
+
     response = requests.get("https://api.github.com/repos/" + MAC_REPO + "/releases",
                             params={"per_page": 30}, timeout=12,
                             headers={"Accept": "application/vnd.github+json", "User-Agent": "CoderBox-Updater"})

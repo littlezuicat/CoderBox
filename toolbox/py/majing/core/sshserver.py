@@ -1180,11 +1180,29 @@ class ShareServer:
     def _exec(self, ch, cmd):
         stripped = (cmd or "").strip()
         if stripped.startswith("__MAJING_RDESK_PREP__"):
-            # 已授权主控请求远程桌面参数：按需启动隔离便携 RustDesk 宿主并返回一次性会话密码与网络信息
-            caller_ip = stripped[len("__MAJING_RDESK_PREP__"):].strip().split()[0] if len(stripped) > len("__MAJING_RDESK_PREP__") else ""
+            # 已授权主控请求远程桌面参数：按需启动隔离便携 RustDesk 宿主并返回一次性会话密码与网络信息（兼容 JSON 反向内网直连参数）
+            arg_str = stripped[len("__MAJING_RDESK_PREP__"):].strip()
+            caller_ip, caller_lans, rev_port, rev_tok = "", [], 0, ""
+            if arg_str.startswith("{"):
+                try:
+                    ao = json.loads(arg_str)
+                    if isinstance(ao, dict):
+                        caller_ip = str(ao.get("caller_ip") or "").strip()
+                        caller_lans = ao.get("caller_lan_ips") or []
+                        rev_port = int(ao.get("rev_port") or 0)
+                        rev_tok = str(ao.get("rev_token") or "").strip()
+                except Exception:                            # noqa: BLE001
+                    pass
+            elif arg_str:
+                caller_ip = arg_str.split()[0]
             try:
                 from majing.core import rdesk
-                res = rdesk.prepare_host(caller_public_ip=caller_ip)
+                res = rdesk.prepare_host(
+                    caller_public_ip=caller_ip,
+                    caller_lan_ips=caller_lans,
+                    rev_port=rev_port,
+                    rev_token=rev_tok,
+                )
             except Exception as e:                             # noqa: BLE001
                 res = {"ok": False, "error": "启动远程桌面失败：%s" % e}
             try:

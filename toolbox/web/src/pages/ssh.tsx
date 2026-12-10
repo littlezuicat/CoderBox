@@ -1265,7 +1265,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
     try {
       const r = await api.rdesk_open(alias)
       if (r?.ok) {
-        const modeLabel = r.mode === 'lan' ? '局域网直连' : r.mode === 'relay' ? '中转' : (r.tun_active && r.tun_bypassed ? 'P2P 直连 · 已绕过 TUN' : 'P2P 直连')
+        const modeLabel = r.mode === 'lan' ? (r.peer_ip ? `内网直连 · ${r.peer_ip}` : '内网直连') : r.mode === 'relay' ? '中转' : (r.tun_active && r.tun_bypassed ? 'P2P 直连 · 已绕过 TUN' : 'P2P 直连')
         setNote(`已打开 ${alias} 远程桌面（${modeLabel}）`)
       } else if (r?.need_setup) {
         setRdSetupErr('')
@@ -1285,7 +1285,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
     try {
       const r = await api.rdesk_setup(targetAlias)
       if (r?.ok) {
-        const modeLabel = r.mode === 'lan' ? '局域网直连' : r.mode === 'relay' ? '中转' : (r.tun_active && r.tun_bypassed ? 'P2P 直连 · 已绕过 TUN' : 'P2P 直连')
+        const modeLabel = r.mode === 'lan' ? (r.peer_ip ? `内网直连 · ${r.peer_ip}` : '内网直连') : r.mode === 'relay' ? '中转' : (r.tun_active && r.tun_bypassed ? 'P2P 直连 · 已绕过 TUN' : 'P2P 直连')
         setNote(`已打开 ${targetAlias} 远程桌面（${modeLabel}）`)
         setRdSetup(null)
       } else {

@@ -17,6 +17,7 @@ import ipaddress
 import json
 import logging
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -56,6 +57,8 @@ _AUTO_BYPASS_TRIED = False
 _LOCAL_RPC_SOCK = None
 _LOCAL_RPC_STOP = False
 _LOCAL_RPC_TOKEN = ""
+_REV_BRIDGES = []
+_REV_SLOT = 2
 
 
 # ------------------------------------------------------------------ 路径与隔离环境
@@ -640,7 +643,318 @@ def _host_alive():
     return _HOST_PROC is not None and _HOST_PROC.poll() is None
 
 
-def prepare_host(caller_public_ip="", rotate_pw=False):
+def _set_tcp_fast(sock):
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+    for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, opt, 524288)
+        except OSError:
+            pass
+
+
+def _splice_pair(a, b, on_done=None):
+    """双向零拷贝感 TCP 转发（64KB 块 + TCP_NODELAY），任一端关闭时干净收尾。"""
+    def _pipe(src, dst):
+        try:
+            while True:
+                data = src.recv(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    t1 = threading.Thread(target=_pipe, args=(a, b), daemon=True)
+    t2 = threading.Thread(target=_pipe, args=(b, a), daemon=True)
+    t1.start()
+    t2.start()
+
+    def _wait():
+        t1.join()
+        t2.join()
+        for s in (a, b):
+            try:
+                s.close()
+            except OSError:
+                pass
+        if on_done:
+            on_done()
+
+    threading.Thread(target=_wait, daemon=True).start()
+
+
+def _recv_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            return b""
+        buf += chunk
+    return buf
+
+
+class RevBridge:
+    """反向内网直连桥（主控端监听内网端口 + 回环入口，解决跨路由器/校园网对称 NAT 下正向连不通内网但反向 60+ Mbps 直通的问题）。"""
+
+    def __init__(self):
+        global _REV_SLOT
+        self.token = secrets.token_hex(16)
+        self.closed = False
+        self.ready_ev = threading.Event()
+        self.peer_ip = ""
+        self._standby = queue.Queue()
+        self._lock = threading.Lock()
+        self._active = 0
+        self._ever_used = False
+        self._last_ts = time.time()
+
+        self.lan_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.lan_sock.bind(("0.0.0.0", 0))
+        self.lan_sock.listen(8)
+        self.lan_sock.settimeout(1.0)
+        self.lan_port = self.lan_sock.getsockname()[1]
+
+        # 优先绑定 127.0.10.<slot>:21118（target 无冒号，RustDesk 识别最稳），冲突则退回 127.0.0.1:<随机端口>
+        self.loc_sock = None
+        self.target = ""
+        with _LOCK:
+            start_slot = _REV_SLOT
+            _REV_SLOT = 2 if _REV_SLOT >= 200 else (_REV_SLOT + 1)
+        for off in range(12):
+            slot = 2 + ((start_slot - 2 + off) % 199)
+            ip = "127.0.10.%d" % slot
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                s.bind((ip, DIRECT_PORT))
+                s.listen(8)
+                s.settimeout(1.0)
+                self.loc_sock = s
+                self.target = ip
+                break
+            except OSError:
+                s.close()
+        if self.loc_sock is None:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.bind(("127.0.0.1", 0))
+            s.listen(8)
+            s.settimeout(1.0)
+            self.loc_sock = s
+            self.target = "127.0.0.1:%d" % s.getsockname()[1]
+
+        threading.Thread(target=self._accept_lan, daemon=True).start()
+        threading.Thread(target=self._accept_loc, daemon=True).start()
+        threading.Thread(target=self._reaper, daemon=True).start()
+
+    def _accept_lan(self):
+        expect = self.token.encode("ascii")
+        while not self.closed:
+            try:
+                conn, addr = self.lan_sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            ip = addr[0] if addr else ""
+            try:
+                if not ipaddress.IPv4Address(ip).is_private:
+                    conn.close()
+                    continue
+            except ValueError:
+                conn.close()
+                continue
+            threading.Thread(target=self._verify_rev, args=(conn, ip, expect), daemon=True).start()
+
+    def _verify_rev(self, conn, ip, expect):
+        try:
+            conn.settimeout(2.5)
+            got = _recv_exact(conn, len(expect))
+            if len(got) != len(expect) or not hmac.compare_digest(got, expect):
+                conn.close()
+                return
+            conn.settimeout(None)
+            _set_tcp_fast(conn)
+            if self.closed:
+                conn.close()
+                return
+            if not self.peer_ip:
+                self.peer_ip = ip
+            self._standby.put(conn)
+            self.ready_ev.set()
+        except OSError:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _accept_loc(self):
+        while not self.closed:
+            try:
+                lsock, _addr = self.loc_sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._pair_loc, args=(lsock,), daemon=True).start()
+
+    def _pair_loc(self, lsock):
+        _set_tcp_fast(lsock)
+        rsock = None
+        deadline = time.time() + 5.0
+        while not self.closed and time.time() < deadline:
+            try:
+                cand = self._standby.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                cand.sendall(b"\x01")
+                rsock = cand
+                break
+            except OSError:
+                try:
+                    cand.close()
+                except OSError:
+                    pass
+        if rsock is None:
+            try:
+                lsock.close()
+            except OSError:
+                pass
+            return
+        with self._lock:
+            self._active += 1
+            self._ever_used = True
+            self._last_ts = time.time()
+
+        def _done():
+            with self._lock:
+                self._active = max(0, self._active - 1)
+                self._last_ts = time.time()
+
+        _splice_pair(lsock, rsock, on_done=_done)
+
+    def _reaper(self):
+        while not self.closed:
+            time.sleep(5.0)
+            with self._lock:
+                idle = time.time() - self._last_ts
+                active = self._active
+                ever = self._ever_used
+            if active == 0 and ((ever and idle > 90) or (not ever and idle > 45)):
+                self.close()
+                return
+
+    def wait_ready(self, timeout=1.5):
+        return self.ready_ev.wait(timeout) and not self.closed
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        for s in (self.lan_sock, self.loc_sock):
+            try:
+                s.close()
+            except OSError:
+                pass
+        while True:
+            try:
+                c = self._standby.get_nowait()
+                c.close()
+            except queue.Empty:
+                break
+            except OSError:
+                pass
+
+
+def start_rev_bridge():
+    """启动一条反向内网直连桥并登记生命周期。"""
+    b = RevBridge()
+    with _LOCK:
+        _REV_BRIDGES[:] = [x for x in _REV_BRIDGES if not x.closed]
+        _REV_BRIDGES.append(b)
+    return b
+
+
+def stop_all_bridges():
+    with _LOCK:
+        items = list(_REV_BRIDGES)
+        _REV_BRIDGES.clear()
+    for b in items:
+        b.close()
+
+
+def start_rev_connector(caller_lan_ips, rev_port, rev_token, direct_port=DIRECT_PORT):
+    """被控端反向连接主控内网端口，收到 0x01 后把流量直连到本机 127.0.0.1:21118（校园网/跨路由内网 60+ Mbps 直连）。"""
+    ips = [str(ip or "").strip() for ip in (caller_lan_ips or []) if IPV4_RE.match(str(ip or "").strip()) and not _is_fake_ip(str(ip or "").strip())]
+    port = int(rev_port or 0)
+    tok = str(rev_token or "").strip()
+    if not ips or not (1 <= port <= 65535) or len(tok) != 32:
+        return False
+
+    def _worker():
+        hit_ip = ""
+        first_sock = None
+        for ip in ips:
+            try:
+                s = socket.create_connection((ip, port), timeout=1.0)
+                _set_tcp_fast(s)
+                s.sendall(tok.encode("ascii"))
+                hit_ip = ip
+                first_sock = s
+                break
+            except OSError:
+                continue
+        if not first_sock:
+            return
+        log.info("反向内网直连已接通主控 %s:%d", hit_ip, port)
+        cur = first_sock
+        while cur is not None:
+            try:
+                cur.settimeout(95.0)
+                sig = cur.recv(1)
+                if sig != b"\x01":
+                    cur.close()
+                    return
+                cur.settimeout(None)
+                rsock = cur
+                cur = None
+                try:
+                    lsock = socket.create_connection(("127.0.0.1", int(direct_port)), timeout=3.0)
+                    _set_tcp_fast(lsock)
+                    _splice_pair(rsock, lsock)
+                except OSError:
+                    try:
+                        rsock.close()
+                    except OSError:
+                        pass
+                    return
+                # 立刻补一条备用反向通道（支持多路/文件传输/重连）
+                try:
+                    nxt = socket.create_connection((hit_ip, port), timeout=1.5)
+                    _set_tcp_fast(nxt)
+                    nxt.sendall(tok.encode("ascii"))
+                    cur = nxt
+                except OSError:
+                    return
+            except OSError:
+                try:
+                    cur.close()
+                except OSError:
+                    pass
+                return
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return True
+
+
+def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_port=0, rev_token=""):
     """被控端收到已授权主控的桌面连接请求时调用：确保便携宿主运行、写入本次随机密码并返回连接参数。"""
     global _HOST_PROC, _HOST_PW
     if sys.platform != "win32":
@@ -688,6 +1002,10 @@ def prepare_host(caller_public_ip="", rotate_pw=False):
         if not _host_alive():
             return {"ok": False, "error": "便携远程桌面进程未能正常启动"}
 
+        rev_started = False
+        if caller_lan_ips and rev_port and rev_token:
+            rev_started = start_rev_connector(caller_lan_ips, rev_port, rev_token, DIRECT_PORT)
+
         from majing.core import sshserver
         lan_ips = sshserver.local_ips()
         pub_ip = detect_public_ip()
@@ -699,6 +1017,7 @@ def prepare_host(caller_public_ip="", rotate_pw=False):
             "direct_port": DIRECT_PORT,
             "public_ip": pub_ip,
             "server_ip": srv,
+            "rev_started": rev_started,
             "tun_active": probe["tun_active"],
             "tun_bypassed": probe["server_bypassed"],
         }
@@ -792,8 +1111,14 @@ def _rpc_handle(conn, tok):
             body += chunk
         try:
             req_obj = json.loads(body.decode("utf-8", "replace")) if body else {}
-            caller_ip = str(req_obj.get("caller_ip") or "").strip() if isinstance(req_obj, dict) else ""
-            res = prepare_host(caller_public_ip=caller_ip)
+            if not isinstance(req_obj, dict):
+                req_obj = {}
+            res = prepare_host(
+                caller_public_ip=str(req_obj.get("caller_ip") or "").strip(),
+                caller_lan_ips=req_obj.get("caller_lan_ips") or [],
+                rev_port=int(req_obj.get("rev_port") or 0),
+                rev_token=str(req_obj.get("rev_token") or "").strip(),
+            )
         except Exception as e:                               # noqa: BLE001
             res = {"ok": False, "error": "准备远程桌面失败：%s" % e}
         _rpc_send(conn, "200 OK", json.dumps(res, ensure_ascii=False).encode("utf-8"))
@@ -897,15 +1222,15 @@ def _probe_lan_direct(lan_ips, port, tun_ifs):
     return ""
 
 
-def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PORT, force_relay=False, auto_bypass=True):
+def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PORT, force_relay=False, auto_bypass=True, rev_target="", rev_peer_ip=""):
     """主控端一键拉起内置隔离 RustDesk 窗口连接目标设备。
-    优先局域网直连 → 其次绕 TUN 公网 P2P 打洞 → 兜底 jing 中转。
+    优先局域网/校园网双向直连（正向或反向内网桥） → 其次绕 TUN 公网 P2P 打洞 → 兜底 jing 中转。
     """
     if sys.platform != "win32":
         return {"ok": False, "error": "内置远程桌面客户端目前仅支持 Windows"}
     rd_id = str(rd_id or "").strip()
     rd_pw = str(rd_pw or "")
-    if not rd_id:
+    if not rd_id and not rev_target:
         return {"ok": False, "error": "缺少目标远程桌面 ID"}
 
     exe = ensure_binary()
@@ -916,15 +1241,23 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     mode = "relay" if force_relay else "p2p"
     target = ("%s/r" % rd_id) if force_relay else rd_id
     bypassed = probe["server_bypassed"]
+    peer_ip = ""
 
-    # 1) 同局域网/校园网物理直连探测（0 消耗 jing 带宽）
+    # 1) 优先正向局域网直连探测（同网段直接连对端 :21118，0 消耗 jing 带宽）
     if not force_relay and lan_ips:
         lan_hit = _probe_lan_direct(lan_ips, direct_port, probe["tun_ifs"])
         if lan_hit:
             target = lan_hit if int(direct_port) == DIRECT_PORT else ("%s:%d" % (lan_hit, int(direct_port)))
             mode = "lan"
+            peer_ip = lan_hit
 
-    # 2) 非局域网直连且本机开了 Clash/Mihomo TUN：自动请求管理员热修复绕过 TUN（让 P2P 打洞成功）
+    # 1b) 若跨路由器/校园网内网已建立反向直连桥（如 622/worker -> 10.12.x.x，60+ Mbps），直接走桥接地址
+    if mode != "lan" and not force_relay and rev_target:
+        target = rev_target
+        mode = "lan"
+        peer_ip = rev_peer_ip or ""
+
+    # 2) 非内网直连且本机开了 Clash/Mihomo TUN：自动请求管理员热修复绕过 TUN（让 P2P 打洞成功）
     if mode != "lan" and not force_relay and auto_bypass and probe["tun_active"]:
         br = apply_tun_bypass([public_ip] if public_ip else [], prompt_uac=True)
         bypassed = bool(br.get("bypassed"))
@@ -934,7 +1267,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     argv = [exe, "--connect", target]
     if rd_pw:
         argv += ["--password", rd_pw]
-    log.info("拉起内置远程桌面：target=%s mode=%s tun_bypassed=%s", target, mode, bypassed)
+    log.info("拉起内置远程桌面：target=%s mode=%s peer_ip=%s tun_bypassed=%s", target, mode, peer_ip, bypassed)
     subprocess.Popen(
         argv,
         env=rd_env(),
@@ -947,6 +1280,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
         "ok": True,
         "target": target,
         "mode": mode,
+        "peer_ip": peer_ip,
         "tun_active": probe["tun_active"],
         "tun_bypassed": bypassed,
     }

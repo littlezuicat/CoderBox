@@ -1434,168 +1434,382 @@ def connect_share(code, alias="", password="", on_step=None):
     }
 
 
+_LINUX_REV_PY = (
+    "import socket,sys,threading\n"
+    "ips=sys.argv[1].split(',');port=int(sys.argv[2]);tok=sys.argv[3].encode();dp=int(sys.argv[4])\n"
+    "def tf(s):\n"
+    " try: s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)\n"
+    " except: pass\n"
+    "def sp(a,b):\n"
+    " def cp(x,y):\n"
+    "  try:\n"
+    "   while True:\n"
+    "    d=x.recv(65536)\n"
+    "    if not d: break\n"
+    "    y.sendall(d)\n"
+    "  except: pass\n"
+    "  finally:\n"
+    "   try: y.shutdown(socket.SHUT_WR)\n"
+    "   except: pass\n"
+    " t1=threading.Thread(target=cp,args=(a,b),daemon=True);t2=threading.Thread(target=cp,args=(b,a),daemon=True)\n"
+    " t1.start();t2.start()\n"
+    " def wt():\n"
+    "  t1.join();t2.join()\n"
+    "  for s in (a,b):\n"
+    "   try: s.close()\n"
+    "   except: pass\n"
+    " threading.Thread(target=wt,daemon=False).start()\n"
+    "hit='';cur=None\n"
+    "for ip in ips:\n"
+    " try: s=socket.create_connection((ip,port),1.0);tf(s);s.sendall(tok);hit=ip;cur=s;break\n"
+    " except: pass\n"
+    "while cur:\n"
+    " try:\n"
+    "  cur.settimeout(95.0);g=cur.recv(1)\n"
+    "  if g!=b'\\x01': cur.close();break\n"
+    "  cur.settimeout(None);rs=cur;cur=None\n"
+    "  ls=socket.create_connection(('127.0.0.1',dp),3.0);tf(ls);sp(rs,ls)\n"
+    "  cur=socket.create_connection((hit,port),1.5);tf(cur);cur.sendall(tok)\n"
+    " except:\n"
+    "  try: cur.close()\n"
+    "  except: pass\n"
+    "  break\n"
+)
+
+_WIN_REV_CS_PS = r"""
+$code = @'
+using System;
+using System.Collections.Generic;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+public static class MjRev {
+  static TcpClient Conn(string host, int port, byte[] tok, int ms) {
+    var tc = new TcpClient();
+    var ar = tc.BeginConnect(host, port, null, null);
+    if (!ar.AsyncWaitHandle.WaitOne(ms, false)) { tc.Close(); return null; }
+    try { tc.EndConnect(ar); } catch { tc.Close(); return null; }
+    tc.NoDelay = true; tc.SendBufferSize = 524288; tc.ReceiveBufferSize = 524288;
+    tc.GetStream().Write(tok, 0, tok.Length);
+    return tc;
+  }
+  static void Pipe(TcpClient a, TcpClient b, ManualResetEvent done) {
+    var t1 = new Thread(() => {
+      try { a.GetStream().CopyTo(b.GetStream(), 65536); } catch {}
+      try { b.Client.Shutdown(SocketShutdown.Send); } catch {}
+    }) { IsBackground = true };
+    var t2 = new Thread(() => {
+      try { b.GetStream().CopyTo(a.GetStream(), 65536); } catch {}
+      try { a.Client.Shutdown(SocketShutdown.Send); } catch {}
+    }) { IsBackground = true };
+    t1.Start(); t2.Start();
+    new Thread(() => {
+      t1.Join(); t2.Join();
+      try { a.Close(); } catch {}
+      try { b.Close(); } catch {}
+      done.Set();
+    }) { IsBackground = false }.Start();
+  }
+  public static void Run(string[] ips, int port, string tokStr, int dp) {
+    var tok = Encoding.ASCII.GetBytes(tokStr);
+    string hit = null; TcpClient cur = null;
+    foreach (var ip in ips) { cur = Conn(ip, port, tok, 1000); if (cur != null) { hit = ip; break; } }
+    if (cur == null) return;
+    var waits = new List<ManualResetEvent>();
+    while (cur != null) {
+      try {
+        var rs = cur.GetStream(); rs.ReadTimeout = 95000;
+        int b = rs.ReadByte();
+        if (b != 1) { cur.Close(); break; }
+        rs.ReadTimeout = Timeout.Infinite;
+        var rt = cur; cur = null;
+        var lt = new TcpClient(); lt.Connect("127.0.0.1", dp);
+        lt.NoDelay = true; lt.SendBufferSize = 524288; lt.ReceiveBufferSize = 524288;
+        var ev = new ManualResetEvent(false); waits.Add(ev);
+        Pipe(rt, lt, ev);
+        cur = Conn(hit, port, tok, 1500);
+      } catch { try { if (cur != null) cur.Close(); } catch {} break; }
+    }
+    foreach (var ev in waits) { ev.WaitOne(); }
+  }
+}
+'@
+Add-Type -TypeDefinition $code
+[MjRev]::Run(@(__IPS__), __PORT__, '__TOK__', __DPORT__)
+"""
+
+
+def _spawn_win_rev_fallback(c, lan_ips, rev_port, rev_tok, direct_port):
+    """兼容尚未重启更新到 v2.0.136 的旧版 Windows 工具箱 / 独立版 RustDesk：经后台 SSH 通道直接运行反向内网直连器。"""
+    ips_ps = ",".join("'%s'" % ip.replace("'", "") for ip in lan_ips)
+    inner = (
+        _WIN_REV_CS_PS
+        .replace("__IPS__", ips_ps)
+        .replace("__PORT__", str(int(rev_port)))
+        .replace("__TOK__", rev_tok.replace("'", ""))
+        .replace("__DPORT__", str(int(direct_port)))
+    )
+    script_b64 = base64.b64encode(inner.encode("utf-8-sig")).decode("ascii") + "\n"
+    loader = (
+        "$b = [Console]::In.ReadToEnd().Trim(); "
+        "$f = Join-Path $env:TEMP ('mj_rev_' + $PID + '.ps1'); "
+        "[IO.File]::WriteAllBytes($f, [Convert]::FromBase64String($b)); "
+        "try { & $f } finally { Remove-Item $f -Force -ErrorAction SilentlyContinue }"
+    )
+    l_enc = base64.b64encode(loader.encode("utf-16-le")).decode("ascii")
+
+    def _bg():
+        chan = None
+        try:
+            chan = c.get_transport().open_session()
+            chan.exec_command("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + l_enc)
+            chan.sendall(script_b64.encode("ascii"))
+            chan.shutdown_write()
+            while not chan.exit_status_ready():
+                while chan.recv_ready():
+                    chan.recv(4096)
+                while chan.recv_stderr_ready():
+                    chan.recv_stderr(4096)
+                time.sleep(0.2)
+        except Exception:                                    # noqa: BLE001
+            pass
+        finally:
+            if chan is not None:
+                try:
+                    chan.close()
+                except Exception:                            # noqa: BLE001
+                    pass
+
+    threading.Thread(target=_bg, daemon=True).start()
+
+
 def open_remote_desktop(alias, force_relay=False):
     """通过已连接/已授权的 SSH 主机一键拉起内置远程桌面：
+    · 自动尝试双向内网直连（含跨路由器校园网反向内网桥，60+ Mbps / 2-3ms，0 消耗 jing 带宽），不通时无缝回退公网 P2P / jing 中转。
     · 若对端是运行码境工具箱共享通道的电脑：直接触发 __MAJING_RDESK_PREP__ 拿到隔离 ID + 临时会话密码 + 内网/公网 IP，零二次密码直连。
     · 若对端是经 Windows OpenSSH 连入的局域网 Windows 主机（如 622）：通过运行在桌面会话（Session 1）的码境工具箱本地回环桥拉起便携宿主。
-    · 若对端是装有 RustDesk 的 Linux 主机（如 worker）：自动读取其 RustDesk ID + 局域网/公网 IP 并拉起内置客户端。
+    · 若对端是装有 RustDesk 的 Linux 主机（如 worker）：自动读取其 RustDesk ID + 局域网/公网 IP 并经 SSH 注入一次性随机密码拉起内置客户端。
     """
-    from majing.core import rdesk
+    from majing.core import rdesk, sshserver
     if not rdesk.available():
         return {"ok": False, "error": "本机未找到内置远程桌面组件（仅支持 Windows）。"}
     my_pub = rdesk.detect_public_ip()
-    cmd = "__MAJING_RDESK_PREP__ " + my_pub if my_pub else "__MAJING_RDESK_PREP__"
-    c = None
-    code, out, err = -1, "", ""
-    for attempt in range(2):
+    my_lan_ips = [ip for ip in sshserver.local_ips() if not ip.startswith(("127.", "169.254.", "198.18.", "198.19."))][:4]
+    bridge = None
+    used_bridge = False
+    if not force_relay and my_lan_ips:
         try:
-            c = exec_client(alias)
-            code, out, err = _run(c, cmd, timeout=18)
-            break
-        except Exception as e:                               # noqa: BLE001
-            drop_exec(alias)
-            _drop(alias)
-            if attempt == 1:
-                return {"ok": False, "error": "连不上主机“%s”：%s" % (alias, e)}
-
-    # 1) 优先走码境工具箱内置协议（被控端 ShareServer._exec 直接拦截）
-    raw = (out or "").strip()
-    if raw.startswith("{"):
-        try:
-            d = json.loads(raw)
+            bridge = rdesk.start_rev_bridge()
         except Exception:                                    # noqa: BLE001
-            d = None
-        if isinstance(d, dict):
-            if not d.get("ok"):
-                return {"ok": False, "error": d.get("error") or "对端远程桌面未能就绪。"}
-            r = rdesk.connect_peer(
-                d.get("rd_id", ""),
-                d.get("rd_pw", ""),
-                lan_ips=d.get("lan_ips") or [],
-                public_ip=d.get("public_ip") or "",
-                direct_port=int(d.get("direct_port") or rdesk.DIRECT_PORT),
-                force_relay=bool(force_relay),
-            )
-            if not r.get("ok"):
-                return r
-            return {**r, "alias": alias, "kind": "toolbox"}
+            bridge = None
 
-    # 2) Windows OpenSSH 主机（兼容默认 cmd.exe 或 powershell.exe）：通过 Session-1 工具箱本地回环桥拉起便携宿主
-    os_name = detect_os(c)
-    if os_name == "Windows" or os_name.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
-        ps_rpc = (
-            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-            "$p = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rdesk_local.json'; "
-            "if (Test-Path $p) { "
-            "  try { "
-            "    $j = Get-Content $p -Raw | ConvertFrom-Json; "
-            "    $body = @{ caller_ip = '%s' } | ConvertTo-Json -Compress; "
-            "    $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/prep') -Method Post "
-            "      -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json' -Body $body -TimeoutSec 30; "
-            "    $r | ConvertTo-Json -Compress; exit 0 "
-            "  } catch {} "
-            "} "
-            "$rd = 'C:\\Program Files\\RustDesk\\rustdesk.exe'; "
-            "if (Test-Path $rd) { "
-            "  $id = ((& $rd --get-id 2>$null) -join '') -replace '[^0-9]',''; "
-            "  if ($id.Length -ge 6) { "
-            "    $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | "
-            "      Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '198.18.*' -and $_.InterfaceAlias -notmatch 'Mihomo|Clash|Wintun|TUN|TAP|WSL|vEthernet|Meta' } | "
-            "      Select-Object -ExpandProperty IPAddress); "
-            "    @{ ok = $true; kind = 'win-rustdesk'; rd_id = $id; rd_pw = ''; lan_ips = $ips } | ConvertTo-Json -Compress; exit 0 "
-            "  } "
-            "} "
-            "$instDir = ''; $instVer = ''; "
-            "try { "
-            "  $k = Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ClaudeToolbox' -ErrorAction Stop; "
-            "  if ($k.InstallLocation) { $instDir = [string]$k.InstallLocation }; "
-            "  if ($k.DisplayVersion) { $instVer = [string]$k.DisplayVersion } "
-            "} catch {}; "
-            "if (-not $instDir) { $instDir = Join-Path $env:LOCALAPPDATA 'Programs\\ClaudeToolbox' }; "
-            "$exeP = Join-Path $instDir 'ClaudeToolbox.exe'; "
-            "$metaP = Join-Path $instDir 'install.json'; "
-            "$hasExe = Test-Path $exeP; "
-            "if ($hasExe -and (Test-Path $metaP)) { "
-            "  try { $mj = Get-Content $metaP -Raw | ConvertFrom-Json; if ($mj.version) { $instVer = [string]$mj.version } } catch {} "
-            "}; "
-            "$running = @(Get-Process -Name 'ClaudeToolbox' -ErrorAction SilentlyContinue).Count -gt 0; "
-            "@{ ok = $false; need_setup = $true; os = 'windows'; installed = $hasExe; installed_ver = $instVer; install_dir = $instDir; running = $running } | ConvertTo-Json -Compress"
-        ) % (my_pub.replace("'", ""))
-        enc = base64.b64encode(ps_rpc.encode("utf-16-le")).decode("ascii")
-        _cr, out_r, _er = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, timeout=36)
-        raw_r = (out_r or "").strip()
-        m_json = re.search(r"\{.*\}", raw_r, re.S)
-        if m_json:
+    try:
+        prep_arg = json.dumps({
+            "caller_ip": my_pub,
+            "caller_lan_ips": my_lan_ips if bridge else [],
+            "rev_port": bridge.lan_port if bridge else 0,
+            "rev_token": bridge.token if bridge else "",
+        }, separators=(",", ":"))
+        cmd = "__MAJING_RDESK_PREP__ " + prep_arg
+        c = None
+        code, out, err = -1, "", ""
+        for attempt in range(2):
             try:
-                dw = json.loads(m_json.group(0))
+                c = exec_client(alias)
+                code, out, err = _run(c, cmd, timeout=18)
+                break
+            except Exception as e:                           # noqa: BLE001
+                drop_exec(alias)
+                _drop(alias)
+                if attempt == 1:
+                    return {"ok": False, "error": "连不上主机“%s”：%s" % (alias, e)}
+
+        # 1) 优先走码境工具箱内置协议（被控端 ShareServer._exec 直接拦截）
+        raw = (out or "").strip()
+        if raw.startswith("{"):
+            try:
+                d = json.loads(raw)
             except Exception:                                # noqa: BLE001
-                dw = None
-            if isinstance(dw, dict) and dw.get("ok"):
-                lan_list = dw.get("lan_ips") or []
-                if isinstance(lan_list, str):
-                    lan_list = [lan_list]
+                d = None
+            if isinstance(d, dict):
+                if not d.get("ok"):
+                    return {"ok": False, "error": d.get("error") or "对端远程桌面未能就绪。"}
+                rev_target, rev_peer = "", ""
+                if bridge and d.get("rev_started") and bridge.wait_ready(1.5):
+                    rev_target, rev_peer = bridge.target, bridge.peer_ip
                 r = rdesk.connect_peer(
-                    dw.get("rd_id", ""),
-                    dw.get("rd_pw", ""),
-                    lan_ips=lan_list,
-                    public_ip=dw.get("public_ip") or "",
-                    direct_port=int(dw.get("direct_port") or rdesk.DIRECT_PORT),
+                    d.get("rd_id", ""),
+                    d.get("rd_pw", ""),
+                    lan_ips=d.get("lan_ips") or [],
+                    public_ip=d.get("public_ip") or "",
+                    direct_port=int(d.get("direct_port") or rdesk.DIRECT_PORT),
                     force_relay=bool(force_relay),
+                    rev_target=rev_target,
+                    rev_peer_ip=rev_peer,
                 )
+                if r.get("ok") and rev_target and r.get("target") == rev_target:
+                    used_bridge = True
                 if not r.get("ok"):
                     return r
-                return {**r, "alias": alias, "kind": dw.get("kind") or "toolbox-win-ssh"}
-            if isinstance(dw, dict) and dw.get("need_setup"):
-                return {
-                    "ok": False,
-                    "need_setup": True,
-                    "os": "windows",
-                    "alias": alias,
-                    "installed": bool(dw.get("installed")),
-                    "installed_ver": str(dw.get("installed_ver") or ""),
-                    "install_dir": str(dw.get("install_dir") or ""),
-                    "running": bool(dw.get("running")),
-                    "error": "“%s”当前未运行最新版码境工具箱。" % alias,
-                }
-        return {"ok": False, "error": "“%s”当前未运行最新版码境工具箱（请先在对方电脑更新并打开码境工具箱）。" % alias}
+                return {**r, "alias": alias, "kind": "toolbox"}
 
-    # 3) 兜底：对端是普通 Linux SSH 主机且装了 RustDesk（如工作站）
-    import secrets
-    srv_ip = rdesk.resolve_server_ip()
-    sess_pw = secrets.token_urlsafe(14).replace("-", "a").replace("_", "b")
-    probe_cmd = (
-        "if command -v rustdesk >/dev/null 2>&1; then "
-        "RDID=$(rustdesk --get-id 2>/dev/null | tr -dc '0-9'); "
-        "PUB=$(curl -fsS --max-time 2 http://%s:%d/myip 2>/dev/null || true); "
-        "LANS=$(hostname -I 2>/dev/null || true); "
-        "PWOK=0; "
-        "if [ \"$(id -u)\" = \"0\" ]; then rustdesk --password %s >/dev/null 2>&1 && PWOK=1; "
-        "elif sudo -n rustdesk --password %s >/dev/null 2>&1; then PWOK=1; "
-        "elif rustdesk --password %s >/dev/null 2>&1; then PWOK=1; fi; "
-        "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\"; "
-        "else echo 'NO_RUSTDESK'; fi"
-    ) % (srv_ip, rdesk.RELAY_PORT, sess_pw, sess_pw, sess_pw)
-    _c2, out2, _e2 = _run(c, probe_cmd, timeout=14)
-    s2 = (out2 or "").strip()
-    if "RDID=" in s2:
-        m_id = re.search(r"RDID=(\d{6,})", s2)
-        m_pub = re.search(r"PUB=(\d+\.\d+\.\d+\.\d+)", s2)
-        m_pwok = re.search(r"PWOK=(\d)", s2)
-        m_lans = re.search(r"LANS=(.*)$", s2)
-        if m_id:
-            rd_id = m_id.group(1)
-            pub_ip = m_pub.group(1) if m_pub else ""
-            rd_pw = sess_pw if (m_pwok and m_pwok.group(1) == "1") else ""
-            lan_ips = []
-            if m_lans:
-                for tok in m_lans.group(1).split():
-                    if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", tok) and not tok.startswith(("127.", "169.254.", "198.18.", "172.17.")):
-                        lan_ips.append(tok)
-            r = rdesk.connect_peer(rd_id, rd_pw, lan_ips=lan_ips, public_ip=pub_ip, force_relay=bool(force_relay))
-            if not r.get("ok"):
-                return r
-            return {**r, "alias": alias, "kind": "linux"}
-    return {"ok": False, "error": "这台主机未运行码境工具箱（也未安装 RustDesk），无法直接打开远程桌面。"}
+        # 2) Windows OpenSSH 主机（兼容默认 cmd.exe 或 powershell.exe）：通过 Session-1 工具箱本地回环桥拉起便携宿主
+        os_name = detect_os(c)
+        if os_name == "Windows" or os_name.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
+            body_json = json.dumps({
+                "caller_ip": my_pub,
+                "caller_lan_ips": my_lan_ips if bridge else [],
+                "rev_port": bridge.lan_port if bridge else 0,
+                "rev_token": bridge.token if bridge else "",
+            }, separators=(",", ":"))
+            ps_rpc = (
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+                "$p = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rdesk_local.json'; "
+                "if (Test-Path $p) { "
+                "  try { "
+                "    $j = Get-Content $p -Raw | ConvertFrom-Json; "
+                "    $body = '%s'; "
+                "    $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/prep') -Method Post "
+                "      -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json' -Body $body -TimeoutSec 30; "
+                "    $r | ConvertTo-Json -Compress; exit 0 "
+                "  } catch {} "
+                "} "
+                "$rd = 'C:\\Program Files\\RustDesk\\rustdesk.exe'; "
+                "if (Test-Path $rd) { "
+                "  $id = ((& $rd --get-id 2>$null) -join '') -replace '[^0-9]',''; "
+                "  if ($id.Length -ge 6) { "
+                "    $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | "
+                "      Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '198.18.*' -and $_.InterfaceAlias -notmatch 'Mihomo|Clash|Wintun|TUN|TAP|WSL|vEthernet|Meta' } | "
+                "      Select-Object -ExpandProperty IPAddress); "
+                "    @{ ok = $true; kind = 'win-rustdesk'; rd_id = $id; rd_pw = ''; lan_ips = $ips } | ConvertTo-Json -Compress; exit 0 "
+                "  } "
+                "} "
+                "$instDir = ''; $instVer = ''; "
+                "try { "
+                "  $k = Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ClaudeToolbox' -ErrorAction Stop; "
+                "  if ($k.InstallLocation) { $instDir = [string]$k.InstallLocation }; "
+                "  if ($k.DisplayVersion) { $instVer = [string]$k.DisplayVersion } "
+                "} catch {}; "
+                "if (-not $instDir) { $instDir = Join-Path $env:LOCALAPPDATA 'Programs\\ClaudeToolbox' }; "
+                "$exeP = Join-Path $instDir 'ClaudeToolbox.exe'; "
+                "$metaP = Join-Path $instDir 'install.json'; "
+                "$hasExe = Test-Path $exeP; "
+                "if ($hasExe -and (Test-Path $metaP)) { "
+                "  try { $mj = Get-Content $metaP -Raw | ConvertFrom-Json; if ($mj.version) { $instVer = [string]$mj.version } } catch {} "
+                "}; "
+                "$running = @(Get-Process -Name 'ClaudeToolbox' -ErrorAction SilentlyContinue).Count -gt 0; "
+                "@{ ok = $false; need_setup = $true; os = 'windows'; installed = $hasExe; installed_ver = $instVer; install_dir = $instDir; running = $running } | ConvertTo-Json -Compress"
+            ) % (body_json.replace("'", "''"))
+            enc = base64.b64encode(ps_rpc.encode("utf-16-le")).decode("ascii")
+            _cr, out_r, _er = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, timeout=36)
+            raw_r = (out_r or "").strip()
+            m_json = re.search(r"\{.*\}", raw_r, re.S)
+            if m_json:
+                try:
+                    dw = json.loads(m_json.group(0))
+                except Exception:                            # noqa: BLE001
+                    dw = None
+                if isinstance(dw, dict) and dw.get("ok"):
+                    lan_list = dw.get("lan_ips") or []
+                    if isinstance(lan_list, str):
+                        lan_list = [lan_list]
+                    dport = int(dw.get("direct_port") or rdesk.DIRECT_PORT)
+                    rev_target, rev_peer = "", ""
+                    if bridge:
+                        if dw.get("rev_started"):
+                            if bridge.wait_ready(1.5):
+                                rev_target, rev_peer = bridge.target, bridge.peer_ip
+                        else:
+                            # 对端尚未更新到 v2.0.136（或独立版 RustDesk）：SSH 后台拉起反向内网直连器
+                            _spawn_win_rev_fallback(c, my_lan_ips, bridge.lan_port, bridge.token, dport)
+                            if bridge.wait_ready(6.0):
+                                rev_target, rev_peer = bridge.target, bridge.peer_ip
+                    r = rdesk.connect_peer(
+                        dw.get("rd_id", ""),
+                        dw.get("rd_pw", ""),
+                        lan_ips=lan_list,
+                        public_ip=dw.get("public_ip") or "",
+                        direct_port=dport,
+                        force_relay=bool(force_relay),
+                        rev_target=rev_target,
+                        rev_peer_ip=rev_peer,
+                    )
+                    if r.get("ok") and rev_target and r.get("target") == rev_target:
+                        used_bridge = True
+                    if not r.get("ok"):
+                        return r
+                    return {**r, "alias": alias, "kind": dw.get("kind") or "toolbox-win-ssh"}
+                if isinstance(dw, dict) and dw.get("need_setup"):
+                    return {
+                        "ok": False,
+                        "need_setup": True,
+                        "os": "windows",
+                        "alias": alias,
+                        "installed": bool(dw.get("installed")),
+                        "installed_ver": str(dw.get("installed_ver") or ""),
+                        "install_dir": str(dw.get("install_dir") or ""),
+                        "running": bool(dw.get("running")),
+                        "error": "“%s”当前未运行最新版码境工具箱。" % alias,
+                    }
+            return {"ok": False, "error": "“%s”当前未运行最新版码境工具箱（请先在对方电脑更新并打开码境工具箱）。" % alias}
+
+        # 3) 兜底：对端是普通 Linux SSH 主机且装了 RustDesk（如工作站）
+        import secrets
+        srv_ip = rdesk.resolve_server_ip()
+        sess_pw = secrets.token_urlsafe(14).replace("-", "a").replace("_", "b")
+        rev_snippet = ""
+        if bridge and my_lan_ips:
+            py_b64 = base64.b64encode(_LINUX_REV_PY.encode("utf-8")).decode("ascii")
+            rev_snippet = (
+                "if command -v python3 >/dev/null 2>&1; then "
+                "nohup python3 -c \"import base64;exec(base64.b64decode('%s'))\" %s %d %s %d </dev/null >/dev/null 2>&1 & "
+                "fi; "
+            ) % (py_b64, shlex.quote(",".join(my_lan_ips)), bridge.lan_port, shlex.quote(bridge.token), rdesk.DIRECT_PORT)
+        probe_cmd = (
+            "if command -v rustdesk >/dev/null 2>&1; then "
+            "RDID=$(rustdesk --get-id 2>/dev/null | tr -dc '0-9'); "
+            "PUB=$(curl -fsS --max-time 2 http://%s:%d/myip 2>/dev/null || true); "
+            "LANS=$(hostname -I 2>/dev/null || true); "
+            "PWOK=0; "
+            "if [ \"$(id -u)\" = \"0\" ]; then rustdesk --password %s >/dev/null 2>&1 && PWOK=1; "
+            "elif sudo -n rustdesk --password %s >/dev/null 2>&1; then PWOK=1; "
+            "elif rustdesk --password %s >/dev/null 2>&1; then PWOK=1; fi; "
+            "%s"
+            "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\"; "
+            "else echo 'NO_RUSTDESK'; fi"
+        ) % (srv_ip, rdesk.RELAY_PORT, sess_pw, sess_pw, sess_pw, rev_snippet)
+        _c2, out2, _e2 = _run(c, probe_cmd, timeout=14)
+        s2 = (out2 or "").strip()
+        if "RDID=" in s2:
+            m_id = re.search(r"RDID=(\d{6,})", s2)
+            m_pub = re.search(r"PUB=(\d+\.\d+\.\d+\.\d+)", s2)
+            m_pwok = re.search(r"PWOK=(\d)", s2)
+            m_lans = re.search(r"LANS=(.*)$", s2)
+            if m_id:
+                rd_id = m_id.group(1)
+                pub_ip = m_pub.group(1) if m_pub else ""
+                rd_pw = sess_pw if (m_pwok and m_pwok.group(1) == "1") else ""
+                lan_ips = []
+                if m_lans:
+                    for tok in m_lans.group(1).split():
+                        if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", tok) and not tok.startswith(("127.", "169.254.", "198.18.", "172.17.")):
+                            lan_ips.append(tok)
+                rev_target, rev_peer = "", ""
+                if bridge and bridge.wait_ready(1.5):
+                    rev_target, rev_peer = bridge.target, bridge.peer_ip
+                r = rdesk.connect_peer(
+                    rd_id, rd_pw, lan_ips=lan_ips, public_ip=pub_ip,
+                    force_relay=bool(force_relay), rev_target=rev_target, rev_peer_ip=rev_peer,
+                )
+                if r.get("ok") and rev_target and r.get("target") == rev_target:
+                    used_bridge = True
+                if not r.get("ok"):
+                    return r
+                return {**r, "alias": alias, "kind": "linux"}
+        return {"ok": False, "error": "这台主机未运行码境工具箱（也未安装 RustDesk），无法直接打开远程桌面。"}
+    finally:
+        if bridge is not None and not used_bridge:
+            bridge.close()
 
 
 _REMOTE_WIN_SETUP_PS = r"""

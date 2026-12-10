@@ -1,0 +1,11 @@
+# macOS 运行时依赖（对应 Windows 的 requirements.txt，去掉仅限 Windows 的 pythonnet/pywin32/pywinpty）
+# pywebview 6.2.1 在 darwin 上会自动安装 pyobjc-core 及 Cocoa/WebKit/Quartz/Security/UniformTypeIdentifiers 框架
+pywebview==6.2.1
+paramiko
+requests
+cryptography
+Pillow
+pillow-heif
+python-pptx
+fonttools
+pymupdf==1.27.2.3

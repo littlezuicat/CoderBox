@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main, macos, 'macos/**', 'feat/macos*']
+    paths:
+      - 'toolbox/py/**'
+      - 'toolbox/web/**'
+      - 'toolbox/tools/**'
+      - 'toolbox/requirements*.txt'
+      - '.github/workflows/ci.yml'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-check:
+    name: 前端类型检查与构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: toolbox/web/package-lock.json
+      - name: 安装依赖并构建
+        working-directory: toolbox/web
+        run: |
+          npm ci
+          npx tsc --noEmit -p .
+          npm run build
+
+  py-check:
+    name: Python 语法与离线单测
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 编译检查全部 Python 源码
+        run: python -m compileall -q toolbox/py toolbox/tools
+      - name: 运行 logprog 离线单测
+        run: python toolbox/tools/test_logprog.py
+      - name: 统计待适配 macOS 的顶层 Windows 依赖
+        run: |
+          python - <<'PY'
+          import ast, glob, os
+          root = "toolbox/py"
+          win_mods = {"winreg", "msvcrt", "pythoncom", "win32com", "win32api", "win32con",
+                      "win32gui", "win32process", "win32security", "pywintypes", "winpty", "clr", "System"}
+          hits = []
+          for p in sorted(glob.glob(root + "/**/*.py", recursive=True)):
+              src = open(p, encoding="utf-8").read()
+              tree = ast.parse(src, p)
+              items = []
+              for n in tree.body:
+                  if isinstance(n, ast.Import):
+                      for a in n.names:
+                          if a.name.split(".")[0] in win_mods:
+                              items.append(f"L{n.lineno}: import {a.name}")
+                  elif isinstance(n, ast.ImportFrom) and n.module:
+                      if n.module.split(".")[0] in win_mods:
+                          items.append(f"L{n.lineno}: from {n.module}")
+                  elif not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                      seg = ast.get_source_segment(src, n) or ""
+                      if any(k in seg for k in ("wintypes", "windll", "WinDLL", "WINFUNCTYPE")):
+                          items.append(f"L{n.lineno}: {seg.splitlines()[0].strip()[:80]}")
+              if items:
+                  hits.append((os.path.relpath(p, root), items))
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          lines = ["### macOS 顶层 Windows 依赖扫描", ""]
+          if not hits:
+              lines.append("未发现顶层 Windows 强依赖模块。")
+          else:
+              for rel, items in hits:
+                  lines.append(f"- `{rel}`")
+                  for it in items:
+                      lines.append(f"  - `{it}`")
+          text = "\n".join(lines) + "\n"
+          print(text)
+          if summary:
+              with open(summary, "a", encoding="utf-8") as f:
+                  f.write(text)
+          PY

@@ -1,0 +1,214 @@
+name: macOS Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: '目标架构（arm64 = Apple Silicon / x86_64 = Intel / both = 双架构）'
+        type: choice
+        default: arm64
+        options:
+          - arm64
+          - x86_64
+          - both
+      strict_selftest:
+        description: '严格自检（任一模块在 macOS 导入失败即判定构建失败）'
+        type: boolean
+        default: false
+      publish_release:
+        description: '构建完成后同时发布到 GitHub Release（预发布）'
+        type: boolean
+        default: false
+  push:
+    branches: [macos, 'macos/**', 'feat/macos*']
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/macos-build.yml'
+      - 'toolbox/MajingToolbox-mac.spec'
+      - 'toolbox/requirements-mac.txt'
+      - 'toolbox/tools/build_mac.sh'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: 规划构建矩阵
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+      do_release: ${{ steps.set.outputs.do_release }}
+    steps:
+      - id: set
+        shell: bash
+        run: |
+          ARCH="${{ inputs.arch || 'arm64' }}"
+          DO_RELEASE="false"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            ARCH="both"
+            DO_RELEASE="true"
+          elif [[ "${{ inputs.publish_release }}" == "true" ]]; then
+            DO_RELEASE="true"
+          fi
+          case "$ARCH" in
+            both)
+              MATRIX='[{"arch":"arm64","runner":"macos-15"},{"arch":"x86_64","runner":"macos-15-intel"}]'
+              ;;
+            x86_64)
+              MATRIX='[{"arch":"x86_64","runner":"macos-15-intel"}]'
+              ;;
+            *)
+              MATRIX='[{"arch":"arm64","runner":"macos-15"}]'
+              ;;
+          esac
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "do_release=$DO_RELEASE" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: macOS (${{ matrix.arch }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: toolbox/web/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: toolbox/requirements-mac.txt
+
+      - name: 安装 macOS Python 依赖与 PyInstaller
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r toolbox/requirements-mac.txt pyinstaller
+
+      - name: 导入 Apple 开发者签名证书（如已配置 Secrets）
+        id: cert
+        env:
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          if [ -z "$APPLE_CERT_P12" ]; then
+            echo "未配置 APPLE_CERT_P12，后续使用 ad-hoc 签名"
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/coderbox-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 16)"
+          CERT_FILE="$RUNNER_TEMP/cert.p12"
+          printf '%s' "$APPLE_CERT_P12" | base64 --decode > "$CERT_FILE"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security import "$CERT_FILE" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security list-keychain -d user -s "$KEYCHAIN"
+          rm -f "$CERT_FILE"
+          echo "keychain=$KEYCHAIN" >> "$GITHUB_OUTPUT"
+
+      - name: 构建、自检并打包 DMG
+        env:
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          ARGS=()
+          if [ "${{ inputs.strict_selftest }}" = "true" ]; then
+            ARGS+=(--strict-selftest)
+          fi
+          bash toolbox/tools/build_mac.sh "${ARGS[@]}"
+
+      - name: 清理临时签名钥匙串
+        if: always() && steps.cert.outputs.keychain != ''
+        run: security delete-keychain "${{ steps.cert.outputs.keychain }}" || true
+
+      - name: 生成构建与自检报告
+        if: always()
+        run: |
+          {
+            echo "## macOS (${{ matrix.arch }}) 构建结果"
+            echo ""
+            if ls toolbox/dist/CoderBox-*-macos-*.dmg >/dev/null 2>&1; then
+              echo "### 产物"
+              for f in toolbox/dist/CoderBox-*-macos-*.dmg; do
+                sz="$(du -h "$f" | awk '{print $1}')"
+                sha="$(awk '{print $1}' "${f}.sha256" 2>/dev/null || true)"
+                echo "- \`$(basename "$f")\` (${sz}) · SHA-256: \`${sha}\`"
+              done
+              echo ""
+            fi
+            ST="toolbox/stage/mac-selftest-${{ matrix.arch }}.txt"
+            if [ -f "$ST" ]; then
+              OK_CNT="$(grep -c '^ok ' "$ST" || true)"
+              FAIL_CNT="$(grep -c '^FAIL ' "$ST" || true)"
+              echo "### 模块自检 (--selftest)"
+              echo "- 通过: **${OK_CNT}** · 失败: **${FAIL_CNT}**"
+              if [ "$FAIL_CNT" -gt 0 ]; then
+                echo ""
+                echo "#### 失败模块（待适配 macOS）"
+                echo '```text'
+                grep '^FAIL ' "$ST"
+                echo '```'
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传构建产物 (DMG + 自检报告)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CoderBox-macos-${{ matrix.arch }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            toolbox/dist/CoderBox-*-macos-*.dmg
+            toolbox/dist/CoderBox-*-macos-*.dmg.sha256
+            toolbox/stage/mac-selftest-*.txt
+
+  release:
+    name: 发布到 GitHub Release
+    needs: [plan, build]
+    if: needs.plan.outputs.do_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: 创建或更新 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="$(python3 -c 'import re; print(re.search(r"APP_VERSION\s*=\s*\"(\d+\.\d+\.\d+)\"", open("toolbox/py/majing/__init__.py", encoding="utf-8").read()).group(1))')"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            PRERELEASE_FLAG=""
+          else
+            TAG="v${VER}-macos"
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          FILES=(artifacts/*/CoderBox-*-macos-*.dmg artifacts/*/CoderBox-*-macos-*.dmg.sha256)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --title "CoderBox ${TAG} (macOS)" \
+              --notes "由 GitHub Actions 自动构建的 macOS 安装包（未配置 Apple 开发者证书时使用 ad-hoc 签名，首次打开需在终端执行 \`xattr -dr com.apple.quarantine /Applications/MajingToolbox.app\`）。" \
+              $PRERELEASE_FLAG
+          fi

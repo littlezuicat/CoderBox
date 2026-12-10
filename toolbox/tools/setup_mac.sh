@@ -2,14 +2,14 @@
 # CoderBox (码境工具箱) macOS 一键环境部署脚本（适配 Intel x86_64 & Apple Silicon arm64）
 # 专为多次临时租用 1 小时 macOS 云主机优化：跳过冗余 Homebrew 更新、幂等可重跑、2~4 分钟就绪。
 #
-# 用法（默认海外直连）：
-#   curl -fsSL https://raw.githubusercontent.com/littlezuicat/CoderBox/main/toolbox/tools/setup_mac.sh | bash
-# 国内网络加速（可选）：
-#   CN=1 curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/littlezuicat/CoderBox/main/toolbox/tools/setup_mac.sh | CN=1 bash
+# 用法（自动测速选直连或国内加速镜像，全程带超时防卡死）：
+#   curl -fsSL --max-time 15 https://gh-proxy.com/https://raw.githubusercontent.com/littlezuicat/CoderBox/main/toolbox/tools/setup_mac.sh | bash
+# 或直连 GitHub：
+#   curl -fsSL --max-time 15 https://raw.githubusercontent.com/littlezuicat/CoderBox/main/toolbox/tools/setup_mac.sh | bash
 # 可选环境变量：
 #   CODERBOX_DIR=~/CoderBox   安装目录
 #   BRANCH=main               拉取分支
-#   CN=1                      启用国内镜像（清华 Homebrew / PyPI / npmmirror / GitHub 代理）
+#   CN=1                      强制国内镜像（清华 Homebrew / PyPI / npmmirror / GitHub 代理）
 #   SKIP_FFMPEG=1             跳过安装 ffmpeg（再省 ~30s）
 #   SKIP_WEB_BUILD=1          跳过前端首次 build
 set -euo pipefail
@@ -39,15 +39,16 @@ echo "  系统: $(sw_vers -productName 2>/dev/null || echo macOS) $(sw_vers -pro
 echo "  目录: ${CODERBOX_DIR} (分支: ${BRANCH})"
 echo "================================================================"
 
-# 自动探测 GitHub 连通性：如未显式设 CN 且直连 github.com 失败则自动开启国内加速
+# 自动探测 GitHub 连通性（必须带 --max-time，避免国内 TLS 握手卡死）
+echo "正在探测网络线路…"
+GH_PREFIX=""
 if [ "$CN" = "0" ]; then
-  if ! curl -fsSI --connect-timeout 3 https://github.com >/dev/null 2>&1; then
+  if ! curl -fsSI --connect-timeout 2 --max-time 4 https://github.com >/dev/null 2>&1; then
     warn "直连 GitHub 较慢/不可达，自动启用国内镜像加速 (CN=1)"
     CN="1"
   fi
 fi
 
-GH_PREFIX=""
 if [ "$CN" = "1" ]; then
   export HOMEBREW_BREW_GIT_REMOTE="https://mirrors.tuna.tsinghua.edu.cn/git/homebrew/brew.git"
   export HOMEBREW_CORE_GIT_REMOTE="https://mirrors.tuna.tsinghua.edu.cn/git/homebrew/homebrew-core.git"
@@ -55,7 +56,13 @@ if [ "$CN" = "1" ]; then
   export HOMEBREW_BOTTLE_DOMAIN="https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles"
   export PIP_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple"
   export NPM_CONFIG_REGISTRY="https://registry.npmmirror.com"
-  GH_PREFIX="https://ghfast.top/"
+  for px in "https://gh-proxy.com/" "https://edgeone.gh-proxy.com/" "https://cdn.gh-proxy.com/" ""; do
+    if curl -fsSI --connect-timeout 2 --max-time 5 "${px}https://raw.githubusercontent.com/littlezuicat/CoderBox/main/LICENSE" >/dev/null 2>&1; then
+      GH_PREFIX="$px"
+      echo "已选择 GitHub 线路: ${px:-直连}"
+      break
+    fi
+  done
 fi
 
 # 禁止 brew 自动更新索引，1 小时云主机能省下 3~5 分钟
@@ -159,7 +166,7 @@ RD_DMG="${STAGE_RD}/${RD_DMG_NAME}"
 RD_URL="${GH_PREFIX}https://github.com/rustdesk/rustdesk/releases/download/${RUSTDESK_VER}/${RD_DMG_NAME}"
 
 if [ ! -f "$RD_DMG" ] || [ "$(stat -f%z "$RD_DMG" 2>/dev/null || echo 0)" -lt 20000000 ]; then
-  curl -fL --retry 3 -o "${RD_DMG}.part" "$RD_URL"
+  curl -fL -# --connect-timeout 10 --retry 3 -o "${RD_DMG}.part" "$RD_URL"
   mv -f "${RD_DMG}.part" "$RD_DMG"
 fi
 echo "已就绪: ${RD_DMG} ($(du -h "$RD_DMG" | awk '{print $1}'))"

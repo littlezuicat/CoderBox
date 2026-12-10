@@ -132,6 +132,7 @@ def main():
         if files and not api.drag_active():          # 自己拖出去的输出文件又落回窗口：不当成新输入
             api._emit("drop:files", files)
 
+    autostart_bg = mode == "app" and "--autostart" in args
     shown = {"v": False}
 
     def reveal():
@@ -161,6 +162,8 @@ def main():
                 pass
 
     def reveal_when_ready():
+        if autostart_bg:                                     # 开机自启：静默驻留系统托盘，点托盘图标时再显示窗口
+            return
         t0 = time.time()
         while time.time() - t0 < 15:
             try:
@@ -174,7 +177,7 @@ def main():
 
     def on_loaded():
         mark_verified()
-        if mode == "app":
+        if mode == "app" and not autostart_bg:
             reveal()                                         # 兜底：窗体早就绪了这里什么也不做
         window.dom.document.events.drop += DOMEventHandler(on_drop, True, True)
         # 不要再登记 dragover：pywebview 每次 dragover 都把整个事件发给 Python，拖放时会卡死页面主线程；放行拖放改在前端 App.tsx 里做。
@@ -190,11 +193,14 @@ def main():
     tray_icon = None
 
     def show_window():
+        reveal()
         try:
             window.show()
         except Exception:                                    # noqa: BLE001
             pass
         api.win_front()
+
+    api._reveal_cb = reveal
 
     def really_quit():
         # 不再弹“有任务在跑，退出会中断”的确认：直接退出

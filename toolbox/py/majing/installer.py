@@ -17,6 +17,8 @@ from majing import APP_NAME, APP_VERSION
 APP_ID = "ClaudeToolbox"
 EXE_NAME = "ClaudeToolbox.exe"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeToolbox"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = APP_ID
 LNK_NAME = APP_NAME + ".lnk"
 NOWIN = 0x08000000 if sys.platform == "win32" else 0
 
@@ -63,6 +65,68 @@ def _meta(d):
 def is_installed_run():
     """当前进程是不是从装好的目录里运行的（exe 旁边有 install.json）。"""
     return bool(getattr(sys, "frozen", False)) and os.path.exists(_meta(os.path.dirname(os.path.abspath(sys.executable))))
+
+
+def _autostart_target():
+    """开机自启对应的 exe 路径：优先安装版路径，其次当前打包运行路径；开发模式返回空。"""
+    if is_installed_run():
+        return os.path.abspath(sys.executable)
+    ex = existing_install()
+    if ex:
+        p = os.path.join(ex["dir"], EXE_NAME)
+        if os.path.isfile(p):
+            return p
+    if getattr(sys, "frozen", False) and os.path.isfile(sys.executable):
+        return os.path.abspath(sys.executable)
+    return ""
+
+
+def autostart_get():
+    """读取当前 Windows 开机自启状态（HKCU\\...\\Run，默认关闭，免管理员）。"""
+    target = _autostart_target()
+    if sys.platform != "win32":
+        return {"enabled": False, "supported": False, "exe": ""}
+    enabled = False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ) as k:
+            val, _ = winreg.QueryValueEx(k, RUN_NAME)
+            if isinstance(val, str) and val.strip():
+                exe = val.strip()
+                if exe.startswith('"'):
+                    exe = exe[1:].split('"', 1)[0]
+                else:
+                    exe = exe.split()[0]
+                enabled = os.path.isfile(exe)
+    except OSError:
+        enabled = False
+    return {"enabled": enabled, "supported": bool(target), "exe": target}
+
+
+def autostart_set(enable):
+    """开启或关闭 Windows 开机自启（写 HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run，启动时带 --autostart 静默驻留托盘）。"""
+    if sys.platform != "win32":
+        return {"ok": False, "error": "仅 Windows 支持开机自启"}
+    import winreg
+    if enable:
+        target = _autostart_target()
+        if not target:
+            return {"ok": False, "error": "开发模式下无法设置开机自启，请使用安装版工具箱。"}
+        try:
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+                winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, '"%s" --autostart' % target)
+        except OSError as e:
+            return {"ok": False, "error": "写入开机自启失败：%s" % e}
+    else:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+                try:
+                    winreg.DeleteValue(k, RUN_NAME)
+                except FileNotFoundError:
+                    pass
+        except OSError:
+            pass
+    return {"ok": True, **autostart_get()}
 
 
 def existing_install():
@@ -249,6 +313,10 @@ def uninstall(opts, emit):
             pass
         emit(40, "清理卸载项…")
         if sys.platform == "win32":
+            try:
+                autostart_set(False)                 # 卸载时一并清理开机自启项
+            except Exception:                        # noqa: BLE001
+                pass
             try:
                 import winreg
                 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)

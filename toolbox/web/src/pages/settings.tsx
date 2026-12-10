@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
+import { Switch } from '../components/base-switch'
 import { InfoTip, rounded, Row, Segment } from '../components/common'
 import { EnhancedCard } from '../components/enhanced-card'
 import { useEvent } from '../hooks'
@@ -272,7 +273,20 @@ function KeyCard() {
 
 export default function SettingsPage({ pref, setPref, version, top, setTop }: { pref: 'light' | 'dark' | 'system'; setPref: (m: 'light' | 'dark' | 'system') => void; version: string; top?: boolean; setTop?: (v: boolean) => void }) {
   const [upd, setUpd] = useState('')
+  const [autoSt, setAutoSt] = useState<{ enabled: boolean; supported: boolean }>({ enabled: false, supported: true })
+  const [autoBusy, setAutoBusy] = useState(false)
+  const [autoErr, setAutoErr] = useState('')
   const waiting = useRef(false)
+  useEffect(() => {
+    api.autostart_get().then((r: any) => { if (r) setAutoSt({ enabled: !!r.enabled, supported: !!r.supported }) }).catch(() => { /* */ })
+  }, [])
+  const toggleAutostart = async (_: any, v: boolean) => {
+    setAutoBusy(true); setAutoErr('')
+    const r = await api.autostart_set(v)
+    setAutoBusy(false)
+    if (r?.ok) setAutoSt({ enabled: !!r.enabled, supported: !!r.supported })
+    else setAutoErr(r?.error || '设置开机自启失败')
+  }
   // 点“检查更新”后，在这里直接给结果：最新就说最新；有新版就说发现新版并自动更新（后台下载、换好后自己重启）
   useEvent('update:state', (d: any) => {
     if (!waiting.current) return
@@ -288,9 +302,11 @@ export default function SettingsPage({ pref, setPref, version, top, setTop }: { 
           <UserIdCard />
         </Box>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-          <EnhancedCard title="外观" icon={<PaletteOutlined />}>
+          <EnhancedCard title="常规与外观" icon={<PaletteOutlined />}>
             <Row label="主题模式"><Segment value={pref === 'dark' ? 1 : pref === 'system' ? 2 : 0} options={['浅色', '深色', '系统']} onChange={(i) => setPref(i === 1 ? 'dark' : i === 2 ? 'system' : 'light')} /></Row>
             <Row label="新布局（试用）"><Segment value={top ? 1 : 0} options={['侧边栏', '顶部栏']} onChange={(i) => setTop?.(i === 1)} /></Row>
+            <Row label="开机自启"><Switch checked={autoSt.enabled} disabled={autoBusy || !autoSt.supported} onChange={toggleAutostart} /></Row>
+            {autoErr && <Typography variant="caption" color="error.main" component="div" sx={{ mt: 0.5 }}>{autoErr}</Typography>}
           </EnhancedCard>
           <DownloadCard />
           <KeyCard />

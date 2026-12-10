@@ -990,6 +990,23 @@ $dm = (Get-Partition -DriveLetter C -ErrorAction SilentlyContinue | Get-Disk -Er
   drives = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object { [pscustomobject]@{ id = $_.DeviceID; size = [int64]$_.Size; free = [int64]$_.FreeSpace } }) } | ConvertTo-Json -Compress -Depth 4
 """
 
+_SYS_DARWIN = r"""
+echo "NAME=macOS $(sw_vers -productVersion 2>/dev/null)"
+echo "ARCH=$(uname -m)"
+echo "CPU=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo Apple Silicon)"
+echo "CORES=$(sysctl -n hw.logicalcpu 2>/dev/null || echo 0)"
+echo "CPUUSE=$(top -l 1 -n 0 2>/dev/null | awk '/CPU usage:/ {gsub(/%/,""); printf "%.1f", $3+$5}')"
+TOT=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+USED=$(vm_stat 2>/dev/null | awk '
+  /page size of/ { match($0, /[0-9]+/); ps = substr($0, RSTART, RLENGTH) }
+  /Pages active:/ { gsub(/\./,"",$3); a=$3 }
+  /Pages wired down:/ { gsub(/\./,"",$4); w=$4 }
+  /Pages occupied by compressor:/ { gsub(/\./,"",$5); c=$5 }
+  END { if(!ps) ps=16384; printf "%.0f", (a+w+c)*ps }')
+echo "MEM=${TOT:-0} ${USED:-0}"
+echo "VOLS=$(df -kP / 2>/dev/null | awk 'NR==2 {u=$2-$4; if(u<0) u=$3; printf "/|%.0f|%.0f|apfs|%s;", $2*1024, u*1024, $1}')"
+"""
+
 
 def _num_or(s, default=0):
     try:
@@ -1010,10 +1027,11 @@ def _fnum(s, default=0.0):
 
 
 def sysinfo(alias):
-    """主机的系统信息：系统名、CPU 型号/核数/占用、内存和系统盘的总量/已用、硬盘型号。Linux 用 shell，Windows 用 PowerShell。"""
+    """主机的系统信息：系统名、CPU 型号/核数/占用、内存和系统盘的总量/已用、硬盘型号。Linux/macOS 用 shell，Windows 用 PowerShell。"""
     try:
         c = exec_client(alias)
-        if detect_os(c) == "Windows":
+        os_name = detect_os(c)
+        if os_name == "Windows":
             import base64
             enc = base64.b64encode(_SYS_WIN.encode("utf-16-le")).decode()
             code, out, err = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, 25)
@@ -1036,6 +1054,26 @@ def sysinfo(alias):
                     "cpu": {"model": j.get("cpu") or "", "cores": int(j.get("cores") or 0), "usage": int(j.get("cpuUse") or 0)},
                     "mem": {"total": mt, "used": max(0, mt - mf)},
                     "disks": disks}
+        if os_name == "Darwin":
+            code, out, err = _run(c, "sh -c " + shlex.quote(_SYS_DARWIN), 20)
+            kv = {}
+            for ln in out.splitlines():
+                if "=" in ln:
+                    k, v = ln.split("=", 1)
+                    kv[k.strip()] = v.strip()
+            if not kv:
+                return {"ok": False, "error": (err or "没读到系统信息").strip()[:200]}
+            mem_t, mem_u = (kv.get("MEM") or "0 0").split()[:2] if kv.get("MEM") else ("0", "0")
+            disks = []
+            for item in (kv.get("VOLS") or "").split(";"):
+                p = item.split("|")
+                if len(p) >= 3 and p[0] and _num_or(p[1]) > 0:
+                    tot, used = _num_or(p[1]), _num_or(p[2])
+                    disks.append({"kind": "system" if p[0] == "/" else "mount", "mount": p[0], "total": tot, "used": min(used, tot)})
+            return {"ok": True, "family": "macos", "name": kv.get("NAME") or "macOS", "arch": kv.get("ARCH", ""), "container": False, "gpus": 0,
+                    "cpu": {"model": kv.get("CPU", ""), "cores": _num_or(kv.get("CORES")), "usage": _fnum(kv.get("CPUUSE"))},
+                    "mem": {"total": _num_or(mem_t), "used": min(_num_or(mem_u), _num_or(mem_t))},
+                    "disks": disks, "cloudPath": ""}
         code, out, err = _run(c, "sh -c " + shlex.quote(_SYS_LINUX), 25)
         kv = {}
         for ln in out.splitlines():
@@ -1598,7 +1636,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
     """
     from majing.core import rdesk, sshserver
     if not rdesk.available():
-        return {"ok": False, "error": "本机未找到内置远程桌面组件（仅支持 Windows）。"}
+        return {"ok": False, "error": "本机未找到内置远程桌面组件（仅支持 Windows 与 macOS）。"}
 
     def _prog(pct, text):
         if on_progress:
@@ -1809,6 +1847,114 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                         "error": "“%s”当前未运行最新版码境工具箱。" % alias,
                     }
             return {"ok": False, "error": "“%s”当前未运行最新版码境工具箱（请先在对方电脑更新并打开码境工具箱）。" % alias}
+
+        # 2b) macOS OpenSSH 主机：优先经桌面会话的码境工具箱回环桥拉起便携宿主，否则回退独立 RustDesk.app
+        if os_name == "Darwin":
+            import secrets
+            srv_ip = rdesk.resolve_server_ip()
+            body_json = json.dumps({
+                "caller_ip": my_pub,
+                "caller_lan_ips": my_lan_ips if bridge else [],
+                "rev_port": bridge.lan_port if bridge else 0,
+                "rev_token": bridge.token if bridge else "",
+            }, separators=(",", ":"))
+            mac_rpc_cmd = (
+                "P=\"$HOME/Library/Application Support/MajingToolbox/rdesk_local.json\"; "
+                "if [ -f \"$P\" ]; then "
+                "  PORT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"port\"])' \"$P\" 2>/dev/null); "
+                "  TOK=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"token\"])' \"$P\" 2>/dev/null); "
+                "  if [ -n \"$PORT\" ] && [ -n \"$TOK\" ]; then "
+                "    curl -fsS --max-time 55 -X POST \"http://127.0.0.1:${PORT}/prep\" "
+                "      -H \"X-Majing-Token: ${TOK}\" -H 'Content-Type: application/json' "
+                "      -d %s 2>/dev/null && exit 0; "
+                "  fi; "
+                "fi; "
+                "RD=''; "
+                "for cand in '/Applications/RustDesk.app/Contents/MacOS/RustDesk' "
+                "  \"$HOME/Library/Application Support/MajingToolbox/rustdesk_home/RustDesk.app/Contents/MacOS/RustDesk\"; do "
+                "  [ -x \"$cand\" ] && RD=\"$cand\" && break; "
+                "done; "
+                "if [ -n \"$RD\" ]; then "
+                "  RDID=$(\"$RD\" --get-id 2>/dev/null | tr -dc '0-9'); "
+                "  PUB=$(curl -fsS --max-time 2 http://%s:%d/myip 2>/dev/null || true); "
+                "  LANS=$(for i in en0 en1 en2 en3; do ipconfig getifaddr $i 2>/dev/null; done | tr '\\n' ' '); "
+                "  echo \"MAC_RDID=$RDID PUB=$PUB LANS=$LANS\"; "
+                "else echo 'NO_MAC_RDESK'; fi"
+            ) % (shlex.quote(body_json), srv_ip, rdesk.RELAY_PORT)
+            _cm, out_m, _em = _run_ticked(
+                lambda: _run(c, mac_rpc_cmd, timeout=62),
+                32, 64,
+                "正在 %s (macOS) 上检查并启动远程桌面…" % alias,
+                "正在 %s (macOS) 上初始化远程桌面（首次连接需解压组件，请稍候）" % alias,
+            )
+            raw_m = (out_m or "").strip()
+            if raw_m.startswith("{"):
+                try:
+                    dm = json.loads(raw_m)
+                except Exception:                            # noqa: BLE001
+                    dm = None
+                if isinstance(dm, dict) and dm.get("ok"):
+                    lan_list = dm.get("lan_ips") or []
+                    dport = int(dm.get("direct_port") or rdesk.DIRECT_PORT)
+                    rev_target, rev_peer = "", ""
+                    if bridge and dm.get("rev_started"):
+                        _prog(70, "正在探测内网直连 / P2P 通道…")
+                        if bridge.wait_ready(1.5):
+                            rev_target, rev_peer = bridge.target, bridge.peer_ip
+                    r = rdesk.connect_peer(
+                        dm.get("rd_id", ""),
+                        dm.get("rd_pw", ""),
+                        lan_ips=lan_list,
+                        public_ip=dm.get("public_ip") or "",
+                        direct_port=dport,
+                        force_relay=bool(force_relay),
+                        rev_target=rev_target,
+                        rev_peer_ip=rev_peer,
+                        on_progress=_prog,
+                    )
+                    if r.get("ok") and rev_target and r.get("target") == rev_target:
+                        used_bridge = True
+                    if not r.get("ok"):
+                        return r
+                    _prog(100, "远程桌面已启动")
+                    return {**r, "alias": alias, "kind": "toolbox-mac-ssh"}
+                if isinstance(dm, dict) and dm.get("error"):
+                    return {"ok": False, "error": dm.get("error")}
+            if "MAC_RDID=" in raw_m:
+                m_id = re.search(r"MAC_RDID=(\d{6,})", raw_m)
+                m_pub = re.search(r"PUB=(\d+\.\d+\.\d+\.\d+)", raw_m)
+                m_lans = re.search(r"LANS=(.*)$", raw_m)
+                if m_id:
+                    rd_id = m_id.group(1)
+                    pub_ip = m_pub.group(1) if m_pub else ""
+                    lan_ips = [tok for tok in (m_lans.group(1).split() if m_lans else [])
+                               if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", tok) and not tok.startswith(("127.", "169.254.", "198.18."))]
+                    rev_target, rev_peer = "", ""
+                    if bridge and my_lan_ips:
+                        py_b64 = base64.b64encode(_LINUX_REV_PY.encode("utf-8")).decode("ascii")
+                        rev_cmd = (
+                            "if command -v python3 >/dev/null 2>&1; then "
+                            "nohup python3 -c \"import base64;exec(base64.b64decode('%s'))\" %s %d %s %d </dev/null >/dev/null 2>&1 & "
+                            "fi"
+                        ) % (py_b64, shlex.quote(",".join(my_lan_ips)), bridge.lan_port, shlex.quote(bridge.token), rdesk.DIRECT_PORT)
+                        try:
+                            _run(c, rev_cmd, timeout=5)
+                            if bridge.wait_ready(1.5):
+                                rev_target, rev_peer = bridge.target, bridge.peer_ip
+                        except Exception:                    # noqa: BLE001
+                            pass
+                    r = rdesk.connect_peer(
+                        rd_id, "", lan_ips=lan_ips, public_ip=pub_ip,
+                        force_relay=bool(force_relay), rev_target=rev_target, rev_peer_ip=rev_peer,
+                        on_progress=_prog,
+                    )
+                    if r.get("ok") and rev_target and r.get("target") == rev_target:
+                        used_bridge = True
+                    if not r.get("ok"):
+                        return r
+                    _prog(100, "远程桌面已启动")
+                    return {**r, "alias": alias, "kind": "mac-rustdesk"}
+            return {"ok": False, "error": "“%s”当前未运行码境工具箱（也未安装 RustDesk），请先在对方 Mac 上打开码境工具箱。" % alias}
 
         # 3) 兜底：对端是普通 Linux SSH 主机且装了 RustDesk（如工作站）
         _prog(38, "正在检测 %s 的远程桌面服务…" % alias)

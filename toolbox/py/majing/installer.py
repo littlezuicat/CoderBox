@@ -63,12 +63,23 @@ def _meta(d):
 
 
 def is_installed_run():
-    """当前进程是不是从装好的目录里运行的（exe 旁边有 install.json）。"""
+    """当前进程是不是从装好的目录里运行的（Windows：exe 旁边有 install.json；macOS：打包后的 .app）。"""
+    if sys.platform == "darwin":
+        return bool(getattr(sys, "frozen", False))
     return bool(getattr(sys, "frozen", False)) and os.path.exists(_meta(os.path.dirname(os.path.abspath(sys.executable))))
 
 
+def _mac_agent_plist():
+    return os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", "cn.zuicat.coderbox.plist")
+
+
 def _autostart_target():
-    """开机自启对应的 exe 路径：优先安装版路径，其次当前打包运行路径；开发模式返回空。"""
+    """开机自启对应的程序路径：优先安装版路径，其次当前打包运行路径；开发模式返回空。"""
+    if sys.platform == "darwin":
+        if getattr(sys, "frozen", False) and os.path.isfile(sys.executable):
+            return os.path.abspath(sys.executable)
+        app_bin = "/Applications/MajingToolbox.app/Contents/MacOS/MajingToolbox"
+        return app_bin if os.path.isfile(app_bin) else ""
     if is_installed_run():
         return os.path.abspath(sys.executable)
     ex = existing_install()
@@ -82,8 +93,11 @@ def _autostart_target():
 
 
 def autostart_get():
-    """读取当前 Windows 开机自启状态（HKCU\\...\\Run，默认关闭，免管理员）。"""
+    """读取当前开机自启状态（Windows: HKCU\\...\\Run；macOS: ~/Library/LaunchAgents/cn.zuicat.coderbox.plist，均免管理员）。"""
     target = _autostart_target()
+    if sys.platform == "darwin":
+        p = _mac_agent_plist()
+        return {"enabled": os.path.isfile(p), "supported": bool(target), "exe": target}
     if sys.platform != "win32":
         return {"enabled": False, "supported": False, "exe": ""}
     enabled = False
@@ -104,9 +118,36 @@ def autostart_get():
 
 
 def autostart_set(enable):
-    """开启或关闭 Windows 开机自启（写 HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run，启动时带 --autostart 静默驻留托盘）。"""
+    """开启或关闭开机自启（Windows 写注册表 Run，macOS 写 LaunchAgent plist，启动带 --autostart）。"""
+    if sys.platform == "darwin":
+        p = _mac_agent_plist()
+        if enable:
+            target = _autostart_target()
+            if not target:
+                return {"ok": False, "error": "开发模式下无法设置开机自启，请将 MajingToolbox.app 拖入「应用程序」后再开启。"}
+            try:
+                plistlib = __import__("plistlib")
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                data = {
+                    "Label": "cn.zuicat.coderbox",
+                    "ProgramArguments": [target, "--autostart"],
+                    "RunAtLoad": True,
+                    "KeepAlive": False,
+                }
+                with open(p, "wb") as f:
+                    plistlib.dump(data, f)
+            except OSError as e:
+                return {"ok": False, "error": "写入 macOS 开机自启配置失败：%s" % e}
+        else:
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                return {"ok": False, "error": "移除 macOS 开机自启配置失败：%s" % e}
+        return {"ok": True, **autostart_get()}
     if sys.platform != "win32":
-        return {"ok": False, "error": "仅 Windows 支持开机自启"}
+        return {"ok": False, "error": "仅 Windows 与 macOS 支持开机自启"}
     import winreg
     if enable:
         target = _autostart_target()

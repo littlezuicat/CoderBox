@@ -322,6 +322,15 @@ def local_ips():
             ips.append(ai[4][0])
     except Exception:
         pass
+    if sys.platform == "darwin":
+        for iface in ("en0", "en1", "en2", "en3"):
+            try:
+                r = subprocess.run(["ipconfig", "getifaddr", iface], capture_output=True, text=True, timeout=1.5)
+                ip = (r.stdout or "").strip()
+                if ip:
+                    ips.append(ip)
+            except Exception:
+                pass
     out = []
     for ip in ips:
         if ip.startswith(("127.", "169.254.", "0.", "198.18.", "198.19.")) or ip in out:      # 198.18/15 是 Clash 等工具的虚拟网卡，别人连不上
@@ -1152,6 +1161,20 @@ class ShareServer:
             except Exception:
                 pass
 
+    def _posix_env(self):
+        env = dict(os.environ)
+        env.setdefault("TERM", "xterm-256color")
+        env.setdefault("LANG", "en_US.UTF-8")
+        env.setdefault("LC_ALL", "en_US.UTF-8")
+        if sys.platform == "darwin":
+            extra = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+            cur = [x for x in env.get("PATH", "").split(":") if x]
+            for p in extra:
+                if p not in cur:
+                    cur.append(p)
+            env["PATH"] = ":".join(cur)
+        return env
+
     def _shell_posix(self, ch, w, h):
         import fcntl
         import pty
@@ -1159,7 +1182,20 @@ class ShareServer:
         import termios
         m, s = pty.openpty()
         fcntl.ioctl(m, termios.TIOCSWINSZ, struct.pack("HHHH", h, w, 0, 0))
-        p = subprocess.Popen([os.environ.get("SHELL", "/bin/sh")], stdin=s, stdout=s, stderr=s, close_fds=True, start_new_session=True, cwd=os.path.expanduser("~"))
+        shell = os.environ.get("SHELL") or ("/bin/zsh" if sys.platform == "darwin" else "/bin/sh")
+
+        def _preexec():
+            os.setsid()
+            try:
+                fcntl.ioctl(s, termios.TIOCSCTTY, 0)
+            except OSError:
+                pass
+
+        p = subprocess.Popen(
+            [shell, "-l"],
+            stdin=s, stdout=s, stderr=s, close_fds=True,
+            preexec_fn=_preexec, cwd=os.path.expanduser("~"), env=self._posix_env(),
+        )
         os.close(s)
         self._ptys[ch.chanid] = {"fd": m}
         try:
@@ -1175,7 +1211,20 @@ class ShareServer:
         except OSError:
             pass
         finally:
-            p.kill()
+            try:
+                os.close(m)
+            except OSError:
+                pass
+            try:
+                if p.poll() is None:
+                    p.terminate()
+                    p.wait(timeout=1.5)
+            except Exception:
+                try:
+                    p.kill()
+                    p.wait(timeout=1.0)
+                except Exception:
+                    pass
 
     def _exec(self, ch, cmd):
         stripped = (cmd or "").strip()
@@ -1216,12 +1265,15 @@ class ShareServer:
                 self._changed()
             return
         recode = sys.platform == "win32" and not cmd.strip().lower().startswith(("scp ", "scp.exe", "rsync", "sftp-server"))   # scp/rsync 走二进制协议，不能转码
+        pop_env = None
         if sys.platform == "win32":
             argv = "cmd.exe /C " + cmd          # 和 Windows 自带 OpenSSH 服务端一样：原样交给 cmd
         else:
-            argv = [os.environ.get("SHELL", "/bin/sh"), "-c", cmd]
+            shell = os.environ.get("SHELL") or ("/bin/zsh" if sys.platform == "darwin" else "/bin/sh")
+            argv = [shell, "-c", cmd]
+            pop_env = self._posix_env()
         try:
-            p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN, cwd=os.path.expanduser("~"))
+            p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN, cwd=os.path.expanduser("~"), env=pop_env)
         except OSError as e:
             ch.send_stderr(("无法运行：%s\n" % e).encode())
             ch.send_exit_status(127)

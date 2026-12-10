@@ -2,7 +2,11 @@
 必须在创建它的线程里 show/hide/pump（拖动循环线程），窗口过程直接用系统默认的，底色由窗口类的画刷画。"""
 import ctypes
 import sys
-from ctypes import wintypes
+
+if sys.platform == "win32":
+    from ctypes import wintypes
+else:
+    wintypes = None
 
 from majing.tray import WNDCLASSW, WNDPROC, _u
 

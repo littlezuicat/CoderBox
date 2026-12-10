@@ -28,6 +28,11 @@ from majing.settings import settings
 
 NOWIN = 0x08000000 if sys.platform == "win32" else 0
 _ALPHA = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _gen_temp_pw(length=6):
+    """生成易读的随机临时密码（避开 0/O/1/l/I）。"""
+    return "".join(secrets.choice(_ALPHA) for _ in range(length))
 log = logging.getLogger("majing.share")
 _KEY_TYPES = ("ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
               "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com")
@@ -109,9 +114,9 @@ def set_unattended_password(pw):
             pass
         return {"ok": True, "has_unattended_pw": False}
     if len(pw) < 4:
-        return {"ok": False, "error": "无人值守密码至少 4 位。"}
+        return {"ok": False, "error": "长期密码至少 4 位。"}
     if len(pw) > 64:
-        return {"ok": False, "error": "无人值守密码最长 64 位。"}
+        return {"ok": False, "error": "长期密码最长 64 位。"}
     salt = secrets.token_bytes(16)
     dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, 200_000)
     tmp = p + ".tmp"
@@ -588,6 +593,7 @@ class ShareServer:
         self._approved = {}         # uid -> {uid, username, name, avatar, ts, keys: [...]}
         self._pending = {}          # req_id -> {id, uid, username, name, avatar, since, expires, ev, decision}
         self._relay_secret = ""
+        self._temp_pw = _gen_temp_pw()
         self.device_code = ""
         self._limiter = _Limiter(self.MAX_CONNECTIONS, self.MAX_PER_IP)
         self.tunnel = sharetunnel.ShareTunnel(lambda: self._changed())      # 公网入口（反向隧道到 code.zuicat.cn，免登录用固定用户 ID 上线）
@@ -629,6 +635,7 @@ class ShareServer:
                 "on": self.on, "port": self.port, "user": self.user,
                 "device_id": did, "device_code": did,
                 "enabled_pref": bool(settings.get("share_enabled", True)),
+                "temp_pw": self._temp_pw,
                 "has_unattended_pw": has_unattended_password(),
                 "rdesk": rd_info,
                 "public": self.tunnel.public if self.on else None,
@@ -651,7 +658,7 @@ class ShareServer:
     def set_unattended_password(self, pw):
         r = set_unattended_password(pw)
         if r.get("ok"):
-            self._note("已设置无人值守密码" if r.get("has_unattended_pw") else "已清除无人值守密码")
+            self._note("已设置长期密码" if r.get("has_unattended_pw") else "已清除长期密码")
             self._changed()
             return {"ok": True, **self.info()}
         return r
@@ -725,6 +732,7 @@ class ShareServer:
             settings.set("share_port", self.port)
             self.user = getpass.getuser()
             self._relay_secret = secrets.token_urlsafe(24)
+            self._temp_pw = _gen_temp_pw()
             self.device_code = sharetunnel.device_id(self._hostkey)
             _snapshot_auth_keys()                              # 记下开启前的 authorized_keys 快照，关闭后自动删掉新增的密钥
             self._approved.clear()
@@ -816,12 +824,17 @@ class ShareServer:
                     rdesk.stop_host()                          # 撤销授权时立刻断开并轮换远程桌面临时密码
                 except Exception:                              # noqa: BLE001
                     pass
+                self._temp_pw = _gen_temp_pw()
                 self._note("已取消码境用户 %s 的授权" % (ent.get("name") or uname or uid))
         self._changed()
         return {"ok": True, **self.info()}
 
     def reset_password(self):
-        """兼容旧接口：现已取消共享密码，直接返回当前状态。"""
+        """手动刷新临时密码。"""
+        with self._lock:
+            self._temp_pw = _gen_temp_pw()
+            self._note("已更新临时密码")
+        self._changed()
         return {"ok": True, **self.info()}
 
     def kick(self, sid):
@@ -916,6 +929,10 @@ class ShareServer:
             ent = self.sessions.pop(sid, None)
             if ent:
                 self._note("%s 已断开" % (ent.get("name") or ent.get("who") or ip))
+                uid = ent.get("uid") or ""
+                still_on = bool(uid) and any(v.get("uid") == uid for v in self.sessions.values())
+                if not still_on and self.on and not self._stop.is_set():
+                    self._temp_pw = _gen_temp_pw()             # 每次连接结束自动更新临时密码
         self._changed()
 
     def _auth_pubkey(self, ip, username, key, sid):
@@ -951,15 +968,21 @@ class ShareServer:
                     ent["username"] = uname
                 self._pend_meta[sid] = {"uid": uid, "who": uname, "name": ent["name"], "avatar": ent["avatar"]}
                 return True
-            # 若对方带了无人值守密码：核对通过直接授权放行（不弹窗）；密码错直接拒绝（不弹窗）
+            # 若对方带了密码：匹配临时密码或长期密码直接授权放行（不弹窗）；密码错直接拒绝（不弹窗）
             if unattended_pw:
-                if has_unattended_password() and verify_unattended_password(unattended_pw):
+                cur_temp = self._temp_pw
+                if cur_temp and hmac.compare_digest(unattended_pw.encode("utf-8"), cur_temp.encode("utf-8")):
                     self._approve_locked(uid, uname, name, avatar)
                     self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar}
-                    self._note("码境用户 %s 通过无人值守密码连入" % (name or uname))
+                    self._note("码境用户 %s 通过临时密码连入" % (name or uname))
+                    pw_authed = True
+                elif has_unattended_password() and verify_unattended_password(unattended_pw):
+                    self._approve_locked(uid, uname, name, avatar)
+                    self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar}
+                    self._note("码境用户 %s 通过长期密码连入" % (name or uname))
                     pw_authed = True
                 else:
-                    self._note("拒绝码境用户 %s：无人值守密码不正确" % (name or uname))
+                    self._note("拒绝码境用户 %s：密码不正确" % (name or uname))
                     return False
             elif not ask:
                 return False

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Add the released Apple Silicon and Intel downloads to the toolbox homepage."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -41,9 +42,33 @@ def update(page, version):
         tmp.unlink(missing_ok=True)
 
 
+def manifest(release, version):
+    if release["tag_name"] != "v" + version or release.get("draft"):
+        raise ValueError("版本号与已发布的 GitHub Release 不一致")
+    items = {item["name"]: item for item in release["assets"] if item["state"] == "uploaded"}
+    assets = {}
+    for arch in ("arm64", "x86_64"):
+        name = "CoderBox-%s-macos-%s.dmg" % (version, arch)
+        item = items[name]
+        digest = (item.get("digest") or "").removeprefix("sha256:")
+        size = int(item["size"])
+        if not re.fullmatch("[0-9a-f]{64}", digest) or size < 10_000_000:
+            raise ValueError("安装包缺少 SHA-256 或文件过小：" + name)
+        assets[arch] = {"size": size, "sha256": digest}
+    return {"version": version, "assets": assets}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("page", type=Path)
     parser.add_argument("version")
+    parser.add_argument("--release-metadata", type=Path)
+    parser.add_argument("--manifest", type=Path)
     args = parser.parse_args()
+    if bool(args.release_metadata) != bool(args.manifest):
+        parser.error("--release-metadata 和 --manifest 需一起使用")
+    if args.release_metadata:
+        release = json.loads(args.release_metadata.read_text(encoding="utf-8"))
+        data = manifest(release, args.version)
+        args.manifest.write_text(json.dumps(data) + "\\n", encoding="utf-8")
     update(args.page, args.version)

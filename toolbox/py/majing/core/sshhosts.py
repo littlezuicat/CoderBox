@@ -1436,21 +1436,29 @@ def connect_share(code, alias="", password="", on_step=None):
 
 def open_remote_desktop(alias, force_relay=False):
     """通过已连接/已授权的 SSH 主机一键拉起内置远程桌面：
-    · 若对端是运行码境工具箱的电脑：自动触发 __MAJING_RDESK_PREP__ 拿到隔离 ID + 临时会话密码 + 内网/公网 IP，零二次密码直连。
-    · 若对端是装有 RustDesk 的 Linux 主机（如 worker）：自动读取其 RustDesk ID + 公网出口 IP 并拉起内置客户端。
+    · 若对端是运行码境工具箱共享通道的电脑：直接触发 __MAJING_RDESK_PREP__ 拿到隔离 ID + 临时会话密码 + 内网/公网 IP，零二次密码直连。
+    · 若对端是经 Windows OpenSSH 连入的局域网 Windows 主机（如 622）：通过运行在桌面会话（Session 1）的码境工具箱本地回环桥拉起便携宿主。
+    · 若对端是装有 RustDesk 的 Linux 主机（如 worker）：自动读取其 RustDesk ID + 局域网/公网 IP 并拉起内置客户端。
     """
     from majing.core import rdesk
     if not rdesk.available():
         return {"ok": False, "error": "本机未找到内置远程桌面组件（仅支持 Windows）。"}
     my_pub = rdesk.detect_public_ip()
-    try:
-        c = _conn(alias, timeout=15)
-    except Exception as e:                                   # noqa: BLE001
-        return {"ok": False, "error": "连不上主机“%s”：%s" % (alias, e)}
+    cmd = "__MAJING_RDESK_PREP__ " + my_pub if my_pub else "__MAJING_RDESK_PREP__"
+    c = None
+    code, out, err = -1, "", ""
+    for attempt in range(2):
+        try:
+            c = exec_client(alias)
+            code, out, err = _run(c, cmd, timeout=18)
+            break
+        except Exception as e:                               # noqa: BLE001
+            drop_exec(alias)
+            _drop(alias)
+            if attempt == 1:
+                return {"ok": False, "error": "连不上主机“%s”：%s" % (alias, e)}
 
     # 1) 优先走码境工具箱内置协议（被控端 ShareServer._exec 直接拦截）
-    cmd = "__MAJING_RDESK_PREP__ " + my_pub if my_pub else "__MAJING_RDESK_PREP__"
-    code, out, err = _run(c, cmd, timeout=18)
     raw = (out or "").strip()
     if raw.startswith("{"):
         try:
@@ -1472,13 +1480,67 @@ def open_remote_desktop(alias, force_relay=False):
                 return r
             return {**r, "alias": alias, "kind": "toolbox"}
 
-    # 2) 兜底：对端是普通 Linux SSH 主机且装了 RustDesk（如工作站）
+    # 2) Windows OpenSSH 主机（兼容默认 cmd.exe 或 powershell.exe）：通过 Session-1 工具箱本地回环桥拉起便携宿主
+    os_name = detect_os(c)
+    if os_name == "Windows" or os_name.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
+        ps_rpc = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "$p = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rdesk_local.json'; "
+            "if (Test-Path $p) { "
+            "  try { "
+            "    $j = Get-Content $p -Raw | ConvertFrom-Json; "
+            "    $body = @{ caller_ip = '%s' } | ConvertTo-Json -Compress; "
+            "    $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/prep') -Method Post "
+            "      -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json' -Body $body -TimeoutSec 15; "
+            "    $r | ConvertTo-Json -Compress; exit 0 "
+            "  } catch {} "
+            "} "
+            "$rd = 'C:\\Program Files\\RustDesk\\rustdesk.exe'; "
+            "if (Test-Path $rd) { "
+            "  $id = ((& $rd --get-id 2>$null) -join '') -replace '[^0-9]',''; "
+            "  if ($id.Length -ge 6) { "
+            "    $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | "
+            "      Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '198.18.*' -and $_.InterfaceAlias -notmatch 'Mihomo|Clash|Wintun|TUN|TAP|WSL|vEthernet|Meta' } | "
+            "      Select-Object -ExpandProperty IPAddress); "
+            "    @{ ok = $true; kind = 'win-rustdesk'; rd_id = $id; rd_pw = ''; lan_ips = $ips } | ConvertTo-Json -Compress; exit 0 "
+            "  } "
+            "} "
+            "'{\"ok\":false,\"reason\":\"not_running\"}'"
+        ) % (my_pub.replace("'", ""))
+        enc = base64.b64encode(ps_rpc.encode("utf-16-le")).decode("ascii")
+        _cr, out_r, _er = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, timeout=22)
+        raw_r = (out_r or "").strip()
+        m_json = re.search(r"\{.*\}", raw_r, re.S)
+        if m_json:
+            try:
+                dw = json.loads(m_json.group(0))
+            except Exception:                                # noqa: BLE001
+                dw = None
+            if isinstance(dw, dict) and dw.get("ok"):
+                lan_list = dw.get("lan_ips") or []
+                if isinstance(lan_list, str):
+                    lan_list = [lan_list]
+                r = rdesk.connect_peer(
+                    dw.get("rd_id", ""),
+                    dw.get("rd_pw", ""),
+                    lan_ips=lan_list,
+                    public_ip=dw.get("public_ip") or "",
+                    direct_port=int(dw.get("direct_port") or rdesk.DIRECT_PORT),
+                    force_relay=bool(force_relay),
+                )
+                if not r.get("ok"):
+                    return r
+                return {**r, "alias": alias, "kind": dw.get("kind") or "toolbox-win-ssh"}
+        return {"ok": False, "error": "“%s”当前未运行最新版码境工具箱（请先在对方电脑更新并打开码境工具箱）。" % alias}
+
+    # 3) 兜底：对端是普通 Linux SSH 主机且装了 RustDesk（如工作站）
     srv_ip = rdesk.resolve_server_ip()
     probe_cmd = (
         "if command -v rustdesk >/dev/null 2>&1; then "
         "RDID=$(rustdesk --get-id 2>/dev/null | tr -dc '0-9'); "
         "PUB=$(curl -fsS --max-time 2 http://%s:%d/myip 2>/dev/null || true); "
-        "echo \"RDID=$RDID PUB=$PUB\"; "
+        "LANS=$(hostname -I 2>/dev/null || true); "
+        "echo \"RDID=$RDID PUB=$PUB LANS=$LANS\"; "
         "else echo 'NO_RUSTDESK'; fi"
     ) % (srv_ip, rdesk.RELAY_PORT)
     _c2, out2, _e2 = _run(c, probe_cmd, timeout=12)
@@ -1486,10 +1548,16 @@ def open_remote_desktop(alias, force_relay=False):
     if "RDID=" in s2:
         m_id = re.search(r"RDID=(\d{6,})", s2)
         m_pub = re.search(r"PUB=(\d+\.\d+\.\d+\.\d+)", s2)
+        m_lans = re.search(r"LANS=(.*)$", s2)
         if m_id:
             rd_id = m_id.group(1)
             pub_ip = m_pub.group(1) if m_pub else ""
-            r = rdesk.connect_peer(rd_id, "", lan_ips=[], public_ip=pub_ip, force_relay=bool(force_relay))
+            lan_ips = []
+            if m_lans:
+                for tok in m_lans.group(1).split():
+                    if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", tok) and not tok.startswith(("127.", "169.254.", "198.18.", "172.17.")):
+                        lan_ips.append(tok)
+            r = rdesk.connect_peer(rd_id, "", lan_ips=lan_ips, public_ip=pub_ip, force_relay=bool(force_relay))
             if not r.get("ok"):
                 return r
             return {**r, "alias": alias, "kind": "linux"}

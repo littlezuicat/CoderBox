@@ -4,16 +4,15 @@
 设计要点：
   · 零按需下载：rustdesk-1.5.5-x86_64.exe 内置在 MajingToolbox.exe 运行时层（sys._MEIPASS/rustdesk/），
     日常负载包更新不受体积影响；首次使用时自解压到 %LOCALAPPDATA%\\MajingToolbox\\rustdesk_home\\。
-  · 默认纯便携零管理员：按需隐藏启动 `rustdesk.exe --server`，每次共享会话生成随机临时密码并只经已授权的
-    码境加密 SSH 通道下发；关闭共享或撤销授权时立刻停止进程并清空临时密码。
-  · 可选 Windows 系统服务：用户可在高级选项中一键安装/卸载系统服务（支持锁屏与 UAC 弹窗界面操作），
-    若检测到本机已安装外部独立版 RustDesk 服务则自动避让、不覆盖。
+  · 纯便携零管理员：按需隐藏启动 `rustdesk.exe --server`，每次共享会话生成随机临时密码并只经已授权的
+    码境加密 SSH 通道（或同机 Session-1 本地回环桥）下发；撤销授权或退出工具箱时立刻停止进程并清空临时密码。
   · 自建中控：固定指向 todesk.zuicat.cn（AliDNS 直解析避开 Clash Fake-IP），只对 jing 中转做单路并发保护，
     P2P 与同局域网直连完全不限并发且 0 消耗 jing 带宽。
-  · Windows 管理员热修复绕过 TUN：检测到本机开启 Clash/Mihomo 等 TUN 虚拟网卡时，通过 UAC 临时写入 /32
+  · Windows 静默自动绕过 TUN：启动及公网直连检测到 Clash/Mihomo 等 TUN 虚拟网卡时，通过 UAC 临时写入 /32
     物理网卡路由（ActiveStore，重启自动失效），不改动任何代理配置即可让 P2P 打洞正常穿透。
 """
 import ctypes
+import hmac
 import ipaddress
 import json
 import logging
@@ -53,6 +52,10 @@ _HOST_PROC = None
 _HOST_PW = ""
 _HOST_ID = ""
 _BYPASSED_IPS = set()
+_AUTO_BYPASS_TRIED = False
+_LOCAL_RPC_SOCK = None
+_LOCAL_RPC_STOP = False
+_LOCAL_RPC_TOKEN = ""
 
 
 # ------------------------------------------------------------------ 路径与隔离环境
@@ -413,6 +416,22 @@ def apply_tun_bypass(extra_ips=None, prompt_uac=True):
     }
 
 
+def auto_bypass_tun_silent():
+    """启动时后台静默自动绕过 TUN（仅在检测到本机开了 TUN 且中控 IP 尚未绕过时触发一次 UAC，失败/取消不再打扰）。"""
+    global _AUTO_BYPASS_TRIED
+    if sys.platform != "win32" or _AUTO_BYPASS_TRIED:
+        return {"ok": True, "skipped": True}
+    _AUTO_BYPASS_TRIED = True
+    try:
+        probe = network_probe()
+        if not probe["tun_active"] or probe["server_bypassed"]:
+            return {"ok": True, "tun_active": probe["tun_active"], "bypassed": True}
+        return apply_tun_bypass(prompt_uac=True)
+    except Exception as e:                                   # noqa: BLE001
+        log.debug("自动绕过 TUN 失败：%s", e)
+        return {"ok": False, "error": str(e)}
+
+
 def clear_tun_bypass():
     """清理本会话添加的临时 /32 绕过路由（仅在已提权时静默清理；未提权时重启也会自动清除）。"""
     if sys.platform != "win32" or not _BYPASSED_IPS or not is_admin():
@@ -575,111 +594,7 @@ def _clear_peer_force_relay(target_id):
         pass
 
 
-# ------------------------------------------------------------------ 可选 Windows 系统服务模式
-def _service_cfg_dir():
-    return os.path.join(
-        os.environ.get("SystemRoot", r"C:\Windows"),
-        "ServiceProfiles", "LocalService", "AppData", "Roaming", "RustDesk", "config",
-    )
-
-
-def _systemprofile_cfg_dir():
-    return os.path.join(
-        os.environ.get("SystemRoot", r"C:\Windows"),
-        "System32", "config", "systemprofile", "AppData", "Roaming", "RustDesk", "config",
-    )
-
-
-def service_status():
-    """检查 Windows 系统服务 `RustDesk` 是否已安装、是否属于码境工具箱、是否运行中。"""
-    if sys.platform != "win32":
-        return {"supported": False, "installed": False, "running": False, "ours": False, "external": False}
-    try:
-        q = subprocess.run(["sc.exe", "query", "RustDesk"], capture_output=True, text=True, errors="replace", timeout=5, creationflags=NOWIN)
-        if q.returncode != 0:
-            return {"supported": True, "installed": False, "running": False, "ours": False, "external": False}
-        running = "RUNNING" in (q.stdout or "").upper()
-        qc = subprocess.run(["sc.exe", "qc", "RustDesk"], capture_output=True, text=True, errors="replace", timeout=5, creationflags=NOWIN)
-        bin_line = ""
-        for line in (qc.stdout or "").splitlines():
-            if "BINARY_PATH_NAME" in line.upper():
-                bin_line = line
-                break
-        ours = "majingtoolbox" in bin_line.lower()
-        return {
-            "supported": True,
-            "installed": True,
-            "running": running,
-            "ours": ours,
-            "external": not ours,
-            "bin_path": bin_line.split(":", 1)[-1].strip() if ":" in bin_line else "",
-        }
-    except Exception:
-        return {"supported": True, "installed": False, "running": False, "ours": False, "external": False}
-
-
-def set_service(enable):
-    """安装或卸载码境内置的 Windows 远程桌面系统服务（需要 UAC；绝不覆盖外部独立安装的 RustDesk）。"""
-    if sys.platform != "win32":
-        return {"ok": False, "error": "仅 Windows 支持系统服务模式"}
-    st = service_status()
-    if st.get("external"):
-        return {"ok": False, "error": "检测到本机已安装独立版 RustDesk 系统服务，为避免冲突已保留便携模式。"}
-    exe = ensure_binary()
-    srv = resolve_server_ip()
-    if enable:
-        if st.get("ours") and st.get("running"):
-            return {"ok": True, "service": st}
-        # 停止便携 host，避免 21118 端口冲突
-        stop_host()
-        sys_cfg = _systemprofile_cfg_dir()
-        ps = """
-$ErrorActionPreference = 'Stop'
-& '%s' --install-service
-Start-Sleep -Seconds 2
-$cfgDir = '%s'
-New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
-$toml = @"
-rendezvous_server = '%s:%d'
-nat_type = 1
-serial = 0
-
-[options]
-custom-rendezvous-server = '%s'
-relay-server = '%s:%d'
-key = '%s'
-direct-server = 'Y'
-verification-method = 'use-permanent-password'
-"@
-Set-Content -Path (Join-Path $cfgDir 'RustDesk2.toml') -Value $toml -Encoding UTF8
-Restart-Service -Name 'RustDesk' -ErrorAction SilentlyContinue
-""" % (exe.replace("'", "''"), sys_cfg.replace("'", "''"), srv, REND_PORT, srv, srv, RELAY_PORT, SERVER_KEY)
-        ps_file = os.path.join(home_dir(), "install_service.ps1")
-        with open(ps_file, "w", encoding="utf-8") as f:
-            f.write(ps)
-        ok, _c, err = _run_elevated_ps(ps_file, timeout=45)
-        if not ok:
-            return {"ok": False, "error": err or "未授予管理员权限，安装系统服务已取消。"}
-        return {"ok": True, "service": service_status()}
-    else:
-        if not st.get("installed"):
-            return {"ok": True, "service": st}
-        ps = """
-$ErrorActionPreference = 'Continue'
-Stop-Service -Name 'RustDesk' -Force -ErrorAction SilentlyContinue
-& '%s' --remove-service
-sc.exe delete RustDesk 2>$null | Out-Null
-""" % exe.replace("'", "''")
-        ps_file = os.path.join(home_dir(), "remove_service.ps1")
-        with open(ps_file, "w", encoding="utf-8") as f:
-            f.write(ps)
-        ok, _c, err = _run_elevated_ps(ps_file, timeout=45)
-        if not ok:
-            return {"ok": False, "error": err or "未授予管理员权限，卸载系统服务已取消。"}
-        return {"ok": True, "service": service_status()}
-
-
-# ------------------------------------------------------------------ 被控端宿主生命周期（默认便携零管理员）
+# ------------------------------------------------------------------ 被控端宿主生命周期（纯便携零管理员）
 def _port_open_local(port):
     try:
         s = socket.create_connection(("127.0.0.1", port), timeout=0.25)
@@ -715,42 +630,32 @@ def prepare_host(caller_public_ip="", rotate_pw=False):
         if not rd_id:
             return {"ok": False, "error": "无法获取本机远程桌面 ID"}
 
-        svc = service_status()
-        use_svc = bool(svc.get("ours") and svc.get("running"))
-
-        if use_svc:
-            # 系统服务模式：配置在 systemprofile；如果无管理员权限改不到 systemprofile，则退回便携模式
-            try:
-                write_config(server_ip=srv, permanent_password=_HOST_PW, cfg_dir=_systemprofile_cfg_dir())
-            except OSError:
-                use_svc = False
-
-        if not use_svc:
-            need_restart = rotate_pw and _host_alive()
-            if need_restart:
-                stop_host(keep_pw=True)
-            write_config(server_ip=srv, permanent_password=_HOST_PW)
-            if not _host_alive():
-                log.info("启动便携零管理员远程桌面宿主（ID=%s, server=%s）", rd_id, srv)
-                _HOST_PROC = subprocess.Popen(
-                    [exe, "--server"],
-                    env=rd_env(),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=NOWIN | NEW_PGROUP,
-                )
-                # 等待直连监听端口就绪并完成 hbbs 注册（通常 0.8~2 秒）
-                deadline = time.time() + 6.0
-                while time.time() < deadline:
-                    if not _host_alive():
-                        break
-                    if _port_open_local(DIRECT_PORT):
-                        time.sleep(0.6)
-                        break
-                    time.sleep(0.15)
-            if not _host_alive():
-                return {"ok": False, "error": "便携远程桌面进程未能正常启动"}
+        # 始终使用纯便携零管理员宿主（已取消系统服务模式，不碰用户原有 RustDesk）
+        need_restart = rotate_pw and _host_alive()
+        if need_restart:
+            stop_host(keep_pw=True)
+        write_config(server_ip=srv, permanent_password=_HOST_PW)
+        if not _host_alive():
+            log.info("启动便携零管理员远程桌面宿主（ID=%s, server=%s）", rd_id, srv)
+            _HOST_PROC = subprocess.Popen(
+                [exe, "--server"],
+                env=rd_env(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=NOWIN | NEW_PGROUP,
+            )
+            # 等待直连监听端口就绪并完成 hbbs 注册（通常 0.8~2 秒）
+            deadline = time.time() + 6.0
+            while time.time() < deadline:
+                if not _host_alive():
+                    break
+                if _port_open_local(DIRECT_PORT):
+                    time.sleep(0.6)
+                    break
+                time.sleep(0.15)
+        if not _host_alive():
+            return {"ok": False, "error": "便携远程桌面进程未能正常启动"}
 
         from majing.core import sshserver
         lan_ips = sshserver.local_ips()
@@ -763,7 +668,6 @@ def prepare_host(caller_public_ip="", rotate_pw=False):
             "direct_port": DIRECT_PORT,
             "public_ip": pub_ip,
             "server_ip": srv,
-            "service_mode": use_svc,
             "tun_active": probe["tun_active"],
             "tun_bypassed": probe["server_bypassed"],
         }
@@ -794,14 +698,148 @@ def stop_host(keep_pw=False):
                 pass
 
 
+def _local_rpc_info_path():
+    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    d = os.path.join(base, "MajingToolbox")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "rdesk_local.json")
+
+
+def _rpc_send(conn, status, body=b""):
+    hdr = (
+        "HTTP/1.1 %s\r\n"
+        "Content-Type: application/json; charset=utf-8\r\n"
+        "Content-Length: %d\r\n"
+        "Connection: close\r\n\r\n"
+    ) % (status, len(body))
+    try:
+        conn.sendall(hdr.encode("ascii") + body)
+    except OSError:
+        pass
+
+
+def _rpc_handle(conn, tok):
+    try:
+        conn.settimeout(5.0)
+        buf = b""
+        while b"\r\n\r\n" not in buf and len(buf) < 8192:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+        if b"\r\n\r\n" not in buf:
+            _rpc_send(conn, "400 Bad Request")
+            return
+        head_raw, rest = buf.split(b"\r\n\r\n", 1)
+        lines = head_raw.decode("iso-8859-1", "replace").split("\r\n")
+        parts = lines[0].split()
+        if len(parts) < 2:
+            _rpc_send(conn, "400 Bad Request")
+            return
+        method, path = parts[0].upper(), parts[1].split("?", 1)[0]
+        if path != "/prep":
+            _rpc_send(conn, "404 Not Found")
+            return
+        if method != "POST":
+            _rpc_send(conn, "405 Method Not Allowed")
+            return
+        hdrs = {}
+        for ln in lines[1:]:
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                hdrs[k.strip().lower()] = v.strip()
+        got_tok = hdrs.get("x-majing-token", "")
+        if not got_tok or not hmac.compare_digest(got_tok, tok):
+            _rpc_send(conn, "403 Forbidden")
+            return
+        clen = min(max(int(hdrs.get("content-length") or 0), 0), 4096)
+        body = rest[:clen]
+        while len(body) < clen:
+            chunk = conn.recv(clen - len(body))
+            if not chunk:
+                break
+            body += chunk
+        try:
+            req_obj = json.loads(body.decode("utf-8", "replace")) if body else {}
+            caller_ip = str(req_obj.get("caller_ip") or "").strip() if isinstance(req_obj, dict) else ""
+            res = prepare_host(caller_public_ip=caller_ip)
+        except Exception as e:                               # noqa: BLE001
+            res = {"ok": False, "error": "准备远程桌面失败：%s" % e}
+        _rpc_send(conn, "200 OK", json.dumps(res, ensure_ascii=False).encode("utf-8"))
+    except Exception:                                        # noqa: BLE001
+        pass
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+def start_local_rpc():
+    """启动本机回环控制口（仅 127.0.0.1 + 随机 32 字节密钥，纯 socket 实现免新增打包依赖）：
+    让经 Windows OpenSSH（Session 0）连入的同机/局域网主机（如 622）也能通知正在桌面会话（Session 1）运行的工具箱按需拉起便携远程桌面。"""
+    global _LOCAL_RPC_SOCK, _LOCAL_RPC_STOP, _LOCAL_RPC_TOKEN
+    if sys.platform != "win32":
+        return
+    with _LOCK:
+        if _LOCAL_RPC_SOCK is not None:
+            return
+        tok = secrets.token_urlsafe(24)
+        try:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(8)
+            srv.settimeout(1.0)
+            port = srv.getsockname()[1]
+            _LOCAL_RPC_SOCK = srv
+            _LOCAL_RPC_STOP = False
+            _LOCAL_RPC_TOKEN = tok
+            p = _local_rpc_info_path()
+            tmp = p + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"port": port, "token": tok, "pid": os.getpid()}, f)
+            os.replace(tmp, p)
+
+            def _serve():
+                while not _LOCAL_RPC_STOP:
+                    try:
+                        conn, _addr = srv.accept()
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                    threading.Thread(target=_rpc_handle, args=(conn, tok), daemon=True).start()
+
+            threading.Thread(target=_serve, daemon=True).start()
+            log.info("远程桌面本地回环桥已就绪：127.0.0.1:%d", port)
+        except Exception as e:                               # noqa: BLE001
+            log.warning("启动远程桌面本地回环桥失败：%s", e)
+
+
+def stop_local_rpc():
+    global _LOCAL_RPC_SOCK, _LOCAL_RPC_STOP, _LOCAL_RPC_TOKEN
+    with _LOCK:
+        _LOCAL_RPC_STOP = True
+        srv = _LOCAL_RPC_SOCK
+        _LOCAL_RPC_SOCK = None
+        _LOCAL_RPC_TOKEN = ""
+    if srv is not None:
+        try:
+            srv.close()
+        except OSError:
+            pass
+    try:
+        os.remove(_local_rpc_info_path())
+    except OSError:
+        pass
+
+
 def host_status():
     """给界面展示的远程桌面状态摘要（不触发 UAC、不启动进程）。"""
     probe = network_probe() if sys.platform == "win32" else {"tun_active": False, "server_bypassed": True}
-    svc = service_status()
     return {
         "available": available(),
-        "host_running": _host_alive() or bool(svc.get("ours") and svc.get("running")),
-        "service": svc,
+        "host_running": _host_alive(),
         "tun_active": probe.get("tun_active", False),
         "tun_bypassed": probe.get("server_bypassed", True),
         "phys_alias": probe.get("phys_alias", ""),

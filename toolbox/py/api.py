@@ -144,8 +144,15 @@ class Api:
         expmon.monitor.start(self._emit)             # 实验记录：后台每分钟扫一次各主机上占着显存的训练进程
         gpumon.monitor.start(self._emit)             # GPU 采样只在界面要求时做（gpu_sample_now），这里只记下事件推送函数
         self._lit_apply_hotkey()                     # 文献翻译的划词热键（设置里开了才注册）
-        if settings.get("share_enabled", True):      # 默认开启远程共享：需对方弹窗点击允许或使用可选无人值守密码
-            self._thread(self._share.start, 0)
+        self._thread(self._share.start, 0)           # 共享默认常开（弹窗授权 / 可选无人值守密码，不支持关闭）
+        self._thread(rdesk.start_local_rpc)          # 本机 Session-1 回环桥（支持经 Windows OpenSSH 直接拉起远程桌面）
+        self._thread(self._auto_tun_bypass)          # 启动后台静默自动绕过代理 TUN（无需用户点按钮）
+
+    def _auto_tun_bypass(self):
+        time.sleep(3)
+        r = rdesk.auto_bypass_tun_silent()
+        if r.get("bypassed"):
+            self._share._changed()
 
     def _vsync_loop(self):
         """开了密码同步就每 3 分钟同步一次（浏览器扩展保存的新密码、别的电脑的修改都靠它带过去/带回来）。"""
@@ -164,6 +171,7 @@ class Api:
         except Exception:                                # noqa: BLE001
             pass
         self._share.stop("工具箱已退出")
+        rdesk.stop_local_rpc()
         self._agent.stop()
         try:
             self._lit_hk.stop()
@@ -265,6 +273,12 @@ class Api:
             return {"ok": True, "job_id": jid, "doi": best.get("doi"), "provider": best.get("provider")}
         except Exception as e:
             return {"ok": False, "error": str(e)}
+
+    def autostart_get(self):
+        return installer.autostart_get()
+
+    def autostart_set(self, enable):
+        return installer.autostart_set(bool(enable))
 
     def app_info(self):
         return {"version": APP_VERSION, "platform": sys.platform, "settings": {k: v for k, v in settings.data.items() if k != "lit_key"}, "mode": self.mode,
@@ -1964,6 +1978,12 @@ class Api:
         w = self._window
         if w is None:
             return
+        cb = getattr(self, "_reveal_cb", None)
+        if cb:
+            try:
+                cb()
+            except Exception:                                # noqa: BLE001
+                pass
         try:
             w.show()
         except Exception:                                    # noqa: BLE001
@@ -2012,16 +2032,6 @@ class Api:
 
     def rdesk_status(self):
         return rdesk.host_status()
-
-    def rdesk_bypass_tun(self):
-        r = rdesk.apply_tun_bypass(prompt_uac=True)
-        self._share._changed()
-        return r
-
-    def rdesk_set_service(self, enable):
-        r = rdesk.set_service(bool(enable))
-        self._share._changed()
-        return r
 
     def rdesk_open(self, alias, force_relay=False):
         """对主机列表里任意一台已授权的码境共享设备（或装有 RustDesk 的工作站）一键打开内置远程桌面。"""

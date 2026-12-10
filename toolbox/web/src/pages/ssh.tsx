@@ -383,6 +383,7 @@ function FilesPane({ alias, active, onResult }: { alias: string; active: boolean
   const [sel, setSel] = useState<Set<string>>(new Set())
   const [last, setLast] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [sftpProg, setSftpProg] = useState<null | { pct: number; text: string }>(null)
   const [err, setErr] = useState('')
   const [prog, setProg] = useState<any>(null)
   const [info, setInfo] = useState('')
@@ -401,15 +402,27 @@ function FilesPane({ alias, active, onResult }: { alias: string; active: boolean
   const selRef = useRef(sel); selRef.current = sel
   const suppress = useRef(false)
 
-  const ls = async (p: string) => {
+  useEvent('sftp:progress', (d: any) => {
+    if (d?.alias !== alias) return
+    setSftpProg(d.done ? null : { pct: Number(d.pct) || 0, text: d.text || '正在配置 SFTP 文件服务…' })
+  })
+  const ls = async (p: string, retry = false) => {
     setLoading(true); setErr('')
-    const r = await api.ssh_ls(alias, p)
-    setLoading(false)
-    onResult?.(alias, !!r.ok, !!r.conn, r.error, r.addr ? { ...r.addr, internal: r.internal, via: r.via } : undefined)
-    if (!r.ok) return setErr(r.error)
+    let r: any = null
+    for (let i = 0; i < (retry ? 3 : 1); i++) {
+      if (i > 0) {
+        setSftpProg((cur) => cur || { pct: i === 1 ? 55 : 80, text: '正在准备文件服务并重试连接…' })
+        await new Promise((res) => setTimeout(res, 1500))
+      }
+      r = await api.ssh_ls(alias, p)
+      if (r?.ok || (!r?.nosftp && !r?.conn)) break
+    }
+    setLoading(false); setSftpProg(null)
+    onResult?.(alias, !!r?.ok, !!r?.conn, r?.error, r?.addr ? { ...r.addr, internal: r.internal, via: r.via } : undefined)
+    if (!r?.ok) return setErr(r?.error || '读取失败')
     setPath(r.path); setPathText(r.path); setEnts(r.entries); setSel(new Set()); setLast(null)
   }
-  useEffect(() => { ls('') }, [alias])
+  useEffect(() => { ls('', true) }, [alias])
   useEvent('ssh:progress', (d: any) => setProg(d))
   useEvent('ssh:done', (d: any) => {
     setProg(null)
@@ -618,8 +631,15 @@ function FilesPane({ alias, active, onResult }: { alias: string; active: boolean
       )}
       <Box ref={box} tabIndex={0} onMouseDown={onDown} onContextMenu={onCtx} onKeyDown={onKey}
         sx={{ flex: 1, minHeight: 0, overflow: 'auto', border: 1, borderColor: 'divider', borderRadius: 2, outline: 'none', userSelect: 'none', position: 'relative' }}>
-        {err && <Alert severity="info" sx={{ m: 1, borderRadius: 2 }}>{softMsg(err)}</Alert>}
-        {(loading || opBusy) && <LinearProgress />}
+        {err && !loading && <Alert severity="info" sx={{ m: 1, borderRadius: 2 }}>{softMsg(err)}</Alert>}
+        {(loading || opBusy) && (
+          sftpProg ? (
+            <Box sx={{ px: 2, py: 2, display: 'flex', flexDirection: 'column', gap: 0.8 }}>
+              <LinearProgress variant={sftpProg.pct ? 'determinate' : 'indeterminate'} value={sftpProg.pct} sx={{ borderRadius: 1, height: 5 }} />
+              <Typography variant="caption" color="text.secondary" sx={{ textAlign: 'center' }}>{sftpProg.text}{sftpProg.pct ? ` ${sftpProg.pct}%` : ''}</Typography>
+            </Box>
+          ) : <LinearProgress />
+        )}
         {!err && !loading && ents.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', py: 4 }}>空文件夹</Typography>}
         {ents.map((e) => {
           const over = drag?.over === e.name

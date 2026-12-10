@@ -94,6 +94,7 @@ class Api:
         self._ssh_stop = False
         self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i), on_ask=self._on_share_ask)
         sshhosts.on_route = lambda alias, info: self._emit("ssh:route", {"alias": alias, **info})       # 长连接自动换到优先级更高的地址
+        sshhosts.on_sftp_progress = lambda alias, info: self._emit("sftp:progress", {"alias": alias, **info})  # SFTP 自动配置/重连进度
         self._agent = RemoteAgent()
         self._agent.on_event = lambda ev: self._emit("remote:event", ev)
         self._update_pending = None

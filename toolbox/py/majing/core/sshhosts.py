@@ -2047,6 +2047,15 @@ def drop_exec(alias):
 _AUTOFIX = {}                             # alias -> {t, running, ok, error}：自动修复 SFTP 的记录
 
 
+def _emit_sftp(alias, pct, text, done=False):
+    cb = on_sftp_progress
+    if cb:
+        try:
+            cb(alias, {"pct": int(pct), "text": str(text), "done": bool(done)})
+        except Exception:                                        # noqa: BLE001
+            pass
+
+
 def _auto_fix_sftp(alias, client=None):
     """发现服务器没有 SFTP 就自动修（不弹提示、不用点按钮）。同一台 10 分钟内只自动试一次，免得反复改配置。返回 True=刚修好。
     client：手上已经连好的那条连接，修复直接用它，不再另起一条（再连一次容易撞上同一个偶发的断连）。"""
@@ -2057,6 +2066,7 @@ def _auto_fix_sftp(alias, client=None):
             return False
         st = _AUTOFIX[alias] = {"t": now, "running": True, "ok": None, "error": ""}
     log.info("%s 没有 SFTP，自动修复", alias)
+    _emit_sftp(alias, 15, "正在检测文件服务（SFTP）…")
     try:
         r = fix_sftp(alias, client)
     except Exception as e:                                       # noqa: BLE001
@@ -2067,6 +2077,7 @@ def _auto_fix_sftp(alias, client=None):
             _AUTOFIX.pop(alias, None)
     if not r.get("ok"):
         log.warning("%s 自动修复 SFTP 没成功：%s", alias, r.get("error"))
+        _emit_sftp(alias, 0, "", done=True)
     return bool(r.get("ok"))
 
 
@@ -2143,8 +2154,27 @@ def _give_back(c, s):
 
 def _open_session(alias):
     """建连接并开 SFTP。开 SFTP 失败要分清三种情况：连接中途被掐断（重连再试）／偶发失败（同一条连接再试一次）／命令能跑但真的没有 SFTP 服务（自动修）。"""
+    # 若已有活跃的命令长连接（_EXEC），先直接借它试开 SFTP 并升级到 _POOL，避免同时连两条被 sshd MaxStartups 限流
+    with _LOCK:
+        ex_c = _EXEC.get(alias)
+    if ex_c is not None and ex_c.get_transport() and ex_c.get_transport().is_active():
+        try:
+            sftp = ex_c.open_sftp()
+            with _LOCK:
+                if _EXEC.get(alias) is ex_c:
+                    _EXEC.pop(alias, None)
+                _POOL[alias] = (ex_c, sftp)
+            cb = on_session
+            if cb:
+                threading.Thread(target=lambda: cb(alias), daemon=True).start()
+            return ex_c, sftp
+        except Exception:                                        # noqa: BLE001
+            pass
+
     last = None
-    for attempt in range(2):
+    for attempt in range(3):
+        if attempt > 0:
+            _emit_sftp(alias, 20 + attempt * 20, "正在建立文件连接…")
         c, _ = connect(_params(alias), on_better=lambda nc, via: _upgrade(alias, nc))
         try:
             sftp = c.open_sftp()
@@ -2153,7 +2183,7 @@ def _open_session(alias):
             log.info("%s 开 SFTP 失败（第 %d 次）：%s: %s", alias, attempt + 1, type(e).__name__, e)
             if not _alive(c):                                    # 连接本身已经被掐断（中转/代理/防火墙）：不是没有 SFTP，重连再来
                 _close_quiet(c)
-                time.sleep(1.0)
+                time.sleep(0.6 * (attempt + 1))
                 continue
             time.sleep(0.6)
             try:
@@ -2162,6 +2192,10 @@ def _open_session(alias):
                 fixed = _auto_fix_sftp(alias, c)                 # 命令能跑、SFTP 连开两次都不行：才当作服务器没有 SFTP，自动修
                 _close_quiet(c)
                 if fixed:
+                    with _LOCK:
+                        ent = _POOL.get(alias)
+                    if ent and ent[0].get_transport() and ent[0].get_transport().is_active():
+                        return ent
                     return _session(alias)                       # 修好后 fix_sftp 已经连上并放进池子了
                 st = _AUTOFIX.get(alias) or {}
                 if st.get("conn"):
@@ -2169,10 +2203,12 @@ def _open_session(alias):
                 raise NoSftp("这台服务器没有开启 SFTP，自动修复也没成功：%s" % (st.get("error") or last))
         with _LOCK:
             _POOL[alias] = (c, sftp)
+        _emit_sftp(alias, 100, "文件服务已就绪", done=True)
         cb = on_session
         if cb:                                                   # 长连接第一次建好：通知上层（自动给这台主机装 VS Code Server 等），不阻塞当前操作
             threading.Thread(target=lambda: cb(alias), daemon=True).start()
         return c, sftp
+    _emit_sftp(alias, 0, "", done=True)
     raise ConnectionError("连接在握手中途被断开了（中转、代理或防火墙掐掉了连接），请稍后再试：%s" % last)
 
 
@@ -2185,6 +2221,7 @@ def _close_quiet(c):
 
 on_session = None          # 回调 alias：某台主机的长连接新建好了（api 里设置）
 on_route = None            # 回调 (alias, {addr, internal, via})：长连接自动换到了优先级更高的地址时通知界面（api 里设置）
+on_sftp_progress = None    # 回调 (alias, {pct, text, done})：SFTP 自动配置/重连进度（api 里设置）
 
 
 def _upgrade(alias, nc):
@@ -2797,31 +2834,57 @@ def fix_sftp(alias, client=None):
     返回里 conn=True 表示是连不上/连接断了，不是服务器的问题。"""
     import shlex
     try:
+        _emit_sftp(alias, 25, "正在检查服务器 SFTP 配置…")
         try:
             c = client or exec_client(alias)
         except ConnectionError as e:
+            _emit_sftp(alias, 0, "", done=True)
             return {"ok": False, "conn": True, "error": str(e)}
         if not _alive(c):
+            _emit_sftp(alias, 0, "", done=True)
             return {"ok": False, "conn": True, "error": "连接中途断开了"}
         sysname = detect_os(c)
         if sysname == "Windows":
+            _emit_sftp(alias, 0, "", done=True)
             return {"ok": False, "error": "Windows 主机的 SFTP 要在系统设置里装“OpenSSH 服务器”，这里没法自动修。"}
+        _emit_sftp(alias, 45, "正在自动配置 SFTP 文件服务…")
         code, out, err = _run_long(c, "sh -c " + shlex.quote(_FIX_SFTP), 120)
     except Exception as e:                                       # noqa: BLE001
+        _emit_sftp(alias, 0, "", done=True)
         return {"ok": False, "error": "修复失败：%s" % e}
     lines = [x.strip() for x in out.splitlines() if x.strip()]
     last = lines[-1] if lines else ""
     if not last.startswith("OK "):
+        _emit_sftp(alias, 0, "", done=True)
         return {"ok": False, "error": (last[4:] if last.startswith("ERR ") else (err or out).strip()[-300:] or "没有成功（退出码 %s）" % code)}
     _, target, backup = last.split(None, 2)
     _drop(alias)
-    try:
-        _session(alias)                                          # 再试一次真的开 SFTP
-    except Exception as e:                                       # noqa: BLE001
-        return {"ok": False, "error": "已经改好配置（%s），但再连一次 SFTP 还是没成功：%s" % (target, e), "backup": backup}
-    log.info("%s 的 SFTP 已修复：%s（备份 %s）", alias, target, backup)
-    how = "指到了已有的 sftp-server（%s）" % target if target != "internal-sftp" else "改用 sshd 自带的 internal-sftp（不需要安装任何东西）"
-    return {"ok": True, "text": "已修复：SFTP 服务%s。原配置备份在服务器的 %s。" % (how, backup), "target": target, "backup": backup}
+    # sshd 收到 HUP 后重新加载可能需要 1~3 秒，这里直接带退避重试建立新 SFTP 连接（不再重入 _session 撞上 _AUTOFIX 锁）
+    _emit_sftp(alias, 75, "正在重载 SFTP 服务并验证连接…")
+    last_err = None
+    for i, wait_s in enumerate((0.4, 0.9, 1.3, 1.8, 2.2)):
+        if i > 0:
+            time.sleep(wait_s)
+            _emit_sftp(alias, min(95, 75 + i * 5), "等待 SFTP 服务就绪…")
+        c2 = None
+        try:
+            c2, _ = connect(_params(alias), on_better=lambda nc, via: _upgrade(alias, nc))
+            sftp2 = c2.open_sftp()
+            with _LOCK:
+                _POOL[alias] = (c2, sftp2)
+            cb = on_session
+            if cb:
+                threading.Thread(target=lambda: cb(alias), daemon=True).start()
+            _emit_sftp(alias, 100, "文件服务已就绪", done=True)
+            log.info("%s 的 SFTP 已修复：%s（备份 %s）", alias, target, backup)
+            how = "指到了已有的 sftp-server（%s）" % target if target != "internal-sftp" else "改用 sshd 自带的 internal-sftp（不需要安装任何东西）"
+            return {"ok": True, "text": "已修复：SFTP 服务%s。原配置备份在服务器的 %s。" % (how, backup), "target": target, "backup": backup}
+        except Exception as e:                                   # noqa: BLE001
+            last_err = e
+            if c2 is not None:
+                _close_quiet(c2)
+    _emit_sftp(alias, 0, "", done=True)
+    return {"ok": False, "error": "已经改好配置（%s），但再连一次 SFTP 还是没成功：%s" % (target, last_err), "backup": backup}
 
 
 # ------------------------------------------------------------------ 在编辑器里打开/保存远程文本文件

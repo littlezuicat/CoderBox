@@ -154,7 +154,7 @@ def main():
         shown["v"] = True
         try:
             if sys.platform == "win32":
-                if mode == "app" and settings.get("layout_demo", True) is not False:
+                if mode == "app":
                     api.win_borderless(True)                     # 显示之前就去掉系统标题栏，不然会闪一下
                     api.set_titlebar("dark" if _dark_theme() else "light")   # 标题栏色/边框色也先设好：否则界面就绪前，顶部那几行是系统默认的白
                 try:                                             # 网页控件的底色也设成和开屏动画一样，不闪白

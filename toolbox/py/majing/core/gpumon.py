@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """GPU 采样：每台能连上的服务器跑一次 nvidia-smi，得到每张卡的利用率/显存/温度。
-只在用户打开 GPU 总览（或主机列表的迷你条）时采样，页面开着期间由界面每 60 秒要求采一次；页面关了就不再采样。后端不自己跑定时器。
+只在用户打开 GPU 总览（或主机列表的迷你条）时采样，页面开着期间由界面每 8 秒要求采一次；页面关了就不再采样。后端不自己跑定时器。
 Windows 主机同样只读显卡占用（Windows 的 nvidia-smi 看不到进程）。"""
 import logging
 import shlex
@@ -8,7 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from majing.core import sshhosts
+from majing.core import sshhosts, wandbprogress
 
 log = logging.getLogger("majing.gpu")
 
@@ -46,6 +46,9 @@ class Monitor:
         self.nogpu = {}                    # alias -> 到期时间
         self._lock = threading.RLock()
         self._busy = False
+        self._training = {}
+        self._training_busy = set()
+        self._training_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="wandb")
 
     def start(self, emit):
         self.emit = emit
@@ -55,7 +58,7 @@ class Monitor:
             return {"samples": dict(self.samples)}
 
     def sample_all(self):
-        """采样一次所有已连接的主机（界面要求时调用：打开页面、手动刷新、每 60 秒）。同一时间只跑一轮。"""
+        """采样一次所有已连接的主机（界面要求时调用：打开页面、手动刷新、每 8 秒）。同一时间只跑一轮。"""
         with self._lock:
             if self._busy:
                 return False
@@ -105,8 +108,33 @@ class Monitor:
             return
         sample = {"t": int(time.time()), "state": "ok", "os": sysname, "gpus": gpus}
         with self._lock:
+            previous = self.samples.get(alias, {})
+            if sysname == "linux" and sample["t"] - previous.get("training_at", 0) <= 24:
+                sample["training_at"] = previous["training_at"]
+                sample["training"] = {gpu["uuid"]: previous["training"][gpu["uuid"]]
+                                      for gpu in gpus if gpu["uuid"] in previous["training"]}
             self.samples[alias] = sample
-        self.emit("gpu:sample", {"alias": alias, "sample": sample})
+            self.emit("gpu:sample", {"alias": alias, "sample": sample})
+            if sysname == "linux" and alias not in self._training_busy:
+                self._training_busy.add(alias)
+                self._training_pool.submit(self._sample_training, alias, c, gpus)
+
+    def _sample_training(self, alias, client, gpus):
+        try:
+            reader = self._training.setdefault(alias, wandbprogress.Monitor())
+            by_index = reader.sample(client, gpus, sshhosts._run)
+            by_uuid = {gpu["uuid"]: by_index[gpu["index"]] for gpu in gpus if gpu["index"] in by_index}
+            with self._lock:
+                sample = self.samples.get(alias, {})
+                if sample.get("state") == "ok" and sample.get("os") == "linux":
+                    updated = {**sample, "training": by_uuid, "training_at": int(time.time())}
+                    self.samples[alias] = updated
+                    self.emit("gpu:sample", {"alias": alias, "sample": updated})
+        except Exception:
+            log.debug("无法读取 %s 的 W&B 记录", alias, exc_info=True)
+        finally:
+            with self._lock:
+                self._training_busy.discard(alias)
 
     def _no_gpu(self, alias):
         self.nogpu[alias] = time.time() + NOGPU_TTL

@@ -20,14 +20,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from majing import APP_VERSION
-from majing.core import account, expnote, logprog, sshhosts
+from majing.core import account, logprog, sshhosts
 from majing.settings import _path, settings
 
 log = logging.getLogger("majing.exp")
 
 INTERVAL = 60                 # 后台轮询间隔（秒）
 MIN_SECS = 120                # 跑满这么久才算“实验”（避开几十秒的测试/推理脚本）；或者连续两次采样都在
-NOTE_V = 3                  # 一句话说明的版本：提示词改了就加一，旧说明会重新生成一次
 ABSENT_N = 2                  # 连续几次没看到进程才算结束
 MAX_ITEMS = 600
 TAIL_BYTES = 200000
@@ -302,8 +301,6 @@ class Monitor:
         self._loaded = False
         self._started = False
         self._mq = queue.Queue()           # 等着发“实验结束”邮件的实验 id
-        self._nq = queue.Queue()         # 等着生成一句话说明的实验（一个个来，别同时开好几个 claude）
-        self.ai = {"ok": None, "error": "", "kind": ""}
 
     # ---------------------------------------------------------------- 存取
     def _load(self):
@@ -345,7 +342,6 @@ class Monitor:
                 return
             self._started = True
         threading.Thread(target=self._loop, daemon=True).start()
-        threading.Thread(target=self._note_loop, daemon=True).start()
         threading.Thread(target=self._mail_loop, daemon=True).start()
         with self._lock:
             for r in self.items:                  # 上次关掉时还没发出去的，接着发
@@ -355,8 +351,7 @@ class Monitor:
     def state(self):
         with self._lock:
             self._load()
-            return {"items": [self._pub(r) for r in self.items], "hosts": dict(self.hosts), "last_poll": self.last_poll, "busy": self._busy, "enabled": self.enabled,
-                    "ai": {"mode": self._mode(), **self.ai}}
+            return {"items": [self._pub(r) for r in self.items], "hosts": dict(self.hosts), "last_poll": self.last_poll, "busy": self._busy, "enabled": self.enabled}
 
     @staticmethod
     def _pub(r):
@@ -531,7 +526,6 @@ class Monitor:
             if best is None or score > best[0]:
                 best = (score, f, a)
         mem["total"] = True
-        self._want_note(rec, mem)
         if g:
             rec["gpus"], rec["mem"], rec["pid"] = g["gpus"] or rec["gpus"], g["mem"] or rec["mem"], g["pid"]
             if g.get("launcher"):
@@ -580,7 +574,6 @@ class Monitor:
             a = logprog.analyze(head, f["tail"], rec["cmd"], mem.get("cfg", ""), now=now, mtime=f["mtime"] or None, started=rec["start"])
             mtime = f["mtime"]
             break
-        self._want_note(rec, mem)
         rec["status"] = "stopped"
         if a:
             self._apply(rec, a, now)
@@ -610,64 +603,6 @@ class Monitor:
         if rec.get("sub"):
             rec["mail"] = "pending"
             self._mq.put(rec["id"])
-
-    # ---------------------------------------------------------------- 一句话实验说明（Haiku，提取成功一次就不再提取）
-    def _want_note(self, rec, mem):
-        if (rec.get("note_v") == NOTE_V and not expnote.is_bad(rec.get("note"))) or self._mode() == "off":
-            return
-        now = time.time()
-        if mem.get("note_q") or now < mem.get("note_next", 0) or mem.get("note_tries", 0) >= 8:
-            return
-        heads = mem.get("heads") or {}
-        ctx = {"cmd": rec["cmd"], "launcher": rec.get("launcher", ""), "cwd": rec["cwd"], "cfg": mem.get("cfg", ""),
-               "head": next(iter(heads.values()), ""), "tail": rec.get("last_line", "")}
-        mem["note_q"] = True
-        self._nq.put((rec["id"], ctx))
-
-    def _note_loop(self):
-        while True:
-            rid, ctx = self._nq.get()
-            try:
-                self._note_one(rid, ctx)
-            except Exception as e:      # noqa: BLE001
-                log.warning("生成实验说明出错：%s", e)
-
-    def _note_one(self, rid, ctx):
-        with self._lock:
-            rec = next((r for r in self.items if r["id"] == rid), None)
-        mem = self._mem.setdefault(rid, {})
-        mode = self._mode()
-        if not rec or (rec.get("note_v") == NOTE_V and not expnote.is_bad(rec.get("note"))) or mode == "off":
-            mem["note_q"] = False
-            return
-        ok, text, kind = expnote.ask(ctx, mode)
-        mem["note_q"] = False
-        if ok:
-            with self._lock:
-                rec["note"], rec["note_v"] = text, NOTE_V
-                self.ai = {"ok": True, "error": "", "kind": ""}
-                self._save()
-            log.info("实验说明 %s：%s", rec["name"], text)
-        else:
-            mem["note_tries"] = mem.get("note_tries", 0) + 1
-            mem["note_next"] = time.time() + min(900 * mem["note_tries"], 7200)
-            self.ai = {"ok": False, "error": text, "kind": kind}
-            log.info("实验说明失败（%s）：%s", kind, text)
-        self.emit("exp:update", self.state())
-
-    @staticmethod
-    def _mode():
-        v = settings.get("exp_ai", "haiku")
-        return "haiku" if v is True else "off" if v is False else (v if v in ("off", "haiku", "gpt") else "haiku")
-
-    def set_ai(self, mode):
-        mode = mode if mode in ("off", "haiku", "gpt") else "off"
-        settings.set("exp_ai", mode)
-        if mode != "off":                # 重新打开：之前失败攒下的退避清掉，马上试
-            for m in self._mem.values():
-                m.pop("note_next", None)
-                m["note_tries"] = 0
-        self.emit("exp:update", self.state())
 
     # ---------------------------------------------------------------- 订阅：实验结束发邮件（走码境服务器，发到账号已验证的邮箱）
     def subscribe(self, rid, on):

@@ -21,7 +21,6 @@ import OnlinePage from './pages/online'
 import { Installer, Uninstaller } from './pages/installer'
 import SecurityPage from './pages/security'
 import SettingsPage from './pages/settings'
-import ExperimentsPage from './pages/experiments'
 import SshPage from './pages/ssh'
 import { buildTheme } from './theme'
 
@@ -30,7 +29,6 @@ const SHOW_LIBRARY = false
 
 const NAV = [
   { key: 'ssh', label: 'SSH管理', icon: <NavIcon k="ssh" />, Page: memo(SshPage), files: 'files:ssh' },
-  { key: 'exp', label: '实验记录', icon: <NavIcon k="exp" />, Page: memo(ExperimentsPage), files: '' },
   { key: 'files', label: '文件处理', icon: <DescriptionOutlined />, Page: memo(FilesPage), files: '' },
   { key: 'security', label: '设备安全', icon: <NavIcon k="security" />, Page: memo(SecurityPage), files: '' },
   ...(SHOW_LIBRARY ? [{ key: 'library', label: '图书馆', icon: <NavIcon k="library" />, Page: memo(LibraryPage), files: '' }] : []),
@@ -39,7 +37,7 @@ const NAV = [
 ]
 
 // 顶部栏（新布局）里每项压成两个字，完整名字放在悬停提示里
-const SHORT: Record<string, string> = { exp: '实验', files: '文件', ssh: '主机', security: '安全', library: '图书馆', online: '工具', settings: '设置' }
+const SHORT: Record<string, string> = { files: '文件', ssh: '主机', security: '安全', library: '图书馆', online: '工具', settings: '设置' }
 
 function NavItem({ selected, icon, children, onClick }: any) {
   return (

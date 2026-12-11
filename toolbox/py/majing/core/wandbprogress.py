@@ -412,11 +412,12 @@ class Monitor:
                     cards = matches[0]
             if cards:
                 training.append({**group, "gpus": cards})
-        paths = self._discover(client, training, run_command)
+        paths, tracked_pids = self._discover(client, training, run_command)
         active_cards = {gpu["index"] for gpu in gpus if gpu["mem_used"] >= expmon.MEM_MIN}
-        training_cards = {card for group in training if _TRAIN_COMMAND.search(group["cmd"]) for card in group["gpus"]}
-        tracked_cards = {card for cards in paths.values() for card in cards}
-        return paths, (training_cards & active_cards) - tracked_cards
+        untracked_cards = {card for group in training
+                           if str(group["pid"]) not in tracked_pids and _TRAIN_COMMAND.search(group["cmd"])
+                           for card in group["gpus"]}
+        return paths, untracked_cards & active_cards
 
     def _sample_paths(self, client, run_command):
         if not self.paths:
@@ -459,7 +460,7 @@ class Monitor:
 
     def _discover(self, client, groups, run_command):
         if not groups:
-            return {}
+            return {}, set()
         args = []
         cards_by_pid = {}
         for group in groups[:20]:
@@ -472,11 +473,13 @@ class Monitor:
         if code:
             raise OSError("W&B 训练目录扫描失败")
         paths = {}
+        tracked_pids = set()
         for row in output.splitlines():
             pid, _, path = row.partition("\t")
             if pid in cards_by_pid and path.startswith("/") and _RUN.fullmatch(PurePosixPath(path).name):
+                tracked_pids.add(pid)
                 paths.setdefault(path, set()).update(cards_by_pid[pid])
-        return paths
+        return paths, tracked_pids
 
     def _consume(self, path, size, base, data, version, config):
         raw = b""

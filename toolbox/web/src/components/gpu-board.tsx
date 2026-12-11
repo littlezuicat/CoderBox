@@ -1,7 +1,8 @@
-// GPU 总览：每台服务器一张卡片，每张显卡一行（利用率条 + 显存条）。打开页面时采样，之后每 8 秒自动采一次（页面关了就停）。
+// GPU 总览：每台服务器一张卡片，每张显卡一行（负载条 + 显存条）。打开页面时采样，之后每 8 秒自动采一次（页面关了就停）。
 // 同时导出左侧主机列表里用的迷你双条（GpuMini / GpuBars）和状态 hook（useGpu）。
+import LocalFireDepartmentRounded from '@mui/icons-material/LocalFireDepartmentRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { alpha, Box, CircularProgress, IconButton, LinearProgress, Stack, SvgIcon, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Box, CircularProgress, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
 import { keyframes } from '@mui/material/styles'
 import { useEffect, useState, type ReactElement } from 'react'
 
@@ -57,35 +58,11 @@ function trainingEta(eta: number, now: number) {
   return '预计 ' + duration + ' 后结束'
 }
 
-const networkLayers = [[5, 15], [2, 10, 18], [5, 15]].map(
-  (layer, index) => layer.map((y) => ({ x: 3 + 10 * index, y })),
-)
-const networkConnections = networkLayers.slice(0, -1).flatMap((layer, index) =>
-  layer.flatMap((from) => networkLayers[index + 1].map((to) => ({ from, to }))),
-)
-const weightUpdate = keyframes({
-  [`0%, ${100 / networkConnections.length}%, 100%`]: { opacity: 0.28 },
-  [`${50 / networkConnections.length}%`]: { opacity: 1 },
+const trainingFlame = keyframes({
+  '0%, 100%': { transform: 'scale(0.96, 0.93)' },
+  '35%': { transform: 'rotate(-5deg) scale(1, 1.07)' },
+  '70%': { transform: 'rotate(4deg) scale(0.94, 1.01)' },
 })
-const weightInterval = 800
-
-function TrainingNetwork() {
-  return (
-    <SvgIcon titleAccess="训练中" viewBox="0 0 26 20" sx={{
-      width: 23, height: 18, color: '#aadaff',
-      '& line': { opacity: 0.28, animation: `${weightUpdate} ${networkConnections.length * weightInterval}ms ease-in-out infinite` },
-      '@media (prefers-reduced-motion: reduce)': { '& line': { animation: 'none' } },
-    }}>
-      {networkConnections.map(({ from, to }, index) => (
-        <line key={index} x1={from.x} y1={from.y} x2={to.x} y2={to.y}
-          stroke="currentColor" strokeWidth="1.2" style={{ animationDelay: index * weightInterval + 'ms' }} />
-      ))}
-      {networkLayers.flat().map(({ x, y }) => (
-        <circle key={x + '-' + y} cx={x} cy={y} r="1.6" fill="currentColor" />
-      ))}
-    </SvgIcon>
-  )
-}
 
 function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Training; now: number; isStale: boolean }) {
   const fraction = training?.fraction ?? null
@@ -100,7 +77,7 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
   if (hasTotal) {
     label = finishing ? '收尾中' : estimated ? trainingEta(eta, now) : '正在估算结束时间'
   } else if (!training) {
-    label = isStale ? '状态未更新' : '可用'
+    label = isStale ? '状态未更新' : '空闲'
   } else if (completed?.unit === 'seconds') {
     label = '已运行 ' + fmtDur(completed.value)
   } else if (completed) {
@@ -111,7 +88,13 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
   return (
     <Box title={training?.name || undefined} sx={{ display: 'flex', alignItems: 'center', gap: 0.85, mt: 0.35,
       fontSize: 13, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-      <Box sx={{ display: 'flex', flex: '0 0 23px' }}>{training && <TrainingNetwork />}</Box>
+      <Box sx={{ display: 'flex', flex: '0 0 16px' }}>
+        {training && <LocalFireDepartmentRounded titleAccess="训练中" sx={{
+          fontSize: 16, color: '#ffb474', transformOrigin: '50% 85%',
+          animation: `${trainingFlame} 3.2s ease-in-out infinite`,
+          '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
+        }} />}
+      </Box>
       {showBar && <>
         <Box component="strong" sx={{ minWidth: '4.5ch' }}>{hasTotal ? Math.floor(fraction * 1000) / 10 + '%' : '—'}</Box>
         <LinearProgress
@@ -123,12 +106,12 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
             '@media (prefers-reduced-motion: reduce)': { '& .MuiLinearProgress-bar': { animation: 'none' } },
           }} />
       </>}
-      <span>{label}</span>
+      <Box component="span" sx={{ color: hasTotal ? 'rgba(255,255,255,.86)' : 'inherit' }}>{label}</Box>
     </Box>
   )
 }
 
-function GpuTooltip({ sample, watchAlias, mini, children }: { sample: Sample; watchAlias?: string; mini?: boolean; children: ReactElement }) {
+function GpuTooltip({ sample, watchAlias, children }: { sample: Sample; watchAlias?: string; children: ReactElement }) {
   const [open, setOpen] = useState(false)
   const linux = sample.os === 'linux'
   useEffect(() => {
@@ -144,12 +127,14 @@ function GpuTooltip({ sample, watchAlias, mini, children }: { sample: Sample; wa
     <Stack spacing="16px">
       {sample.gpus.map((gpu) => {
         const training = isStale ? undefined : sample.training?.[gpu.uuid]
-        const line = mini
-          ? `GPU${gpu.index}  ${gpu.util}%  ${gb(gpu.mem_used)}/${gb(gpu.mem_total)} GB`
-          : `GPU${gpu.index}  利用率 ${gpu.util}%  显存 ${gb(gpu.mem_used)}/${gb(gpu.mem_total)} GB  ${gpu.temp}°C`
         return (
           <div key={gpu.uuid || gpu.index}>
-            <span style={{ whiteSpace: 'pre', fontSize: 12 }}>{line}</span>
+            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.1, fontSize: 12, whiteSpace: 'nowrap',
+              fontVariantNumeric: 'tabular-nums', '& small': { fontSize: 'inherit', color: 'rgba(255,255,255,.77)' } }}>
+              <strong>GPU{gpu.index}</strong>
+              <span><small>负载</small> {gpu.util}%</span>
+              <span><small>显存</small> {gb(gpu.mem_used)}/{gb(gpu.mem_total)} GB</span>
+            </Box>
             <TrainingLine gpu={gpu} training={training} now={now} isStale={isStale} />
           </div>
         )
@@ -159,7 +144,7 @@ function GpuTooltip({ sample, watchAlias, mini, children }: { sample: Sample; wa
   return <Tooltip title={details} placement="right" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>{children}</Tooltip>
 }
 
-// ----------------------------------------------------------------------------------- 左侧主机列表里的迷你双条（上：GPU，下：显存）
+// ----------------------------------------------------------------------------------- 左侧主机列表里的迷你双条（上：负载，下：显存）
 export function GpuMini({ sample, fallback, watchAlias }: { sample?: Sample; fallback: string; watchAlias?: string }) {
   if (!sample || sample.state !== 'ok' || !sample.gpus.length) {
     return <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary', mt: 0.3 }}>{!sample ? fallback : sample.state === 'nogpu' ? '没有 NVIDIA 显卡' : sample.state === 'error' ? '采样失败' : fallback}</Typography>
@@ -177,8 +162,8 @@ export function GpuMini({ sample, fallback, watchAlias }: { sample?: Sample; fal
     </Box>
   )
   return (
-    <GpuTooltip sample={sample} watchAlias={watchAlias} mini>
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, mt: 0.4 }}>{line('GPU', util)}{line('显存', mem)}</Box>
+    <GpuTooltip sample={sample} watchAlias={watchAlias}>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, mt: 0.4 }}>{line('负载', util)}{line('显存', mem)}</Box>
     </GpuTooltip>
   )
 }
@@ -191,7 +176,7 @@ export function modelSummary(g: Gpu[]) {
   return [...m].map(([n, c]) => (c > 1 ? `${c} × ${n}` : n)).join(' + ')
 }
 
-// 新布局的主机列表里：两条（GPU 利用率 / 显存），百分比写在条里，右边是已用显存/总显存（多卡求和，悬停看每张卡）
+// 新布局的主机列表里：两条（负载 / 显存），百分比写在条里，右边是已用显存/总显存（多卡求和，悬停看每张卡）
 export function GpuBars({ sample, fallback, compact, watchAlias }: { sample?: Sample; fallback: string; compact?: boolean; watchAlias?: string }) {
   const theme = useTheme()
   if (!sample || sample.state !== 'ok' || !sample.gpus.length) {
@@ -216,7 +201,7 @@ export function GpuBars({ sample, fallback, compact, watchAlias }: { sample?: Sa
     <GpuTooltip sample={sample} watchAlias={watchAlias}>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: compact ? 0.3 : 0.6, mt: compact ? 0.2 : 0.6 }}>
         <Typography noWrap sx={{ fontSize: compact ? 12 : 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.2 }}>{modelSummary(g)}</Typography>
-        {line('GPU', util, `${Math.max(...g.map((x) => x.temp))}°C`)}
+        {line('负载', util, `${Math.max(...g.map((x) => x.temp))}°C`)}
         {line('显存', mem, `${gb(used)}/${gb(total)} G`)}
       </Box>
     </GpuTooltip>
@@ -242,7 +227,7 @@ function HostCard({ alias, sample, selected, onPick }: { alias: string; sample?:
       {sample?.state === 'ok' && (
         <Box sx={{ opacity: dim ? 0.55 : 1, flex: 1, minHeight: 0 }}>
           <Box sx={{ display: 'grid', gridTemplateColumns: '58px minmax(0,1fr) minmax(0,1fr)', columnGap: 1.2, rowGap: 0.9, alignItems: 'center' }}>
-            <span /><Typography sx={{ fontSize: 11, color: 'text.disabled' }}>显存</Typography><Typography sx={{ fontSize: 11, color: 'text.disabled' }}>GPU 利用率</Typography>
+            <span /><Typography sx={{ fontSize: 11, color: 'text.disabled' }}>显存</Typography><Typography sx={{ fontSize: 11, color: 'text.disabled' }}>负载</Typography>
             {sample.gpus.map((g) => {
               const pct = Math.round((g.mem_used / (g.mem_total || 1)) * 100)
               return (

@@ -3,8 +3,10 @@ package cn.zuicat.majing
 import cn.zuicat.majing.core.DeviceIdentity
 import cn.zuicat.majing.core.DevSecEngine
 import cn.zuicat.majing.core.HostSyncCrypto
+import cn.zuicat.majing.core.HostVaultState
 import cn.zuicat.majing.core.LogProg
 import cn.zuicat.majing.core.SshManager
+import cn.zuicat.majing.core.exchangeHostVault
 import cn.zuicat.majing.data.model.SshHost
 import cn.zuicat.majing.data.repository.LocalHostsStore
 import cn.zuicat.majing.data.repository.isHostDeleted
@@ -13,11 +15,74 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.HexFormat
 
 class MajingCoreTests {
+
+    @Test
+    fun testHostVaultRetryFetchesAndMergesLatestRevision() {
+        val key = ByteArray(32) { it.toByte() }
+        val config = HostVaultState(key, JSONObject().put("kdf", "argon2id"), 3, "alice", 0)
+        fun remote(rev: Int, host: String) = JSONObject()
+            .put("user", "alice")
+            .put("exists", true)
+            .put("rev", rev)
+            .put("wrap", JSONObject().put("test_revision", rev))
+            .put("blob", HostSyncCrypto.sealBlob(key, JSONObject().put("host", host).toString()))
+
+        var fetched = 0
+        val hosts = linkedSetOf("phone")
+        val uploadedRevisions = mutableListOf<Int>()
+        val updated = exchangeHostVault(
+            state = config,
+            firstSnapshot = remote(4, "desktop"),
+            allowCreate = false,
+            fetchSnapshot = {
+                fetched++
+                remote(5, "workstation")
+            },
+            mergeSnapshot = { hosts += it.getString("host") },
+            buildSnapshot = { JSONObject().put("hosts", hosts.joinToString(",")) },
+            upload = { request ->
+                val rev = request.getInt("base_rev")
+                uploadedRevisions.add(rev)
+                assertEquals(rev, request.getJSONObject("wrap").getInt("test_revision"))
+                val payload = JSONObject(HostSyncCrypto.unsealBlob(key, request.getJSONObject("blob")))
+                val expected = if (rev == 4) "phone,desktop" else "phone,desktop,workstation"
+                assertEquals(expected, payload.getString("hosts"))
+                if (rev == 4) 409 to JSONObject() else 200 to JSONObject().put("rev", 6)
+            },
+        )
+        assertEquals(listOf(4, 5), uploadedRevisions)
+        assertEquals(1, fetched)
+        assertEquals(6, updated.rev)
+        assertEquals(5, updated.wrap.getInt("test_revision"))
+        assertTrue(updated.lastOk > 0)
+    }
+
+    @Test
+    fun testHostVaultSyncRejectsDifferentAccountAndMissingSnapshot() {
+        val original = HostVaultState(ByteArray(32), JSONObject(), 7, "alice", 0)
+        for (user in listOf("bob", "alice")) {
+            val remote = JSONObject().put("exists", false).put("user", user)
+            val failure = assertThrows(IllegalStateException::class.java) {
+                exchangeHostVault(
+                    state = original,
+                    firstSnapshot = remote,
+                    allowCreate = false,
+                    fetchSnapshot = { throw AssertionError("Unexpected refresh") },
+                    mergeSnapshot = { throw AssertionError("Unexpected merge") },
+                    buildSnapshot = { throw AssertionError("Unexpected local export") },
+                    upload = { throw AssertionError("Unexpected upload") },
+                )
+            }
+            val expected = if (user == "bob") "属于另一码境账号" else "没有云端主机快照"
+            assertTrue(failure.message.orEmpty().contains(expected))
+        }
+    }
 
     @Test
     fun testStunBindingParsesIpv4AndIpv6() {

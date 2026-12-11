@@ -25,9 +25,9 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
         private const val FORMAT_HTML = 2
     }
 
-    private var lastUpdatedClipData: ClipData? = null
-    private var isClientEnabled = true
-    private var _isCaptureStarted = false
+    @Volatile private var lastUpdatedClipData: ClipData? = null
+    @Volatile private var isClientEnabled = true
+    @Volatile private var _isCaptureStarted = false
 
     val isCaptureStarted: Boolean
         get() = _isCaptureStarted
@@ -47,7 +47,8 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
         if (isClient && !isClientEnabled) return
         val clipData = runCatching { clipboardManager.primaryClip }.getOrNull() ?: return
         if (clipData.itemCount <= 0) return
-        if (isClient && lastUpdatedClipData != null && isSameClip(clipData, lastUpdatedClipData!!)) return
+        val previous = lastUpdatedClipData
+        if (isClient && previous != null && isSameClip(clipData, previous)) return
 
         val clip = clipData.getItemAt(0) ?: return
         val text = clip.text?.toString()
@@ -184,7 +185,6 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
         var pos = 0
         var format = FORMAT_TEXT
         var content = ByteArray(0)
-        var compressed = false
         while (pos < data.size) {
             val (tag, p1) = readVarint(data, pos) ?: break
             pos = p1
@@ -193,7 +193,6 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
             when (wire) {
                 0 -> {
                     val (v, p2) = readVarint(data, pos) ?: break
-                    if (field == 1) compressed = v != 0L
                     if (field == 5) format = v.toInt()
                     pos = p2
                 }
@@ -209,7 +208,8 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
                 else -> break
             }
         }
-        if (compressed || content.isEmpty()) return null
+        // RustDesk decompresses clipboard payloads before invoking JNI and retains the wire flag.
+        if (content.isEmpty()) return null
         return format to content
     }
 

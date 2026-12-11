@@ -8,7 +8,7 @@ from majing import APP_VERSION
 from majing.cli.base import CliError, kv, size_h, table, time_h
 
 _SECRET_WORDS = ("key", "token", "secret", "pw", "pass", "cookie")
-_SETTABLE = {"download_dir": "文件保存位置（PPT 定图 / 格式转换 / 下载的输出目录；写空字符串恢复默认=桌面）", "log_level": "日志档位 off / info / debug"}
+_SETTABLE = {"download_dir": "文件保存位置（PPT 定图 / 格式转换 / 下载的输出目录；写空字符串恢复默认=桌面）", "log_level": "日志档位 off / debug"}
 
 
 # ---------------------------------------------------------------- doctor
@@ -161,11 +161,12 @@ def cmd_log_level(ctx, a):
     from majing import log as mlog
     from majing.settings import settings
     if a.level:
-        settings.set("log_level", a.level)
-        mlog.apply_level(a.level)
-        note = "已设为 %s（本次命令立即生效；正在运行的工具箱重启，或在它的设置页里点一下档位后生效）。" % a.level
+        level = mlog.normalize_level(a.level)
+        settings.set("log_level", level)
+        mlog.apply_level(level)
+        note = "已设为 %s（本次命令立即生效，正在运行的工具箱重启后生效）。" % level
     else:
-        note = "当前档位：%s（off 关闭 / info 日志 / debug 调试）" % mlog.current_level()
+        note = "当前档位：%s（off 关闭 / debug 开启）" % mlog.current_level()
     ctx.out({"level": mlog.current_level()}, note)
 
 
@@ -197,8 +198,9 @@ def cmd_settings_set(ctx, a):
         raise CliError("E_USAGE", "不能通过命令行修改“%s”。" % a.key, "可修改的项：%s。其它设置请在工具箱界面里改。" % "、".join(_SETTABLE))
     v = a.value
     if a.key == "log_level":
+        v = mlog.normalize_level(v)
         if v not in mlog.LEVELS:
-            raise CliError("E_USAGE", "log_level 只能是 off / info / debug。")
+            raise CliError("E_USAGE", "log_level 只能是 off / debug。")
     if a.key == "download_dir" and v:
         try:
             os.makedirs(v, exist_ok=True)
@@ -304,7 +306,7 @@ def register(sub, parent, Fmt):
     q.set_defaults(func=cmd_account_logout)
 
     p = sub.add_parser("log", help="日志：path / tail / level / upload", formatter_class=Fmt, parents=[parent],
-                       description="工具箱和命令行共用同一份日志（%APPDATA%\\MajingToolbox\\app.log）。出问题时先看日志，或上传给开发者。\n档位：off 关闭 / info 日志（默认）/ debug 调试（更详细，文件更大）。",
+                       description="工具箱和命令行共用同一份日志（%APPDATA%\\MajingToolbox\\app.log）。出问题时先看日志，或上传给开发者。\n档位：off 关闭 / debug 开启调试日志。",
                        epilog="示例：\n  coderland log tail -n 50 --grep 握手\n  coderland log level debug\n  coderland log upload\n")
     p.set_defaults(_group=p)
     s = p.add_subparsers(dest="sub", metavar="<子命令>", parser_class=type(p))
@@ -314,7 +316,7 @@ def register(sub, parent, Fmt):
     q.add_argument("-n", "--lines", type=int, default=100, help="最后多少行（默认 100）")
     q.add_argument("--grep", metavar="文字", help="只保留含这段文字的行（不区分大小写）")
     q.set_defaults(func=cmd_log_tail)
-    q = s.add_parser("level", help="查看 / 设置日志档位", formatter_class=Fmt, parents=[parent], description="不带参数显示当前档位；带 off/info/debug 设置。", epilog="示例：coderland log level debug\n--json 输出：{\"ok\":true,\"level\"}\n")
+    q = s.add_parser("level", help="查看 / 设置日志档位", formatter_class=Fmt, parents=[parent], description="不带参数显示当前档位；带 off/debug 设置。", epilog="示例：coderland log level debug\n--json 输出：{\"ok\":true,\"level\"}\n")
     q.add_argument("level", nargs="?", choices=["off", "info", "debug"], help="要设置的档位")
     q.set_defaults(func=cmd_log_level)
     q = s.add_parser("upload", help="把日志（已打码）上传给开发者", formatter_class=Fmt, parents=[parent],

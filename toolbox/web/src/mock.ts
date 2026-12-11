@@ -240,7 +240,7 @@ export const mock: any = {
   },
   ssh_key_one: async () => { await sleep(800); return { ok: true } },
   log_js: () => true,
-  log_info: () => ({ level: S.logLevel || 'info', path: 'C:\\Users\\demo\\AppData\\Roaming\\MajingToolbox\\app.log', size: 183000 }),
+  log_info: () => ({ level: S.logLevel || 'off', path: 'C:\\Users\\demo\\AppData\\Roaming\\MajingToolbox\\app.log', size: 183000 }),
   log_set_level: (v: string) => { S.logLevel = v; return { ok: true, level: v, path: 'C:\\Users\\demo\\AppData\\Roaming\\MajingToolbox\\app.log', size: 183000 } },
   log_upload: async () => { await sleep(1200); return { ok: true, id: 'demo-20261205-1', chars: 183000 } },
   log_open: () => true,

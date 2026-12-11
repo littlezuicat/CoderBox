@@ -9,7 +9,7 @@ import threading
 import time
 
 from majing import APP_VERSION, history, installer
-from majing.core import account, clashfix, devsec, expmon, ffsetup, gpumon, media, ppt_engine, rdesk, sshhosts, sshserver, updater, vscserver
+from majing.core import account, clashfix, devsec, ffsetup, gpumon, media, ppt_engine, rdesk, sshhosts, sshserver, updater, vscserver
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -135,7 +135,6 @@ class Api:
     def _start_background(self):
         """窗口加载完成后调用：自动更新。（旧的“设备 ID 远程连接”组件不再随工具箱启动，被连功能改为 SSH 管理里的“共享本机 SSH”。）"""
         self._thread(self._update_loop)
-        expmon.monitor.start(self._emit)             # 实验记录：后台每分钟扫一次各主机上占着显存的训练进程
         gpumon.monitor.start(self._emit)             # GPU 采样只在界面要求时做（gpu_sample_now），这里只记下事件推送函数
         self._thread(self._share.start, 0)           # 共享默认常开（弹窗授权 / 可选无人值守密码，不支持关闭）
         self._thread(rdesk.start_local_rpc)          # 本机 Session-1 回环桥（支持经 Windows OpenSSH 直接拉起远程桌面）
@@ -1600,35 +1599,6 @@ class Api:
                 self._busy.pop("vsc", None)
         self._thread(run)
         return {"ok": True}
-
-    # ------------------------------------------------------------------ 实验记录（不调用模型，读日志算进度）
-    def exp_state(self):
-        return expmon.monitor.state()
-
-    def exp_refresh(self):
-        """立刻扫一轮（打开实验页、点刷新时）。结果走 exp:update 事件。"""
-        self._thread(lambda: expmon.monitor.poll_all(force=True))
-        return {"ok": True}
-
-    def exp_ai_set(self, mode):
-        """选一句话实验说明用哪个模型：off / haiku（Claude Haiku，最低档推理）/ gpt（GPT-6-Luna，low）。会把训练命令、配置、日志开头发给模型，已对密钥打码。"""
-        expmon.monitor.set_ai(mode)
-        return {"ok": True}
-
-    def exp_subscribe(self, rid, on):
-        """订阅 / 取消订阅某个实验：它结束（完成 / 出错 / 中断）时，码境服务器给你已验证的邮箱发一封邮件。"""
-        return expmon.monitor.subscribe(rid, bool(on))
-
-    def exp_remove(self, rid):
-        expmon.monitor.remove(rid)
-        return {"ok": True}
-
-    def exp_clear_finished(self):
-        expmon.monitor.clear_finished()
-        return {"ok": True}
-
-    def exp_log(self, rid):
-        return expmon.monitor.tail_log(rid)
 
     # ------------------------------------------------------------------ GPU 总览（只在打开页面或点刷新时采样一次，不定时）
     def gpu_state(self):

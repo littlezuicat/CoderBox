@@ -1,14 +1,15 @@
 // GPU 总览：每台服务器一张卡片，每张显卡一行（利用率条 + 显存条）。打开页面时采样，之后每 8 秒自动采一次（页面关了就停）。
 // 同时导出左侧主机列表里用的迷你双条（GpuMini / GpuBars）和状态 hook（useGpu）。
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { alpha, Box, CircularProgress, IconButton, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Box, CircularProgress, Divider, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
 import { useEffect, useState } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
 
 export type Gpu = { index: number; uuid: string; name: string; util: number; mem_used: number; mem_total: number; temp: number }
-export type Sample = { t: number; state: 'ok' | 'nogpu' | 'error'; os?: string; error?: string; gpus: Gpu[] }
+type Training = { name: string; fraction: number | null; eta: number | null }
+export type Sample = { t: number; state: 'ok' | 'nogpu' | 'error'; os?: string; error?: string; gpus: Gpu[]; training?: Record<string, Training> }
 
 const STALE = 180                                     // 超过这么多秒没更新的采样，淡显并标注
 export const barColor = (v: number) => (v < 50 ? 'success.main' : v < 85 ? 'warning.main' : 'error.main')
@@ -41,6 +42,48 @@ export function useGpu(watch: boolean) {
   return { samples }
 }
 
+function trainingEta(eta: number | null, now: number) {
+  if (eta === null || eta < now) return '估算中'
+  const remaining = eta - now
+  if (remaining > 86400) {
+    return new Intl.DateTimeFormat('zh-CN', {
+      month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+    }).format(eta * 1000)
+  }
+  return remaining < 60 ? '不到 1 分钟' : fmtDur(remaining) + '后'
+}
+
+function GpuDetails({ sample }: { sample: Sample }) {
+  const now = Date.now() / 1000
+  return (
+    <Stack divider={<Divider sx={{ borderColor: 'rgba(255,255,255,.28)' }} />} sx={{ minWidth: 235 }}>
+      {sample.gpus.map((gpu) => {
+        const training = !stale(sample) ? sample.training?.[gpu.uuid] : undefined
+        const percentage = training?.fraction == null ? null : Math.floor(training.fraction * 100)
+        return (
+          <Stack key={gpu.uuid || gpu.index} spacing={0.45} sx={{ py: 0.65 }}>
+            <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 1.4, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+              <Box component="strong">GPU{gpu.index}</Box>
+              <span>利用率 {gpu.util}%</span>
+              <span>显存 {gb(gpu.mem_used)}/{gb(gpu.mem_total)} GB</span>
+              <span>{gpu.temp}°C</span>
+            </Box>
+            {training && (
+              <Box title={training.name || undefined} sx={{ display: 'grid', gridTemplateColumns: '38px minmax(40px, 1fr) auto', alignItems: 'center', gap: 0.9, fontVariantNumeric: 'tabular-nums' }}>
+                <Box component="strong">{percentage == null ? '—' : percentage + '%'}</Box>
+                <LinearProgress aria-label={'GPU' + gpu.index + ' 训练进度'}
+                  variant={percentage == null ? 'indeterminate' : 'determinate'} value={percentage ?? 0}
+                  sx={{ height: 4, borderRadius: 2, bgcolor: 'rgba(255,255,255,.22)', '& .MuiLinearProgress-bar': { bgcolor: '#8cc2ff', borderRadius: 2 } }} />
+                <span>{percentage === 100 ? '收尾中' : trainingEta(training.eta, now)}</span>
+              </Box>
+            )}
+          </Stack>
+        )
+      })}
+    </Stack>
+  )
+}
+
 // ----------------------------------------------------------------------------------- 左侧主机列表里的迷你双条（上：GPU，下：显存）
 export function GpuMini({ sample, fallback }: { sample?: Sample; fallback: string }) {
   if (!sample || sample.state !== 'ok' || !sample.gpus.length) {
@@ -51,7 +94,6 @@ export function GpuMini({ sample, fallback }: { sample?: Sample; fallback: strin
   const used = g.reduce((a, x) => a + x.mem_used, 0), total = g.reduce((a, x) => a + x.mem_total, 0) || 1
   const mem = Math.round((used / total) * 100)
   const dim = stale(sample)
-  const tip = g.map((x) => `GPU${x.index}  ${x.util}%  ${gb(x.mem_used)}/${gb(x.mem_total)} GB`).join('\n')
   const line = (label: string, v: number) => (
     <Box sx={{ display: 'grid', gridTemplateColumns: '28px minmax(0,1fr) 30px', alignItems: 'center', gap: 0.6, lineHeight: 1 }}>
       <Typography sx={{ fontSize: 10.5, color: 'text.secondary' }}>{label}</Typography>
@@ -60,7 +102,7 @@ export function GpuMini({ sample, fallback }: { sample?: Sample; fallback: strin
     </Box>
   )
   return (
-    <Tooltip title={<span style={{ whiteSpace: 'pre', fontSize: 12 }}>{tip}</span>} placement="right">
+    <Tooltip title={<GpuDetails sample={sample} />} placement="right" slotProps={{ tooltip: { sx: { maxWidth: 390, px: 1.15, py: 0.4 } } }}>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, mt: 0.4 }}>{line('GPU', util)}{line('显存', mem)}</Box>
     </Tooltip>
   )
@@ -85,7 +127,6 @@ export function GpuBars({ sample, fallback, compact }: { sample?: Sample; fallba
   const used = g.reduce((a, x) => a + x.mem_used, 0), total = g.reduce((a, x) => a + x.mem_total, 0) || 1
   const mem = Math.round((used / total) * 100)
   const dim = stale(sample)
-  const tip = g.map((x) => `GPU${x.index}  利用率 ${x.util}%  显存 ${gb(x.mem_used)}/${gb(x.mem_total)} GB  ${x.temp}°C`).join('\n')
   const line = (label: string, v: number, right: string) => (
     <Box sx={{ display: 'grid', gridTemplateColumns: compact ? '24px minmax(0,1fr) 56px' : '30px minmax(0,1fr) 68px', alignItems: 'center', gap: compact ? 0.5 : 0.7, lineHeight: 1 }}>
       <Typography sx={{ fontSize: compact ? 11 : 11.5, color: 'text.secondary' }}>{label}</Typography>
@@ -97,7 +138,7 @@ export function GpuBars({ sample, fallback, compact }: { sample?: Sample; fallba
     </Box>
   )
   return (
-    <Tooltip title={<span style={{ whiteSpace: 'pre', fontSize: 12 }}>{tip}</span>} placement="right">
+    <Tooltip title={<GpuDetails sample={sample} />} placement="right" slotProps={{ tooltip: { sx: { maxWidth: 390, px: 1.15, py: 0.4 } } }}>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: compact ? 0.3 : 0.6, mt: compact ? 0.2 : 0.6 }}>
         <Typography noWrap sx={{ fontSize: compact ? 12 : 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.2 }}>{modelSummary(g)}</Typography>
         {line('GPU', util, `${Math.max(...g.map((x) => x.temp))}°C`)}

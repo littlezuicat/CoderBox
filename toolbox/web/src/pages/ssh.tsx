@@ -39,7 +39,7 @@ import { createPortal } from 'react-dom'
 import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { Switch } from '../components/base-switch'
-import { InfoTip, rounded, Row, Segment } from '../components/common'
+import { HostDialogLayout, InfoTip, rounded, Row, Segment } from '../components/common'
 import { EnhancedCard } from '../components/enhanced-card'
 import { GpuBars, GpuBoard, GpuMini, TrainingSetup, useGpu } from '../components/gpu-board'
 import SysInfoBar, { SysInfoBadge, type SysInfo } from '../components/sysinfo-bar'
@@ -243,17 +243,22 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   const pickKey = async () => { const r = await api.pick_files('any'); if (r?.length) { setF({ ...f, identity: r[0] }); setRes(null) } }
 
   return (
-    <Dialog open={open} onClose={() => !busy && onClose()} PaperProps={{ sx: { borderRadius: 3, width: 460 } }}>
-      <DialogTitle sx={{ fontWeight: 700, display: 'flex', alignItems: 'center' }}>
-        {edit ? '编辑主机' : '添加主机'}
-        <Box sx={{ flex: 1 }} />
-        {!shareCode && (
+    <HostDialogLayout open={open} onClose={() => !busy && onClose()} heading={edit ? '编辑主机' : '添加主机'}
+      headingAction={!shareCode && (
           <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 0.8, cursor: 'pointer', fontSize: 13, fontWeight: 500, color: 'text.secondary', userSelect: 'none' }}>
             高级模式<Switch size="small" checked={adv} onChange={(_, v) => setAdv(v)} />
           </Box>
-        )}
-      </DialogTitle>
-      <DialogContent>
+      )}
+      actions={<>
+        {edit && <Button color="error" onClick={del} sx={{ ...rounded, mr: 'auto' }}>删除</Button>}
+        <Box sx={{ flex: 1 }} />
+        <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
+        {!edit && !shareCode && res && !res.ok && <Button onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
+        <Button variant="contained" onClick={edit ? save : connectSave} sx={rounded} disabled={!!busy || loginBusy || (!shareCode && filled.length === 0)}>
+          {busy ? (busy === 'share' ? (shareStep === 'key' ? '配置密钥中…' : shareStep === 'save' ? '保存备注…' : '等待对方授权…') : busy === 'test' ? '连接中…' : '保存中…')
+            : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
+        </Button>
+      </>}>
         <Box sx={{ pt: 1 }}>
           {!edit && (
             <>
@@ -353,18 +358,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
           </>
           )}
         </Box>
-      </DialogContent>
-      <DialogActions sx={{ px: 3, pb: 2 }}>
-        {edit && <Button color="error" onClick={del} sx={{ ...rounded, mr: 'auto' }}>删除</Button>}
-        <Box sx={{ flex: 1 }} />
-        <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
-        {!edit && !shareCode && res && !res.ok && <Button onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
-        <Button variant="contained" onClick={edit ? save : connectSave} sx={rounded} disabled={!!busy || loginBusy || (!shareCode && filled.length === 0)}>
-          {busy ? (busy === 'share' ? (shareStep === 'key' ? '配置密钥中…' : shareStep === 'save' ? '保存备注…' : '等待对方授权…') : busy === 'test' ? '连接中…' : '保存中…')
-            : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
-        </Button>
-      </DialogActions>
-    </Dialog>
+    </HostDialogLayout>
   )
 }
 
@@ -1453,7 +1447,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                             </Box>
                           </Tooltip>
                         )}
-                        {c?.st === 'ok' && (ide || tab === 2) && <TrainingSetup sample={gpuSamples[h.alias]} compact />}
+                        {c?.st === 'ok' && (ide || tab === 2) && <TrainingSetup sample={gpuSamples[h.alias]} />}
                       </Box>
                       {ide
                         ? null

@@ -4,13 +4,17 @@ import cn.zuicat.majing.BuildConfig
 import cn.zuicat.majing.core.AccountClient
 import cn.zuicat.majing.core.DeviceIdentity
 import cn.zuicat.majing.core.HostSyncCrypto
+import cn.zuicat.majing.core.HostVaultState
 import cn.zuicat.majing.core.KeystoreCrypto
+import cn.zuicat.majing.core.exchangeHostVault
 import cn.zuicat.majing.data.model.SshHost
 import cn.zuicat.majing.majingApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -53,6 +57,7 @@ data class HostSyncStatus(
 object HostRepository {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    private val syncMutex = Mutex()
 
     private fun dataDir(): File = File(majingApp.filesDir, "majing").apply { mkdirs() }
     private fun hostsFile(): File = File(dataDir(), "hosts.bin")
@@ -120,19 +125,11 @@ object HostRepository {
 
     // ---------------- End-to-End Encrypted Cloud Sync (Option B) ----------------
 
-    private data class SyncState(
-        val key: ByteArray,
-        val wrap: JSONObject,
-        val rev: Int,
-        val user: String,
-        val lastOk: Long,
-    )
-
-    private fun loadSyncState(): SyncState? {
+    private fun loadSyncState(): HostVaultState? {
         val raw = KeystoreCrypto.readProtected(syncStateFile()) ?: return null
         return runCatching {
             val j = JSONObject(raw.toString(Charsets.UTF_8))
-            SyncState(
+            HostVaultState(
                 key = Base64.getDecoder().decode(j.getString("k")),
                 wrap = j.getJSONObject("wrap"),
                 rev = j.optInt("rev", 0),
@@ -142,7 +139,7 @@ object HostRepository {
         }.getOrNull()
     }
 
-    private fun saveSyncState(st: SyncState) {
+    private fun saveSyncState(st: HostVaultState) {
         val j = JSONObject()
             .put("k", Base64.getEncoder().encodeToString(st.key))
             .put("wrap", st.wrap)
@@ -162,108 +159,97 @@ object HostRepository {
         )
     }
 
-    fun disableSync() {
-        runCatching { syncStateFile().delete() }
+    suspend fun disableSync(): Result<Unit> = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            runCatching {
+                val file = syncStateFile()
+                check(!file.exists() || file.delete()) { "无法关闭本机云同步" }
+            }
+        }
     }
 
-    private fun httpSync(method: String, body: JSONObject? = null): Pair<Int, JSONObject> {
-        val tok = AccountClient.loadToken() ?: throw IllegalStateException("请先登录码境账号")
+    private fun currentToken(): String = AccountClient.loadToken() ?: error("请先登录码境账号")
+
+    private fun verifySession(token: String) {
+        check(AccountClient.loadToken() == token) { "码境账号会话已变更，请重新打开主机云同步" }
+    }
+
+    private fun httpSync(token: String, body: JSONObject? = null): Pair<Int, JSONObject> {
+        verifySession(token)
         val reqBuilder = Request.Builder()
             .url(HostSyncCrypto.SYNC_URL)
-            .header("Authorization", "Bearer $tok")
+            .header("Authorization", "Bearer $token")
             .header("User-Agent", "MajingToolbox-Android/${BuildConfig.VERSION_NAME}")
             .header("Accept", "application/json")
-        when (method) {
-            "GET" -> reqBuilder.get()
-            "DELETE" -> reqBuilder.delete()
-            else -> reqBuilder.method(method, (body ?: JSONObject()).toString().toRequestBody(JSON_MEDIA))
-        }
+        if (body == null) reqBuilder.get() else reqBuilder.put(body.toString().toRequestBody(JSON_MEDIA))
         majingApp.okhttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            val j = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrDefault(JSONObject())
+            val j = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
             if (resp.code == 401) throw IllegalStateException("码境账号登录已失效，请重新登录")
-            if (resp.code != 409 && !resp.isSuccessful) {
-                throw IllegalStateException(j.optString("error").ifBlank { "同步服务器出错 (${resp.code})" })
+            if (!resp.isSuccessful && (body == null || resp.code != 409)) {
+                error(j?.optString("error").orEmpty().ifBlank { "同步服务器出错 (${resp.code})" })
             }
-            return resp.code to j
+            if (body == null) check(j?.opt("exists") is Boolean) { "同步服务器未返回有效的主机快照" }
+            return resp.code to (j ?: JSONObject())
         }
     }
 
     suspend fun probeRemote(): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
-            val (_, j) = httpSync("GET")
+            val (_, j) = httpSync(currentToken())
             j.optBoolean("exists", false)
         }
     }
 
     suspend fun enableSync(password: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(password.length >= 4) { "同步口令至少 4 位" }
-            ensureLoaded()
-            val (_, remote) = httpSync("GET")
-            val user = remote.optString("user", "")
-            val exists = remote.optBoolean("exists", false)
-            if (exists) {
-                val wrap = remote.getJSONObject("wrap")
-                val syncKey = HostSyncCrypto.openWrap(password, wrap)
-                val rev = remote.optInt("rev", 0)
-                val remoteJson = JSONObject(HostSyncCrypto.unsealBlob(syncKey, remote.getJSONObject("blob")))
-                val merged = mergeWithRemote(remoteJson)
-                val st = SyncState(syncKey, wrap, rev, user, System.currentTimeMillis() / 1000L)
-                saveSyncState(st)
-                if (merged.localChanged || merged.shouldPush) {
-                    pushOrMerge(st)
-                }
-                "已连接云端并完成主机合并同步（共 ${store.hosts.size} 台主机）"
-            } else {
-                val syncKey = HostSyncCrypto.randomKey32()
-                val wrap = HostSyncCrypto.makeWrap(password, syncKey)
-                val st = SyncState(syncKey, wrap, 0, user, 0L)
-                pushOrMerge(st)
-                "已开启端到端加密同步并上传（共 ${store.hosts.size} 台主机）"
+        syncMutex.withLock {
+            runCatching {
+                require(password.length >= 4) { "同步口令至少 4 位" }
+                ensureLoaded()
+                val token = currentToken()
+                val (_, remote) = httpSync(token)
+                val exists = remote.getBoolean("exists")
+                val wrap = if (exists) remote.getJSONObject("wrap") else null
+                val key = wrap?.let { HostSyncCrypto.openWrap(password, it) } ?: HostSyncCrypto.randomKey32()
+                val initial = HostVaultState(
+                    key = key,
+                    wrap = wrap ?: HostSyncCrypto.makeWrap(password, key),
+                    rev = remote.optInt("rev", 0),
+                    user = remote.optString("user", ""),
+                    lastOk = 0,
+                )
+                syncVault(token, initial, remote, allowCreate = !exists)
+                "已开启端到端加密同步（共 ${getAll().size} 台主机）"
             }
         }
     }
 
     suspend fun syncNow(): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            ensureLoaded()
-            val st = loadSyncState() ?: throw IllegalStateException("尚未开启主机云同步")
-            pushOrMerge(st)
-            "同步完成，当前共 ${store.hosts.size} 台主机"
+        syncMutex.withLock {
+            runCatching {
+                ensureLoaded()
+                val st = loadSyncState() ?: error("尚未开启主机云同步")
+                val token = currentToken()
+                syncVault(token, st, httpSync(token).second, allowCreate = false)
+                "同步完成，当前共 ${getAll().size} 台主机"
+            }
         }
     }
 
-    private fun pushOrMerge(initialState: SyncState) {
-        var st = initialState
-        repeat(4) {
-            val (_, remote) = httpSync("GET")
-            val exists = remote.optBoolean("exists", false)
-            val remoteRev = if (exists) remote.optInt("rev", 0) else 0
-            if (exists) {
-                val remoteJson = JSONObject(HostSyncCrypto.unsealBlob(st.key, remote.getJSONObject("blob")))
-                mergeWithRemote(remoteJson)
-            }
-            val payloadStr = buildSnapshotJson().toString()
-            val blob = HostSyncCrypto.sealBlob(st.key, payloadStr)
-            val body = JSONObject()
-                .put("base_rev", remoteRev)
-                .put("wrap", st.wrap)
-                .put("blob", blob)
-            val (code, resp) = httpSync("PUT", body)
-            if (code == 409) {
-                st = st.copy(rev = resp.optInt("rev", remoteRev))
-                return@repeat
-            }
-            val newRev = resp.optInt("rev", remoteRev + 1)
-            val updated = st.copy(
-                rev = newRev,
-                user = resp.optString("user", st.user),
-                lastOk = System.currentTimeMillis() / 1000L,
-            )
-            saveSyncState(updated)
-            return
-        }
-        throw IllegalStateException("同步冲突过多，请稍后重试")
+    private fun syncVault(token: String, state: HostVaultState, remote: JSONObject, allowCreate: Boolean) {
+        val updated = exchangeHostVault(
+            state = state,
+            firstSnapshot = remote,
+            allowCreate = allowCreate,
+            fetchSnapshot = { httpSync(token).second },
+            mergeSnapshot = {
+                verifySession(token)
+                mergeWithRemote(it)
+            },
+            buildSnapshot = ::buildSnapshotJson,
+            upload = { httpSync(token, it) },
+        )
+        verifySession(token)
+        saveSyncState(updated)
     }
 
     @Synchronized
@@ -299,13 +285,11 @@ object HostRepository {
             .put("ssh_key", keyObj)
     }
 
-    private data class MergeOutcome(val localChanged: Boolean, val shouldPush: Boolean)
-
     @Synchronized
-    private fun mergeWithRemote(remote: JSONObject): MergeOutcome {
+    private fun mergeWithRemote(remote: JSONObject) {
         // If remote was an older deprecated vault snapshot without `schema == majing-hosts-v1`, treat remote hosts as empty and overwrite with hosts schema
         if (remote.optString("schema") != HostSyncCrypto.SCHEMA_HOSTS_V1) {
-            return MergeOutcome(localChanged = false, shouldPush = true)
+            return
         }
         val localMap = store.hosts.associateBy { it.alias }.toMutableMap()
         val delMap = store.deleted.toMutableMap()
@@ -321,7 +305,6 @@ object HostRepository {
         }
 
         val remoteHostsArr = remote.optJSONArray("hosts") ?: JSONArray()
-        var changed = false
         for (i in 0 until remoteHostsArr.length()) {
             val o = remoteHostsArr.optJSONObject(i) ?: continue
             val alias = o.optString("alias").trim()
@@ -352,7 +335,6 @@ object HostRepository {
             val lh = localMap[alias]
             if (lh == null || rh.updatedAt > lh.updatedAt) {
                 localMap[alias] = rh
-                changed = true
             }
         }
 
@@ -362,7 +344,6 @@ object HostRepository {
             val (alias, h) = iter.next()
             if (isHostDeleted(h, delMap[alias])) {
                 iter.remove()
-                changed = true
             }
         }
 
@@ -376,7 +357,6 @@ object HostRepository {
             if (rPriv.isNotBlank() && (keyTs == 0L || rTs > keyTs)) {
                 DeviceIdentity.importUniversalSshKey(rPriv, rPub)
                 keyTs = if (rTs > 0L) rTs else System.currentTimeMillis() / 1000L
-                changed = true
             }
         }
 
@@ -386,6 +366,5 @@ object HostRepository {
             keyUpdatedAt = keyTs,
         )
         persist()
-        return MergeOutcome(localChanged = changed, shouldPush = true)
     }
 }

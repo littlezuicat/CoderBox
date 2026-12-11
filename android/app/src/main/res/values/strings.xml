@@ -84,6 +84,8 @@
     <string name="terminal_title">终端</string>
     <string name="sftp_title">文件浏览</string>
     <string name="remote_desktop">远程桌面</string>
+    <string name="remote_disconnect">断开连接</string>
+    <string name="remote_disconnect_confirm">要断开当前远程桌面连接吗？</string>
     <string name="share_connect">共享远控</string>
     <string name="add_host">添加主机</string>
     <string name="host_sync">主机云同步</string>

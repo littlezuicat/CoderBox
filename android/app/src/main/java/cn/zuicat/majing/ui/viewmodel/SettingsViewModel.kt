@@ -170,9 +170,19 @@ class SettingsViewModel : ViewModel() {
     }
 
     fun disableHostSync() {
-        HostRepository.disableSync()
-        _uiState.update { it.copy(syncEnabled = false, syncLastOk = 0L, syncMessage = "已关闭本机云同步") }
-        _toast.value = "已关闭本机云同步"
+        viewModelScope.launch {
+            _uiState.update { it.copy(syncBusy = true) }
+            val result = HostRepository.disableSync()
+            val sync = HostRepository.syncStatus()
+            val message = result.fold(
+                onSuccess = { "已关闭本机云同步" },
+                onFailure = { it.message ?: "无法关闭本机云同步" },
+            )
+            _uiState.update {
+                it.copy(syncBusy = false, syncEnabled = sync.enabled, syncLastOk = sync.lastOk, syncMessage = message)
+            }
+            _toast.value = message
+        }
     }
 
     fun getUniversalPublicKey(): Pair<String, String> {

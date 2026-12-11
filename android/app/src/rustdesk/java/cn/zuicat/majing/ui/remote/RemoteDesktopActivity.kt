@@ -2,6 +2,7 @@ package cn.zuicat.majing.ui.remote
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -76,6 +77,7 @@ class RemoteDesktopActivity : FlutterActivity() {
 
     private var rustDeskChannel: MethodChannel? = null
     private var requestingProjection = false
+    private var disconnectDialog: AlertDialog? = null
     private val documentPicker by lazy { DocumentPicker(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -299,7 +301,23 @@ class RemoteDesktopActivity : FlutterActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    @Deprecated("Handles the host activity back action for the embedded remote viewer")
+    override fun onBackPressed() {
+        if (intent.getBooleanExtra(RemoteDesktopLauncher.EXTRA_HOST_SHARE_MODE, false)) {
+            super.onBackPressed()
+            return
+        }
+        if (disconnectDialog != null || isFinishing) return
+        disconnectDialog = AlertDialog.Builder(this)
+            .setMessage(R.string.remote_disconnect_confirm)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.remote_disconnect) { _, _ -> finish() }
+            .setOnDismissListener { disconnectDialog = null }
+            .show()
+    }
+
     override fun onDestroy() {
+        disconnectDialog?.dismiss()
         if (isFinishing) {
             if (intent.getBooleanExtra(RemoteDesktopLauncher.EXTRA_HOST_SHARE_MODE, false)) {
                 MainService.active?.stopSharing(notifyFlutter = true)

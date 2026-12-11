@@ -28,6 +28,8 @@ export const gb = (mb: number) => { const x = mb / 1024; return x >= 100 ? Strin
 export const fmtDur = (s: number) => { s = Math.max(0, Math.floor(s)); const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d ? `${d}天${h}小时` : h ? `${h}小时${m}分` : m ? `${m}分钟` : `${s}秒` }
 const isIdle = (g: Gpu) => g.util < 10 && g.mem_used < g.mem_total * 0.1
 const stale = (s?: Sample) => !!s && Date.now() / 1000 - s.t > STALE
+const needsTrainingSetup = (sample: Sample, gpu: Gpu) =>
+  sample.training_untracked?.includes(gpu.uuid) || (!sample.training?.[gpu.uuid] && gpu.util > 10)
 
 export function Bar({ v, h = 6, dim }: { v: number; h?: number; dim?: boolean }) {
   return (
@@ -134,7 +136,7 @@ const wandbAgentPrompt = '安装wandb，微调训练代码，离线记录实验�
 export function TrainingSetup({ sample }: { sample?: Sample }) {
   const [open, setOpen] = useState(false)
   const [copyNotice, setCopyNotice] = useState<{ kind: 'success' | 'error'; id: number }>()
-  const available = sample?.state === 'ok' && sample.os === 'linux' && !stale(sample) && !!sample.training_untracked?.length
+  const available = sample?.state === 'ok' && !stale(sample) && sample.gpus.some(gpu => needsTrainingSetup(sample, gpu))
   if (!available && !open && !copyNotice) return null
 
   const copyPrompt = async () => {
@@ -192,7 +194,7 @@ function GpuTooltip({ sample, watchAlias, children }: { sample: Sample; watchAli
     <Stack sx={{ borderRadius: 'inherit' }} divider={<Divider sx={{ mx: '15px', borderColor: 'rgba(255,255,255,.16)' }} />}>
       {sample.gpus.map((gpu) => {
         const training = isStale ? undefined : sample.training?.[gpu.uuid]
-        const hasTraining = !!training || sample.training_untracked?.includes(gpu.uuid)
+        const hasTraining = !!training || needsTrainingSetup(sample, gpu)
         const noProgress = !isStale && training?.fraction == null && (hasTraining || !isIdle(gpu))
         const status = hasTraining ? '暂无训练进度' : '显卡占用中'
         return (

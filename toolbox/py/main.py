@@ -85,12 +85,15 @@ def main():
     from webview.dom import DOMEventHandler
     args = sys.argv[1:]
     mode = run_mode(args)
+    after_update = any(a.startswith("--after-update=") for a in args)
+    show_after_update = mode == "app" and sys.platform == "win32" and after_update
+    autostart_bg = mode == "app" and "--autostart" in args and not show_after_update
     tray_key = None
     if mode == "app" and sys.platform in ("win32", "darwin"):
         # 单实例：已经有一个在跑（可能正藏在托盘里）就把它叫出来，自己退出。更新后重启时旧进程马上就退，等它最多 15 秒。
         from majing import tray as tray_mod
         tray_key = tray_mod.instance_key(HERE)
-        if not tray_mod.acquire(tray_key, wait=15 if any(a.startswith("--after-update") for a in args) else 0):
+        if not tray_mod.acquire(tray_key, wait=15 if after_update else 0):
             # 已经有一个实例：能叫出来（它在托盘里或已经开着）就叫出来，自己退出。
             # 叫不出来说明那个实例正在退出（托盘窗口已销毁、互斥量还没放）——等它放开再自己启动，别一声不响地退出（用户会看到“点不开”）
             deadline = time.time() + 20
@@ -116,8 +119,7 @@ def main():
     log.wrap_api(api)
     if mode == "app":
         w, h = settings.get("win_size", [1180, 780])
-        autostart_init = "--autostart" in args
-        start_hidden = True if sys.platform == "win32" else autostart_init
+        start_hidden = sys.platform == "win32" or autostart_bg
         window = webview.create_window(APP_NAME, web_index(), js_api=api, width=int(w), height=int(h), min_size=(840, 600),
                                        background_color="#2E303D" if _dark_theme() else "#F5F5F5", text_select=True, hidden=start_hidden)
     else:       # 安装 / 卸载面板：小窗口，不能缩放
@@ -143,7 +145,6 @@ def main():
         if files and not api.drag_active():          # 自己拖出去的输出文件又落回窗口：不当成新输入
             api._emit("drop:files", files)
 
-    autostart_bg = mode == "app" and "--autostart" in args
     shown = {"v": False}
 
     def reveal():
@@ -173,7 +174,9 @@ def main():
             try:
                 window.show()
             except Exception:                                # noqa: BLE001
-                pass
+                return
+        if show_after_update:
+            api.win_front()
 
     def reveal_when_ready():
         if autostart_bg or sys.platform != "win32":          # 开机自启静默；macOS 窗口创建即可见无需轮询 WinForms 句柄

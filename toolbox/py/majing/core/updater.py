@@ -263,7 +263,11 @@ def relaunch(args):
     exe = exe_path()
     if not exe:
         raise RuntimeError("开发模式不能重启")
-    cmd = [exe, "--after-update=%d" % os.getpid()] + [a for a in args if not a.startswith("--after-update=")]
+    # Windows 的 --autostart 只适用于开机启动，更新重启时应显示主窗口。
+    restart_args = [a for a in args if not a.startswith("--after-update=")]
+    if sys.platform == "win32":
+        restart_args = [a for a in restart_args if a != "--autostart"]
+    cmd = [exe, "--after-update=%d" % os.getpid(), *restart_args]
     subprocess.Popen(cmd, cwd=os.path.dirname(exe), close_fds=True, env=fresh_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

@@ -61,22 +61,35 @@ function trainingEta(eta: number, now: number) {
   return '预计 ' + duration + ' 后结束'
 }
 
-const trainingFlame = keyframes({
-  '0%, 100%': { transform: 'skewX(-4deg)', color: '#ffb474' },
-  '28%': { transform: 'skewX(12deg)', color: '#ffcd90' },
-  '62%': { transform: 'skewX(-13deg)', color: '#ffa965' },
-  '82%': { transform: 'skewX(6deg)', color: '#ffc387' },
+const flameTip = keyframes({
+  '0%, 100%': { transform: 'scaleY(0.97)' },
+  '24%': { transform: 'scaleY(1.15)' },
+  '49%': { transform: 'scaleY(0.89)' },
+  '73%': { transform: 'scaleY(1.09)' },
+})
+const flameGlow = keyframes({
+  from: { maskPosition: 'center top' },
+  to: { maskPosition: 'center bottom' },
 })
 
 function TrainingFlame() {
   return (
-    <Box role="img" aria-label="训练中" sx={{ position: 'relative', display: 'flex', width: 16, height: 16, color: '#ffb474' }}>
-      <LocalFireDepartmentRounded sx={{ fontSize: 16, clipPath: 'inset(52% 0 0)' }} />
-      <LocalFireDepartmentRounded sx={{
-        position: 'absolute', inset: 0, fontSize: 16, clipPath: 'inset(0 0 47%)',
-        transformOrigin: '50% 53%', animation: `${trainingFlame} 3.6s ease-in-out infinite`,
+    <Box role="img" aria-label="训练中" sx={{ position: 'relative', display: 'flex', width: 16, height: 16, color: '#ffab65' }}>
+      <LocalFireDepartmentRounded sx={{ fontSize: 16, clipPath: 'inset(50% 0 0)' }} />
+      <Box sx={{
+        position: 'absolute', inset: 0, display: 'flex', clipPath: 'inset(0 0 50%)',
+        transformOrigin: 'center', animation: `${flameTip} 3.2s ease-in-out infinite`,
         '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
-      }} />
+      }}>
+        <LocalFireDepartmentRounded sx={{ fontSize: 16 }} />
+        <LocalFireDepartmentRounded sx={{
+          position: 'absolute', inset: 0, fontSize: 16, color: '#ffe2a3',
+          maskImage: 'linear-gradient(to top, transparent 39%, black 49%, transparent 60%)',
+          maskSize: '100% 240%', maskRepeat: 'no-repeat', maskPosition: 'center top',
+          animation: `${flameGlow} 2.7s linear infinite`,
+          '@media (prefers-reduced-motion: reduce)': { display: 'none' },
+        }} />
+      </Box>
     </Box>
   )
 }

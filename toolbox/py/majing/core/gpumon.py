@@ -48,7 +48,9 @@ class Monitor:
         self._busy = False
         self._training = {}
         self._training_busy = set()
+        self._training_live_pending = set()
         self._training_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="wandb")
+        self._training_live_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="wandb-live")
 
     def start(self, emit):
         self.emit = emit
@@ -115,19 +117,40 @@ class Monitor:
                                       for gpu in gpus if gpu["uuid"] in previous["training"]}
             self.samples[alias] = sample
             self.emit("gpu:sample", {"alias": alias, "sample": sample})
-            if sysname == "linux" and alias not in self._training_busy:
-                self._training_busy.add(alias)
+            if sysname == "linux":
                 self._training_pool.submit(self._sample_training, alias, c, gpus)
 
-    def _sample_training(self, alias, client, gpus):
+    def sample_training_now(self, alias):
+        with self._lock:
+            sample = self.samples.get(alias, {})
+            if sample.get("state") != "ok" or sample.get("os") != "linux":
+                return
+            if alias in self._training_live_pending or alias in self._training_busy:
+                return
+            self._training_live_pending.add(alias)
+        self._training_live_pool.submit(self._sample_training, alias, None, sample["gpus"], live=True)
+
+    def _sample_training(self, alias, client, gpus, *, live=False):
+        with self._lock:
+            if live:
+                self._training_live_pending.discard(alias)
+            elif alias in self._training_live_pending:
+                return
+            if alias in self._training_busy:
+                return
+            self._training_busy.add(alias)
         try:
+            if client is None:
+                client = sshhosts.exec_client(alias)
             reader = self._training.setdefault(alias, wandbprogress.Monitor())
-            by_index = reader.sample(client, gpus, sshhosts._run)
+            by_index = reader.sample(client, gpus, sshhosts._run, live=live)
             by_uuid = {gpu["uuid"]: by_index[gpu["index"]] for gpu in gpus if gpu["index"] in by_index}
             with self._lock:
                 sample = self.samples.get(alias, {})
                 if sample.get("state") == "ok" and sample.get("os") == "linux":
-                    updated = {**sample, "training": by_uuid, "training_at": int(time.time())}
+                    current = {gpu["uuid"] for gpu in sample["gpus"]}
+                    updated = {**sample, "training": {uuid: item for uuid, item in by_uuid.items() if uuid in current},
+                               "training_at": int(time.time())}
                     self.samples[alias] = updated
                     self.emit("gpu:sample", {"alias": alias, "sample": updated})
         except Exception:

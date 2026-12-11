@@ -17,10 +17,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -32,23 +32,16 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,11 +53,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cn.zuicat.majing.core.SshManager
@@ -75,6 +68,7 @@ import cn.zuicat.majing.ui.component.bottombar.LocalRailCenterObstructionStart
 import cn.zuicat.majing.ui.component.bottombar.LocalRailTitleAlpha
 import cn.zuicat.majing.ui.component.bottombar.miuixPageHorizontalInsets
 import cn.zuicat.majing.ui.component.bottombar.miuixPageTopBarInsets
+import cn.zuicat.majing.ui.component.dialog.AppDialog
 import cn.zuicat.majing.ui.component.statustag.StatusTag
 import cn.zuicat.majing.ui.navigation3.Navigator
 import cn.zuicat.majing.ui.navigation3.Route
@@ -84,13 +78,18 @@ import cn.zuicat.majing.ui.util.overScrollTopAppBar
 import cn.zuicat.majing.ui.util.rememberBlurBackdrop
 import cn.zuicat.majing.ui.util.shouldShowSplitPane
 import cn.zuicat.majing.ui.viewmodel.HostViewModel
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
@@ -155,13 +154,13 @@ fun HostPager(
     )
 
     if (state.busyMessage.isNotBlank()) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = {},
-            title = { androidx.compose.material3.Text("请稍候") },
+            title = "请稍候",
             text = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
-                    androidx.compose.material3.Text(state.busyMessage)
+                    InfiniteProgressIndicator(modifier = Modifier.size(28.dp))
+                    Text(state.busyMessage)
                 }
             },
             confirmButton = {},
@@ -499,18 +498,15 @@ fun AddEditHostDialog(
     var proxyJump by remember { mutableStateOf(initial?.proxyJump.orEmpty()) }
     var shareCode by remember { mutableStateOf("") }
 
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
-        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        title = { androidx.compose.material3.Text(if (initial == null) "添加 SSH 主机" else "编辑主机 ${initial.alias}") },
+        title = if (initial == null) "添加 SSH 主机" else "编辑主机 ${initial.alias}",
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (initial == null) {
-                    OutlinedTextField(
+                    TextField(
                         value = cmdPaste,
                         onValueChange = { txt ->
                             cmdPaste = txt
@@ -527,78 +523,85 @@ fun AddEditHostDialog(
                                 }
                             }
                         },
-                        label = { androidx.compose.material3.Text("SSH 命令") },
-                        placeholder = { androidx.compose.material3.Text("ssh -p 22 user@host", maxLines = 1) },
+                        label = "SSH 命令（如 ssh user@host）",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                OutlinedTextField(
+                TextField(
                     value = alias,
                     onValueChange = {
                         alias = it
                         customAlias = it.isNotBlank()
                     },
-                    label = { androidx.compose.material3.Text("主机备注 / 别名") },
+                    label = "主机备注 / 别名",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (shareCode.isBlank()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        TextField(
                             value = host,
                             onValueChange = { host = it },
-                            label = { androidx.compose.material3.Text("IP 或域名") },
+                            label = "IP 或域名",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                             singleLine = true,
                             modifier = Modifier.weight(2f),
                         )
-                        OutlinedTextField(
+                        TextField(
                             value = port,
                             onValueChange = { port = it.filter(Char::isDigit) },
-                            label = { androidx.compose.material3.Text("端口") },
+                            label = "端口",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        TextField(
                             value = user,
                             onValueChange = { user = it },
-                            label = { androidx.compose.material3.Text("用户名") },
+                            label = "用户名",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
-                        OutlinedTextField(
+                        TextField(
                             value = password,
                             onValueChange = { password = it },
-                            label = { androidx.compose.material3.Text("密码（选填）") },
+                            label = "密码（选填）",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    OutlinedTextField(
+                    TextField(
                         value = extraAddrs,
                         onValueChange = { extraAddrs = it },
-                        label = { androidx.compose.material3.Text("备用地址（逗号分隔，内网优先）") },
+                        label = "备用地址（逗号分隔，内网优先）",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    TextField(
                         value = proxyJump,
                         onValueChange = { proxyJump = it },
-                        label = { androidx.compose.material3.Text("跳板机别名（选填）") },
+                        label = "跳板机别名（选填）",
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
-                    androidx.compose.material3.Text("已识别码境共享设备：$shareCode（连接后免密保存）")
+                    Text("已识别码境共享设备：$shareCode（连接后免密保存）")
                 }
             }
         },
         confirmButton = {
-            Button(
+            TextButton(
+                "保存",
                 enabled = alias.isNotBlank() && (shareCode.isNotBlank() || host.isNotBlank()),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
                 onClick = {
                     if (shareCode.isNotBlank()) {
                         onShareShortcut(shareCode, alias.trim())
@@ -618,10 +621,10 @@ fun AddEditHostDialog(
                         )
                     }
                 }
-            ) { androidx.compose.material3.Text("保存") }
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { androidx.compose.material3.Text("取消") }
+            TextButton("取消", onClick = onDismiss)
         }
     )
 }
@@ -638,91 +641,102 @@ fun ShareConnectDialog(
     var password by remember { mutableStateOf("") }
     var forceRelay by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
-        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        title = { androidx.compose.material3.Text("远程连接") },
+        title = "远程连接",
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (tab == 0) Button(onClick = { tab = 0 }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("码境共享") }
-                    else OutlinedButton(onClick = { tab = 0 }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("码境共享") }
-
-                    if (tab == 1) Button(onClick = { tab = 1 }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("ID 直连") }
-                    else OutlinedButton(onClick = { tab = 1 }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("ID 直连") }
+                    TextButton(
+                        "码境共享",
+                        onClick = { tab = 0 },
+                        modifier = Modifier.weight(1f),
+                        colors = if (tab == 0) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
+                    )
+                    TextButton(
+                        "ID 直连",
+                        onClick = { tab = 1 },
+                        modifier = Modifier.weight(1f),
+                        colors = if (tab == 1) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
+                    )
                 }
 
                 if (tab == 0) {
-                    OutlinedTextField(
+                    TextField(
                         value = alias,
                         onValueChange = { alias = it },
-                        label = { androidx.compose.material3.Text("被控备注（如 office-pc）") },
+                        label = "被控备注（如 office-pc）",
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    TextField(
                         value = code,
                         onValueChange = { code = it },
-                        label = { androidx.compose.material3.Text("对方 9 位用户 ID 或码境用户名") },
+                        label = "对方 9 位用户 ID 或码境用户名",
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    TextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { androidx.compose.material3.Text("临时/长期密码（不填则对端弹窗允许）") },
+                        label = "临时/长期密码（不填则对端弹窗允许）",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
-                    OutlinedTextField(
+                    TextField(
                         value = code,
                         onValueChange = { code = it },
-                        label = { androidx.compose.material3.Text("RustDesk ID 或局域网 IP:21118") },
+                        label = "RustDesk ID 或局域网 IP:21118",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    TextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { androidx.compose.material3.Text("访问密码（选填）") },
+                        label = "访问密码（选填）",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        androidx.compose.material3.Checkbox(checked = forceRelay, onCheckedChange = { forceRelay = it })
-                        androidx.compose.material3.Text("强制走 todesk.zuicat.cn 中转")
-                    }
+                    SwitchPreference(
+                        title = "强制走 todesk.zuicat.cn 中转",
+                        checked = forceRelay,
+                        onCheckedChange = { forceRelay = it },
+                    )
                 }
             }
         },
         confirmButton = {
             if (tab == 0) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        enabled = code.isNotBlank(),
-                        onClick = { onConnectShare(code.trim(), alias.trim(), password, false) }
-                    ) { androidx.compose.material3.Text("仅连 SSH") }
-                    Button(
-                        enabled = code.isNotBlank(),
-                        onClick = { onConnectShare(code.trim(), alias.trim(), password, true) }
-                    ) { androidx.compose.material3.Text("远程桌面") }
-                }
-            } else {
-                Button(
+                TextButton(
+                    "仅连 SSH",
                     enabled = code.isNotBlank(),
-                    onClick = { onDirectRustDesk(code.trim(), password, forceRelay) }
-                ) { androidx.compose.material3.Text("连接桌面") }
+                    onClick = { onConnectShare(code.trim(), alias.trim(), password, false) },
+                )
+                TextButton(
+                    "远程桌面",
+                    enabled = code.isNotBlank(),
+                    onClick = { onConnectShare(code.trim(), alias.trim(), password, true) },
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
+            } else {
+                TextButton(
+                    "连接桌面",
+                    enabled = code.isNotBlank(),
+                    onClick = { onDirectRustDesk(code.trim(), password, forceRelay) },
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { androidx.compose.material3.Text("取消") }
+            TextButton("取消", onClick = onDismiss)
         }
     )
 }

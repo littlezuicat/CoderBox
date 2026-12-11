@@ -127,7 +127,7 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
   )
 }
 
-const wandbAgentPrompt = '安装wandb，微调训练代码，离线保存实验记录（含已完成epoch和总epochs），供码境读取。'
+const wandbAgentPrompt = '安装wandb，微调训练代码，离线记录实验（含已完成epoch和总epochs）。软件会自动读取。'
 
 function GpuTooltipCard({ gpu, training, untracked, now, isStale }: {
   gpu: Gpu; training?: Training; untracked: boolean; now: number; isStale: boolean

@@ -1,6 +1,7 @@
 package cn.zuicat.majing
 
 import cn.zuicat.majing.core.DeviceIdentity
+import cn.zuicat.majing.core.DevSecEngine
 import cn.zuicat.majing.core.HostSyncCrypto
 import cn.zuicat.majing.core.LogProg
 import cn.zuicat.majing.core.SshManager
@@ -11,10 +12,24 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.HexFormat
 
 class MajingCoreTests {
+
+    @Test
+    fun testStunBindingParsesIpv4AndIpv6() {
+        val hex = HexFormat.of()
+        val tx = hex.parseHex("000102030405060708090a0b")
+        val ipv4 = hex.parseHex("0101000c2112a442000102030405060708090a0b0001000800010050cb007107")
+        val ipv6 = hex.parseHex("010100182112a442000102030405060708090a0b00200014000221500113a9fa000102030405060708090a0a")
+        assertEquals("203.0.113.7", DevSecEngine.decodeStunBinding(ipv4, ipv4.size, tx)?.hostAddress)
+        assertEquals("20010db8000000000000000000000001", hex.formatHex(DevSecEngine.decodeStunBinding(ipv6, ipv6.size, tx)?.address))
+        assertNull(DevSecEngine.decodeStunBinding(ipv6, ipv6.size - 1, tx))
+        assertNull(DevSecEngine.decodeStunBinding(ipv6, ipv6.size, ByteArray(12)))
+    }
 
     @Test
     fun testHostDeletionAndRecreationInTheSameSecond() {

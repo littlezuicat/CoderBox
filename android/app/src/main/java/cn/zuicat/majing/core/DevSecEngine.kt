@@ -1,5 +1,6 @@
 package cn.zuicat.majing.core
 
+import android.net.InetAddresses
 import cn.zuicat.majing.data.model.CheckState
 import cn.zuicat.majing.data.model.DevSecItem
 import cn.zuicat.majing.majingApp
@@ -27,6 +28,7 @@ import java.util.UUID
 object DevSecEngine {
     private const val API = "https://ip.net.coffee"
     private const val UA = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
+    private const val STUN_COOKIE = 0x2112A442
 
     private val RESTRICTED = mapOf(
         "CN" to "中国大陆", "HK" to "香港", "MO" to "澳门", "RU" to "俄罗斯",
@@ -74,13 +76,10 @@ object DevSecEngine {
         }.getOrDefault("")
     }
 
-    /**
-     * Pure UDP STUN Binding Request to Google & Cloudflare STUN servers (no WebView required!)
-     * to detect public reflexive IPv4 address (WebRTC ICE leak equivalent).
-     */
-    private fun probeStunPublicIps(): List<String>? {
-        val found = linkedSetOf<String>()
-        var receivedBinding = false
+    /** Returns null when no server returned a usable IPv4 or IPv6 mapping. */
+    private fun probeStunPublicIps(): List<InetAddress>? {
+        val found = linkedSetOf<InetAddress>()
+        var receivedMapping = false
         val servers = listOf("stun.l.google.com" to 19302, "stun.cloudflare.com" to 3478)
         for ((host, port) in servers) {
             runCatching {
@@ -88,7 +87,7 @@ object DevSecEngine {
                 val req = ByteBuffer.allocate(20)
                 req.putShort(0x0001) // Binding Request
                 req.putShort(0x0000)
-                req.putInt(0x2112A442) // Magic cookie
+                req.putInt(STUN_COOKIE)
                 req.put(txId)
                 DatagramSocket().use { sock ->
                     sock.soTimeout = 2500
@@ -98,39 +97,59 @@ object DevSecEngine {
                     val buf = ByteArray(512)
                     val pkt = DatagramPacket(buf, buf.size)
                     sock.receive(pkt)
-                    val len = pkt.length
-                    if (len < 20) return@use
-                    val header = ByteBuffer.wrap(buf, 0, len)
-                    if (header.short.toInt() != 0x0101) return@use
-                    val end = 20 + (header.short.toInt() and 0xFFFF)
-                    if (end > len || header.int != 0x2112A442) return@use
-                    if (!buf.copyOfRange(8, 20).contentEquals(txId)) return@use
-                    receivedBinding = true
-                    var pos = 20
-                    while (pos + 4 <= end) {
-                        val attrType = ((buf[pos].toInt() and 0xFF) shl 8) or (buf[pos + 1].toInt() and 0xFF)
-                        val attrLen = ((buf[pos + 2].toInt() and 0xFF) shl 8) or (buf[pos + 3].toInt() and 0xFF)
-                        pos += 4
-                        if (pos + attrLen > end) break
-                        if ((attrType == 0x0020 || attrType == 0x0001) && attrLen >= 8 && buf[pos + 1].toInt() == 0x01) {
-                            val ipBytes = ByteArray(4)
-                            if (attrType == 0x0020) { // XOR-MAPPED-ADDRESS
-                                val cookie = byteArrayOf(0x21, 0x12, 0xA4.toByte(), 0x42)
-                                for (k in 0..3) ipBytes[k] = (buf[pos + 4 + k].toInt() xor cookie[k].toInt()).toByte()
-                            } else {
-                                System.arraycopy(buf, pos + 4, ipBytes, 0, 4)
-                            }
-                            val ip = ipBytes.joinToString(".") { (it.toInt() and 0xFF).toString() }
-                            if (!ip.startsWith("10.") && !ip.startsWith("192.168.") && !ip.startsWith("127.")) {
-                                found.add(ip)
-                            }
-                        }
-                        pos += (attrLen + 3) and 3.inv()
-                    }
+                    val address = decodeStunBinding(buf, pkt.length, txId) ?: return@use
+                    receivedMapping = true
+                    if (isPublicStunAddress(address)) found.add(address)
                 }
             }
         }
-        return if (receivedBinding) found.toList() else null
+        return if (receivedMapping) found.toList() else null
+    }
+
+    internal fun decodeStunBinding(packet: ByteArray, length: Int, transactionId: ByteArray): InetAddress? {
+        if (length !in 20..packet.size || transactionId.size != 12) return null
+        val reply = ByteBuffer.wrap(packet, 0, length)
+        if (reply.short.toInt() != 0x0101) return null
+        val payloadSize = reply.short.toInt() and 0xFFFF
+        if (payloadSize % 4 != 0 || payloadSize > length - 20 || reply.int != STUN_COOKIE) return null
+        if (!packet.copyOfRange(8, 20).contentEquals(transactionId)) return null
+
+        reply.position(20)
+        reply.limit(20 + payloadSize)
+        while (reply.remaining() >= 4) {
+            val type = reply.short.toInt() and 0xFFFF
+            val size = reply.short.toInt() and 0xFFFF
+            val paddedSize = (size + 3) and 3.inv()
+            if (paddedSize > reply.remaining()) return null
+            val valueStart = reply.position()
+            if ((type == 0x0020 || type == 0x0001) && size >= 4) {
+                val addressSize = when (reply.get(valueStart + 1).toInt()) {
+                    1 -> 4
+                    2 -> 16
+                    else -> 0
+                }
+                if (addressSize != 0 && size == addressSize + 4) {
+                    val address = ByteArray(addressSize) { index ->
+                        val byte = packet[valueStart + 4 + index].toInt()
+                        // IPv4 uses the cookie. IPv6 also uses the transaction ID.
+                        if (type == 0x0020) (byte xor packet[4 + index].toInt()).toByte() else byte.toByte()
+                    }
+                    return InetAddress.getByAddress(address)
+                }
+            }
+            reply.position(valueStart + paddedSize)
+        }
+        return null
+    }
+
+    private fun isPublicStunAddress(address: InetAddress): Boolean {
+        if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
+            address.isSiteLocalAddress || address.isMulticastAddress
+        ) return false
+        val bytes = address.address
+        val first = bytes[0].toInt() and 0xFF
+        if (bytes.size == 16) return first !in 0xFC..0xFD
+        return first != 0 && (first != 100 || (bytes[1].toInt() and 0xFF) !in 64..127)
     }
 
     suspend fun runAllChecks(onUpdate: (DevSecItem) -> Unit) = withContext(Dispatchers.IO) {
@@ -252,7 +271,8 @@ object DevSecEngine {
             }
             val dStun = async {
                 val ips = probeStunPublicIps()
-                val leak = ips.orEmpty().any { it != claudeIp && claudeIp.isNotBlank() }
+                val claudeAddress = runCatching { InetAddresses.parseNumericAddress(claudeIp) }.getOrNull()
+                val leak = ips.orEmpty().any { it != claudeAddress }
                 onUpdate(
                     DevSecItem(
                         "webrtc",
@@ -260,18 +280,18 @@ object DevSecEngine {
                         when {
                             ips == null -> CheckState.UNKNOWN
                             ips.isEmpty() -> CheckState.PASS
-                            claudeIp.isBlank() -> CheckState.UNKNOWN
+                            claudeAddress == null -> CheckState.UNKNOWN
                             leak -> CheckState.WARN
                             else -> CheckState.PASS
                         },
                         when {
-                            ips == null -> "未收到 STUN 响应"
+                            ips == null -> "未取得有效的 STUN 映射"
                             ips.isEmpty() -> "未暴露公网 UDP 出口"
-                            claudeIp.isBlank() -> "已检测到公网 UDP 出口，无法比较 Claude 出口"
+                            claudeAddress == null -> "已检测到公网 UDP 出口，无法比较 Claude 出口"
                             leak -> "暴露非代理出口 IP"
                             else -> "与代理出口一致"
                         },
-                        ips.orEmpty().joinToString(", ")
+                        ips.orEmpty().mapNotNull { it.hostAddress }.joinToString(", ")
                     )
                 )
             }

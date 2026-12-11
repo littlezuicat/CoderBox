@@ -12,7 +12,8 @@
 - [x] 在 PLQ110 上由实验页扫描模拟 SSH 主机，识别训练任务并解析出 40% 进度。点订阅后记录已持久化。应用退到后台约 15 分钟后，WorkManager 自动扫描，记录变为「已结束」，系统收到本地通知。
 - [x] 码境账号 Device Flow 可发起并打开 `code.zuicat.cn`。回到工具箱后仍在等待授权，取消后恢复登录入口。未登录时，主机同步弹窗显示登录提示。
 - [x] Android 文件选择器已在真机打开。桌面端已提交版本的前端在隔离目录通过生产构建。
-- [x] Debug 单元测试 6 项通过，覆盖 PC 加密向量和同秒删除、重建的主机墓碑规则。R8 Release 测试包通过签名验证，已在 PLQ110 安装并启动内置 Flutter 页面。
+- [x] PLQ110 跑完 19 项设备安全检测，IP 质量接口返回数据，STUN 返回的映射地址与 Claude 出口一致。
+- [x] Debug 单元测试 7 项通过，覆盖 PC 加密向量、同秒删除与重建的主机墓碑规则，以及 STUN IPv4、IPv6 和无效响应解析。R8 Release 测试包通过签名验证，在 PLQ110 安装后已重新打开四个主页面和内置 Flutter 页面。
 
 ## 仍需外部条件
 
@@ -20,11 +21,11 @@
 - [ ] 实验结束邮件需要有效码境账号、已验证邮箱和服务器邮件服务配置。
 - [ ] 远程触控手势和双向剪贴板仍需逐项实测。手机作为主控连接电脑的直连、中转和断开回收也待验证。
 - [ ] NVIDIA GPU 查询、GPU 任务发现和训练结束的端到端验证需要可访问的真实 Linux NVIDIA 主机。后台通知回归使用模拟 SSH 数据。
-- [ ] 完整的 RustDesk AAR 重建仍需要准备好的 RustDesk Flutter 模块。当前 APK 使用仓库本地已有的 AAR。
+- [ ] 完整的 RustDesk AAR 重建仍需要准备好的 RustDesk Flutter 模块。脚本已通过语法和无效输入检查，复制流程改用 Robocopy 暂存并验证产物后再替换。当前 APK 使用仓库本地已有的 AAR。
 - [ ] 正式发布需要配置生产签名。当前 R8 测试包由本机调试证书签署。
 
 ## APK
 
 工作区 `outputs/` 提供 Debug APK、未签名 R8 Release APK 和本机调试证书签署的 R8 测试 APK。
 
-已核对 PLQ110 上的安装包和 `MajingToolbox-Android-release-test.apk` 的 SHA-256，均为 `01db8289f47bb02ccbf6ed99376b6d7967bbb0c8439f69a8763b2aa3bda35556`。
+已核对 PLQ110 上的安装包和 `MajingToolbox-Android-release-test.apk` 的 SHA-256，均为 `d72b84d4fd8212b32685b8e1aaf9787bba61036f9d51bd52955d59b94e6f8f61`。

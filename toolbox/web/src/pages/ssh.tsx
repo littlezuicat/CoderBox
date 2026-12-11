@@ -898,8 +898,9 @@ function PeopleBadge({ n, children }: { n: number; children: React.ReactNode }) 
 
 function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean; st: any; hosts: Host[]; onClose: () => void; onConnected: (h: Host, note: string) => void }) {
   const [role, setRole] = useState<0 | 1>(0)           // 0 = 我是被控，1 = 我是主控
-  // 被控端：可选无人值守密码
+  // 被控端：可选长期密码（本机可查看）
   const [unPw, setUnPw] = useState('')
+  const [unDirty, setUnDirty] = useState(false)
   const [unShow, setUnShow] = useState(false)
   const [unBusy, setUnBusy] = useState(false)
   const [unMsg, setUnMsg] = useState<{ ok: boolean; t: string } | null>(null)
@@ -919,24 +920,52 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   const busyRef = useRef(false); busyRef.current = busy
   const ctlPwRef = useRef(''); ctlPwRef.current = ctlPw
 
+  const savedUnPw = String(st?.unattended_pw || '')
+  const unSyncedRef = useRef<string | null>(null)
+
   useEffect(() => {
     if (open) {
       api.rdesk_mac_perms?.().then((p: any) => { if (p && typeof p.supported === 'boolean') setMacPerms(p) }).catch(() => {})
     } else {
-      setUnPw(''); setUnShow(false); setUnMsg(null)
+      unSyncedRef.current = null
+      setUnPw(''); setUnDirty(false); setUnShow(false); setUnMsg(null)
       setAlias(''); setInputId(''); setCtlPw(''); setCtlPwShow(false)
       setBusy(false); setStep(''); setCtlProg(null); setCtlErr(''); setNeedLogin(false); setLoginBusy(false)
       wantDesktopRef.current = false
     }
   }, [open])
 
+  useEffect(() => {
+    if (!open) return
+    if (unSyncedRef.current !== savedUnPw) {
+      unSyncedRef.current = savedUnPw
+      if (!unDirty) setUnPw(savedUnPw)
+    }
+  }, [open, savedUnPw, unDirty])
+
+  useEffect(() => {
+    if (!open || !ctlErr) return
+    const m = ctlErr.match(/(\d+)\s*秒后再试/)
+    if (!m) return
+    const sec = parseInt(m[1], 10)
+    if (!(sec > 0)) return
+    const id = window.setTimeout(() => {
+      if (sec <= 1) setCtlErr('')
+      else setCtlErr(ctlErr.replace(/(\d+)(\s*秒后再试)/, `${sec - 1}$2`))
+    }, 1000)
+    return () => window.clearTimeout(id)
+  }, [open, ctlErr])
+
   const saveUnattended = async (pw: string) => {
+    const trimmed = pw.trim()
     setUnBusy(true); setUnMsg(null)
-    const r = await api.share_set_unattended_pw(pw)
+    const r = await api.share_set_unattended_pw(trimmed)
     setUnBusy(false)
     if (r?.ok) {
-      setUnPw('')
-      setUnMsg({ ok: true, t: pw ? '已保存' : '已清除' })
+      unSyncedRef.current = trimmed
+      setUnPw(trimmed)
+      setUnDirty(false)
+      setUnMsg({ ok: true, t: trimmed ? '已保存' : '已取消长期密码' })
     } else {
       setUnMsg({ ok: false, t: r?.error || '保存失败' })
     }
@@ -1077,31 +1106,32 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
                   {hasUnPw ? '已设置' : '未设置'}
                 </Box>
               </Box>
-              <Box sx={{ display: 'flex', gap: 0.8, alignItems: 'center' }}>
-                <TextField size="small" fullWidth type={unShow ? 'text' : 'password'} autoComplete="new-password"
-                  placeholder={hasUnPw ? '新密码（至少 4 位）' : '可选，至少 4 位'}
-                  value={unPw} onChange={(e) => { setUnPw(e.target.value); setUnMsg(null) }}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && unPw.trim().length >= 4 && !unBusy) saveUnattended(unPw) }}
-                  sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
-                  InputProps={{
-                    endAdornment: (
-                      <InputAdornment position="end">
-                        <IconButton size="small" tabIndex={-1} title={unShow ? '隐藏密码' : '显示密码'} onClick={() => setUnShow((s) => !s)} edge="end">
-                          {unShow ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}
-                        </IconButton>
-                      </InputAdornment>
-                    ),
-                  }}
-                />
-                <Button size="small" variant="outlined" sx={{ ...rounded, whiteSpace: 'nowrap', px: 1.5 }} disabled={unBusy || unPw.trim().length < 4} onClick={() => saveUnattended(unPw)}>
-                  {hasUnPw ? '修改' : '设置'}
-                </Button>
-                {hasUnPw && (
-                  <Button size="small" variant="outlined" color="inherit" sx={{ ...rounded, whiteSpace: 'nowrap', px: 1.2 }} disabled={unBusy} onClick={() => saveUnattended('')}>
-                    清除
-                  </Button>
-                )}
-              </Box>
+              {(() => {
+                const unTrim = unPw.trim()
+                const canSaveUn = !unBusy && (unTrim === '' ? (!!savedUnPw && unDirty) : (unTrim.length >= 4 && unTrim !== savedUnPw))
+                return (
+                  <Box sx={{ display: 'flex', gap: 0.8, alignItems: 'center' }}>
+                    <TextField size="small" fullWidth type={unShow ? 'text' : 'password'} autoComplete="new-password"
+                      placeholder={hasUnPw ? (savedUnPw ? '留空保存可取消长期密码' : '已设置，重新输入并保存后可查看') : '可选，至少 4 位'}
+                      value={unPw} onChange={(e) => { setUnPw(e.target.value); setUnDirty(true); setUnMsg(null) }}
+                      onKeyDown={(e) => { if (e.key === 'Enter' && canSaveUn) saveUnattended(unPw) }}
+                      sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
+                      InputProps={{
+                        endAdornment: (
+                          <InputAdornment position="end">
+                            <IconButton size="small" tabIndex={-1} title={unShow ? '隐藏密码' : '查看密码'} onClick={() => setUnShow((s) => !s)} edge="end">
+                              {unShow ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}
+                            </IconButton>
+                          </InputAdornment>
+                        ),
+                      }}
+                    />
+                    <Button size="small" variant="outlined" sx={{ ...rounded, whiteSpace: 'nowrap', px: 1.5 }} disabled={!canSaveUn} onClick={() => saveUnattended(unPw)}>
+                      保存
+                    </Button>
+                  </Box>
+                )
+              })()}
               {unMsg && <Typography variant="caption" color={unMsg.ok ? 'success.main' : 'error.main'} component="div" sx={{ mt: 0.5 }}>{unMsg.t}</Typography>}
             </Box>
 

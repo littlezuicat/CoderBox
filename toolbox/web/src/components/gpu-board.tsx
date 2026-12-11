@@ -71,24 +71,26 @@ const flameGlow = keyframes({
   from: { maskPosition: 'center top' },
   to: { maskPosition: 'center bottom' },
 })
+const flameGlowStyle = {
+  position: 'absolute', inset: 0, fontSize: 16, color: '#ffe2a3',
+  maskImage: 'linear-gradient(to top, transparent 39%, black 49%, transparent 60%)',
+  maskSize: '100% 240%', maskRepeat: 'no-repeat', maskPosition: 'center top',
+  animation: `${flameGlow} 2.7s linear infinite`,
+  '@media (prefers-reduced-motion: reduce)': { display: 'none' },
+} as const
 
 function TrainingFlame() {
   return (
     <Box role="img" aria-label="训练中" sx={{ position: 'relative', display: 'flex', width: 16, height: 16, color: '#ffab65' }}>
       <LocalFireDepartmentRounded sx={{ fontSize: 16, clipPath: 'inset(50% 0 0)' }} />
+      <LocalFireDepartmentRounded sx={{ ...flameGlowStyle, clipPath: 'inset(50% 0 0)' }} />
       <Box sx={{
         position: 'absolute', inset: 0, display: 'flex', clipPath: 'inset(0 0 50%)',
         transformOrigin: 'center', animation: `${flameTip} 3.2s ease-in-out infinite`,
         '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
       }}>
         <LocalFireDepartmentRounded sx={{ fontSize: 16 }} />
-        <LocalFireDepartmentRounded sx={{
-          position: 'absolute', inset: 0, fontSize: 16, color: '#ffe2a3',
-          maskImage: 'linear-gradient(to top, transparent 39%, black 49%, transparent 60%)',
-          maskSize: '100% 240%', maskRepeat: 'no-repeat', maskPosition: 'center top',
-          animation: `${flameGlow} 2.7s linear infinite`,
-          '@media (prefers-reduced-motion: reduce)': { display: 'none' },
-        }} />
+        <LocalFireDepartmentRounded sx={flameGlowStyle} />
       </Box>
     </Box>
   )

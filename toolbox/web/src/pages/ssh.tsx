@@ -1457,7 +1457,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                       {ide
                         ? null
                         : tab === 2
-                          ? <GpuMini sample={gpuSamples[h.alias]} fallback={c?.st === 'ok' ? '等待采样…' : '未连接'} />
+                          ? <GpuMini sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} fallback={c?.st === 'ok' ? '等待采样…' : '未连接'} />
                           : <Typography noWrap variant="caption" color="text.secondary">{c?.st === 'bad' ? '未连接' : target(c?.st === 'ok' && c.addr ? { ...h, host: c.addr.host, port: c.addr.port } : h)}</Typography>}
                     </Box>
                     {c?.st === 'ok' && (!h.common_key || c.via !== 'key') && (
@@ -1470,7 +1470,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                     {!ide && <Tooltip title="打开命令行"><IconButton size="small" onClick={(e) => { e.stopPropagation(); openTerm(h.alias) }}><TerminalOutlined fontSize="small" /></IconButton></Tooltip>}
                     <Tooltip title="编辑"><IconButton size="small" onClick={(e) => { e.stopPropagation(); setDlg({ host: h }) }}><EditOutlined fontSize="small" /></IconButton></Tooltip>
                     </Box>
-                    {ide && c?.st === 'ok' && <Box sx={{ pl: 2.2, pr: 0.3 }}><GpuBars sample={gpuSamples[h.alias]} fallback="等待采样…" /></Box>}
+                    {ide && c?.st === 'ok' && <Box sx={{ pl: 2.2, pr: 0.3 }}><GpuBars sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} fallback="等待采样…" /></Box>}
                   </Box>
                 )
               })}

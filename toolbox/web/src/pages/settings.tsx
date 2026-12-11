@@ -243,7 +243,7 @@ function LogCard() {
   return (
     <EnhancedCard title="日志" icon={<BugReportOutlined />}
       action={<Switch checked={!!d && d.level !== 'off'} disabled={!d || changing}
-        inputProps={{ 'aria-label': '开启调试日志' }} onChange={(_, enabled) => setEnabled(enabled)} />}>
+        slotProps={{ input: { 'aria-label': '开启调试日志' } }} onChange={(_, enabled) => setEnabled(enabled)} />}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
         <Button size="small" variant="outlined" startIcon={uploading ? <CircularProgress size={14} /> : <CloudUploadOutlined />}
           sx={rounded} disabled={uploading || !d?.size} onClick={upload}>{uploading ? '上传中…' : '上传日志'}</Button>
@@ -289,7 +289,8 @@ export default function SettingsPage({ pref, setPref, version }: { pref: 'light'
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
           <EnhancedCard title="常规与外观" icon={<PaletteOutlined />}>
             <Row label="主题模式"><Segment value={pref === 'dark' ? 1 : pref === 'system' ? 2 : 0} options={['浅色', '深色', '系统']} onChange={(i) => setPref(i === 1 ? 'dark' : i === 2 ? 'system' : 'light')} /></Row>
-            <Row label="开机自启"><Switch checked={autoSt.enabled} disabled={autoBusy || !autoSt.supported} onChange={toggleAutostart} /></Row>
+            <Row label="开机自启"><Switch checked={autoSt.enabled} disabled={autoBusy || !autoSt.supported}
+              slotProps={{ input: { 'aria-label': '开机自启' } }} onChange={toggleAutostart} /></Row>
             {autoErr && <Typography variant="caption" color="error.main" component="div" sx={{ mt: 0.5 }}>{autoErr}</Typography>}
           </EnhancedCard>
           <DownloadCard />

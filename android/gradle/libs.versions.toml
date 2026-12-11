@@ -18,6 +18,7 @@ jsch = "0.2.25"
 bouncycastle = "1.80"
 coil = "3.2.0"
 browser = "1.8.0"
+work = "2.11.0"
 media = "1.7.0"
 xxpermissions = "18.5"
 desugar = "2.1.4"
@@ -33,6 +34,7 @@ androidx-activity-compose = { group = "androidx.activity", name = "activity-comp
 androidx-core-splashscreen = { group = "androidx.core", name = "core-splashscreen", version.ref = "core-splashscreen" }
 androidx-browser = { group = "androidx.browser", name = "browser", version.ref = "browser" }
 androidx-media = { group = "androidx.media", name = "media", version.ref = "media" }
+androidx-work = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
 
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "compose-bom" }
 androidx-compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }

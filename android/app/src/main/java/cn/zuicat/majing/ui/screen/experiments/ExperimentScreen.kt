@@ -1,5 +1,12 @@
 package cn.zuicat.majing.ui.screen.experiments
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -88,6 +95,11 @@ fun ExperimentPager(
     val context = LocalContext.current
     val vm = viewModel<ExperimentViewModel>(viewModelStoreOwner = majingApp)
     val state by vm.uiState.collectAsStateWithLifecycle()
+    var pendingNotificationSubscription by remember { mutableStateOf<String?>(null) }
+    val requestNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        pendingNotificationSubscription?.let(vm::toggleSubscribe)
+        pendingNotificationSubscription = null
+    }
 
     LaunchedEffect(state.toastMessage) {
         if (state.toastMessage.isNotBlank()) {
@@ -107,7 +119,18 @@ fun ExperimentPager(
         bottomInnerPadding = bottomInnerPadding,
         onToggleTab = vm::setShowFinished,
         onRefresh = vm::refreshAll,
-        onSubscribe = vm::toggleSubscribe,
+        onSubscribe = { id ->
+            val record = vm.findById(id)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                record?.status == "running" && !record.subscribed &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                pendingNotificationSubscription = id
+                requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                vm.toggleSubscribe(id)
+            }
+        },
         onClick = { navigator.push(Route.ExperimentDetail(it.id)) },
     )
 }

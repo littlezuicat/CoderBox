@@ -15,15 +15,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
@@ -36,7 +33,6 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -45,10 +41,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -71,12 +65,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cn.zuicat.majing.data.model.SftpEntry
 import cn.zuicat.majing.majingApp
+import cn.zuicat.majing.ui.component.dialog.AppDialog
 import cn.zuicat.majing.ui.navigation3.LocalNavigator
 import cn.zuicat.majing.ui.navigation3.Route
 import cn.zuicat.majing.ui.remote.RemoteDesktopLauncher
 import cn.zuicat.majing.ui.viewmodel.HostViewModel
 import cn.zuicat.majing.ui.viewmodel.SftpViewModel
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.TextButton as DialogButton
+import top.yukonga.miuix.kmp.basic.TextField
 
 private object PickUploadDocument : ActivityResultContracts.OpenDocument() {
     override fun createIntent(context: Context, input: Array<String>): Intent =
@@ -267,19 +265,19 @@ fun HostDetailScreen(alias: String) {
     }
 
     if (showDeleteConfirm) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("删除主机 $alias？") },
+            title = "删除主机 $alias？",
             text = { Text("仅从本地列表移除（若已开启主机云同步，将在下次同步时同步删除）。") },
             confirmButton = {
-                Button(onClick = {
+                DialogButton("删除", onClick = {
                     showDeleteConfirm = false
                     vm.deleteHost(alias)
                     navigator.pop()
-                }) { Text("删除") }
+                }, colors = ButtonDefaults.textButtonColorsPrimary())
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
+                DialogButton("取消", onClick = { showDeleteConfirm = false })
             }
         )
     }
@@ -430,65 +428,61 @@ fun SftpScreen(alias: String, initialPath: String = "") {
     }
 
     selectedEntry?.let { entry ->
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { selectedEntry = null },
-            title = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            title = entry.name,
             text = { Text("路径：${entry.path}\n大小：${fmtSize(entry.size)}\n权限：${entry.permissions}") },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        selectedEntry = null
-                        vm.previewText(entry)
-                    }) { Text("查看文本") }
-                    Button(onClick = {
-                        selectedEntry = null
-                        selectDownloadLocation(entry)
-                    }) { Text("下载") }
-                }
+                DialogButton("查看文本", onClick = {
+                    selectedEntry = null
+                    vm.previewText(entry)
+                })
+                DialogButton("下载", onClick = {
+                    selectedEntry = null
+                    selectDownloadLocation(entry)
+                }, colors = ButtonDefaults.textButtonColorsPrimary())
             },
             dismissButton = {
-                TextButton(onClick = {
+                DialogButton("删除", onClick = {
                     selectedEntry = null
                     vm.deleteEntry(entry)
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }, colors = ButtonDefaults.textButtonColors(textColor = MaterialTheme.colorScheme.error))
             }
         )
     }
 
     if (state.previewContent != null) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = vm::closePreview,
-            title = { Text(state.previewTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = state.previewTitle,
             text = {
-                Box(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
-                    Text(state.previewContent.orEmpty(), fontFamily = FontFamily.Monospace, fontSize = 11.5.sp)
-                }
+                Text(state.previewContent.orEmpty(), fontFamily = FontFamily.Monospace, fontSize = 11.5.sp)
             },
-            confirmButton = { TextButton(onClick = vm::closePreview) { Text("关闭") } },
+            confirmButton = { DialogButton("关闭", onClick = vm::closePreview) },
         )
     }
 
     if (showMkdir) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showMkdir = false },
-            title = { Text("新建目录") },
+            title = "新建目录",
             text = {
-                OutlinedTextField(
+                TextField(
                     value = newDirName,
                     onValueChange = { newDirName = it },
-                    label = { Text("目录名") },
+                    label = "目录名",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
-                Button(enabled = newDirName.isNotBlank(), onClick = {
+                DialogButton("创建", enabled = newDirName.isNotBlank(), onClick = {
                     vm.mkdir(newDirName)
                     newDirName = ""
                     showMkdir = false
-                }) { Text("创建") }
+                }, colors = ButtonDefaults.textButtonColorsPrimary())
             },
-            dismissButton = { TextButton(onClick = { showMkdir = false }) { Text("取消") } }
+            dismissButton = { DialogButton("取消", onClick = { showMkdir = false }) }
         )
     }
 }

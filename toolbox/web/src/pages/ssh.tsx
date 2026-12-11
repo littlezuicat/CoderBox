@@ -41,7 +41,7 @@ import { BasePage } from '../components/base-page'
 import { Switch } from '../components/base-switch'
 import { InfoTip, rounded, Row, Segment } from '../components/common'
 import { EnhancedCard } from '../components/enhanced-card'
-import { GpuBars, GpuBoard, GpuMini, useGpu } from '../components/gpu-board'
+import { GpuBars, GpuBoard, GpuMini, TrainingSetup, useGpu } from '../components/gpu-board'
 import SysInfoBar, { SysInfoBadge, type SysInfo } from '../components/sysinfo-bar'
 import { CUR_DIR } from '../ide/explorer'
 import IdePane from '../ide/ide-pane'
@@ -1442,7 +1442,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                         {c?.st === 'ok' && c.via === 'key' && h.common_key && (
                           <Tooltip title="已配置密钥免密登录">
                             <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', px: 0.7, borderRadius: 1, color: 'success.main', bgcolor: 'action.hover', lineHeight: 1.6, flexShrink: 0, cursor: 'default' }}>
-                              <VpnKeyOutlined sx={{ fontSize: 11, mr: 0.3 }} /><Box component="span" sx={{ fontSize: 11, fontWeight: 700 }}>密钥</Box>
+                              <VpnKeyOutlined titleAccess="密钥登录" sx={{ fontSize: 13 }} />
                             </Box>
                           </Tooltip>
                         )}
@@ -1453,6 +1453,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                             </Box>
                           </Tooltip>
                         )}
+                        {c?.st === 'ok' && (ide || tab === 2) && <TrainingSetup sample={gpuSamples[h.alias]} compact />}
                       </Box>
                       {ide
                         ? null

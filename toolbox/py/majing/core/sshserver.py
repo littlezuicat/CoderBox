@@ -4,6 +4,7 @@
 - 被控端无需登录码境账号、无需共享密码：每台设备有固定 9 位用户 ID（若登录了码境账号，也同时支持用码境用户名连接）。
 - 首次连接时弹窗显示主控方的码境用户名与头像，点击「允许」后放行并自动配置免密密钥，本次共享期间该用户无需再次授权。
 - 关闭共享后自动删除写入 ~/.ssh/authorized_keys 的临时密钥；重新开启后需再次授权（开启「长期开启」时记住已授权用户及其密钥）。"""
+import base64
 import getpass
 import hashlib
 import hmac
@@ -103,8 +104,22 @@ def has_unattended_password():
         return False
 
 
+def get_unattended_password():
+    """读取本机已保存的长期密码明文（用于「我是被控」小眼睛查看）；旧版仅存哈希时返回空串。"""
+    try:
+        with open(_unattended_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        enc = str(d.get("enc") or "").strip() if isinstance(d, dict) else ""
+        if not enc:
+            return ""
+        from majing.core import account
+        return account._unprotect(base64.b64decode(enc)).decode("utf-8")
+    except Exception:                                        # noqa: BLE001
+        return ""
+
+
 def set_unattended_password(pw):
-    """设置或清除可选的无人值守密码（PBKDF2-HMAC-SHA256 加盐存储，不落盘明文）。"""
+    """设置或清除可选的长期密码（PBKDF2-HMAC-SHA256 哈希用于校验 + 本机 DPAPI/0600 加密副本供本机查看）。"""
     pw = str(pw or "").strip()
     p = _unattended_path()
     if not pw:
@@ -112,18 +127,29 @@ def set_unattended_password(pw):
             os.remove(p)
         except OSError:
             pass
-        return {"ok": True, "has_unattended_pw": False}
+        return {"ok": True, "has_unattended_pw": False, "unattended_pw": ""}
     if len(pw) < 4:
         return {"ok": False, "error": "长期密码至少 4 位。"}
     if len(pw) > 64:
         return {"ok": False, "error": "长期密码最长 64 位。"}
     salt = secrets.token_bytes(16)
     dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, 200_000)
+    enc = ""
+    try:
+        from majing.core import account
+        enc = base64.b64encode(account._protect(pw.encode("utf-8"))).decode("ascii")
+    except Exception as e:                                   # noqa: BLE001
+        log.warning("加密保存长期密码查看副本失败：%s", e)
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"salt": salt.hex(), "hash": dk.hex()}, f)
+        json.dump({"salt": salt.hex(), "hash": dk.hex(), "enc": enc}, f)
+    if sys.platform != "win32":
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
     os.replace(tmp, p)
-    return {"ok": True, "has_unattended_pw": True}
+    return {"ok": True, "has_unattended_pw": True, "unattended_pw": pw}
 
 
 def verify_unattended_password(pw):
@@ -646,6 +672,7 @@ class ShareServer:
                 "enabled_pref": bool(settings.get("share_enabled", True)),
                 "temp_pw": self._temp_pw,
                 "has_unattended_pw": has_unattended_password(),
+                "unattended_pw": get_unattended_password(),
                 "rdesk": rd_info,
                 "public": self.tunnel.public if self.on else None,
                 "tunnel_error": self.tunnel.error if self.on else "",

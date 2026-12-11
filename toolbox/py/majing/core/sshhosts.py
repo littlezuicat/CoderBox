@@ -874,6 +874,19 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                     pass
                 return c, ("share" if via in ("share_ask", "share_check") else via)
             except Exception as e:
+                relay_banner = ""
+                if relay and isinstance(e, paramiko.AuthenticationException):
+                    try:
+                        tr = c.get_transport()
+                        raw = tr.get_banner() if tr else None
+                        if raw is None and tr is not None and getattr(tr, "auth_handler", None):
+                            raw = getattr(tr.auth_handler, "banner", None)
+                        if isinstance(raw, bytes):
+                            relay_banner = raw.decode("utf-8", "replace").strip()
+                        elif isinstance(raw, str):
+                            relay_banner = raw.strip()
+                    except Exception:                                # noqa: BLE001
+                        relay_banner = ""
                 c.close()
                 if chan is not None:
                     try:
@@ -882,6 +895,8 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                         pass
                 if isinstance(e, JumpError):
                     raise
+                if relay_banner and ("限流" in relay_banner or "秒后再试" in relay_banner):
+                    raise AuthError(relay_banner)
                 last = e
                 if via == "share_ask":
                     ask_elapsed = time.time() - t_try
@@ -1303,6 +1318,11 @@ def ensure_key():
     _lock_down(kp)
     with open(kp + ".pub", "w", encoding="ascii", newline="\n") as f:
         f.write("%s %s\n" % (pub, comment))
+    try:
+        from majing.core import hostsync
+        hostsync.mark_key_updated()
+    except Exception:
+        log.warning("记录通用 SSH 密钥更新时间失败", exc_info=True)
     return key_status()
 
 

@@ -1,7 +1,8 @@
 // GPU 总览：每台服务器一张卡片，每张显卡一行（利用率条 + 显存条）。打开页面时采样，之后每 8 秒自动采一次（页面关了就停）。
 // 同时导出左侧主机列表里用的迷你双条（GpuMini / GpuBars）和状态 hook（useGpu）。
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { alpha, Box, CircularProgress, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Box, CircularProgress, IconButton, LinearProgress, Stack, SvgIcon, Tooltip, Typography, useTheme } from '@mui/material'
+import { keyframes } from '@mui/material/styles'
 import { useEffect, useState, type ReactElement } from 'react'
 
 import { api } from '../bridge'
@@ -50,22 +51,59 @@ export function useGpu(watch: boolean) {
 function trainingEta(eta: number, now: number) {
   const remaining = eta - now
   if (remaining > 86400) {
-    return new Intl.DateTimeFormat('zh-CN', {
-      month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+    const date = new Intl.DateTimeFormat('zh-CN', {
+      year: new Date(eta * 1000).getFullYear() === new Date(now * 1000).getFullYear() ? undefined : 'numeric',
+      month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
     }).format(eta * 1000)
+    return '预计 ' + date + ' 结束'
   }
-  return remaining < 60 ? '不到 1 分钟' : fmtDur(remaining) + '后'
+  return remaining < 60 ? '预计 1 分钟内结束' : '预计 ' + fmtDur(remaining) + '后结束'
 }
 
-function TrainingLine({ gpu, training, now }: { gpu: Gpu; training: Training; now: number }) {
-  const { fraction, eta, completed, name } = training
+const networkLayers = [[5, 15], [2, 10, 18], [5, 15]].map(
+  (layer, index) => layer.map((y) => ({ x: 3 + 10 * index, y })),
+)
+const networkConnections = networkLayers.slice(0, -1).flatMap((layer, index) =>
+  layer.flatMap((from) => networkLayers[index + 1].map((to) => ({ from, to }))),
+)
+const weightUpdate = keyframes({
+  [`0%, ${100 / networkConnections.length}%, 100%`]: { opacity: 0.28 },
+  [`${50 / networkConnections.length}%`]: { opacity: 1 },
+})
+const weightInterval = 800
+
+function TrainingNetwork() {
+  return (
+    <SvgIcon titleAccess="训练中" viewBox="0 0 26 20" sx={{
+      width: 23, height: 18, color: '#aadaff',
+      '& line': { opacity: 0.28, animation: `${weightUpdate} ${networkConnections.length * weightInterval}ms ease-in-out infinite` },
+      '@media (prefers-reduced-motion: reduce)': { '& line': { animation: 'none' } },
+    }}>
+      {networkConnections.map(({ from, to }, index) => (
+        <line key={index} x1={from.x} y1={from.y} x2={to.x} y2={to.y}
+          stroke="currentColor" strokeWidth="1.2" style={{ animationDelay: index * weightInterval + 'ms' }} />
+      ))}
+      {networkLayers.flat().map(({ x, y }) => (
+        <circle key={x + '-' + y} cx={x} cy={y} r="1.6" fill="currentColor" />
+      ))}
+    </SvgIcon>
+  )
+}
+
+function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Training; now: number; isStale: boolean }) {
+  const fraction = training?.fraction ?? null
+  const eta = training?.eta ?? null
+  const completed = training?.completed
   const hasTotal = fraction !== null
   const finishing = fraction === 1
   const estimated = eta !== null && eta >= now
-  const estimating = !finishing && !estimated
+  const estimating = hasTotal && !finishing && !estimated
+  const showBar = !training || hasTotal
   let label = '训练中'
   if (hasTotal) {
-    label = finishing ? '收尾中' : estimated ? trainingEta(eta, now) : '估算中'
+    label = finishing ? '收尾中' : estimated ? trainingEta(eta, now) : '正在估算结束时间'
+  } else if (!training) {
+    label = isStale ? '状态未更新' : '可用'
   } else if (completed?.unit === 'seconds') {
     label = '已运行 ' + fmtDur(completed.value)
   } else if (completed) {
@@ -74,16 +112,21 @@ function TrainingLine({ gpu, training, now }: { gpu: Gpu; training: Training; no
   }
 
   return (
-    <Box title={name || undefined} sx={{ display: 'flex', alignItems: 'center', gap: 0.85, mt: 0.35,
+    <Box title={training?.name || undefined} sx={{ display: 'flex', alignItems: 'center', gap: 0.85, mt: 0.35,
       fontSize: 13, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-      <CircularProgress aria-hidden size={11} thickness={5} sx={{ flexShrink: 0, color: '#8cc2ff' }} />
-      {hasTotal && <LinearProgress
-        aria-label={'GPU' + gpu.index + (estimating ? ' 正在估算结束时间' : ' 训练进度')}
-        variant={estimating ? 'indeterminate' : 'determinate'} value={fraction * 100}
-        sx={{ flex: 1, minWidth: 32, height: 4, borderRadius: 2, bgcolor: 'rgba(255,255,255,.22)',
-          '& .MuiLinearProgress-bar': { bgcolor: '#8cc2ff', borderRadius: 2 } }} />}
+      <Box sx={{ display: 'flex', flex: '0 0 23px' }}>{training && <TrainingNetwork />}</Box>
+      {showBar && <>
+        <Box component="strong" sx={{ minWidth: '4.5ch' }}>{hasTotal ? Math.floor(fraction * 1000) / 10 + '%' : '—'}</Box>
+        <LinearProgress
+          aria-hidden={!hasTotal}
+          aria-label={hasTotal ? 'GPU' + gpu.index + (estimating ? ' 正在估算结束时间' : ' 训练进度') : undefined}
+          variant={estimating ? 'indeterminate' : 'determinate'} value={(fraction ?? 0) * 100}
+          sx={{ flex: 1, minWidth: 32, height: 4, borderRadius: 2, bgcolor: 'rgba(255,255,255,.22)',
+            '& .MuiLinearProgress-bar': { bgcolor: '#8cc2ff', borderRadius: 2, animationDuration: '4s' },
+            '@media (prefers-reduced-motion: reduce)': { '& .MuiLinearProgress-bar': { animation: 'none' } },
+          }} />
+      </>}
       <span>{label}</span>
-      {hasTotal && <strong>{Math.floor(fraction * 1000) / 10}%</strong>}
     </Box>
   )
 }
@@ -99,17 +142,18 @@ function GpuTooltip({ sample, watchAlias, mini, children }: { sample: Sample; wa
     return () => clearInterval(timer)
   }, [open, watchAlias, linux])
   const now = Date.now() / 1000
+  const isStale = stale(sample)
   const details = (
-    <Stack spacing={0.45}>
+    <Stack spacing="16px">
       {sample.gpus.map((gpu) => {
-        const training = !stale(sample) ? sample.training?.[gpu.uuid] : undefined
+        const training = isStale ? undefined : sample.training?.[gpu.uuid]
         const line = mini
           ? `GPU${gpu.index}  ${gpu.util}%  ${gb(gpu.mem_used)}/${gb(gpu.mem_total)} GB`
           : `GPU${gpu.index}  利用率 ${gpu.util}%  显存 ${gb(gpu.mem_used)}/${gb(gpu.mem_total)} GB  ${gpu.temp}°C`
         return (
           <div key={gpu.uuid || gpu.index}>
             <span style={{ whiteSpace: 'pre', fontSize: 12 }}>{line}</span>
-            {training && <TrainingLine gpu={gpu} training={training} now={now} />}
+            <TrainingLine gpu={gpu} training={training} now={now} isStale={isStale} />
           </div>
         )
       })}

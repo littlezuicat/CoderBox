@@ -127,13 +127,7 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
   )
 }
 
-const wandbAgentPrompt = `请检查当前项目的训练入口和配置，在服务器实际运行该项目的 Python 环境中用 python -m pip install wandb 安装 W&B。以最小改动为训练增加离线 W&B 记录，保持训练逻辑和启动方式。
-
-- 初始化 W&B 时设 mode="offline"，把本次训练配置里的总轮数以数值写入 config["epochs"]。项目已有 W&B 初始化时复用现有 Run。
-- 每完成一轮，用 wandb.log({"epoch": 已完成的轮数}) 记录从 1 开始的累计轮数。项目按步训练时，用 config["max_steps"] 记录总步数，用 wandb.log({"global_step": 已完成的步数}) 更新进度。
-- 多进程或多卡训练时只由主进程记录，文件保存在训练工作目录的 wandb/ 下。
-
-码境工具箱会自动查找服务器上 wandb/ 里的本地文件，显示训练进度。完成后请告诉我改动的位置和使用的记录字段。`
+const wandbAgentPrompt = '安装wandb，微调训练代码，离线保存实验记录（含已完成epoch和总epochs），供码境读取。'
 
 function GpuTooltipCard({ gpu, training, untracked, now, isStale }: {
   gpu: Gpu; training?: Training; untracked: boolean; now: number; isStale: boolean

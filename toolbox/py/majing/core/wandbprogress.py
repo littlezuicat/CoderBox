@@ -17,6 +17,8 @@ import struct
 import time
 import zlib
 
+import yaml
+
 _HEADER = b":W&B\xe1\xbe\x00"
 _BLOCK = 32768
 _RECORD = struct.Struct("<IHB")
@@ -157,8 +159,6 @@ def _numeric(value):
 
 
 def _read_config(raw):
-    import yaml
-
     with suppress(ValueError, yaml.YAMLError):
         if len(raw) <= _MAX_VALUE_FILE:
             data = yaml.safe_load(raw)

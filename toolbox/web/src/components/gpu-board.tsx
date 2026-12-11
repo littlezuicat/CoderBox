@@ -2,7 +2,7 @@
 // 同时导出左侧主机列表里用的迷你双条（GpuMini / GpuBars）和状态 hook（useGpu）。
 import LocalFireDepartmentRounded from '@mui/icons-material/LocalFireDepartmentRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { alpha, Box, CircularProgress, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Box, CircularProgress, Divider, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
 import { keyframes } from '@mui/material/styles'
 import { useEffect, useState, type ReactElement } from 'react'
 
@@ -16,7 +16,10 @@ type Training = {
   eta: number | null
   completed: { unit: 'epoch' | 'step' | 'seconds'; value: number } | null
 }
-export type Sample = { t: number; state: 'ok' | 'nogpu' | 'error'; os?: string; error?: string; gpus: Gpu[]; training?: Record<string, Training> }
+export type Sample = {
+  t: number; state: 'ok' | 'nogpu' | 'error'; os?: string; error?: string; gpus: Gpu[]
+  training?: Record<string, Training>; training_untracked?: string[]
+}
 
 const STALE = 180                                     // 超过这么多秒没更新的采样，淡显并标注
 export const barColor = (v: number) => (v < 50 ? 'success.main' : v < 85 ? 'warning.main' : 'error.main')
@@ -59,10 +62,24 @@ function trainingEta(eta: number, now: number) {
 }
 
 const trainingFlame = keyframes({
-  '0%, 100%': { transform: 'scale(0.96, 0.93)' },
-  '35%': { transform: 'rotate(-5deg) scale(1, 1.07)' },
-  '70%': { transform: 'rotate(4deg) scale(0.94, 1.01)' },
+  '0%, 100%': { transform: 'skewX(-4deg)', color: '#ffb474' },
+  '28%': { transform: 'skewX(12deg)', color: '#ffcd90' },
+  '62%': { transform: 'skewX(-13deg)', color: '#ffa965' },
+  '82%': { transform: 'skewX(6deg)', color: '#ffc387' },
 })
+
+function TrainingFlame() {
+  return (
+    <Box role="img" aria-label="训练中" sx={{ position: 'relative', display: 'flex', width: 16, height: 16, color: '#ffb474' }}>
+      <LocalFireDepartmentRounded sx={{ fontSize: 16, clipPath: 'inset(52% 0 0)' }} />
+      <LocalFireDepartmentRounded sx={{
+        position: 'absolute', inset: 0, fontSize: 16, clipPath: 'inset(0 0 47%)',
+        transformOrigin: '50% 53%', animation: `${trainingFlame} 3.6s ease-in-out infinite`,
+        '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
+      }} />
+    </Box>
+  )
+}
 
 function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Training; now: number; isStale: boolean }) {
   const fraction = training?.fraction ?? null
@@ -77,7 +94,7 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
   if (hasTotal) {
     label = finishing ? '收尾中' : estimated ? trainingEta(eta, now) : '正在估算结束时间'
   } else if (!training) {
-    label = isStale ? '状态未更新' : '空闲'
+    label = isStale ? '状态未更新' : isIdle(gpu) ? '空闲' : '占用中'
   } else if (completed?.unit === 'seconds') {
     label = '已运行 ' + fmtDur(completed.value)
   } else if (completed) {
@@ -89,11 +106,7 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
     <Box title={training?.name || undefined} sx={{ display: 'flex', alignItems: 'center', gap: 0.85, mt: 0.35,
       fontSize: 13, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
       <Box sx={{ display: 'flex', flex: '0 0 16px' }}>
-        {training && <LocalFireDepartmentRounded titleAccess="训练中" sx={{
-          fontSize: 16, color: '#ffb474', transformOrigin: '50% 85%',
-          animation: `${trainingFlame} 3.2s ease-in-out infinite`,
-          '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
-        }} />}
+        {training && <TrainingFlame />}
       </Box>
       {showBar && <>
         <Box component="strong" sx={{ minWidth: '4.5ch' }}>{hasTotal ? Math.floor(fraction * 1000) / 10 + '%' : '—'}</Box>
@@ -124,9 +137,10 @@ function GpuTooltip({ sample, watchAlias, children }: { sample: Sample; watchAli
   const now = Date.now() / 1000
   const isStale = stale(sample)
   const details = (
-    <Stack spacing="16px">
+    <Stack divider={<Divider sx={{ mx: 0.9, my: 0.45, borderColor: 'rgba(255,255,255,.16)' }} />}>
       {sample.gpus.map((gpu) => {
         const training = isStale ? undefined : sample.training?.[gpu.uuid]
+        const untracked = !isStale && !training && sample.training_untracked?.includes(gpu.uuid)
         return (
           <div key={gpu.uuid || gpu.index}>
             <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.1, fontSize: 12, whiteSpace: 'nowrap',
@@ -135,7 +149,13 @@ function GpuTooltip({ sample, watchAlias, children }: { sample: Sample; watchAli
               <span><small>负载</small> {gpu.util}%</span>
               <span><small>显存</small> {gb(gpu.mem_used)}/{gb(gpu.mem_total)} GB</span>
             </Box>
-            <TrainingLine gpu={gpu} training={training} now={now} isStale={isStale} />
+            {untracked ? (
+              <Box sx={{ mt: 0.35, fontSize: 13, color: 'rgba(255,255,255,.86)' }}>
+                服务器 <code>pip install wandb</code>，记录进度和总量
+              </Box>
+            ) : (
+              <TrainingLine gpu={gpu} training={training} now={now} isStale={isStale} />
+            )}
           </div>
         )
       })}

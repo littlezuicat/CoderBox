@@ -35,6 +35,7 @@ _HISTORY_KEYS = _METRICS | {"_timestamp", "_runtime"}
 _TOTALS = frozenset(name for _, _, names in _COUNTERS for name in names)
 _WINDOW = 600
 _RUN = re.compile(r"(?:offline-)?run-\d{8}_\d{6}-([A-Za-z0-9_-]+)$")
+_TRAIN_COMMAND = re.compile(r"(?<![a-z0-9])(?:train(?:ing)?|finetun(?:e|ing)|torchrun|deepspeed|(?:max[_-])?epochs)(?![a-z0-9])", re.I)
 
 
 def _varint(data, start):
@@ -74,7 +75,7 @@ def _fields(data):
 def _frames(stream, offset, base=0):
     """Read W&B v0 blocks, keeping the last complete offset as the writer appends."""
     stream.seek(offset - base)
-    partial = bytearray()
+    partial = None
     while True:
         remaining = _BLOCK - (base + stream.tell()) % _BLOCK
         if remaining < _RECORD.size:
@@ -94,17 +95,18 @@ def _frames(stream, offset, base=0):
             return
         if zlib.crc32(data, zlib.crc32(bytes([kind]))) != crc:
             raise ValueError("W&B 数据块校验失败")
-        if kind == 1 and not partial:
+        if kind == 1 and partial is None:
             yield base + stream.tell(), data
-        elif kind == 2 and not partial:
-            partial.extend(data)
-        elif kind in (3, 4) and partial:
+        elif kind == 2 and partial is None:
+            # The writer can fit just the FIRST header at the end of a block.
+            partial = bytearray(data)
+        elif kind in (3, 4) and partial is not None:
             partial.extend(data)
             if len(partial) > _MAX_FRAME:
                 raise ValueError("W&B 单条数据过大")
             if kind == 4:
                 yield base + stream.tell(), bytes(partial)
-                partial.clear()
+                partial = None
         else:
             raise ValueError("W&B 分段顺序无效")
 
@@ -373,6 +375,7 @@ class Monitor:
     def __init__(self):
         self.runs = {}
         self.paths = {}
+        self.untracked = set()
         self.scan_started = float("-inf")
         self.devices = ()
 
@@ -380,7 +383,7 @@ class Monitor:
         started = time.monotonic()
         devices = tuple((gpu["index"], gpu["uuid"]) for gpu in gpus)
         if devices != self.devices or started - self.scan_started >= (1.35 if live else 7):
-            self.paths = self._scan(client, gpus, run_command)
+            self.paths, self.untracked = self._scan(client, gpus, run_command)
             self.runs = {path: run for path, run in self.runs.items() if path in self.paths}
             self.scan_started = started
             self.devices = devices
@@ -409,7 +412,11 @@ class Monitor:
                     cards = matches[0]
             if cards:
                 training.append({**group, "gpus": cards})
-        return self._discover(client, training, run_command)
+        paths = self._discover(client, training, run_command)
+        active_cards = {gpu["index"] for gpu in gpus if gpu["mem_used"] >= expmon.MEM_MIN}
+        training_cards = {card for group in training if _TRAIN_COMMAND.search(group["cmd"]) for card in group["gpus"]}
+        tracked_cards = {card for cards in paths.values() for card in cards}
+        return paths, (training_cards & active_cards) - tracked_cards
 
     def _sample_paths(self, client, run_command):
         if not self.paths:

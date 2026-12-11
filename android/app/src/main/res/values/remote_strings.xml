@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_input_service">RustDesk Input（码境工具箱）</string>
+    <string name="remote_input_service_description">共享手机屏幕时，允许已通过验证的连接操作触控和键盘。</string>
+    <string name="remote_share_channel">远程桌面共享</string>
+    <string name="remote_share_running">正在共享手机屏幕</string>
+    <string name="remote_share_stop">停止共享</string>
+    <string name="remote_share_failed">无法启动屏幕共享</string>
+    <string name="remote_share_connection">有新的远程桌面连接请求</string>
+    <string name="remote_share_connected">远程桌面已连接</string>
+</resources>

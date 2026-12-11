@@ -1619,6 +1619,10 @@ class Api:
         self._thread(run)
         return {"ok": True, "busy": False}
 
+    def gpu_training_now(self, alias):
+        """刷新正在查看的主机的 W&B 训练进度。"""
+        gpumon.monitor.sample_training_now(alias)
+
     def ssh_save(self, h, old_alias=None):
         try:
             saved = sshhosts.save_host(h, old_alias)

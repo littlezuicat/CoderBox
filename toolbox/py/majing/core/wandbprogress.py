@@ -4,8 +4,10 @@ The frame layout follows W&B's v0 datastore. The protobuf reader only extracts
 configuration, scalar history, summary, and run exit records.
 """
 
+import base64
 from collections import deque
 from contextlib import suppress
+import io
 import json
 import math
 from pathlib import PurePosixPath
@@ -20,6 +22,7 @@ _BLOCK = 32768
 _RECORD = struct.Struct("<IHB")
 _MAX_FRAME = 16 * 1024 * 1024
 _MAX_VALUE_FILE = 2 * 1024 * 1024
+_READ_SIZE = 4 * 1024 * 1024
 
 _COUNTERS = (
     (("trainer/global_step", "train/global_step", "global_step", "train/iteration", "iteration"),
@@ -68,12 +71,12 @@ def _fields(data):
         yield number, value
 
 
-def _frames(stream, offset):
+def _frames(stream, offset, base=0):
     """Read W&B v0 blocks, keeping the last complete offset as the writer appends."""
-    stream.seek(offset)
+    stream.seek(offset - base)
     partial = bytearray()
     while True:
-        remaining = _BLOCK - stream.tell() % _BLOCK
+        remaining = _BLOCK - (base + stream.tell()) % _BLOCK
         if remaining < _RECORD.size:
             if len(stream.read(remaining)) != remaining:
                 return
@@ -92,7 +95,7 @@ def _frames(stream, offset):
         if zlib.crc32(data, zlib.crc32(bytes([kind]))) != crc:
             raise ValueError("W&B 数据块校验失败")
         if kind == 1 and not partial:
-            yield stream.tell(), data
+            yield base + stream.tell(), data
         elif kind == 2 and not partial:
             partial.extend(data)
         elif kind in (3, 4) and partial:
@@ -100,7 +103,7 @@ def _frames(stream, offset):
             if len(partial) > _MAX_FRAME:
                 raise ValueError("W&B 单条数据过大")
             if kind == 4:
-                yield stream.tell(), bytes(partial)
+                yield base + stream.tell(), bytes(partial)
                 partial.clear()
         else:
             raise ValueError("W&B 分段顺序无效")
@@ -145,19 +148,15 @@ def _numeric(value):
     return type(value) in (int, float) and abs(value) <= 1e300 and math.isfinite(value)
 
 
-def _read_config(opener, path):
+def _read_config(raw):
     import yaml
 
-    try:
-        with opener(path, "rb") as source:
-            raw = source.read(_MAX_VALUE_FILE + 1)
+    with suppress(ValueError, yaml.YAMLError):
         if len(raw) <= _MAX_VALUE_FILE:
             data = yaml.safe_load(raw)
             if isinstance(data, dict):
-                return {str(key): item.get("value", item) if isinstance(item, dict) else item
-                        for key, item in data.items() if key != "_wandb"}
-    except (OSError, ValueError, yaml.YAMLError):
-        pass
+                return {key: item.get("value", item) if isinstance(item, dict) else item
+                        for key, item in data.items() if key in _TOTALS}
     return {}
 
 
@@ -175,7 +174,9 @@ def _counter(values, config):
 class Run:
     def __init__(self):
         self.offset = len(_HEADER)
-        self.size = 0
+        self.size = None
+        self.pending = False
+        self.read_size = _READ_SIZE
         self.config = {}
         self.summary = {}
         self.counters = {}
@@ -224,8 +225,10 @@ class Run:
                     _append(history, timestamp, value)
 
     def progress(self, now):
-        match = _counter({**self.summary, **self.counters}, {**self.yaml_config, **self.config})
         result = {"name": self.name, "fraction": None, "eta": None}
+        if self.pending:
+            return result
+        match = _counter({**self.summary, **self.counters}, {**self.yaml_config, **self.config})
         if not match:
             return result
         key, current, total = match
@@ -308,12 +311,53 @@ done
 exit 0
 """
 
+# Read every known run in one SSH channel. Only transfer appended bytes, with a
+# bounded first read so very long histories don't block the live view indefinitely.
+_READ_RUNS = r"""
+while [ "$#" -ge 7 ]; do
+    index=$1 file=$2 offset=$3 previous=$4 limit=$5 yaml_version=$6 pending=$7
+    shift 7
+    size=$(stat -Lc %s -- "$file" 2>/dev/null) || continue
+    [ "$size" -ge "$previous" ] || offset=0
+    printf '%s\t%s\t%s\t' "$index" "$size" "$offset"
+    if [ "$size" -gt "$offset" ] && { [ "$size" -ne "$previous" ] || [ "$pending" -eq 1 ] || [ "$offset" -eq 0 ]; }; then
+        count=$((size - offset))
+        [ "$count" -le "$limit" ] || count=$limit
+        dd if="$file" bs=65536 iflag=skip_bytes,count_bytes skip="$offset" count="$count" status=none 2>/dev/null | gzip -1 | base64 -w0
+    fi
+    printf '\t'
+    if [ "$yaml_version" != skip ] || [ "$offset" -eq 0 ]; then
+        config="${file%/*}/files/config.yaml"
+        version=$(stat -Lc '%Y:%s' -- "$config" 2>/dev/null)
+        if [ -n "$version" ] && { [ "$version" != "$yaml_version" ] || [ "$offset" -eq 0 ]; }; then
+            printf '%s' "$version"
+            printf '\t'
+            [ "${version#*:}" -gt 2097152 ] || head -c 2097153 -- "$config" 2>/dev/null | base64 -w0
+        fi
+    fi
+    printf '\n'
+done
+"""
+
 
 class Monitor:
     def __init__(self):
         self.runs = {}
+        self.paths = {}
+        self.scan_started = float("-inf")
+        self.devices = ()
 
-    def sample(self, client, gpus, run_command):
+    def sample(self, client, gpus, run_command, *, live=False):
+        started = time.monotonic()
+        devices = tuple((gpu["index"], gpu["uuid"]) for gpu in gpus)
+        if devices != self.devices or started - self.scan_started >= (1.55 if live else 7):
+            self.paths = self._scan(client, gpus, run_command)
+            self.runs = {path: run for path, run in self.runs.items() if path in self.paths}
+            self.scan_started = started
+            self.devices = devices
+        return self._sample_paths(client, run_command)
+
+    def _scan(self, client, gpus, run_command):
         from . import expmon
 
         code, output, _ = run_command(client, "sh -c " + shlex.quote(expmon._SCRIPT), 7)
@@ -335,26 +379,41 @@ class Monitor:
                     cards = matches[0]
             if cards:
                 training.append({**group, "gpus": cards})
-        paths = self._discover(client, training, run_command)
-        self.runs = {path: run for path, run in self.runs.items() if path in paths}
-        if not paths:
+        return self._discover(client, training, run_command)
+
+    def _sample_paths(self, client, run_command):
+        if not self.paths:
             return {}
+        paths = list(self.paths)
+        args = []
+        for index, path in enumerate(paths):
+            folder = PurePosixPath(path)
+            binary = folder / ("run-" + _RUN.fullmatch(folder.name)[1] + ".wandb")
+            run = self.runs.setdefault(path, Run())
+            needs_yaml = not any(_numeric(run.config.get(key)) and run.config[key] > 0 for key in _TOTALS)
+            offset = run.offset if run.size is not None else 0
+            version = (run.yaml_version or "-") if needs_yaml else "skip"
+            args.extend((index, binary, offset, run.size or 0, run.read_size, version, int(run.pending)))
+        command = "sh -c " + shlex.quote(_READ_RUNS) + " wandb-read " + shlex.join(map(str, args))
+        code, output, _ = run_command(client, command, 7)
+        if code:
+            raise OSError("W&B 训练数据读取失败")
         now = time.time()
         result = {}
-        with client.open_sftp() as sftp:
-            sftp.get_channel().settimeout(4)
-            for path, cards in paths.items():
-                try:
-                    run = self._read(sftp, path)
-                    if run.finished:
-                        continue
-                    progress = run.progress(now)
-                    for gpu in cards:
-                        old = result.get(gpu)
-                        if old is None or (progress["fraction"] is not None and old["fraction"] is None):
-                            result[gpu] = progress
-                except (OSError, ValueError, IndexError, TypeError, OverflowError, struct.error):
+        for row in output.splitlines():
+            try:
+                index, size, offset, data, version, *config = row.split("\t")
+                path = paths[int(index)]
+                run = self._consume(path, int(size), int(offset), data, version, config)
+                if run.finished:
                     continue
+                progress = run.progress(now)
+                for gpu in self.paths[path]:
+                    old = result.get(gpu)
+                    if old is None or (progress["fraction"] is not None and old["fraction"] is None):
+                        result[gpu] = progress
+            except (ValueError, IndexError, TypeError, OverflowError, struct.error, zlib.error):
+                continue
         return result
 
     def _discover(self, client, groups, run_command):
@@ -378,32 +437,31 @@ class Monitor:
                 paths.setdefault(path, set()).update(cards_by_pid[pid])
         return paths
 
-    def _read(self, sftp, path):
-        folder = PurePosixPath(path)
-        match = _RUN.fullmatch(folder.name)
-        binary = str(folder / ("run-" + match[1] + ".wandb"))
-        size = sftp.stat(binary).st_size
-        run = self.runs.get(path)
-        if run is None or size < run.size:
+    def _consume(self, path, size, base, data, version, config):
+        raw = b""
+        if data:
+            inflate = zlib.decompressobj(wbits=31)
+            raw = inflate.decompress(base64.b64decode(data, validate=True), 2 * _MAX_FRAME + 1)
+            if not inflate.eof or len(raw) > 2 * _MAX_FRAME:
+                raise ValueError("Invalid compressed W&B data")
+        run = self.runs[path]
+        if base == 0:
+            if not raw.startswith(_HEADER):
+                raise ValueError("Invalid W&B file")
             run = self.runs[path] = Run()
-        if size != run.size:
-            with sftp.open(binary, "rb", bufsize=65536) as source:
-                if source.read(len(_HEADER)) != _HEADER:
-                    raise ValueError("Invalid W&B file")
-                source.seek(run.offset)
-                if 0 < size - run.offset <= 8 * 1024 * 1024:
-                    source.prefetch(file_size=size, max_concurrent_requests=16)
-                for offset, frame in _frames(source, run.offset):
-                    run.consume(frame)
-                    run.offset = offset
-            run.size = size
-        config = str(folder / "files" / "config.yaml")
-        if not _counter({**run.summary, **run.counters}, run.config):
-            with suppress(OSError):
-                stat = sftp.stat(config)
-                version = (stat.st_mtime, stat.st_size)
-                if version != run.yaml_version:
-                    data = _read_config(sftp.open, config)
-                    run.yaml_config = {key: value for key, value in data.items() if key in _TOTALS}
-                    run.yaml_version = version
+        if raw or size != run.size:
+            before = run.offset
+            for offset, frame in _frames(io.BytesIO(raw), before, base):
+                run.consume(frame)
+                run.offset = offset
+            run.pending = base + len(raw) < size
+            if run.pending and run.offset == before:
+                run.read_size = min(run.read_size * 2, 2 * _MAX_FRAME)
+            else:
+                run.read_size = _READ_SIZE
+        # A writer can leave an incomplete frame at EOF. Keep its starting offset.
+        run.size = size
+        if version:
+            run.yaml_config = _read_config(base64.b64decode(config[0], validate=True))
+            run.yaml_version = version
         return run

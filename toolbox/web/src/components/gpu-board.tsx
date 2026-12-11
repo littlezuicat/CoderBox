@@ -2,7 +2,7 @@
 // 同时导出左侧主机列表里用的迷你双条（GpuMini / GpuBars）和状态 hook（useGpu）。
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import { alpha, Box, CircularProgress, Divider, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
@@ -53,23 +53,30 @@ function trainingEta(eta: number | null, now: number) {
   return remaining < 60 ? '不到 1 分钟' : fmtDur(remaining) + '后'
 }
 
-function GpuDetails({ sample }: { sample: Sample }) {
+function GpuTooltip({ sample, watchAlias, mini, children }: { sample: Sample; watchAlias?: string; mini?: boolean; children: ReactElement }) {
+  const [open, setOpen] = useState(false)
+  const linux = sample.os === 'linux'
+  useEffect(() => {
+    if (!open || !watchAlias || !linux) return
+    const refresh = () => api.gpu_training_now(watchAlias)
+    refresh()
+    const timer = setInterval(refresh, 800)
+    return () => clearInterval(timer)
+  }, [open, watchAlias, linux])
   const now = Date.now() / 1000
-  return (
-    <Stack divider={<Divider sx={{ borderColor: 'rgba(255,255,255,.28)' }} />} sx={{ minWidth: 235 }}>
+  const details = (
+    <Stack divider={<Divider sx={{ my: 0.4, borderColor: 'rgba(255,255,255,.28)' }} />}>
       {sample.gpus.map((gpu) => {
         const training = !stale(sample) ? sample.training?.[gpu.uuid] : undefined
         const percentage = training?.fraction == null ? null : Math.floor(training.fraction * 100)
+        const line = mini
+          ? `GPU${gpu.index}  ${gpu.util}%  ${gb(gpu.mem_used)}/${gb(gpu.mem_total)} GB`
+          : `GPU${gpu.index}  利用率 ${gpu.util}%  显存 ${gb(gpu.mem_used)}/${gb(gpu.mem_total)} GB  ${gpu.temp}°C`
         return (
-          <Stack key={gpu.uuid || gpu.index} spacing={0.45} sx={{ py: 0.65 }}>
-            <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 1.4, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-              <Box component="strong">GPU{gpu.index}</Box>
-              <span>利用率 {gpu.util}%</span>
-              <span>显存 {gb(gpu.mem_used)}/{gb(gpu.mem_total)} GB</span>
-              <span>{gpu.temp}°C</span>
-            </Box>
+          <div key={gpu.uuid || gpu.index}>
+            <span style={{ whiteSpace: 'pre', fontSize: 12 }}>{line}</span>
             {training && (
-              <Box title={training.name || undefined} sx={{ display: 'grid', gridTemplateColumns: '38px minmax(40px, 1fr) auto', alignItems: 'center', gap: 0.9, fontVariantNumeric: 'tabular-nums' }}>
+              <Box title={training.name || undefined} sx={{ display: 'grid', gridTemplateColumns: '38px minmax(40px, 1fr) auto', alignItems: 'center', gap: 0.9, mt: 0.35, fontVariantNumeric: 'tabular-nums' }}>
                 <Box component="strong">{percentage == null ? '—' : percentage + '%'}</Box>
                 <LinearProgress aria-label={'GPU' + gpu.index + ' 训练进度'}
                   variant={percentage == null ? 'indeterminate' : 'determinate'} value={percentage ?? 0}
@@ -77,15 +84,16 @@ function GpuDetails({ sample }: { sample: Sample }) {
                 <span>{percentage === 100 ? '收尾中' : trainingEta(training.eta, now)}</span>
               </Box>
             )}
-          </Stack>
+          </div>
         )
       })}
     </Stack>
   )
+  return <Tooltip title={details} placement="right" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>{children}</Tooltip>
 }
 
 // ----------------------------------------------------------------------------------- 左侧主机列表里的迷你双条（上：GPU，下：显存）
-export function GpuMini({ sample, fallback }: { sample?: Sample; fallback: string }) {
+export function GpuMini({ sample, fallback, watchAlias }: { sample?: Sample; fallback: string; watchAlias?: string }) {
   if (!sample || sample.state !== 'ok' || !sample.gpus.length) {
     return <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary', mt: 0.3 }}>{!sample ? fallback : sample.state === 'nogpu' ? '没有 NVIDIA 显卡' : sample.state === 'error' ? '采样失败' : fallback}</Typography>
   }
@@ -102,9 +110,9 @@ export function GpuMini({ sample, fallback }: { sample?: Sample; fallback: strin
     </Box>
   )
   return (
-    <Tooltip title={<GpuDetails sample={sample} />} placement="right" slotProps={{ tooltip: { sx: { maxWidth: 390, px: 1.15, py: 0.4 } } }}>
+    <GpuTooltip sample={sample} watchAlias={watchAlias} mini>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, mt: 0.4 }}>{line('GPU', util)}{line('显存', mem)}</Box>
-    </Tooltip>
+    </GpuTooltip>
   )
 }
 
@@ -117,7 +125,7 @@ export function modelSummary(g: Gpu[]) {
 }
 
 // 新布局的主机列表里：两条（GPU 利用率 / 显存），百分比写在条里，右边是已用显存/总显存（多卡求和，悬停看每张卡）
-export function GpuBars({ sample, fallback, compact }: { sample?: Sample; fallback: string; compact?: boolean }) {
+export function GpuBars({ sample, fallback, compact, watchAlias }: { sample?: Sample; fallback: string; compact?: boolean; watchAlias?: string }) {
   const theme = useTheme()
   if (!sample || sample.state !== 'ok' || !sample.gpus.length) {
     return <Typography noWrap variant="caption" color="text.secondary">{!sample ? fallback : sample.state === 'nogpu' ? '没有 NVIDIA 显卡' : sample.state === 'error' ? '采样失败' : fallback}</Typography>
@@ -138,13 +146,13 @@ export function GpuBars({ sample, fallback, compact }: { sample?: Sample; fallba
     </Box>
   )
   return (
-    <Tooltip title={<GpuDetails sample={sample} />} placement="right" slotProps={{ tooltip: { sx: { maxWidth: 390, px: 1.15, py: 0.4 } } }}>
+    <GpuTooltip sample={sample} watchAlias={watchAlias}>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: compact ? 0.3 : 0.6, mt: compact ? 0.2 : 0.6 }}>
         <Typography noWrap sx={{ fontSize: compact ? 12 : 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.2 }}>{modelSummary(g)}</Typography>
         {line('GPU', util, `${Math.max(...g.map((x) => x.temp))}°C`)}
         {line('显存', mem, `${gb(used)}/${gb(total)} G`)}
       </Box>
-    </Tooltip>
+    </GpuTooltip>
   )
 }
 

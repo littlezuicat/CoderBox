@@ -1,10 +1,12 @@
 // GPU 总览：每台服务器一张卡片，每张显卡一行（负载条 + 显存条）。打开页面时采样，之后每 8 秒自动采一次（页面关了就停）。
 // 同时导出左侧主机列表里用的迷你双条（GpuMini / GpuBars）和状态 hook（useGpu）。
+import AddChartRounded from '@mui/icons-material/AddChartRounded'
+import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
 import LocalFireDepartmentRounded from '@mui/icons-material/LocalFireDepartmentRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { alpha, Box, ButtonBase, CircularProgress, Divider, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
 import { keyframes } from '@mui/material/styles'
-import { useEffect, useState, type ReactElement } from 'react'
+import { useEffect, useId, useState, type ReactElement } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
@@ -26,6 +28,10 @@ export const gb = (mb: number) => { const x = mb / 1024; return x >= 100 ? Strin
 export const fmtDur = (s: number) => { s = Math.max(0, Math.floor(s)); const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d ? `${d}天${h}小时` : h ? `${h}小时${m}分` : m ? `${m}分钟` : `${s}秒` }
 const isIdle = (g: Gpu) => g.util < 10 && g.mem_used < g.mem_total * 0.1
 const stale = (s?: Sample) => !!s && Date.now() / 1000 - s.t > STALE
+const needsTrainingSetup = (sample: Sample, gpu: Gpu) => {
+  const training = sample.training?.[gpu.uuid]
+  return training?.fraction == null && (!!training || sample.training_untracked?.includes(gpu.uuid) || !isIdle(gpu))
+}
 
 export function Bar({ v, h = 6, dim }: { v: number; h?: number; dim?: boolean }) {
   return (
@@ -129,48 +135,65 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
 
 const wandbAgentPrompt = '安装wandb，微调训练代码，离线记录实验（含已完成epoch和总epochs）。软件会自动读取。'
 
-function GpuTooltipCard({ gpu, training, untracked, now, isStale }: {
-  gpu: Gpu; training?: Training; untracked: boolean; now: number; isStale: boolean
-}) {
+function TrainingSetup({ sample }: { sample: Sample }) {
+  const [open, setOpen] = useState(false)
   const [copyStatus, setCopyStatus] = useState('')
-  const showPrompt = !isStale && training?.fraction == null && (!!training || untracked || !isIdle(gpu))
-  const heading = (
-    <Box component="span" sx={{ display: 'flex', alignItems: 'baseline', gap: 1.1, fontSize: 12, whiteSpace: 'nowrap',
-      fontVariantNumeric: 'tabular-nums', '& small': { fontSize: 'inherit', color: 'rgba(255,255,255,.77)' } }}>
-      <strong>GPU{gpu.index}</strong>
-      <span><small>负载</small> {gpu.util}%</span>
-      <span><small>显存</small> {gb(gpu.mem_used)}/{gb(gpu.mem_total)} GB</span>
-    </Box>
-  )
-  const padding = { px: '8px', py: '4px' }
-  if (!showPrompt) {
-    return (
-      <Box sx={padding}>
-        {heading}
-        <TrainingLine gpu={gpu} training={training} now={now} isStale={isStale} />
-      </Box>
-    )
-  }
+  const titleId = useId()
+  const available = sample.os === 'linux' && !stale(sample) && sample.gpus.some(gpu => needsTrainingSetup(sample, gpu))
+  if (!available && !open) return null
 
   const copyPrompt = async () => {
     try {
       await navigator.clipboard.writeText(wandbAgentPrompt)
       setCopyStatus('已复制提示词')
     } catch {
-      setCopyStatus('复制失败，点我重试')
+      setCopyStatus('复制失败，可选中文本手动复制')
     }
   }
+  const codeStyle = { m: 0, px: 1.5, py: 1.1, bgcolor: 'action.hover', borderRadius: 1, overflowX: 'auto', userSelect: 'text', fontSize: 12 }
   return (
-    <ButtonBase disableRipple onClick={copyPrompt} sx={{ ...padding, width: '100%', display: 'block',
-      textAlign: 'left', borderRadius: 'inherit', '&:hover, &.Mui-focusVisible': { bgcolor: 'rgba(255,255,255,.1)' } }}>
-      {heading}
-      <Box component="span" sx={{ display: 'block', mt: 0.35, fontSize: 13, color: 'rgba(255,255,255,.9)' }}>
-        <span>加几行代码，自动显示训练进度和预计结束时间</span>
-        <Box component="span" aria-live="polite" sx={{ display: 'block', color: '#c0ddff' }}>
-          {copyStatus || '点击复制提示词，交给 AI 修改'}
-        </Box>
-      </Box>
-    </ButtonBase>
+    <>
+      {available && <Button size="small" startIcon={<AddChartRounded />} sx={{ mt: 0.4, minHeight: 25, fontSize: 11.5 }}
+        onClick={(event) => { event.stopPropagation(); setCopyStatus(''); setOpen(true) }}>
+        接入训练监控
+      </Button>}
+      <Dialog open={open} onClose={() => setOpen(false)} aria-labelledby={titleId}
+        onClick={(event) => event.stopPropagation()} fullWidth maxWidth="xs">
+        <DialogTitle id={titleId}>接入训练监控</DialogTitle>
+        <DialogContent>
+          <Stack spacing={1.5}>
+            <Typography variant="body2">
+              给训练代码加几行记录，工具箱就能从服务器读取进度并估算结束时间。记录保存在服务器本地。
+            </Typography>
+            <Box>
+              <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.6 }}>交给 AI 编程助手</Typography>
+              <Typography variant="body2" sx={{ color: 'text.secondary', mb: 0.8 }}>
+                复制提示词，发给正在编辑训练项目的 AI 编程助手。
+              </Typography>
+              <Typography variant="body2" sx={{ ...codeStyle, color: 'text.secondary' }}>{wandbAgentPrompt}</Typography>
+              <Button size="small" variant="contained" startIcon={<ContentCopyRounded />} onClick={copyPrompt} sx={{ mt: 1 }}>
+                复制提示词
+              </Button>
+              <Typography component="span" variant="caption" aria-live="polite" sx={{ ml: 1.2 }}>{copyStatus}</Typography>
+            </Box>
+            <Box component="details">
+              <Box component="summary" sx={{ cursor: 'pointer', fontSize: 14, color: 'primary.main' }}>手动接入</Box>
+              <Stack spacing={0.9} sx={{ mt: 1 }}>
+                <Typography variant="body2">在服务器的训练 Python 环境里安装记录工具。</Typography>
+                <Box component="pre" sx={codeStyle}><code>python -m pip install wandb</code></Box>
+                <Typography variant="body2">训练开始时初始化记录，之后每完成一轮写入累计轮数。多卡训练只在主进程记录。</Typography>
+                <Box component="pre" sx={codeStyle}><code>{`import wandb
+wandb.init(mode="offline", config={"epochs": total_epochs})
+
+# 每完成一轮后调用，completed_epochs 从 1 开始
+wandb.log({"epoch": completed_epochs})`}</code></Box>
+              </Stack>
+            </Box>
+          </Stack>
+        </DialogContent>
+        <DialogActions><Button onClick={() => setOpen(false)}>关闭</Button></DialogActions>
+      </Dialog>
+    </>
   )
 }
 
@@ -188,14 +211,26 @@ function GpuTooltip({ sample, watchAlias, children }: { sample: Sample; watchAli
   const isStale = stale(sample)
   const details = (
     <Stack sx={{ borderRadius: 'inherit' }} divider={<Divider sx={{ mx: '15px', borderColor: 'rgba(255,255,255,.16)' }} />}>
-      {sample.gpus.map((gpu) => (
-        <GpuTooltipCard key={gpu.uuid || gpu.index} gpu={gpu} now={now} isStale={isStale}
-          training={isStale ? undefined : sample.training?.[gpu.uuid]}
-          untracked={sample.training_untracked?.includes(gpu.uuid) ?? false} />
-      ))}
+      {sample.gpus.map((gpu) => {
+        const training = isStale ? undefined : sample.training?.[gpu.uuid]
+        const noProgress = !isStale && needsTrainingSetup(sample, gpu)
+        const status = training || sample.training_untracked?.includes(gpu.uuid) ? '暂无训练进度' : '显卡占用中'
+        return (
+          <Box key={gpu.uuid || gpu.index} sx={{ px: '8px', py: '4px' }}>
+            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.1, fontSize: 12, whiteSpace: 'nowrap',
+              fontVariantNumeric: 'tabular-nums', '& small': { fontSize: 'inherit', color: 'rgba(255,255,255,.77)' } }}>
+              <strong>GPU{gpu.index}</strong>
+              <span><small>负载</small> {gpu.util}%</span>
+              <span><small>显存</small> {gb(gpu.mem_used)}/{gb(gpu.mem_total)} GB</span>
+            </Box>
+            {noProgress ? <Box sx={{ mt: 0.35, fontSize: 13 }}>{status}</Box>
+              : <TrainingLine gpu={gpu} training={training} now={now} isStale={isStale} />}
+          </Box>
+        )
+      })}
     </Stack>
   )
-  return <Tooltip title={details} placement="right" leaveDelay={220} slotProps={{ tooltip: { sx: { p: 0 } } }}
+  return <Tooltip title={details} placement="right" disableInteractive slotProps={{ tooltip: { sx: { p: 0 } } }}
     onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>{children}</Tooltip>
 }
 
@@ -217,9 +252,12 @@ export function GpuMini({ sample, fallback, watchAlias }: { sample?: Sample; fal
     </Box>
   )
   return (
-    <GpuTooltip sample={sample} watchAlias={watchAlias}>
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, mt: 0.4 }}>{line('负载', util)}{line('显存', mem)}</Box>
-    </GpuTooltip>
+    <>
+      <GpuTooltip sample={sample} watchAlias={watchAlias}>
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, mt: 0.4 }}>{line('负载', util)}{line('显存', mem)}</Box>
+      </GpuTooltip>
+      <TrainingSetup sample={sample} />
+    </>
   )
 }
 
@@ -253,13 +291,16 @@ export function GpuBars({ sample, fallback, compact, watchAlias }: { sample?: Sa
     </Box>
   )
   return (
-    <GpuTooltip sample={sample} watchAlias={watchAlias}>
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: compact ? 0.3 : 0.6, mt: compact ? 0.2 : 0.6 }}>
-        <Typography noWrap sx={{ fontSize: compact ? 12 : 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.2 }}>{modelSummary(g)}</Typography>
-        {line('负载', util, `${Math.max(...g.map((x) => x.temp))}°C`)}
-        {line('显存', mem, `${gb(used)}/${gb(total)} G`)}
-      </Box>
-    </GpuTooltip>
+    <>
+      <GpuTooltip sample={sample} watchAlias={watchAlias}>
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: compact ? 0.3 : 0.6, mt: compact ? 0.2 : 0.6 }}>
+          <Typography noWrap sx={{ fontSize: compact ? 12 : 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.2 }}>{modelSummary(g)}</Typography>
+          {line('负载', util, `${Math.max(...g.map((x) => x.temp))}°C`)}
+          {line('显存', mem, `${gb(used)}/${gb(total)} G`)}
+        </Box>
+      </GpuTooltip>
+      <TrainingSetup sample={sample} />
+    </>
   )
 }
 
@@ -297,6 +338,7 @@ function HostCard({ alias, sample, selected, onPick }: { alias: string; sample?:
               )
             })}
           </Box>
+          <TrainingSetup sample={sample} />
           {sample.os === 'windows' && <Typography sx={{ fontSize: 11.5, color: 'text.disabled', mt: 0.8 }}>Windows 主机只显示显卡占用，看不到是谁在用。</Typography>}
         </Box>
       )}

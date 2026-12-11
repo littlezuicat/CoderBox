@@ -12,6 +12,11 @@
 
     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
 
+    <queries>
+        <package android:name="com.android.documentsui" />
+        <package android:name="com.google.android.documentsui" />
+    </queries>
+
     <application
         android:name=".MajingApplication"
         android:allowBackup="false"

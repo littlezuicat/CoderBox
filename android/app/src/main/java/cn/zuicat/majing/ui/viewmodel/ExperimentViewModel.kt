@@ -44,6 +44,7 @@ class ExperimentViewModel : ViewModel() {
     fun findById(id: String): ExperimentRecord? = _uiState.value.experiments.find { it.id == id }
 
     fun refreshAll() {
+        if (_uiState.value.isRefreshing) return
         val hosts = HostRepository.getAll()
         if (hosts.isEmpty()) {
             _uiState.update { it.copy(toastMessage = "请先在「主机」页添加或同步 Linux 服务器") }
@@ -51,31 +52,45 @@ class ExperimentViewModel : ViewModel() {
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true) }
-            val prevMap = _uiState.value.experiments.associateBy { it.id }
-            val scanned = hosts.map { h ->
-                async { GpuExpMonitor.scanHostExperiments(h.alias).getOrDefault(emptyList()) }
-            }.awaitAll().flatten()
-
-            val scannedIds = scanned.map { it.id }.toSet()
-            val merged = mutableListOf<ExperimentRecord>()
-            for (rec in scanned) {
-                val old = prevMap[rec.id]
-                merged.add(rec.copy(subscribed = old?.subscribed ?: false, mailState = old?.mailState.orEmpty()))
-            }
-            // Mark previously running experiments that disappeared as finished
-            val now = System.currentTimeMillis() / 1000L
-            for ((id, old) in prevMap) {
-                if (id !in scannedIds) {
-                    val finishedRec = if (old.status == "running") {
-                        old.copy(status = "done", endTs = now, stage = "已结束")
-                    } else old
-                    merged.add(finishedRec)
-                    if (old.status == "running" && old.subscribed && old.mailState != "sent") {
-                        triggerEmailNotification(finishedRec)
+            try {
+                val scans = hosts.map { host ->
+                    async { host.alias to GpuExpMonitor.scanHostExperiments(host.alias) }
+                }.awaitAll()
+                val successful = scans.mapNotNull { (alias, result) ->
+                    result.getOrNull()?.let { alias to it }
+                }.toMap()
+                val scanned = successful.values.flatten()
+                val scannedIds = scanned.mapTo(mutableSetOf()) { it.id }
+                val previous = _uiState.value.experiments.associateBy { it.id }
+                val now = System.currentTimeMillis() / 1000L
+                val completed = mutableListOf<ExperimentRecord>()
+                val merged = scanned.map { record ->
+                    val old = previous[record.id]
+                    val subscribed = old?.subscribed ?: false
+                    val mailState = old?.mailState.orEmpty().takeIf { old?.status == "running" }.orEmpty()
+                    record.copy(subscribed = subscribed, mailState = mailState)
+                }.toMutableList()
+                for (record in previous.values) {
+                    if (record.id in scannedIds) continue
+                    if (record.status == "running" && record.host in successful) {
+                        val finished = record.copy(status = "done", endTs = now, stage = "已结束")
+                        merged.add(finished)
+                        if (finished.subscribed && finished.mailState != "sent") completed.add(finished)
+                    } else {
+                        merged.add(record)
                     }
                 }
+                val failed = scans.size - successful.size
+                _uiState.update {
+                    it.copy(
+                        experiments = merged,
+                        toastMessage = if (failed > 0) "${failed} 台主机的实验扫描未完成" else it.toastMessage,
+                    )
+                }
+                completed.forEach(::triggerEmailNotification)
+            } finally {
+                _uiState.update { it.copy(isRefreshing = false) }
             }
-            _uiState.update { it.copy(experiments = merged, isRefreshing = false) }
         }
     }
 

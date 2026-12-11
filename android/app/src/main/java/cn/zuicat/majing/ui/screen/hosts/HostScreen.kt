@@ -12,12 +12,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenShare
@@ -36,22 +35,20 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,20 +64,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cn.zuicat.majing.core.SshManager
 import cn.zuicat.majing.data.model.HostRuntimeState
 import cn.zuicat.majing.data.model.SshHost
 import cn.zuicat.majing.majingApp
-import cn.zuicat.majing.ui.LocalUiMode
-import cn.zuicat.majing.ui.UiMode
 import cn.zuicat.majing.ui.component.bottombar.LocalRailCenterObstructionStart
 import cn.zuicat.majing.ui.component.bottombar.LocalRailTitleAlpha
 import cn.zuicat.majing.ui.component.bottombar.miuixPageHorizontalInsets
 import cn.zuicat.majing.ui.component.bottombar.miuixPageTopBarInsets
-import cn.zuicat.majing.ui.component.material.ExpressiveScaffold
-import cn.zuicat.majing.ui.component.material.TonalCard
 import cn.zuicat.majing.ui.component.statustag.StatusTag
 import cn.zuicat.majing.ui.navigation3.Navigator
 import cn.zuicat.majing.ui.navigation3.Route
@@ -143,41 +137,22 @@ fun HostPager(
         }
     }
 
-    when (LocalUiMode.current) {
-        UiMode.Miuix -> HostPagerMiuix(
-            deviceId = state.deviceId,
-            hosts = sortedHosts,
-            runtime = state.runtime,
-            isProbing = state.isProbing,
-            bottomInnerPadding = bottomInnerPadding,
-            onCopyId = copyId,
-            onRefresh = vm::probeAll,
-            onAddHost = { editingHost = null; showAddHost = true },
-            onShareConnect = { showShareDialog = true },
-            onOpenHostShare = { RemoteDesktopLauncher.launchHostShareMode(context) },
-            onHostClick = { navigator.push(Route.HostDetail(it.alias)) },
-            onOpenTerminal = { navigator.push(Route.Terminal(it.alias)) },
-            onOpenSftp = { navigator.push(Route.Sftp(it.alias)) },
-            onOpenRemote = onOpenRemote,
-        )
-
-        UiMode.Material -> HostPagerMaterial(
-            deviceId = state.deviceId,
-            hosts = sortedHosts,
-            runtime = state.runtime,
-            isProbing = state.isProbing,
-            bottomInnerPadding = bottomInnerPadding,
-            onCopyId = copyId,
-            onRefresh = vm::probeAll,
-            onAddHost = { editingHost = null; showAddHost = true },
-            onShareConnect = { showShareDialog = true },
-            onOpenHostShare = { RemoteDesktopLauncher.launchHostShareMode(context) },
-            onHostClick = { navigator.push(Route.HostDetail(it.alias)) },
-            onOpenTerminal = { navigator.push(Route.Terminal(it.alias)) },
-            onOpenSftp = { navigator.push(Route.Sftp(it.alias)) },
-            onOpenRemote = onOpenRemote,
-        )
-    }
+    HostPagerMiuix(
+        deviceId = state.deviceId,
+        hosts = sortedHosts,
+        runtime = state.runtime,
+        isProbing = state.isProbing,
+        bottomInnerPadding = bottomInnerPadding,
+        onCopyId = copyId,
+        onRefresh = vm::probeAll,
+        onAddHost = { editingHost = null; showAddHost = true },
+        onShareConnect = { showShareDialog = true },
+        onOpenHostShare = { RemoteDesktopLauncher.launchHostShareMode(context) },
+        onHostClick = { navigator.push(Route.HostDetail(it.alias)) },
+        onOpenTerminal = { navigator.push(Route.Terminal(it.alias)) },
+        onOpenSftp = { navigator.push(Route.Sftp(it.alias)) },
+        onOpenRemote = onOpenRemote,
+    )
 
     if (state.busyMessage.isNotBlank()) {
         AlertDialog(
@@ -506,92 +481,6 @@ private fun DualMetricRow(label: String, valueText: String, ratio: Float, barCol
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun HostPagerMaterial(
-    deviceId: String,
-    hosts: List<SshHost>,
-    runtime: Map<String, HostRuntimeState>,
-    isProbing: Boolean,
-    bottomInnerPadding: Dp,
-    onCopyId: () -> Unit,
-    onRefresh: () -> Unit,
-    onAddHost: () -> Unit,
-    onShareConnect: () -> Unit,
-    onOpenHostShare: () -> Unit,
-    onHostClick: (SshHost) -> Unit,
-    onOpenTerminal: (SshHost) -> Unit,
-    onOpenSftp: (SshHost) -> Unit,
-    onOpenRemote: (SshHost) -> Unit,
-) {
-    ExpressiveScaffold(
-        topBar = {
-            TopAppBar(
-                title = { androidx.compose.material3.Text("码境工具箱") },
-                actions = {
-                    IconButton(onClick = onRefresh) { Icon(Icons.Rounded.Refresh, "刷新") }
-                    IconButton(onClick = onShareConnect) { Icon(Icons.Rounded.DesktopWindows, "远程连接") }
-                    IconButton(onClick = onAddHost) { Icon(Icons.Rounded.Add, "添加主机") }
-                }
-            )
-        }
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = innerPadding,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                TonalCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column {
-                                androidx.compose.material3.Text("本机用户 ID", style = MaterialTheme.typography.labelMedium)
-                                androidx.compose.material3.Text(
-                                    deviceId.ifBlank { "生成中…" },
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            FilledTonalButton(onClick = onCopyId) { androidx.compose.material3.Text("复制") }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onShareConnect, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("远程控电脑") }
-                            OutlinedButton(onClick = onOpenHostShare, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("共享本机屏幕") }
-                        }
-                    }
-                }
-            }
-            if (isProbing) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            items(hosts, key = { it.alias }) { host ->
-                val rt = runtime[host.alias]
-                TonalCard(modifier = Modifier.fillMaxWidth().clickable { onHostClick(host) }) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            androidx.compose.material3.Text(host.alias, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            androidx.compose.material3.Text(
-                                when (rt?.online) {
-                                    true -> "在线 ${rt.latencyMs}ms"
-                                    false -> "离线"
-                                    null -> "未检测"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = { onOpenRemote(host) }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("桌面") }
-                            FilledTonalButton(onClick = { onOpenTerminal(host) }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("终端") }
-                            FilledTonalButton(onClick = { onOpenSftp(host) }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("文件") }
-                        }
-                    }
-                }
-            }
-            item { Spacer(Modifier.height(bottomInnerPadding + 16.dp)) }
-        }
-    }
-}
-
 @Composable
 fun AddEditHostDialog(
     initial: SshHost?,
@@ -601,6 +490,7 @@ fun AddEditHostDialog(
 ) {
     var cmdPaste by remember { mutableStateOf("") }
     var alias by remember { mutableStateOf(initial?.alias.orEmpty()) }
+    var customAlias by remember { mutableStateOf(initial != null) }
     var host by remember { mutableStateOf(initial?.host.orEmpty()) }
     var port by remember { mutableStateOf((initial?.port ?: 22).toString()) }
     var user by remember { mutableStateOf(initial?.user ?: "root") }
@@ -611,9 +501,14 @@ fun AddEditHostDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         title = { androidx.compose.material3.Text(if (initial == null) "添加 SSH 主机" else "编辑主机 ${initial.alias}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (initial == null) {
                     OutlinedTextField(
                         value = cmdPaste,
@@ -628,18 +523,22 @@ fun AddEditHostDialog(
                                     host = parsed.host
                                     port = parsed.port.toString()
                                     user = parsed.user
-                                    if (alias.isBlank()) alias = parsed.host.replace('.', '-')
+                                    if (!customAlias) alias = parsed.host.replace('.', '-')
                                 }
                             }
                         },
-                        label = { androidx.compose.material3.Text("粘贴命令（如 ssh -p 22 root@1.2.3.4）") },
+                        label = { androidx.compose.material3.Text("SSH 命令") },
+                        placeholder = { androidx.compose.material3.Text("ssh -p 22 user@host", maxLines = 1) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 OutlinedTextField(
                     value = alias,
-                    onValueChange = { alias = it },
+                    onValueChange = {
+                        alias = it
+                        customAlias = it.isNotBlank()
+                    },
                     label = { androidx.compose.material3.Text("主机备注 / 别名") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -741,9 +640,14 @@ fun ShareConnectDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         title = { androidx.compose.material3.Text("远程连接") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (tab == 0) Button(onClick = { tab = 0 }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("码境共享") }
                     else OutlinedButton(onClick = { tab = 0 }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("码境共享") }

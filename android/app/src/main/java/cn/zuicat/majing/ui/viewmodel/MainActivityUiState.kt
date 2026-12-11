@@ -1,7 +1,6 @@
 package cn.zuicat.majing.ui.viewmodel
 
 import androidx.compose.runtime.Immutable
-import cn.zuicat.majing.ui.UiMode
 import cn.zuicat.majing.ui.theme.AppSettings
 
 object MainPagerConfig {
@@ -19,5 +18,4 @@ data class MainActivityUiState(
     val enableSwipeDismiss: Boolean,
     val pagerInterceptionMode: Int,
     val moduleDescriptionMaxLines: Int = 4,
-    val uiMode: UiMode,
 )

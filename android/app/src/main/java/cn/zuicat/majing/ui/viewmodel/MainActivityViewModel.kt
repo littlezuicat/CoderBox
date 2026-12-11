@@ -3,7 +3,6 @@ package cn.zuicat.majing.ui.viewmodel
 import android.content.SharedPreferences
 import androidx.lifecycle.ViewModel
 import cn.zuicat.majing.data.repository.SettingsRepositoryImpl
-import cn.zuicat.majing.ui.UiMode
 import cn.zuicat.majing.ui.theme.ThemeController
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,7 +43,6 @@ class MainActivityViewModel : ViewModel() {
             enableSwipeDismiss = repo.enableSwipeDismiss,
             pagerInterceptionMode = repo.pagerInterceptionMode,
             moduleDescriptionMaxLines = repo.moduleDescriptionMaxLines,
-            uiMode = UiMode.fromValue(repo.uiMode),
         )
     }
 

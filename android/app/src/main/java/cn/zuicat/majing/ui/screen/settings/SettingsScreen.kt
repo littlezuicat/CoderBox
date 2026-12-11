@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -22,11 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,22 +48,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import cn.zuicat.majing.BuildConfig
 import cn.zuicat.majing.R
 import cn.zuicat.majing.majingApp
-import cn.zuicat.majing.ui.LocalUiMode
-import cn.zuicat.majing.ui.UiMode
 import cn.zuicat.majing.ui.component.bottombar.LocalRailCenterObstructionStart
 import cn.zuicat.majing.ui.component.bottombar.LocalRailTitleAlpha
 import cn.zuicat.majing.ui.component.bottombar.miuixPageHorizontalInsets
 import cn.zuicat.majing.ui.component.bottombar.miuixPageTopBarInsets
-import cn.zuicat.majing.ui.component.material.ExpressiveScaffold
-import cn.zuicat.majing.ui.component.material.SegmentedColumn
-import cn.zuicat.majing.ui.component.material.SegmentedDropdownItem
-import cn.zuicat.majing.ui.component.material.SegmentedListItem
-import cn.zuicat.majing.ui.component.material.SegmentedSwitchItem
 import cn.zuicat.majing.ui.navigation3.Navigator
 import cn.zuicat.majing.ui.navigation3.Route
 import cn.zuicat.majing.ui.remote.RemoteDesktopLauncher
 import cn.zuicat.majing.ui.theme.LocalEnableBlur
-import cn.zuicat.majing.ui.util.LocalPageBackdrop
 import cn.zuicat.majing.ui.util.overScrollTopAppBar
 import cn.zuicat.majing.ui.util.rememberBlurBackdrop
 import cn.zuicat.majing.ui.util.shouldShowSplitPane
@@ -77,7 +66,6 @@ import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
@@ -96,7 +84,7 @@ fun SettingPager(
     val context = LocalContext.current
     val vm = viewModel<SettingsViewModel>(viewModelStoreOwner = majingApp)
     val uiState by vm.uiState.collectAsStateWithLifecycle()
-    val loginWaitCode by vm.loginWaitCode.collectAsStateWithLifecycle()
+    val pendingLogin by vm.pendingLogin.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
 
     var showSyncDialog by remember { mutableStateOf(false) }
@@ -116,47 +104,28 @@ fun SettingPager(
         Toast.makeText(context, "已复制 $label", Toast.LENGTH_SHORT).show()
     }
 
-    val startLogin = {
-        vm.startAccountLogin { url ->
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    val openVerification: (String) -> Unit = { url ->
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(context, "找不到可打开授权网页的浏览器", Toast.LENGTH_SHORT).show()
         }
     }
 
-    val onSetUiModeIdx: (Int) -> Unit = { idx ->
-        vm.setUiMode(if (idx == 1) UiMode.Material else UiMode.Miuix)
-    }
+    SettingPagerMiuix(
+        uiState = uiState,
+        bottomInnerPadding = bottomInnerPadding,
+        onOpenTheme = { navigator.push(Route.ColorPalette) },
+        onOpenAbout = { navigator.push(Route.About) },
+        onAccountClick = { if (uiState.accountBound) showUnbindConfirm = true else vm.startAccountLogin(openVerification) },
+        onHostSyncClick = { showSyncDialog = true },
+        onCopyDeviceId = { if (uiState.deviceId.isNotBlank()) copyText("本机用户 ID", uiState.deviceId) },
+        onSshKeyClick = { showKeyDialog = true },
+        onOpenHostShare = { RemoteDesktopLauncher.launchHostShareMode(context) },
+        onSetExpNotify = vm::setExpNotifyLocal,
+    )
 
-    when (LocalUiMode.current) {
-        UiMode.Miuix -> SettingPagerMiuix(
-            uiState = uiState,
-            bottomInnerPadding = bottomInnerPadding,
-            onSetUiModeIndex = onSetUiModeIdx,
-            onOpenTheme = { navigator.push(Route.ColorPalette) },
-            onOpenAbout = { navigator.push(Route.About) },
-            onAccountClick = { if (uiState.accountBound) showUnbindConfirm = true else startLogin() },
-            onHostSyncClick = { showSyncDialog = true },
-            onCopyDeviceId = { if (uiState.deviceId.isNotBlank()) copyText("本机用户 ID", uiState.deviceId) },
-            onSshKeyClick = { showKeyDialog = true },
-            onOpenHostShare = { RemoteDesktopLauncher.launchHostShareMode(context) },
-            onSetExpNotify = vm::setExpNotifyLocal,
-        )
-
-        UiMode.Material -> SettingPagerMaterial(
-            uiState = uiState,
-            bottomInnerPadding = bottomInnerPadding,
-            onSetUiModeIndex = onSetUiModeIdx,
-            onOpenTheme = { navigator.push(Route.ColorPalette) },
-            onOpenAbout = { navigator.push(Route.About) },
-            onAccountClick = { if (uiState.accountBound) showUnbindConfirm = true else startLogin() },
-            onHostSyncClick = { showSyncDialog = true },
-            onCopyDeviceId = { if (uiState.deviceId.isNotBlank()) copyText("本机用户 ID", uiState.deviceId) },
-            onSshKeyClick = { showKeyDialog = true },
-            onOpenHostShare = { RemoteDesktopLauncher.launchHostShareMode(context) },
-            onSetExpNotify = vm::setExpNotifyLocal,
-        )
-    }
-
-    if (loginWaitCode != null) {
+    pendingLogin?.let { login ->
         AlertDialog(
             onDismissRequest = vm::cancelAccountLogin,
             title = { androidx.compose.material3.Text("等待码境网页授权") },
@@ -164,7 +133,7 @@ fun SettingPager(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     androidx.compose.material3.Text("请确认浏览器页面上的授权码与下方一致并点击「授权」：")
                     androidx.compose.material3.Text(
-                        loginWaitCode.orEmpty(),
+                        login.userCode,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 28.sp,
@@ -175,7 +144,11 @@ fun SettingPager(
                     }
                 }
             },
-            confirmButton = {},
+            confirmButton = {
+                TextButton(onClick = { openVerification(login.verificationUrl) }) {
+                    androidx.compose.material3.Text("打开授权页")
+                }
+            },
             dismissButton = { TextButton(onClick = vm::cancelAccountLogin) { androidx.compose.material3.Text("取消") } }
         )
     }
@@ -240,7 +213,6 @@ fun SettingPager(
 private fun SettingPagerMiuix(
     uiState: SettingsUiState,
     bottomInnerPadding: Dp,
-    onSetUiModeIndex: (Int) -> Unit,
     onOpenTheme: () -> Unit,
     onOpenAbout: () -> Unit,
     onAccountClick: () -> Unit,
@@ -322,16 +294,8 @@ private fun SettingPagerMiuix(
                         )
                     }
 
-                    // Card 2: 外观与主题（完整保留 KernelSU Miuix / Material 3 双模式 + ColorPaletteScreen）
+                    // Card 2: 外观与主题
                     Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
-                        GlassDropdownPreference(
-                            backdrop = LocalPageBackdrop.current,
-                            title = stringResource(R.string.settings_ui_mode),
-                            summary = stringResource(R.string.settings_ui_mode_summary),
-                            items = UiMode.entries.map { it.name },
-                            selectedIndex = if (uiState.uiMode == UiMode.Material.value) 1 else 0,
-                            onSelectedIndexChange = onSetUiModeIndex,
-                        )
                         ArrowPreference(
                             title = stringResource(R.string.settings_theme),
                             summary = stringResource(R.string.settings_theme_summary),
@@ -376,115 +340,6 @@ private fun SettingPagerMiuix(
                     Spacer(Modifier.height(bottomInnerPadding + 20.dp))
                 }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SettingPagerMaterial(
-    uiState: SettingsUiState,
-    bottomInnerPadding: Dp,
-    onSetUiModeIndex: (Int) -> Unit,
-    onOpenTheme: () -> Unit,
-    onOpenAbout: () -> Unit,
-    onAccountClick: () -> Unit,
-    onHostSyncClick: () -> Unit,
-    onCopyDeviceId: () -> Unit,
-    onSshKeyClick: () -> Unit,
-    onOpenHostShare: () -> Unit,
-    onSetExpNotify: (Boolean) -> Unit,
-) {
-    ExpressiveScaffold(
-        topBar = { TopAppBar(title = { androidx.compose.material3.Text(stringResource(R.string.settings)) }) }
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = innerPadding,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                SegmentedColumn(
-                    content = listOf(
-                        {
-                            SegmentedListItem(
-                                headlineContent = { androidx.compose.material3.Text(if (uiState.accountBound) uiState.accountName else "登录码境账号") },
-                                supportingContent = { androidx.compose.material3.Text(if (uiState.accountBound) "@${uiState.accountUsername}" else "共享设备与主机云同步必需") },
-                                onClick = onAccountClick,
-                            )
-                        },
-                        {
-                            SegmentedListItem(
-                                headlineContent = { androidx.compose.material3.Text("主机云同步（PC ↔ 手机）") },
-                                supportingContent = { androidx.compose.material3.Text(if (uiState.syncEnabled) "已开启端到端加密同步" else "未开启") },
-                                onClick = onHostSyncClick,
-                            )
-                        }
-                    )
-                )
-            }
-            item {
-                SegmentedColumn(
-                    content = listOf(
-                        {
-                            SegmentedDropdownItem(
-                                title = stringResource(R.string.settings_ui_mode),
-                                summary = stringResource(R.string.settings_ui_mode_summary),
-                                items = UiMode.entries.map { it.name },
-                                selectedIndex = if (uiState.uiMode == UiMode.Material.value) 1 else 0,
-                                onItemSelected = onSetUiModeIndex,
-                            )
-                        },
-                        {
-                            SegmentedListItem(
-                                headlineContent = { androidx.compose.material3.Text(stringResource(R.string.settings_theme)) },
-                                supportingContent = { androidx.compose.material3.Text(stringResource(R.string.settings_theme_summary)) },
-                                onClick = onOpenTheme,
-                            )
-                        }
-                    )
-                )
-            }
-            item {
-                SegmentedColumn(
-                    content = listOf(
-                        {
-                            SegmentedListItem(
-                                headlineContent = { androidx.compose.material3.Text("本机用户 ID：${uiState.deviceId}") },
-                                supportingContent = { androidx.compose.material3.Text("点击复制") },
-                                onClick = onCopyDeviceId,
-                            )
-                        },
-                        {
-                            SegmentedListItem(
-                                headlineContent = { androidx.compose.material3.Text("通用 SSH 密钥（Ed25519）") },
-                                onClick = onSshKeyClick,
-                            )
-                        },
-                        {
-                            SegmentedListItem(
-                                headlineContent = { androidx.compose.material3.Text("共享手机屏幕（被控模式）") },
-                                onClick = onOpenHostShare,
-                            )
-                        },
-                        {
-                            SegmentedSwitchItem(
-                                title = "实验结束本地通知",
-                                checked = uiState.expNotifyLocal,
-                                onCheckedChange = onSetExpNotify,
-                            )
-                        },
-                        {
-                            SegmentedListItem(
-                                headlineContent = { androidx.compose.material3.Text("关于码境工具箱") },
-                                supportingContent = { androidx.compose.material3.Text("v${BuildConfig.VERSION_NAME}") },
-                                onClick = onOpenAbout,
-                            )
-                        }
-                    )
-                )
-            }
-            item { Spacer(Modifier.height(bottomInnerPadding + 16.dp)) }
         }
     }
 }

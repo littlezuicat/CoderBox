@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,14 +57,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cn.zuicat.majing.data.model.CheckState
 import cn.zuicat.majing.data.model.OnlineToolItem
-import cn.zuicat.majing.ui.LocalUiMode
-import cn.zuicat.majing.ui.UiMode
 import cn.zuicat.majing.ui.component.bottombar.LocalRailCenterObstructionStart
 import cn.zuicat.majing.ui.component.bottombar.LocalRailTitleAlpha
 import cn.zuicat.majing.ui.component.bottombar.miuixPageHorizontalInsets
 import cn.zuicat.majing.ui.component.bottombar.miuixPageTopBarInsets
-import cn.zuicat.majing.ui.component.material.ExpressiveScaffold
-import cn.zuicat.majing.ui.component.material.TonalCard
 import cn.zuicat.majing.ui.navigation3.LocalNavigator
 import cn.zuicat.majing.ui.navigation3.Navigator
 import cn.zuicat.majing.ui.navigation3.Route
@@ -124,19 +119,11 @@ fun ToolsPager(
         OnlineWebActivity.start(context, item.url, item.title)
     }
 
-    when (LocalUiMode.current) {
-        UiMode.Miuix -> ToolsPagerMiuix(
-            bottomInnerPadding = bottomInnerPadding,
-            onOpenSecurity = { navigator.push(Route.Security) },
-            onOpenTool = openTool,
-        )
-
-        UiMode.Material -> ToolsPagerMaterial(
-            bottomInnerPadding = bottomInnerPadding,
-            onOpenSecurity = { navigator.push(Route.Security) },
-            onOpenTool = openTool,
-        )
-    }
+    ToolsPagerMiuix(
+        bottomInnerPadding = bottomInnerPadding,
+        onOpenSecurity = { navigator.push(Route.Security) },
+        onOpenTool = openTool,
+    )
 }
 
 @Composable
@@ -225,48 +212,6 @@ private fun ToolsPagerMiuix(
 
                 item { Spacer(Modifier.height(bottomInnerPadding + 20.dp)) }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ToolsPagerMaterial(
-    bottomInnerPadding: Dp,
-    onOpenSecurity: () -> Unit,
-    onOpenTool: (OnlineToolItem) -> Unit,
-) {
-    ExpressiveScaffold(
-        topBar = { TopAppBar(title = { androidx.compose.material3.Text("工具箱") }) }
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = innerPadding,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                TonalCard(modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenSecurity)) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Icon(Icons.Rounded.Shield, null, tint = MaterialTheme.colorScheme.primary)
-                        Column(Modifier.weight(1f)) {
-                            androidx.compose.material3.Text("设备安全检测", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            androidx.compose.material3.Text("Claude 三出口 IP、风险评分、DNS/WebRTC 泄露体检", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            }
-            items(ONLINE_TOOLS, key = { it.title }) { tool ->
-                TonalCard(modifier = Modifier.fillMaxWidth().clickable { onOpenTool(tool) }) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Icon(toolIcon(tool.accentIndex), null, tint = toolColor(tool.accentIndex))
-                        Column(Modifier.weight(1f)) {
-                            androidx.compose.material3.Text(tool.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            androidx.compose.material3.Text(tool.description, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            }
-            item { Spacer(Modifier.height(bottomInnerPadding + 16.dp)) }
         }
     }
 }

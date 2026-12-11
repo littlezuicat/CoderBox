@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -18,12 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -52,6 +49,7 @@ import cn.zuicat.majing.ui.component.bottombar.LocalRailCenterObstructionStart
 import cn.zuicat.majing.ui.component.bottombar.LocalRailTitleAlpha
 import cn.zuicat.majing.ui.component.bottombar.miuixPageHorizontalInsets
 import cn.zuicat.majing.ui.component.bottombar.miuixPageTopBarInsets
+import cn.zuicat.majing.ui.component.dialog.AppDialog
 import cn.zuicat.majing.ui.navigation3.Navigator
 import cn.zuicat.majing.ui.navigation3.Route
 import cn.zuicat.majing.ui.remote.RemoteDesktopLauncher
@@ -61,10 +59,14 @@ import cn.zuicat.majing.ui.util.rememberBlurBackdrop
 import cn.zuicat.majing.ui.util.shouldShowSplitPane
 import cn.zuicat.majing.ui.viewmodel.SettingsViewModel
 import coil3.compose.AsyncImage
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.preference.ArrowPreference
@@ -126,53 +128,55 @@ fun SettingPager(
     )
 
     pendingLogin?.let { login ->
-        AlertDialog(
+        AppDialog(
             onDismissRequest = vm::cancelAccountLogin,
-            title = { androidx.compose.material3.Text("等待码境网页授权") },
+            title = "等待码境网页授权",
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    androidx.compose.material3.Text("请确认浏览器页面上的授权码与下方一致并点击「授权」：")
-                    androidx.compose.material3.Text(
+                    Text("请核对浏览器页面上的授权码，然后点击「授权」。")
+                    Text(
                         login.userCode,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 28.sp,
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        androidx.compose.material3.Text("正在轮询授权结果…")
+                        InfiniteProgressIndicator(Modifier.size(20.dp))
+                        Text("等待授权结果…")
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { openVerification(login.verificationUrl) }) {
-                    androidx.compose.material3.Text("打开授权页")
-                }
+                TextButton(
+                    "打开授权页",
+                    onClick = { openVerification(login.verificationUrl) },
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
             },
-            dismissButton = { TextButton(onClick = vm::cancelAccountLogin) { androidx.compose.material3.Text("取消") } }
+            dismissButton = { TextButton("取消", onClick = vm::cancelAccountLogin) }
         )
     }
 
     if (showUnbindConfirm) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showUnbindConfirm = false },
-            title = { androidx.compose.material3.Text("码境账号") },
+            title = "码境账号",
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    androidx.compose.material3.Text("当前账号：${uiState.accountName} (@${uiState.accountUsername})")
+                    Text("当前账号：${uiState.accountName} (@${uiState.accountUsername})")
                     if (uiState.accountEmail.isNotBlank()) {
-                        androidx.compose.material3.Text("绑定邮箱：${uiState.accountEmail} (${if (uiState.accountEmailVerified) "已验证" else "未验证"})")
+                        Text("绑定邮箱：${uiState.accountEmail} (${if (uiState.accountEmailVerified) "已验证" else "未验证"})")
                     }
                 }
             },
             confirmButton = {
-                Button(onClick = {
+                TextButton("解除绑定", onClick = {
                     showUnbindConfirm = false
                     vm.unbindAccount()
-                }) { androidx.compose.material3.Text("解除绑定") }
+                }, colors = ButtonDefaults.textButtonColorsPrimary())
             },
             dismissButton = {
-                TextButton(onClick = { showUnbindConfirm = false }) { androidx.compose.material3.Text("关闭") }
+                TextButton("关闭", onClick = { showUnbindConfirm = false })
             }
         )
     }
@@ -189,21 +193,25 @@ fun SettingPager(
 
     if (showKeyDialog) {
         val (pubKey, fp) = remember { vm.getUniversalPublicKey() }
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showKeyDialog = false },
-            title = { androidx.compose.material3.Text("通用 Ed25519 密钥") },
+            title = "通用 Ed25519 密钥",
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    androidx.compose.material3.Text("指纹：$fp", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                    androidx.compose.material3.Text(pubKey, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                    androidx.compose.material3.Text("提示：开启「主机云同步」后，将自动与电脑端 claude_toolbox_ed25519 密钥保持一致。", fontSize = 12.sp)
+                    Text("指纹：$fp", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                    Text(pubKey, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    Text("开启主机云同步后，手机与电脑端使用同一把通用密钥。", fontSize = 12.sp)
                 }
             },
             confirmButton = {
-                Button(onClick = { copyText("SSH 公钥", pubKey) }) { androidx.compose.material3.Text("复制公钥") }
+                TextButton(
+                    "复制公钥",
+                    onClick = { copyText("SSH 公钥", pubKey) },
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
             },
             dismissButton = {
-                TextButton(onClick = { showKeyDialog = false }) { androidx.compose.material3.Text("关闭") }
+                TextButton("关闭", onClick = { showKeyDialog = false })
             }
         )
     }
@@ -353,35 +361,41 @@ private fun HostSyncDialog(
     onDisable: () -> Unit,
 ) {
     var password by remember { mutableStateOf("") }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
-        title = { androidx.compose.material3.Text("主机云同步（PC ↔ 手机）") },
+        title = "主机云同步（PC ↔ 手机）",
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                androidx.compose.material3.Text(
-                    "采用 Argon2id + AES-256-GCM 端到端加密，服务器仅保存密文，与电脑端「设置 → 主机云同步」100% 互通。",
+                Text(
+                    "主机和密钥在设备上加密，服务器仅保存密文。",
                     fontSize = 12.5.sp,
                 )
                 if (!uiState.accountBound) {
-                    androidx.compose.material3.Text("请先在设置页登录码境账号。")
+                    Text("请先在设置页登录码境账号。")
                 } else if (uiState.syncEnabled) {
-                    androidx.compose.material3.Text("状态：已开启（密钥已由 Android Keystore 加密保存，日常同步无需口令）")
+                    Text("已开启同步。密钥已由 Android Keystore 加密保存。")
                     if (uiState.syncMessage.isNotBlank()) {
-                        androidx.compose.material3.Text(uiState.syncMessage, fontSize = 12.sp)
+                        Text(uiState.syncMessage, fontSize = 12.sp)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onSyncNow, enabled = !uiState.syncBusy) {
-                            androidx.compose.material3.Text(if (uiState.syncBusy) "同步中…" else "立即同步")
-                        }
-                        OutlinedButton(onClick = onDisable, enabled = !uiState.syncBusy) {
-                            androidx.compose.material3.Text("关闭同步")
-                        }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
+                            if (uiState.syncBusy) "同步中…" else "立即同步",
+                            onClick = onSyncNow,
+                            enabled = !uiState.syncBusy,
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                        )
+                        TextButton("关闭同步", onClick = onDisable, enabled = !uiState.syncBusy)
                     }
                 } else {
-                    OutlinedTextField(
+                    Text("请使用与电脑端一致的同步口令，至少 4 位。")
+                    TextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { androidx.compose.material3.Text("同步口令（与电脑端保持一致，至少 4 位）") },
+                        label = "同步口令",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -391,14 +405,16 @@ private fun HostSyncDialog(
         },
         confirmButton = {
             if (uiState.accountBound && !uiState.syncEnabled) {
-                Button(
+                TextButton(
+                    if (uiState.syncBusy) "同步中…" else "开启并同步",
                     enabled = !uiState.syncBusy && password.length >= 4,
                     onClick = { onEnable(password) },
-                ) { androidx.compose.material3.Text(if (uiState.syncBusy) "正在解密/同步…" else "开启并同步") }
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { androidx.compose.material3.Text("关闭") }
+            TextButton("关闭", onClick = onDismiss)
         }
     )
 }

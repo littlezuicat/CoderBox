@@ -24,11 +24,20 @@ import java.io.File
 import java.util.Base64
 
 @Serializable
-private data class LocalHostsStore(
+internal data class LocalHostsStore(
     val hosts: List<SshHost> = emptyList(),
     val deleted: Map<String, Long> = emptyMap(),
     val keyUpdatedAt: Long = 0L,
-)
+) {
+    fun nextRevision(alias: String, now: Long): Long {
+        val updatedAt = hosts.firstOrNull { it.alias == alias }?.updatedAt ?: 0
+        val deletedAt = deleted[alias] ?: 0
+        return maxOf(now, maxOf(updatedAt, deletedAt) + 1)
+    }
+}
+
+internal fun isHostDeleted(host: SshHost, deletedAt: Long?): Boolean =
+    deletedAt != null && deletedAt > 0 && deletedAt >= host.updatedAt
 
 data class HostSyncStatus(
     val accountLoggedIn: Boolean = false,
@@ -85,12 +94,12 @@ object HostRepository {
     fun saveHost(host: SshHost, oldAlias: String? = null) {
         ensureLoaded()
         val now = System.currentTimeMillis() / 1000L
-        val updated = host.copy(updatedAt = now)
+        val updated = host.copy(updatedAt = store.nextRevision(host.alias, now))
         val list = store.hosts.toMutableList()
         val del = store.deleted.toMutableMap()
         if (!oldAlias.isNullOrBlank() && oldAlias != host.alias) {
             list.removeAll { it.alias == oldAlias }
-            del[oldAlias] = now
+            del[oldAlias] = store.nextRevision(oldAlias, now)
         }
         del.remove(host.alias)
         val idx = list.indexOfFirst { it.alias == host.alias }
@@ -104,7 +113,7 @@ object HostRepository {
         ensureLoaded()
         val now = System.currentTimeMillis() / 1000L
         val list = store.hosts.filterNot { it.alias == alias }
-        val del = store.deleted.toMutableMap().apply { put(alias, now) }
+        val del = store.deleted + (alias to store.nextRevision(alias, now))
         store = store.copy(hosts = list, deleted = del)
         persist()
     }
@@ -257,6 +266,7 @@ object HostRepository {
         throw IllegalStateException("同步冲突过多，请稍后重试")
     }
 
+    @Synchronized
     private fun buildSnapshotJson(): JSONObject {
         val (privPem, pubLine) = DeviceIdentity.ensureUniversalSshKey()
         val hostsArr = JSONArray()
@@ -338,8 +348,7 @@ object HostRepository {
                 shareCode = o.optString("share_code", ""),
                 updatedAt = o.optLong("updated_at", 0L),
             )
-            val delTs = delMap[alias] ?: 0L
-            if (delTs > rh.updatedAt) continue
+            if (isHostDeleted(rh, delMap[alias])) continue
             val lh = localMap[alias]
             if (lh == null || rh.updatedAt > lh.updatedAt) {
                 localMap[alias] = rh
@@ -347,12 +356,11 @@ object HostRepository {
             }
         }
 
-        // Apply tombstones newer than local entries
+        // Older clients can save and delete within the same timestamp second.
         val iter = localMap.entries.iterator()
         while (iter.hasNext()) {
             val (alias, h) = iter.next()
-            val delTs = delMap[alias] ?: 0L
-            if (delTs > h.updatedAt) {
+            if (isHostDeleted(h, delMap[alias])) {
                 iter.remove()
                 changed = true
             }

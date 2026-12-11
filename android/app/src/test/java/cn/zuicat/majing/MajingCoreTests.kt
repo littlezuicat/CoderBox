@@ -4,13 +4,33 @@ import cn.zuicat.majing.core.DeviceIdentity
 import cn.zuicat.majing.core.HostSyncCrypto
 import cn.zuicat.majing.core.LogProg
 import cn.zuicat.majing.core.SshManager
+import cn.zuicat.majing.data.model.SshHost
+import cn.zuicat.majing.data.repository.LocalHostsStore
+import cn.zuicat.majing.data.repository.isHostDeleted
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MajingCoreTests {
+
+    @Test
+    fun testHostDeletionAndRecreationInTheSameSecond() {
+        val host = SshHost(alias = "worker", host = "192.0.2.1", updatedAt = 100)
+        val beforeDelete = LocalHostsStore(hosts = listOf(host))
+        val deletion = beforeDelete.nextRevision(host.alias, now = 100)
+        assertEquals(101L, deletion)
+        assertTrue(isHostDeleted(host, deletion))
+        assertTrue(isHostDeleted(host, host.updatedAt))
+        assertFalse(isHostDeleted(host.copy(updatedAt = 0), 0L))
+
+        val afterDelete = LocalHostsStore(deleted = mapOf(host.alias to deletion))
+        val restored = host.copy(updatedAt = afterDelete.nextRevision(host.alias, now = 100))
+        assertEquals(102L, restored.updatedAt)
+        assertFalse(isHostDeleted(restored, deletion))
+    }
 
     @Test
     fun testHostSyncCryptoRoundTrip() {

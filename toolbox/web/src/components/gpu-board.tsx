@@ -164,14 +164,14 @@ export function TrainingSetup({ sample }: { sample?: Sample }) {
         <Typography variant="body2" sx={{ mb: 1.5 }}>请把下面这句话发给Agent</Typography>
         <TextField fullWidth size="small" multiline label="提示词" value={wandbAgentPrompt} slotProps={{ input: { readOnly: true } }} />
       </HostDialogLayout>
-      <Portal>
+      {copyNotice && <Portal>
         <Box onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-          <CornerNotice key={copyNotice?.id} open={!!copyNotice} severity={copyNotice?.kind ?? 'success'}
+          <CornerNotice key={copyNotice.id} open severity={copyNotice.kind}
             onClose={() => setCopyNotice(undefined)}>
-            {copyNotice?.kind === 'error' ? '复制失败，请重试' : '已复制提示词'}
+            {copyNotice.kind === 'error' ? '复制失败，请重试' : '已复制提示词'}
           </CornerNotice>
         </Box>
-      </Portal>
+      </Portal>}
     </>
   )
 }

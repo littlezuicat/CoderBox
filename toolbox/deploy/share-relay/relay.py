@@ -30,6 +30,7 @@ from urllib import request as urlreq
 from urllib.error import HTTPError, URLError
 
 import paramiko
+from paramiko.common import cMSG_USERAUTH_BANNER
 
 HOST = os.environ.get("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LISTEN_PORT", "22302"))
@@ -40,6 +41,8 @@ COOKIE = "coderland_session"
 TOKEN_PREFIX = "\x00cl1\x00"        # 旧版：带共享密码
 TOKEN_ASK_PREFIX = "\x00cl2\x00"    # 新版：无密码，未授权时弹窗请求被控端点击允许
 TOKEN_CHK_PREFIX = "\x00cl2c\x00"   # 新版：无密码静默检查，仅已授权放行、不弹窗
+TOKEN_ASK_PW_PREFIX = "\x00cl2p\x00"  # 新版：带可选长期/临时密码（无需弹窗确认）
+RATE_LOCK_SECS = 60                 # 连续失败限流时长（秒）
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 log = logging.getLogger("tb-relay")
 
@@ -289,18 +292,40 @@ class Iface(paramiko.ServerInterface):
         self.role, self.cuser, self.uid = "device", r[1].lower(), r[0]
         return paramiko.AUTH_SUCCESSFUL
 
-    def _fail_limited(self, key, limit=8):
-        n, until = FAILS.get(key, (0, 0))
-        return n >= limit and until > time.time()
+    def _send_banner(self, text):
+        """认证阶段向客户端发 SSH_MSG_USERAUTH_BANNER（工具箱和原生 ssh 均能收到限流/提示文案）。"""
+        tr = self.transport
+        if tr is None or not tr.is_active():
+            return
+        try:
+            m = paramiko.Message()
+            m.add_byte(cMSG_USERAUTH_BANNER)
+            m.add_string(text if text.endswith("\n") else (text + "\n"))
+            m.add_string("zh-CN")
+            tr._send_message(m)
+        except Exception:                               # noqa: BLE001
+            pass
 
-    def _note_fail(self, key, limit=8, lock_secs=300, sleep_sec=1.0):
+    def _fail_remaining(self, key, limit=8):
+        """若已触发限流，返回剩余解封秒数（向上取整，至少 1 秒）；未限流返回 0。"""
         n, until = FAILS.get(key, (0, 0))
-        FAILS[key] = (n + 1 if until > time.time() or n < limit else 1, time.time() + lock_secs)
+        rem = until - time.time()
+        if n >= limit and rem > 0:
+            return max(1, int(rem + 0.999))
+        return 0
+
+    def _note_fail(self, key, limit=8, lock_secs=RATE_LOCK_SECS, sleep_sec=1.0):
+        """记录一次失败；若本次刚好达到限流阈值返回解封秒数，否则返回 0。"""
+        now = time.time()
+        n, until = FAILS.get(key, (0, 0))
+        new_n = (n + 1) if until > now else 1
+        FAILS[key] = (new_n, now + lock_secs)
         if sleep_sec:
             time.sleep(sleep_sec)
+        return lock_secs if new_n >= limit else 0
 
-    def _auth_visitor_ask(self, target, token, ask):
-        """新版无密码连接：核对主控码境凭证（拿到真实用户名与头像）→ 交给被控端判断是否已授权或弹窗请求允许。"""
+    def _auth_visitor_ask(self, target, token, ask, unattended_pw=""):
+        """新版无密码/带密码连接：核对主控码境凭证（拿到真实用户名与头像）→ 交给被控端判断是否已授权、验密或弹窗请求允许。"""
         r = who(token)
         if not r:
             log.info("拒绝无效码境凭证访客 -> %s", target)
@@ -317,20 +342,23 @@ class Iface(paramiko.ServerInterface):
         if tr is None or not tr.is_active() or not secret:
             return paramiko.AUTH_FAILED
         rate_key = ("ask", v_uid, dev_id)
-        if ask and self._fail_limited(rate_key, limit=5):
-            log.info("访客 %s 向 %s 请求授权过于频繁，暂时限流", v_uname, dev_id)
-            time.sleep(1)
-            return paramiko.AUTH_FAILED
+        if ask:
+            rem = self._fail_remaining(rate_key, limit=5)
+            if rem > 0:
+                log.info("访客 %s 向 %s 请求授权过于频繁，暂时限流（剩余 %d 秒）", v_uname, dev_id, rem)
+                self._send_banner("连接尝试过于频繁，已暂时限流，请 %d 秒后再试。" % rem)
+                time.sleep(0.5)
+                return paramiko.AUTH_FAILED
         ok = False
         up = None
         payload = secret + "\n" + json.dumps(
-            {"uid": v_uid, "username": v_uname, "name": v_name, "avatar": v_avatar, "ask": bool(ask)},
+            {"uid": v_uid, "username": v_uname, "name": v_name, "avatar": v_avatar, "ask": bool(ask), "pw": unattended_pw or ""},
             ensure_ascii=False,
         )
         try:
             ch = tr.open_forwarded_tcpip_channel(("127.0.0.1", 0), ("127.0.0.1", 0))
             up = paramiko.Transport(ch)
-            up.auth_timeout = 75 if ask else 12
+            up.auth_timeout = 15 if unattended_pw else (75 if ask else 12)
             up.start_client(timeout=12)
             up.auth_password("relay-ask" if ask else "relay-chk", payload)
             _close_quiet(self.up_tr)
@@ -344,7 +372,11 @@ class Iface(paramiko.ServerInterface):
         if not ok:
             _close_quiet(up)
             if ask:
-                self._note_fail(rate_key, limit=5, lock_secs=180, sleep_sec=0)
+                locked = self._note_fail(rate_key, limit=5, lock_secs=RATE_LOCK_SECS, sleep_sec=0)
+                if locked > 0:
+                    log.info("访客 %s 向 %s 连续失败达到上限，限流 %d 秒", v_uname, dev_id, locked)
+                    msg = ("密码不正确，已触发限流，请 %d 秒后再试。" if unattended_pw else "连接未通过，已触发限流，请 %d 秒后再试。") % locked
+                    self._send_banner(msg)
             return paramiko.AUTH_FAILED
         FAILS.pop(rate_key, None)
         self.role = "visitor"
@@ -353,30 +385,45 @@ class Iface(paramiko.ServerInterface):
 
     def _auth_visitor_password(self, user, password):
         """主控端凭证/密码连接：
+          - 新版带密码：\\x00cl2p\\x00<token>\\x00<pw>（临时密码或长期密码）
           - 新版无密码：\\x00cl2\\x00<token>（弹窗请求允许）或 \\x00cl2c\\x00<token>（静默仅放行已授权）
           - 旧版兼容：\\x00cl1\\x00<token>\\x00<share_pw>
         """
         target = user.partition("+")[0]
+        if password and password.startswith(TOKEN_ASK_PW_PREFIX):
+            rest = password[len(TOKEN_ASK_PW_PREFIX):]
+            tok, sep, upw = rest.partition("\x00")
+            if not sep or not tok:
+                return paramiko.AUTH_FAILED
+            return self._auth_visitor_ask(target, tok, ask=True, unattended_pw=upw)
         if password and password.startswith(TOKEN_ASK_PREFIX):
             return self._auth_visitor_ask(target, password[len(TOKEN_ASK_PREFIX):], ask=True)
         if password and password.startswith(TOKEN_CHK_PREFIX):
             return self._auth_visitor_ask(target, password[len(TOKEN_CHK_PREFIX):], ask=False)
-        if self._fail_limited(target):
-            time.sleep(1)
+        rem = self._fail_remaining(target, limit=8)
+        if rem > 0:
+            self._send_banner("连接尝试过于频繁，已暂时限流，请 %d 秒后再试。" % rem)
+            time.sleep(0.5)
             return paramiko.AUTH_FAILED
         if not password or not password.startswith(TOKEN_PREFIX):
             log.info("拒绝未登录密码访客 -> %s", target)
-            self._note_fail(target)
+            locked = self._note_fail(target, limit=8, lock_secs=RATE_LOCK_SECS)
+            if locked > 0:
+                self._send_banner("连接尝试过于频繁，已暂时限流，请 %d 秒后再试。" % locked)
             return paramiko.AUTH_FAILED
         rest = password[len(TOKEN_PREFIX):]
         token, sep, share_pw = rest.partition("\x00")
         if not sep or not token or not share_pw:
-            self._note_fail(target)
+            locked = self._note_fail(target, limit=8, lock_secs=RATE_LOCK_SECS)
+            if locked > 0:
+                self._send_banner("连接尝试过于频繁，已暂时限流，请 %d 秒后再试。" % locked)
             return paramiko.AUTH_FAILED
         r = who(token)
         if not r:
             log.info("拒绝无效码境凭证访客 -> %s", target)
-            self._note_fail(target)
+            locked = self._note_fail(target, limit=8, lock_secs=RATE_LOCK_SECS)
+            if locked > 0:
+                self._send_banner("连接尝试过于频繁，已暂时限流，请 %d 秒后再试。" % locked)
             return paramiko.AUTH_FAILED
         visitor_name = r[1]
         with DLOCK:
@@ -401,7 +448,9 @@ class Iface(paramiko.ServerInterface):
                 log.info("访客 %s 连设备 %s 失败：%s: %s", visitor_name, target, type(e).__name__, e)
         if not ok:
             _close_quiet(up)
-            self._note_fail(target)
+            locked = self._note_fail(target, limit=8, lock_secs=RATE_LOCK_SECS)
+            if locked > 0:
+                self._send_banner("连接尝试过于频繁，已暂时限流，请 %d 秒后再试。" % locked)
             return paramiko.AUTH_FAILED
         FAILS.pop(target, None)
         self.role = "visitor"

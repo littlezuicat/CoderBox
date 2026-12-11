@@ -1,11 +1,9 @@
 package cn.zuicat.majing.ui.screen.settings
 
 import androidx.compose.runtime.Immutable
-import cn.zuicat.majing.ui.UiMode
 
 @Immutable
 data class SettingsUiState(
-    val uiMode: String = UiMode.DEFAULT_VALUE,
     val checkUpdate: Boolean = true,
     val themeMode: Int = 0,
     val miuixMonet: Boolean = false,

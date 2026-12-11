@@ -7,18 +7,22 @@ import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.JSch
+import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.SftpException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.Properties
+import java.util.UUID
 import java.util.Vector
 import java.util.concurrent.ConcurrentHashMap
 
@@ -316,10 +320,10 @@ object SshManager {
     ) {
         val isOpen: Boolean get() = !channel.isClosed && channel.isConnected
         fun resize(cols: Int, rows: Int) {
-            runCatching { channel.setPtySize(cols.coerceAtLeast(20), rows.coerceAtLeast(8), 0, 0) }
+            channel.setPtySize(cols, rows, 0, 0)
         }
-        fun write(text: String) {
-            output.write(text.toByteArray(Charsets.UTF_8))
+        fun write(bytes: ByteArray) {
+            output.write(bytes)
             output.flush()
         }
         fun close() {
@@ -328,18 +332,31 @@ object SshManager {
         }
     }
 
-    suspend fun openShell(alias: String, cols: Int = 80, rows: Int = 24): Result<ShellHandle> = withContext(Dispatchers.IO) {
-        runCatching {
-            val host = HostRepository.getByAlias(alias) ?: throw IllegalStateException("找不到主机：$alias")
-            val conn = openFreshSession(host)
-            val ch = conn.session.openChannel("shell") as ChannelShell
-            ch.setPty(true)
-            ch.setPtyType("xterm-256color", cols, rows, 0, 0)
-            runCatching { ch.setEnv("LANG", "C.UTF-8") }
-            val inStream = ch.inputStream
-            val outStream = ch.outputStream
-            ch.connect(10_000)
-            ShellHandle(conn, ch, inStream, outStream)
+    suspend fun openShell(alias: String, cols: Int = 80, rows: Int = 24): Result<ShellHandle> {
+        var opened: ConnectedSession? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    val host = HostRepository.getByAlias(alias) ?: error("找不到主机：$alias")
+                    val conn = openFreshSession(host).also { opened = it }
+                    try {
+                        val ch = conn.session.openChannel("shell") as ChannelShell
+                        ch.setPty(true)
+                        ch.setPtyType("xterm-256color", cols, rows, 0, 0)
+                        ch.setEnv("LANG", "C.UTF-8")
+                        val inStream = ch.inputStream
+                        val outStream = ch.outputStream
+                        ch.connect(10_000)
+                        ShellHandle(conn, ch, inStream, outStream)
+                    } catch (e: Exception) {
+                        conn.close()
+                        throw e
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            withContext(NonCancellable + Dispatchers.IO) { opened?.close() }
+            throw e
         }
     }
 
@@ -348,8 +365,8 @@ object SshManager {
     private inline fun <T> withSftp(alias: String, block: (ChannelSftp) -> T): T {
         val conn = getOrConnect(alias)
         val ch = conn.session.openChannel("sftp") as ChannelSftp
-        ch.connect(10_000)
         return try {
+            ch.connect(10_000)
             block(ch)
         } finally {
             runCatching { ch.disconnect() }
@@ -359,9 +376,10 @@ object SshManager {
     suspend fun sftpLs(alias: String, path: String = ""): Result<Pair<String, List<SftpEntry>>> = withContext(Dispatchers.IO) {
         runCatching {
             withSftp(alias) { sftp ->
-                val target = if (path.isBlank()) sftp.pwd() else path
+                val target = if (path.isBlank()) sftp.pwd() else path.trimEnd('/').ifEmpty { "/" }
+                sftp.cd(sftpLiteral(target))
                 @Suppress("UNCHECKED_CAST")
-                val entries = sftp.ls(target) as Vector<ChannelSftp.LsEntry>
+                val entries = sftp.ls(".") as Vector<ChannelSftp.LsEntry>
                 val list = entries
                     .filter { it.filename != "." && it.filename != ".." }
                     .map { e ->
@@ -385,7 +403,7 @@ object SshManager {
     suspend fun sftpReadText(alias: String, remotePath: String, maxBytes: Int = 512 * 1024): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             withSftp(alias) { sftp ->
-                sftp.get(remotePath).use { ins ->
+                sftp.get(sftpLiteral(remotePath)).use { ins ->
                     val out = ByteArrayOutputStream()
                     val buf = ByteArray(16384)
                     var total = 0
@@ -401,38 +419,154 @@ object SshManager {
         }
     }
 
-    suspend fun sftpDownload(alias: String, remotePath: String, localFile: File): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            localFile.parentFile?.mkdirs()
-            withSftp(alias) { sftp ->
-                FileOutputStream(localFile).use { fos -> sftp.get(remotePath, fos) }
+    suspend fun sftpDownload(
+        alias: String,
+        remotePath: String,
+        partial: File,
+        progress: (Long, Long?) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val path = sftpLiteral(remotePath)
+        var expected: Pair<Long, Int>? = null
+        withSftpRetry(alias) { sftp ->
+            coroutineContext.ensureActive()
+            val attrs = sftp.stat(path)
+            val version = attrs.size to attrs.mTime
+            check(expected == null || expected == version) { "远程文件在传输期间发生变化，请重新下载" }
+            expected = version
+            val offset = partial.length()
+            if (offset < attrs.size) {
+                sftp.get(path, null, offset).use { source ->
+                    partial.outputStreamForAppend().use { destination ->
+                        source.copyTransfer(destination, offset, attrs.size) {
+                            coroutineContext.ensureActive()
+                            progress(it, attrs.size)
+                        }
+                    }
+                }
             }
-            localFile
+            check(partial.length() == attrs.size) { "下载的数据长度与远程文件不符" }
         }
     }
 
-    suspend fun sftpUpload(alias: String, localStream: InputStream, remotePath: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            withSftp(alias) { sftp ->
-                sftp.put(localStream, remotePath)
+    suspend fun sftpUpload(
+        alias: String,
+        source: () -> InputStream,
+        remotePath: String,
+        total: Long?,
+        progress: (Long, Long?) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val name = remotePath.substringBeforeLast('/') + "/.majing-${UUID.randomUUID()}.part"
+        val temporary = sftpLiteral(name)
+        val destination = sftpLiteral(remotePath)
+        var transferred = false
+        var started = false
+        try {
+            withSftpRetry(alias) { sftp ->
+                coroutineContext.ensureActive()
+                val offset = if (started) sftpSizeOrMissing(sftp, temporary) ?: 0 else 0
+                val mode = if (offset == 0L) ChannelSftp.OVERWRITE else ChannelSftp.APPEND
+                started = true
+                val length = source().use { input ->
+                    input.skipTransferOffset(offset)
+                    sftp.put(temporary, mode).use { output ->
+                        input.copyTransfer(output, offset, total) {
+                            coroutineContext.ensureActive()
+                            progress(it, total)
+                        }
+                    }
+                }
+                check((total == null || length == total) && sftp.stat(temporary).size == length) {
+                    "上传的数据长度与所选文件不符"
+                }
+                coroutineContext.ensureActive()
+                sftp.rename(temporary, destination)
+                transferred = true
+            }
+        } finally {
+            if (started && !transferred) {
+                runCatching { withSftp(alias) { it.rm(temporary) } }
             }
         }
+    }
+
+    private inline fun withSftpRetry(alias: String, block: (ChannelSftp) -> Unit) {
+        try {
+            withSftp(alias, block)
+        } catch (e: Exception) {
+            val status = (e as? SftpException)?.id
+            val disconnected = pool[alias]?.isAlive == false
+            if (!disconnected && e !is JSchException &&
+                status != ChannelSftp.SSH_FX_NO_CONNECTION && status != ChannelSftp.SSH_FX_CONNECTION_LOST
+            ) throw e
+            withSftp(alias, block)
+        }
+    }
+
+    private fun sftpSizeOrMissing(sftp: ChannelSftp, path: String): Long? = try {
+        sftp.stat(path).size
+    } catch (e: SftpException) {
+        if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) null else throw e
+    }
+
+    private fun sftpLiteral(path: String) = buildString {
+        for (char in path) {
+            if (char == '*' || char == '?' || char == '\\') append('\\')
+            append(char)
+        }
+    }
+
+    private fun File.outputStreamForAppend() = java.io.FileOutputStream(this, true)
+
+    private fun InputStream.skipTransferOffset(offset: Long) {
+        var remaining = offset
+        while (remaining > 0) {
+            val skipped = skip(remaining)
+            if (skipped > 0) remaining -= skipped
+            else {
+                check(read() != -1) { "所选文件在传输期间发生变化，请重新上传" }
+                remaining--
+            }
+        }
+    }
+
+    private inline fun InputStream.copyTransfer(
+        destination: OutputStream,
+        offset: Long,
+        total: Long?,
+        progress: (Long) -> Unit,
+    ): Long {
+        val buffer = ByteArray(64 * 1024)
+        var bytes = offset
+        var lastUpdate = 0L
+        while (true) {
+            val count = read(buffer)
+            if (count < 0) break
+            destination.write(buffer, 0, count)
+            bytes += count
+            val now = System.nanoTime()
+            if (now - lastUpdate >= 100_000_000L || bytes == total) {
+                progress(bytes)
+                lastUpdate = now
+            }
+        }
+        progress(bytes)
+        return bytes
     }
 
     suspend fun sftpMkdir(alias: String, remotePath: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching { withSftp(alias) { it.mkdir(remotePath) } }
+        runCatching { withSftp(alias) { it.mkdir(sftpLiteral(remotePath)) } }
     }
 
     suspend fun sftpDelete(alias: String, remotePath: String, isDir: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             withSftp(alias) { sftp ->
-                if (isDir) sftp.rmdir(remotePath) else sftp.rm(remotePath)
+                if (isDir) sftp.rmdir(sftpLiteral(remotePath)) else sftp.rm(sftpLiteral(remotePath))
             }
         }
     }
 
     suspend fun sftpRename(alias: String, oldPath: String, newPath: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching { withSftp(alias) { it.rename(oldPath, newPath) } }
+        runCatching { withSftp(alias) { it.rename(sftpLiteral(oldPath), sftpLiteral(newPath)) } }
     }
 
     /**

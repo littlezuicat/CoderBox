@@ -30,7 +30,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -57,14 +56,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import cn.zuicat.majing.core.LogProg
 import cn.zuicat.majing.data.model.ExperimentRecord
 import cn.zuicat.majing.majingApp
-import cn.zuicat.majing.ui.LocalUiMode
-import cn.zuicat.majing.ui.UiMode
 import cn.zuicat.majing.ui.component.bottombar.LocalRailCenterObstructionStart
 import cn.zuicat.majing.ui.component.bottombar.LocalRailTitleAlpha
 import cn.zuicat.majing.ui.component.bottombar.miuixPageHorizontalInsets
 import cn.zuicat.majing.ui.component.bottombar.miuixPageTopBarInsets
-import cn.zuicat.majing.ui.component.material.ExpressiveScaffold
-import cn.zuicat.majing.ui.component.material.TonalCard
 import cn.zuicat.majing.ui.component.statustag.StatusTag
 import cn.zuicat.majing.ui.navigation3.LocalNavigator
 import cn.zuicat.majing.ui.navigation3.Navigator
@@ -105,29 +100,16 @@ fun ExperimentPager(
         state.experiments.filter { if (state.showFinished) it.status != "running" else it.status == "running" }
     }
 
-    when (LocalUiMode.current) {
-        UiMode.Miuix -> ExperimentPagerMiuix(
-            experiments = filtered,
-            isRefreshing = state.isRefreshing,
-            showFinished = state.showFinished,
-            bottomInnerPadding = bottomInnerPadding,
-            onToggleTab = vm::setShowFinished,
-            onRefresh = vm::refreshAll,
-            onSubscribe = vm::toggleSubscribe,
-            onClick = { navigator.push(Route.ExperimentDetail(it.id)) },
-        )
-
-        UiMode.Material -> ExperimentPagerMaterial(
-            experiments = filtered,
-            isRefreshing = state.isRefreshing,
-            showFinished = state.showFinished,
-            bottomInnerPadding = bottomInnerPadding,
-            onToggleTab = vm::setShowFinished,
-            onRefresh = vm::refreshAll,
-            onSubscribe = vm::toggleSubscribe,
-            onClick = { navigator.push(Route.ExperimentDetail(it.id)) },
-        )
-    }
+    ExperimentPagerMiuix(
+        experiments = filtered,
+        isRefreshing = state.isRefreshing,
+        showFinished = state.showFinished,
+        bottomInnerPadding = bottomInnerPadding,
+        onToggleTab = vm::setShowFinished,
+        onRefresh = vm::refreshAll,
+        onSubscribe = vm::toggleSubscribe,
+        onClick = { navigator.push(Route.ExperimentDetail(it.id)) },
+    )
 }
 
 @Composable
@@ -235,52 +217,6 @@ private fun ExperimentPagerMiuix(
                 }
                 item { Spacer(Modifier.height(bottomInnerPadding + 20.dp)) }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ExperimentPagerMaterial(
-    experiments: List<ExperimentRecord>,
-    isRefreshing: Boolean,
-    showFinished: Boolean,
-    bottomInnerPadding: Dp,
-    onToggleTab: (Boolean) -> Unit,
-    onRefresh: () -> Unit,
-    onSubscribe: (String) -> Unit,
-    onClick: (ExperimentRecord) -> Unit,
-) {
-    ExpressiveScaffold(
-        topBar = {
-            TopAppBar(
-                title = { androidx.compose.material3.Text("实验监控") },
-                actions = {
-                    IconButton(onClick = onRefresh) { Icon(Icons.Rounded.Refresh, "扫描") }
-                }
-            )
-        }
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = innerPadding,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!showFinished) Button(onClick = { onToggleTab(false) }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("运行中") }
-                    else OutlinedButton(onClick = { onToggleTab(false) }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("运行中") }
-                    if (showFinished) Button(onClick = { onToggleTab(true) }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("已结束") }
-                    else OutlinedButton(onClick = { onToggleTab(true) }, modifier = Modifier.weight(1f)) { androidx.compose.material3.Text("已结束") }
-                }
-            }
-            if (isRefreshing) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            items(experiments, key = { it.id }) { exp ->
-                TonalCard(modifier = Modifier.fillMaxWidth().clickable { onClick(exp) }) {
-                    ExperimentCardBody(exp, onSubscribe = { onSubscribe(exp.id) })
-                }
-            }
-            item { Spacer(Modifier.height(bottomInnerPadding + 16.dp)) }
         }
     }
 }

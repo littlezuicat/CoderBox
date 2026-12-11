@@ -113,6 +113,13 @@ def mark_host_deleted(alias):
         _save_meta(m)
 
 
+def mark_key_updated():
+    with _LOCK:
+        meta = _load_meta()
+        meta["key_updated_at"] = max(int(time.time()), int(meta.get("key_updated_at") or 0) + 1)
+        _save_meta(meta)
+
+
 def _kdf(password, salt, t=3, m=64, p=4):
     return Argon2id(salt=salt, length=32, iterations=t, lanes=p, memory_cost=m * 1024).derive(password.encode("utf-8"))
 

@@ -63,6 +63,7 @@ object GpuExpMonitor {
     }
 
     private val SCAN_EXP_CMD = """
+        test -r /proc/self/status || exit 1
         nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | sed 's/^/GPU|/'
         for p in /proc/[0-9]*; do
           pid=${'$'}{p#/proc/}
@@ -82,6 +83,7 @@ object GpuExpMonitor {
           cvis=$(tr '\0' '\n' < "${'$'}p/environ" 2>/dev/null | grep '^CUDA_VISIBLE_DEVICES=' | head -n 1 | cut -d= -f2-)
           echo "PROC|${'$'}pid|${'$'}user|${'$'}etime|${'$'}cvis|${'$'}cwd|${'$'}logf|${'$'}cmd"
         done
+        printf '\n===SCAN_COMPLETE===\n'
     """.trimIndent()
 
     private fun expId(host: String, user: String, cwd: String, cmd: String): String {
@@ -94,6 +96,9 @@ object GpuExpMonitor {
     suspend fun scanHostExperiments(alias: String): Result<List<ExperimentRecord>> = withContext(Dispatchers.IO) {
         runCatching {
             val res = SshManager.exec(alias, SCAN_EXP_CMD, timeoutMs = 15_000).getOrThrow()
+            check(res.exitCode == 0 && res.stdout.trimEnd().endsWith("===SCAN_COMPLETE===")) {
+                "未能完成实验扫描"
+            }
             val lines = res.stdout.lines()
             val gpus = mutableListOf<GpuCard>()
             val seenIds = mutableSetOf<String>()
@@ -188,7 +193,8 @@ object GpuExpMonitor {
         runCatching {
             require(logFile.isNotBlank()) { "未发现重定向日志文件" }
             val esc = logFile.replace("'", "'\"'\"'")
-            val res = SshManager.exec(alias, "tail -c $bytes '$esc' 2>/dev/null", timeoutMs = 10_000).getOrThrow()
+            val res = SshManager.exec(alias, "tail -c $bytes '$esc'", timeoutMs = 10_000).getOrThrow()
+            check(res.exitCode == 0) { res.stderr.trim().ifBlank { "未能读取实验日志" } }
             res.stdout
         }
     }

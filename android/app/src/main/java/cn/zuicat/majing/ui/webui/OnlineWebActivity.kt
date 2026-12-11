@@ -38,7 +38,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import cn.zuicat.majing.data.repository.SettingsRepositoryImpl
-import cn.zuicat.majing.ui.UiMode
 import cn.zuicat.majing.ui.theme.MajingTheme
 import cn.zuicat.majing.ui.theme.ThemeController
 
@@ -76,10 +75,9 @@ class OnlineWebActivity : ComponentActivity() {
         val initialTitle = intent.getStringExtra(EXTRA_TITLE) ?: "在线工具"
         val repo = SettingsRepositoryImpl()
         val appSettings = ThemeController.getAppSettings(repo)
-        val uiMode = UiMode.fromValue(repo.uiMode)
 
         setContent {
-            MajingTheme(appSettings = appSettings, uiMode = uiMode) {
+            MajingTheme(appSettings = appSettings) {
                 var title by remember { mutableStateOf(initialTitle) }
                 var progress by remember { mutableIntStateOf(0) }
                 var webViewRef by remember { mutableStateOf<WebView?>(null) }

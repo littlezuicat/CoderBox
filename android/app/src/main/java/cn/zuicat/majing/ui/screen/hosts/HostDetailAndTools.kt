@@ -1,11 +1,12 @@
 package cn.zuicat.majing.ui.screen.hosts
 
+import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,22 +15,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DesktopWindows
@@ -50,16 +47,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +64,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,8 +76,26 @@ import cn.zuicat.majing.ui.navigation3.Route
 import cn.zuicat.majing.ui.remote.RemoteDesktopLauncher
 import cn.zuicat.majing.ui.viewmodel.HostViewModel
 import cn.zuicat.majing.ui.viewmodel.SftpViewModel
-import cn.zuicat.majing.ui.viewmodel.TerminalViewModel
 import top.yukonga.miuix.kmp.basic.Card
+
+private object PickUploadDocument : ActivityResultContracts.OpenDocument() {
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+        super.createIntent(context, input).preferDocumentsUi(context)
+}
+
+private object PickDownloadDocument : ActivityResultContracts.CreateDocument("application/octet-stream") {
+    override fun createIntent(context: Context, input: String): Intent =
+        super.createIntent(context, input).preferDocumentsUi(context)
+}
+
+private fun Intent.preferDocumentsUi(context: Context): Intent {
+    // Prefer Android's document picker on devices that also bundle a separate file manager.
+    for (packageName in listOf("com.android.documentsui", "com.google.android.documentsui")) {
+        val picker = Intent(this).setPackage(packageName)
+        if (picker.resolveActivity(context.packageManager) != null) return picker
+    }
+    return this
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -274,143 +287,6 @@ fun HostDetailScreen(alias: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TerminalScreen(alias: String) {
-    val navigator = LocalNavigator.current
-    val vm = viewModel<TerminalViewModel>()
-    val state by vm.uiState.collectAsStateWithLifecycle()
-    val listState = rememberLazyListState()
-    var cmdInput by remember { mutableStateOf("") }
-
-    LaunchedEffect(alias) { vm.connect(alias) }
-    DisposableEffect(Unit) { onDispose { vm.disconnect() } }
-    LaunchedEffect(state.outputLines.size) {
-        if (state.outputLines.isNotEmpty()) {
-            listState.animateScrollToItem(state.outputLines.lastIndex)
-        }
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(alias, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            when {
-                                state.connecting -> "连接中…"
-                                state.connected -> "SSH 已连接"
-                                else -> "未连接"
-                            },
-                            fontSize = 11.sp,
-                            color = if (state.connected) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = { navigator.pop() }) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { vm.connect(alias) }) {
-                        Icon(Icons.Rounded.Refresh, "重连")
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .imePadding()
-                .background(Color(0xFF101318))
-        ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                items(state.outputLines) { line ->
-                    Text(
-                        text = line.removePrefix("\u200B"),
-                        color = Color(0xFFE6EDF3),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp,
-                    )
-                }
-            }
-
-            // Quick terminal shortcut keys bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF1A1F29))
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val keys = listOf(
-                    "Ctrl+C" to "\u0003",
-                    "Ctrl+D" to "\u0004",
-                    "Tab" to "\t",
-                    "Esc" to "\u001B",
-                    "↑" to "\u001B[A",
-                    "↓" to "\u001B[B",
-                    "nvidia-smi" to "nvidia-smi\n",
-                    "ls -la" to "ls -la\n",
-                    "clear" to "clear\n",
-                )
-                keys.forEach { (label, raw) ->
-                    Surface(
-                        color = Color(0xFF283142),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.clickable { vm.sendRaw(raw) },
-                    ) {
-                        Text(
-                            label,
-                            color = Color(0xFFDCE4F2),
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF161B22))
-                    .padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = cmdInput,
-                    onValueChange = { cmdInput = it },
-                    placeholder = { Text("输入命令后回车发送", fontSize = 13.sp) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = {
-                        vm.sendLine(cmdInput)
-                        cmdInput = ""
-                    })
-                )
-                IconButton(onClick = {
-                    vm.sendLine(cmdInput)
-                    cmdInput = ""
-                }) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, "发送", tint = Color(0xFF5DB7FD))
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 fun SftpScreen(alias: String, initialPath: String = "") {
     val navigator = LocalNavigator.current
     val context = LocalContext.current
@@ -420,9 +296,20 @@ fun SftpScreen(alias: String, initialPath: String = "") {
     var showMkdir by remember { mutableStateOf(false) }
     var newDirName by remember { mutableStateOf("") }
     var selectedEntry by remember { mutableStateOf<SftpEntry?>(null) }
+    var downloadPath by rememberSaveable(alias) { mutableStateOf<String?>(null) }
+    val canBrowse = !state.loading && state.transfer == null
 
-    val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) vm.uploadUri(context, uri)
+    val uploadLauncher = rememberLauncherForActivityResult(PickUploadDocument) { uri ->
+        if (uri != null) vm.uploadUri(context.applicationContext, uri)
+    }
+    val downloadLauncher = rememberLauncherForActivityResult(PickDownloadDocument) { uri ->
+        val path = downloadPath
+        downloadPath = null
+        if (uri != null && path != null) vm.downloadUri(context.applicationContext, uri, alias, path)
+    }
+    val selectDownloadLocation = { entry: SftpEntry ->
+        downloadPath = entry.path
+        downloadLauncher.launch(entry.name)
     }
 
     LaunchedEffect(alias, initialPath) { vm.load(alias, initialPath) }
@@ -438,7 +325,7 @@ fun SftpScreen(alias: String, initialPath: String = "") {
             TopAppBar(
                 title = {
                     Column {
-                        Text("$alias · SFTP", fontSize = 16.sp)
+                        Text("$alias · SFTP", fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             state.currentPath.ifBlank { "/" },
                             fontSize = 11.sp,
@@ -455,15 +342,38 @@ fun SftpScreen(alias: String, initialPath: String = "") {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { uploadLauncher.launch("*/*") }) { Icon(Icons.Rounded.Upload, "上传文件") }
-                    IconButton(onClick = { showMkdir = true }) { Icon(Icons.Rounded.CreateNewFolder, "新建目录") }
-                    IconButton(onClick = { vm.load(alias, state.currentPath) }) { Icon(Icons.Rounded.Refresh, "刷新") }
+                    val directoryReady = canBrowse && state.currentPath.isNotBlank()
+                    IconButton(onClick = { uploadLauncher.launch(arrayOf("*/*")) }, enabled = directoryReady) {
+                        Icon(Icons.Rounded.Upload, "上传文件")
+                    }
+                    IconButton(onClick = { showMkdir = true }, enabled = directoryReady) {
+                        Icon(Icons.Rounded.CreateNewFolder, "新建目录")
+                    }
+                    IconButton(onClick = { vm.load(alias, state.currentPath) }, enabled = canBrowse) {
+                        Icon(Icons.Rounded.Refresh, "刷新")
+                    }
                 }
             )
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.transfer?.let { transfer ->
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(transfer.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val total = transfer.total
+                    if (total != null && total > 0) {
+                        LinearProgressIndicator(
+                            progress = { (transfer.bytes.toDouble() / total).toFloat().coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text("${fmtSize(transfer.bytes)} / ${fmtSize(total)}", fontSize = 12.sp)
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (transfer.bytes > 0) Text(fmtSize(transfer.bytes), fontSize = 12.sp)
+                    }
+                }
+            }
             if (state.error.isNotBlank()) {
                 Text(state.error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
             }
@@ -473,7 +383,7 @@ fun SftpScreen(alias: String, initialPath: String = "") {
             ) {
                 if (state.currentPath.isNotBlank() && state.currentPath != "/") {
                     item {
-                        Card(modifier = Modifier.fillMaxWidth().clickable { vm.goUp() }) {
+                        Card(modifier = Modifier.fillMaxWidth().clickable(enabled = canBrowse) { vm.goUp() }) {
                             Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(Modifier.width(12.dp))
@@ -484,7 +394,7 @@ fun SftpScreen(alias: String, initialPath: String = "") {
                 }
                 items(state.entries, key = { it.path }) { entry ->
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable {
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = canBrowse) {
                             if (entry.isDir) vm.load(alias, entry.path) else selectedEntry = entry
                         }
                     ) {
@@ -507,7 +417,7 @@ fun SftpScreen(alias: String, initialPath: String = "") {
                                 )
                             }
                             if (!entry.isDir) {
-                                IconButton(onClick = { vm.download(entry) }) {
+                                IconButton(onClick = { selectDownloadLocation(entry) }, enabled = canBrowse) {
                                     Icon(Icons.Rounded.Download, "下载", Modifier.size(20.dp))
                                 }
                             }
@@ -532,7 +442,7 @@ fun SftpScreen(alias: String, initialPath: String = "") {
                     }) { Text("查看文本") }
                     Button(onClick = {
                         selectedEntry = null
-                        vm.download(entry)
+                        selectDownloadLocation(entry)
                     }) { Text("下载") }
                 }
             },
@@ -550,7 +460,7 @@ fun SftpScreen(alias: String, initialPath: String = "") {
             onDismissRequest = vm::closePreview,
             title = { Text(state.previewTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
-                Box(Modifier.height(380.dp).verticalScroll(rememberScrollState())) {
+                Box(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
                     Text(state.previewContent.orEmpty(), fontFamily = FontFamily.Monospace, fontSize = 11.5.sp)
                 }
             },

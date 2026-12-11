@@ -9,8 +9,6 @@ import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.materialkolor.dynamiccolor.ColorSpec
 import cn.zuicat.majing.MajingApplication
-import cn.zuicat.majing.ui.LocalUiMode
-import cn.zuicat.majing.ui.UiMode
 import cn.zuicat.majing.ui.navigation3.LocalNavigator
 import cn.zuicat.majing.ui.theme.ColorMode
 import cn.zuicat.majing.ui.theme.PaletteStyle
@@ -62,8 +60,5 @@ fun ColorPaletteScreen() {
         onSetModuleDescriptionMaxLines = viewModel::setModuleDescriptionMaxLines,
     )
 
-    when (LocalUiMode.current) {
-        UiMode.Miuix -> ColorPaletteScreenMiuix(state, actions)
-        UiMode.Material -> ColorPaletteScreenMaterial(state, actions)
-    }
+    ColorPaletteScreenMiuix(state, actions)
 }

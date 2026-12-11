@@ -2,8 +2,19 @@
 import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import InfoRounded from '@mui/icons-material/InfoRounded'
-import { alpha, Box, Button, ButtonGroup, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, LinearProgress, Tooltip, Typography, useTheme, type DialogProps } from '@mui/material'
+import { alpha, Alert, Box, Button, ButtonGroup, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, LinearProgress, Snackbar, Tooltip, Typography, useTheme, type DialogProps } from '@mui/material'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+
+export function CornerNotice({ open, onClose, severity, children }: {
+  open: boolean; onClose: () => void; severity: 'info' | 'success' | 'error'; children: ReactNode
+}) {
+  return (
+    <Snackbar open={open} autoHideDuration={6000} onClose={(_, reason) => { if (reason !== 'clickaway') onClose() }}
+      anchorOrigin={{ vertical: 'top', horizontal: 'right' }} sx={{ top: '64px !important' }}>
+      <Alert severity={severity} variant="filled" onClose={onClose} sx={{ borderRadius: 2 }}>{children}</Alert>
+    </Snackbar>
+  )
+}
 
 export function HostDialogLayout({ heading, headingAction, children, actions, ...props }: Pick<DialogProps, 'open' | 'onClose' | 'onClick' | 'onDoubleClick'> & {
   heading: string; headingAction?: ReactNode; children: ReactNode; actions: ReactNode

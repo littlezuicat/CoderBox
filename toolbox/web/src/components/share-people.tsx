@@ -1,8 +1,8 @@
-import { Alert, Avatar, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Snackbar, Typography } from '@mui/material'
+import { Avatar, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
-import { rounded } from './common'
+import { CornerNotice, rounded } from './common'
 import { useEvent } from '../hooks'
 
 export type ShareAskReq = {
@@ -46,9 +46,7 @@ export function ShareToast() {
     known.current = new Set(groups.map((g) => g.key))
   })
   return (
-    <Snackbar open={open} autoHideDuration={6000} onClose={(_, r) => { if (r !== 'clickaway') setOpen(false) }} anchorOrigin={{ vertical: 'top', horizontal: 'right' }} sx={{ top: '64px !important' }}>
-      <Alert severity="info" variant="filled" onClose={() => setOpen(false)} sx={{ borderRadius: 2 }}>{text}</Alert>
-    </Snackbar>
+    <CornerNotice open={open} severity="info" onClose={() => setOpen(false)}>{text}</CornerNotice>
   )
 }
 

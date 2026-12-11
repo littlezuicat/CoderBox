@@ -115,6 +115,8 @@ class Monitor:
                 sample["training_at"] = previous["training_at"]
                 sample["training"] = {gpu["uuid"]: previous["training"][gpu["uuid"]]
                                       for gpu in gpus if gpu["uuid"] in previous["training"]}
+                sample["training_untracked"] = [gpu["uuid"] for gpu in gpus
+                                                if gpu["uuid"] in previous.get("training_untracked", ())]
             self.samples[alias] = sample
             self.emit("gpu:sample", {"alias": alias, "sample": sample})
             if sysname == "linux":
@@ -145,11 +147,13 @@ class Monitor:
             reader = self._training.setdefault(alias, wandbprogress.Monitor())
             by_index = reader.sample(client, gpus, sshhosts._run, live=live)
             by_uuid = {gpu["uuid"]: by_index[gpu["index"]] for gpu in gpus if gpu["index"] in by_index}
+            untracked = {gpu["uuid"] for gpu in gpus if gpu["index"] in reader.untracked}
             with self._lock:
                 sample = self.samples.get(alias, {})
                 if sample.get("state") == "ok" and sample.get("os") == "linux":
                     current = {gpu["uuid"] for gpu in sample["gpus"]}
                     updated = {**sample, "training": {uuid: item for uuid, item in by_uuid.items() if uuid in current},
+                               "training_untracked": sorted(current & untracked),
                                "training_at": int(time.time())}
                     self.samples[alias] = updated
                     self.emit("gpu:sample", {"alias": alias, "sample": updated})

@@ -2,8 +2,24 @@
 import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import InfoRounded from '@mui/icons-material/InfoRounded'
-import { alpha, Box, Button, ButtonGroup, Chip, IconButton, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import { alpha, Box, Button, ButtonGroup, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, LinearProgress, Tooltip, Typography, useTheme, type DialogProps } from '@mui/material'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+
+export function HostDialogLayout({ heading, headingAction, children, actions, ...props }: Pick<DialogProps, 'open' | 'onClose' | 'onClick' | 'onDoubleClick'> & {
+  heading: string; headingAction?: ReactNode; children: ReactNode; actions: ReactNode
+}) {
+  const titleId = useId()
+  return (
+    <Dialog {...props} aria-labelledby={titleId} PaperProps={{ sx: { borderRadius: 3, width: 460 } }}>
+      <DialogTitle id={titleId} sx={{ fontWeight: 700, display: 'flex', alignItems: 'center' }}>
+        {heading}
+        {headingAction && <><Box sx={{ flex: 1 }} />{headingAction}</>}
+      </DialogTitle>
+      <DialogContent>{children}</DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>{actions}</DialogActions>
+    </Dialog>
+  )
+}
 
 /** 文件拖到 box 上时返回 true（高亮用），拖离/放下/离开窗口就变回 false。 */
 export function useDropHighlight(box: React.MutableRefObject<HTMLElement | null>, disabled?: boolean) {

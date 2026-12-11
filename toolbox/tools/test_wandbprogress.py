@@ -4,9 +4,10 @@ import sys
 import unittest
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py"))
-from majing.core import wandbprogress as wandb  # noqa: E402
+from majing.core import expmon, wandbprogress as wandb  # noqa: E402
 
 
 def fragment(kind, data):
@@ -29,6 +30,24 @@ class FrameTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             list(wandb._frames(io.BytesIO(last), wandb._BLOCK, wandb._BLOCK))
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_untracked_job_sharing_gpu_with_tracked_job(self):
+        groups = [
+            {"pid": pid, "pids": [pid], "start": 100, "cmd": "python train.py", "gpus": [0]}
+            for pid in (101, 102)
+        ]
+        path = "/job/wandb/offline-run-20261211_120000-run1"
+
+        def run_command(client, cmd, timeout):
+            output = f"101\t{path}\n" if "wandb-scan" in cmd else "200\n"
+            return 0, output, ""
+
+        with patch.object(expmon, "parse_round1", return_value={"procs": []}), patch.object(expmon, "build_groups", return_value=groups):
+            paths, untracked = wandb.Monitor()._scan(None, [{"index": 0, "mem_used": 4096}], run_command)
+        self.assertEqual(paths, {path: {0}})
+        self.assertEqual(untracked, {0})
 
 
 if __name__ == "__main__":

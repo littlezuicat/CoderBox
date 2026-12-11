@@ -1,15 +1,15 @@
 // GPU 总览：每台服务器一张卡片，每张显卡一行（负载条 + 显存条）。打开页面时采样，之后每 8 秒自动采一次（页面关了就停）。
 // 同时导出左侧主机列表里用的迷你双条（GpuMini / GpuBars）和状态 hook（useGpu）。
 import AddChartRounded from '@mui/icons-material/AddChartRounded'
-import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
 import LocalFireDepartmentRounded from '@mui/icons-material/LocalFireDepartmentRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { alpha, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Box, Button, CircularProgress, Divider, IconButton, LinearProgress, Stack, TextField, Tooltip, Typography, useTheme } from '@mui/material'
 import { keyframes } from '@mui/material/styles'
-import { useEffect, useId, useState, type ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
+import { HostDialogLayout, rounded } from './common'
 
 export type Gpu = { index: number; uuid: string; name: string; util: number; mem_used: number; mem_total: number; temp: number }
 type Training = {
@@ -28,10 +28,6 @@ export const gb = (mb: number) => { const x = mb / 1024; return x >= 100 ? Strin
 export const fmtDur = (s: number) => { s = Math.max(0, Math.floor(s)); const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d ? `${d}天${h}小时` : h ? `${h}小时${m}分` : m ? `${m}分钟` : `${s}秒` }
 const isIdle = (g: Gpu) => g.util < 10 && g.mem_used < g.mem_total * 0.1
 const stale = (s?: Sample) => !!s && Date.now() / 1000 - s.t > STALE
-const needsTrainingSetup = (sample: Sample, gpu: Gpu) => {
-  const training = sample.training?.[gpu.uuid]
-  return training?.fraction == null && (!!training || sample.training_untracked?.includes(gpu.uuid) || !isIdle(gpu))
-}
 
 export function Bar({ v, h = 6, dim }: { v: number; h?: number; dim?: boolean }) {
   return (
@@ -135,11 +131,10 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
 
 const wandbAgentPrompt = '安装wandb，微调训练代码，离线记录实验（含已完成epoch和总epochs）。软件会自动读取。'
 
-export function TrainingSetup({ sample, compact = false }: { sample?: Sample; compact?: boolean }) {
+export function TrainingSetup({ sample }: { sample?: Sample }) {
   const [open, setOpen] = useState(false)
   const [copyStatus, setCopyStatus] = useState('')
-  const titleId = useId()
-  const available = sample?.state === 'ok' && sample.os === 'linux' && !stale(sample) && sample.gpus.some(gpu => needsTrainingSetup(sample, gpu))
+  const available = sample?.state === 'ok' && sample.os === 'linux' && !stale(sample) && !!sample.training_untracked?.length
   if (!available && !open) return null
 
   const copyPrompt = async () => {
@@ -147,55 +142,29 @@ export function TrainingSetup({ sample, compact = false }: { sample?: Sample; co
       await navigator.clipboard.writeText(wandbAgentPrompt)
       setCopyStatus('已复制提示词')
     } catch {
-      setCopyStatus('复制失败，可选中文本手动复制')
+      setCopyStatus('复制失败，请重试')
     }
   }
-  const codeStyle = { m: 0, px: 1.5, py: 1.1, bgcolor: 'action.hover', borderRadius: 1, overflowX: 'auto', userSelect: 'text', fontSize: 12 }
   return (
     <>
-      {available && <Button size="small" startIcon={compact ? undefined : <AddChartRounded />}
-        sx={compact ? { ml: 'auto', flexShrink: 0, minWidth: 0, whiteSpace: 'nowrap', px: 0.5, py: 0.3, fontSize: 11.5 }
-          : { mt: 0.4, minHeight: 25, fontSize: 11.5 }}
-        onClick={(event) => { event.stopPropagation(); setCopyStatus(''); setOpen(true) }}
-        onDoubleClick={(event) => event.stopPropagation()}>
-        接入训练监控
-      </Button>}
-      <Dialog open={open} onClose={() => setOpen(false)} aria-labelledby={titleId}
-        onClick={(event) => event.stopPropagation()} fullWidth maxWidth="xs">
-        <DialogTitle id={titleId}>接入训练监控</DialogTitle>
-        <DialogContent>
-          <Stack spacing={1.5}>
-            <Typography variant="body2">
-              给训练代码加几行记录，工具箱就能从服务器读取进度并估算结束时间。记录保存在服务器本地。
-            </Typography>
-            <Box>
-              <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.6 }}>交给 AI 编程助手</Typography>
-              <Typography variant="body2" sx={{ color: 'text.secondary', mb: 0.8 }}>
-                复制提示词，发给正在编辑训练项目的 AI 编程助手。
-              </Typography>
-              <Typography variant="body2" sx={{ ...codeStyle, color: 'text.secondary' }}>{wandbAgentPrompt}</Typography>
-              <Button size="small" variant="contained" startIcon={<ContentCopyRounded />} onClick={copyPrompt} sx={{ mt: 1 }}>
-                复制提示词
-              </Button>
-              <Typography component="span" variant="caption" aria-live="polite" sx={{ ml: 1.2 }}>{copyStatus}</Typography>
-            </Box>
-            <Box component="details">
-              <Box component="summary" sx={{ cursor: 'pointer', fontSize: 14, color: 'primary.main' }}>手动接入</Box>
-              <Stack spacing={0.9} sx={{ mt: 1 }}>
-                <Typography variant="body2">在服务器的训练 Python 环境里安装记录工具。</Typography>
-                <Box component="pre" sx={codeStyle}><code>python -m pip install wandb</code></Box>
-                <Typography variant="body2">训练开始时初始化记录，之后每完成一轮写入累计轮数。多卡训练只在主进程记录。</Typography>
-                <Box component="pre" sx={codeStyle}><code>{`import wandb
-wandb.init(mode="offline", config={"epochs": total_epochs})
-
-# 每完成一轮后调用，completed_epochs 从 1 开始
-wandb.log({"epoch": completed_epochs})`}</code></Box>
-              </Stack>
-            </Box>
-          </Stack>
-        </DialogContent>
-        <DialogActions><Button onClick={() => setOpen(false)}>关闭</Button></DialogActions>
-      </Dialog>
+      {available && <Tooltip title="接入训练监控">
+        <IconButton size="small" color="primary" aria-label="接入训练监控" aria-haspopup="dialog"
+          sx={{ ml: 'auto', flexShrink: 0 }}
+          onClick={(event) => { event.stopPropagation(); setCopyStatus(''); setOpen(true) }}
+          onDoubleClick={(event) => event.stopPropagation()}>
+          <AddChartRounded sx={{ fontSize: 16 }} />
+        </IconButton>
+      </Tooltip>}
+      <HostDialogLayout open={open} onClose={() => setOpen(false)} heading="接入训练监控"
+        onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
+        actions={<>
+          <Button onClick={() => setOpen(false)} sx={rounded}>关闭</Button>
+          <Button variant="contained" onClick={copyPrompt} sx={rounded}>复制提示词</Button>
+        </>}>
+        <Typography variant="body2" sx={{ mb: 1.5 }}>把提示词发给 AI 编程助手，即可接入训练进度。</Typography>
+        <TextField fullWidth size="small" multiline label="提示词" value={wandbAgentPrompt} slotProps={{ input: { readOnly: true } }} />
+        <Typography component="div" variant="caption" aria-live="polite" sx={{ mt: 0.5, minHeight: '1.5em' }}>{copyStatus}</Typography>
+      </HostDialogLayout>
     </>
   )
 }
@@ -216,8 +185,9 @@ function GpuTooltip({ sample, watchAlias, children }: { sample: Sample; watchAli
     <Stack sx={{ borderRadius: 'inherit' }} divider={<Divider sx={{ mx: '15px', borderColor: 'rgba(255,255,255,.16)' }} />}>
       {sample.gpus.map((gpu) => {
         const training = isStale ? undefined : sample.training?.[gpu.uuid]
-        const noProgress = !isStale && needsTrainingSetup(sample, gpu)
-        const status = training || sample.training_untracked?.includes(gpu.uuid) ? '暂无训练进度' : '显卡占用中'
+        const hasTraining = !!training || sample.training_untracked?.includes(gpu.uuid)
+        const noProgress = !isStale && training?.fraction == null && (hasTraining || !isIdle(gpu))
+        const status = hasTraining ? '暂无训练进度' : '显卡占用中'
         return (
           <Box key={gpu.uuid || gpu.index} sx={{ px: '8px', py: '4px' }}>
             <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.1, fontSize: 12, whiteSpace: 'nowrap',

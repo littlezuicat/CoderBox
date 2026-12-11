@@ -212,8 +212,8 @@ export default function App() {
           <Logo dark={mode === 'dark'} height={17} style={{ display: 'block', marginRight: 12, flexShrink: 0 }} />
           {NAV.map((n, i) => (
             <Box key={n.key} onClick={() => setPage(i)} title={n.label}
-              sx={({ palette: { mode: m, primary } }) => ({ display: 'flex', alignItems: 'center', gap: 0.6, px: 1.1, height: 28, borderRadius: 1.5, cursor: 'pointer', flexShrink: 0, whiteSpace: 'nowrap', fontSize: 13, fontWeight: 700, color: i === page ? 'text.primary' : 'text.secondary',
-                '& svg': { fontSize: 15, strokeWidth: 0.7, opacity: i === page ? 1 : 0.8 }, bgcolor: i === page ? alpha(primary.main, m === 'light' ? 0.1 : 0.25) : 'transparent', '&:hover': { bgcolor: i === page ? undefined : 'action.hover', color: 'text.primary' } })}>
+              sx={({ palette: { mode: m, primary } }) => ({ display: 'flex', alignItems: 'center', gap: 0.6, px: 1.1, height: 28, borderRadius: 1.5, cursor: 'pointer', flexShrink: 0, whiteSpace: 'nowrap', fontSize: 13, fontWeight: 600, color: 'text.primary',
+                '& svg': { fontSize: 15 }, bgcolor: i === page ? alpha(primary.main, m === 'light' ? 0.1 : 0.25) : 'transparent', '&:hover': { bgcolor: i === page ? undefined : 'action.hover' } })}>
               {n.icon}{SHORT[n.key] || n.label}
             </Box>
           ))}

@@ -25,7 +25,8 @@ function mockSamples(): Record<string, any> {
   return {
     'a100-lab': { t, state: 'ok', os: 'linux', gpus: a100 },
     '4090-box': { t, state: 'ok', os: 'linux', gpus: box, training: {
-      [box[0].uuid]: { name: 'SRConvNet', fraction: 0.62, eta: t + 4260 },
+      [box[0].uuid]: { name: 'SRConvNet', fraction: 0.62, eta: t + 4260, completed: { unit: 'epoch', value: 62 } },
+      [box[1].uuid]: { name: 'ConvIR', fraction: null, eta: null, completed: { unit: 'epoch', value: 275 } },
     } },
     workstation: { t, state: 'nogpu', gpus: [] },
     nas: { t, state: 'nogpu', gpus: [] },

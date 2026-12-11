@@ -1,14 +1,19 @@
 // GPU 总览：每台服务器一张卡片，每张显卡一行（利用率条 + 显存条）。打开页面时采样，之后每 8 秒自动采一次（页面关了就停）。
 // 同时导出左侧主机列表里用的迷你双条（GpuMini / GpuBars）和状态 hook（useGpu）。
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { alpha, Box, CircularProgress, Divider, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Box, CircularProgress, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
 import { useEffect, useState, type ReactElement } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
 
 export type Gpu = { index: number; uuid: string; name: string; util: number; mem_used: number; mem_total: number; temp: number }
-type Training = { name: string; fraction: number | null; eta: number | null }
+type Training = {
+  name: string
+  fraction: number | null
+  eta: number | null
+  completed: { unit: 'epoch' | 'step' | 'seconds'; value: number } | null
+}
 export type Sample = { t: number; state: 'ok' | 'nogpu' | 'error'; os?: string; error?: string; gpus: Gpu[]; training?: Record<string, Training> }
 
 const STALE = 180                                     // 超过这么多秒没更新的采样，淡显并标注
@@ -42,8 +47,7 @@ export function useGpu(watch: boolean) {
   return { samples }
 }
 
-function trainingEta(eta: number | null, now: number) {
-  if (eta === null || eta < now) return '估算中'
+function trainingEta(eta: number, now: number) {
   const remaining = eta - now
   if (remaining > 86400) {
     return new Intl.DateTimeFormat('zh-CN', {
@@ -53,6 +57,37 @@ function trainingEta(eta: number | null, now: number) {
   return remaining < 60 ? '不到 1 分钟' : fmtDur(remaining) + '后'
 }
 
+function TrainingLine({ gpu, training, now }: { gpu: Gpu; training: Training; now: number }) {
+  const { fraction, eta, completed, name } = training
+  const hasTotal = fraction !== null
+  const finishing = fraction === 1
+  const estimated = eta !== null && eta >= now
+  const estimating = !finishing && !estimated
+  let label = '训练中'
+  if (hasTotal) {
+    label = finishing ? '收尾中' : estimated ? trainingEta(eta, now) : '估算中'
+  } else if (completed?.unit === 'seconds') {
+    label = '已运行 ' + fmtDur(completed.value)
+  } else if (completed) {
+    const count = completed.value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+    label = '已训练 ' + count + (completed.unit === 'epoch' ? ' 轮' : ' 步')
+  }
+
+  return (
+    <Box title={name || undefined} sx={{ display: 'flex', alignItems: 'center', gap: 0.85, mt: 0.35,
+      fontSize: 13, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+      <CircularProgress aria-hidden size={11} thickness={5} sx={{ flexShrink: 0, color: '#8cc2ff' }} />
+      {hasTotal && <LinearProgress
+        aria-label={'GPU' + gpu.index + (estimating ? ' 正在估算结束时间' : ' 训练进度')}
+        variant={estimating ? 'indeterminate' : 'determinate'} value={fraction * 100}
+        sx={{ flex: 1, minWidth: 32, height: 4, borderRadius: 2, bgcolor: 'rgba(255,255,255,.22)',
+          '& .MuiLinearProgress-bar': { bgcolor: '#8cc2ff', borderRadius: 2 } }} />}
+      <span>{label}</span>
+      {hasTotal && <strong>{Math.floor(fraction * 1000) / 10}%</strong>}
+    </Box>
+  )
+}
+
 function GpuTooltip({ sample, watchAlias, mini, children }: { sample: Sample; watchAlias?: string; mini?: boolean; children: ReactElement }) {
   const [open, setOpen] = useState(false)
   const linux = sample.os === 'linux'
@@ -60,30 +95,21 @@ function GpuTooltip({ sample, watchAlias, mini, children }: { sample: Sample; wa
     if (!open || !watchAlias || !linux) return
     const refresh = () => api.gpu_training_now(watchAlias)
     refresh()
-    const timer = setInterval(refresh, 800)
+    const timer = setInterval(refresh, 500)
     return () => clearInterval(timer)
   }, [open, watchAlias, linux])
   const now = Date.now() / 1000
   const details = (
-    <Stack divider={<Divider sx={{ my: 0.4, borderColor: 'rgba(255,255,255,.28)' }} />}>
+    <Stack spacing={0.45}>
       {sample.gpus.map((gpu) => {
         const training = !stale(sample) ? sample.training?.[gpu.uuid] : undefined
-        const percentage = training?.fraction == null ? null : Math.floor(training.fraction * 100)
         const line = mini
           ? `GPU${gpu.index}  ${gpu.util}%  ${gb(gpu.mem_used)}/${gb(gpu.mem_total)} GB`
           : `GPU${gpu.index}  利用率 ${gpu.util}%  显存 ${gb(gpu.mem_used)}/${gb(gpu.mem_total)} GB  ${gpu.temp}°C`
         return (
           <div key={gpu.uuid || gpu.index}>
             <span style={{ whiteSpace: 'pre', fontSize: 12 }}>{line}</span>
-            {training && (
-              <Box title={training.name || undefined} sx={{ display: 'grid', gridTemplateColumns: '38px minmax(40px, 1fr) auto', alignItems: 'center', gap: 0.9, mt: 0.35, fontVariantNumeric: 'tabular-nums' }}>
-                <Box component="strong">{percentage == null ? '—' : percentage + '%'}</Box>
-                <LinearProgress aria-label={'GPU' + gpu.index + ' 训练进度'}
-                  variant={percentage == null ? 'indeterminate' : 'determinate'} value={percentage ?? 0}
-                  sx={{ height: 4, borderRadius: 2, bgcolor: 'rgba(255,255,255,.22)', '& .MuiLinearProgress-bar': { bgcolor: '#8cc2ff', borderRadius: 2 } }} />
-                <span>{percentage === 100 ? '收尾中' : trainingEta(training.eta, now)}</span>
-              </Box>
-            )}
+            {training && <TrainingLine gpu={gpu} training={training} now={now} />}
           </div>
         )
       })}

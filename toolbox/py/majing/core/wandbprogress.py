@@ -25,15 +25,15 @@ _MAX_VALUE_FILE = 2 * 1024 * 1024
 _READ_SIZE = 4 * 1024 * 1024
 
 _COUNTERS = (
-    (("trainer/global_step", "train/global_step", "global_step", "train/iteration", "iteration"),
+    ("step", ("trainer/global_step", "train/global_step", "global_step", "train/iteration", "iteration", "train/step", "step"),
      ("max_steps", "total_steps", "max_train_steps", "total_iter", "max_iters")),
-    (("epoch", "train/epoch", "trainer/epoch", "train/epoch_completed"),
+    ("epoch", ("epoch", "train/epoch", "trainer/epoch", "train/epoch_completed"),
      ("max_epochs", "epochs", "num_train_epochs", "total_epochs")),
 )
-_METRICS = frozenset(name for names, _ in _COUNTERS for name in names)
-_TOTALS = frozenset(name for _, names in _COUNTERS for name in names)
+_METRICS = frozenset(name for _, names, _ in _COUNTERS for name in names)
+_HISTORY_KEYS = _METRICS | {"_timestamp", "_runtime"}
+_TOTALS = frozenset(name for _, _, names in _COUNTERS for name in names)
 _WINDOW = 600
-_MIN_SPAN = 15
 _RUN = re.compile(r"(?:offline-)?run-\d{8}_\d{6}-([A-Za-z0-9_-]+)$")
 
 
@@ -109,35 +109,41 @@ def _frames(stream, offset, base=0):
             raise ValueError("W&B 分段顺序无效")
 
 
-def _item(body):
+def _item(body, wanted):
     keys = []
-    key, value = "", None
+    key, encoding, payload = "", 0, None
     for field, data in _fields(body):
         if field == 1:
             key = data.decode("utf-8")
         elif field == 2:
             keys.append(data.decode("utf-8"))
-        elif field == 4:
-            value = bool(data)
-        elif field == 5:
-            value = data >> 1 ^ -(data & 1)
-        elif field == 6:
-            value = struct.unpack("<d", data)[0]
-        elif field == 7:
-            value = data.decode("utf-8")
-        elif field in (8, 16):
-            try:
-                value = json.loads(data)
-            except ValueError:
-                value = data.decode("utf-8", "replace")
-    return "/".join(keys) if keys else key, value
+        elif field in (4, 5, 6, 7, 8, 16):
+            encoding, payload = field, data
+    if keys:
+        key = "/".join(keys)
+    if key not in wanted:
+        return None
+    if encoding == 4:
+        return key, bool(payload)
+    if encoding == 5:
+        return key, payload >> 1 ^ -(payload & 1)
+    if encoding == 6:
+        return key, struct.unpack("<d", payload)[0]
+    if encoding == 7:
+        return key, payload.decode("utf-8")
+    if encoding in (8, 16):
+        with suppress(ValueError):
+            return key, json.loads(payload)
+        return key, payload.decode("utf-8", "replace")
+    return key, None
 
 
 def _values(record, destination, keys):
     for field, body in _fields(record):
         if field in (1, 2):
-            key, value = _item(body)
-            if key in keys:
+            item = _item(body, keys)
+            if item:
+                key, value = item
                 if field == 2:
                     destination.pop(key, None)
                 else:
@@ -159,16 +165,19 @@ def _read_config(raw):
                         for key, item in data.items() if key in _TOTALS}
     return {}
 
-
-
-
 def _counter(values, config):
-    for metrics, totals in _COUNTERS:
-        metric = next((key for key in metrics if _numeric(values.get(key))), "")
+    reported = None
+    for unit, metrics, totals in _COUNTERS:
+        metric = next((key for key in metrics if _numeric(values.get(key)) and values[key] >= 0), None)
+        if metric is None:
+            continue
+        current = values[metric]
         total = next((config[key] for key in totals if _numeric(config.get(key)) and config[key] > 0), None)
-        if metric and total is not None and 0 <= values[metric] <= total:
-            return metric, values[metric], total
-    return None
+        if total is not None and current <= total:
+            return metric, unit, current, total
+        if reported is None:
+            reported = metric, unit, current, None
+    return reported
 
 
 class Run:
@@ -211,7 +220,8 @@ class Run:
                 self.finished = True
 
     def _history(self, body):
-        values = dict(_item(item) for tag, item in _fields(body) if tag == 1)
+        items = (_item(item, _HISTORY_KEYS) for tag, item in _fields(body) if tag == 1)
+        values = dict(item for item in items if item is not None)
         timestamp = values.get("_timestamp")
         runtime = values.get("_runtime")
         if not _numeric(timestamp) and self.start and _numeric(runtime):
@@ -225,13 +235,18 @@ class Run:
                     _append(history, timestamp, value)
 
     def progress(self, now):
-        result = {"name": self.name, "fraction": None, "eta": None}
+        result = {"name": self.name, "fraction": None, "eta": None, "completed": None}
         if self.pending:
             return result
         match = _counter({**self.summary, **self.counters}, {**self.yaml_config, **self.config})
         if not match:
+            if self.start:
+                result["completed"] = {"unit": "seconds", "value": max(0, now - self.start)}
             return result
-        key, current, total = match
+        key, unit, current, total = match
+        result["completed"] = {"unit": unit, "value": current}
+        if total is None:
+            return result
         result["fraction"] = current / total
         if current == total:
             return result
@@ -240,9 +255,10 @@ class Run:
             self.observed_counter = key
         _append(self.observed, now, current)
         samples = self.samples.get(key)
-        if not samples or samples[-1][1] != current or samples[-1][0] > now + 30:
-            samples = self.observed
-        result["eta"] = _estimate(samples, now, total)
+        if samples and samples[-1][1] == current and samples[-1][0] <= now + 30:
+            result["eta"] = _estimate(samples, now, total)
+        else:
+            result["eta"] = _estimate(self.observed, now, total)
         return result
 
 
@@ -261,11 +277,11 @@ def _estimate(samples, now, total):
         return None
     end, current = samples[-1]
     last_interval = end - samples[-2][0]
-    if now - end > max(90, last_interval * 2):
+    if now - end > max(90, last_interval * 3):
         return None
     window = max(_WINDOW, min(3600, last_interval))
     start, first = next((point for point in samples if end - point[0] <= window), samples[-1])
-    if end - start < _MIN_SPAN or current <= first:
+    if end - start < 1 or current <= first:
         return None
     eta = min(now, end) + (total - current) * (end - start) / (current - first)
     return int(eta) if now <= eta < 253402300799 else None
@@ -273,29 +289,41 @@ def _estimate(samples, now, total):
 
 _DISCOVER = r"""
 valid_run() {
-    case "$(basename "$1")" in run-*|offline-run-*) ;; *) return 1 ;; esac
-    test -n "$(find "$1" -maxdepth 1 -name 'run-*.wandb' -type f -print -quit 2>/dev/null)"
+    case "${1##*/}" in run-*|offline-run-*) ;; *) return 1 ;; esac
+    for binary in "$1"/run-*.wandb; do
+        [ -f "$binary" ] && return 0
+    done
+    return 1
 }
 for spec in "$@"; do
-    leader=$(printf '%s' "$spec" | cut -d, -f1)
-    min=$(printf '%s' "$spec" | cut -d, -f2)
-    shift_pids=$(printf '%s' "$spec" | cut -d, -f3- | tr ',' ' ')
-    for pid in $shift_pids; do
+    leader=${spec%%,*}
+    fields=${spec#*,}
+    min=${fields%%,*}
+    pids=${fields#*,}
+    saved_ifs=$IFS
+    IFS=,
+    set -- $pids
+    IFS=$saved_ifs
+    for pid in "$@"; do
         cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || continue
         options=$(tr '\000' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -E '^(WANDB_DIR|WANDB_MODE)=')
         printf '%s\n' "$options" | grep -qx 'WANDB_MODE=disabled' && continue
         custom=$(printf '%s\n' "$options" | sed -n 's/^WANDB_DIR=//p' | head -1)
         case "$custom" in ""|/*) ;; *) custom="$cwd/$custom" ;; esac
         path=$(
-            for fd in /proc/"$pid"/fd/*; do
-                file=$(readlink "$fd" 2>/dev/null) || continue
+            files=$(find "/proc/$pid/fd" -maxdepth 1 \
+                \( -lname '*/run-*.wandb' -o -lname '*/logs/debug.log' -o -lname '*/logs/debug-internal.log' \) \
+                -printf '%l\n' 2>/dev/null)
+            while IFS= read -r file; do
                 case "$file" in
-                    */run-*.wandb) dir=$(dirname "$file") ;;
-                    */logs/debug.log|*/logs/debug-internal.log) dir=$(dirname "$(dirname "$file")") ;;
+                    */run-*.wandb) dir=${file%/*} ;;
+                    */logs/debug.log|*/logs/debug-internal.log) dir=${file%/logs/*} ;;
                     *) continue ;;
                 esac
                 valid_run "$dir" && { printf '%s\n' "$dir"; exit 0; }
-            done
+            done <<EOF
+$files
+EOF
             for root in "$custom/wandb" "$custom" "$cwd/wandb"; do
                 [ -n "$root" ] && [ "$root" != /wandb ] || continue
                 dir=$(readlink -f "$root/latest-run" 2>/dev/null)
@@ -314,6 +342,7 @@ exit 0
 # Read every known run in one SSH channel. Only transfer appended bytes, with a
 # bounded first read so very long histories don't block the live view indefinitely.
 _READ_RUNS = r"""
+date +%s
 while [ "$#" -ge 7 ]; do
     index=$1 file=$2 offset=$3 previous=$4 limit=$5 yaml_version=$6 pending=$7
     shift 7
@@ -350,7 +379,7 @@ class Monitor:
     def sample(self, client, gpus, run_command, *, live=False):
         started = time.monotonic()
         devices = tuple((gpu["index"], gpu["uuid"]) for gpu in gpus)
-        if devices != self.devices or started - self.scan_started >= (1.55 if live else 7):
+        if devices != self.devices or started - self.scan_started >= (1.35 if live else 7):
             self.paths = self._scan(client, gpus, run_command)
             self.runs = {path: run for path, run in self.runs.items() if path in self.paths}
             self.scan_started = started
@@ -360,12 +389,13 @@ class Monitor:
     def _scan(self, client, gpus, run_command):
         from . import expmon
 
-        code, output, _ = run_command(client, "sh -c " + shlex.quote(expmon._SCRIPT), 7)
-        if code:
+        code, output, _ = run_command(client, "sh -c " + shlex.quote("date +%s\n" + expmon._SCRIPT), 7)
+        stamp, _, output = output.partition("\n")
+        if code or not stamp.isdecimal():
             raise OSError("GPU 进程扫描失败")
         info = expmon.parse_round1(output)
         indices = {gpu["index"] for gpu in gpus}
-        groups = expmon.build_groups(info, time.time()) if info else []
+        groups = expmon.build_groups(info, int(stamp)) if info else []
         helpers = [group for group in groups if "/wandb/bin/wandb-" in group["cmd"]]
         training = []
         for group in groups:
@@ -396,9 +426,11 @@ class Monitor:
             args.extend((index, binary, offset, run.size or 0, run.read_size, version, int(run.pending)))
         command = "sh -c " + shlex.quote(_READ_RUNS) + " wandb-read " + shlex.join(map(str, args))
         code, output, _ = run_command(client, command, 7)
-        if code:
+        stamp, _, output = output.partition("\n")
+        if code or not stamp.isdecimal():
             raise OSError("W&B 训练数据读取失败")
-        now = time.time()
+        remote_now = int(stamp)
+        clock_offset = int(time.time()) - remote_now
         result = {}
         for row in output.splitlines():
             try:
@@ -407,7 +439,9 @@ class Monitor:
                 run = self._consume(path, int(size), int(offset), data, version, config)
                 if run.finished:
                     continue
-                progress = run.progress(now)
+                progress = run.progress(remote_now)
+                if progress["eta"] is not None:
+                    progress["eta"] += clock_offset
                 for gpu in self.paths[path]:
                     old = result.get(gpu)
                     if old is None or (progress["fraction"] is not None and old["fraction"] is None):

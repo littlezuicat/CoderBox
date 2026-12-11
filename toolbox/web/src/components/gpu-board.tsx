@@ -135,11 +135,11 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
 
 const wandbAgentPrompt = '安装wandb，微调训练代码，离线记录实验（含已完成epoch和总epochs）。软件会自动读取。'
 
-function TrainingSetup({ sample }: { sample: Sample }) {
+export function TrainingSetup({ sample, compact = false }: { sample?: Sample; compact?: boolean }) {
   const [open, setOpen] = useState(false)
   const [copyStatus, setCopyStatus] = useState('')
   const titleId = useId()
-  const available = sample.os === 'linux' && !stale(sample) && sample.gpus.some(gpu => needsTrainingSetup(sample, gpu))
+  const available = sample?.state === 'ok' && sample.os === 'linux' && !stale(sample) && sample.gpus.some(gpu => needsTrainingSetup(sample, gpu))
   if (!available && !open) return null
 
   const copyPrompt = async () => {
@@ -153,8 +153,11 @@ function TrainingSetup({ sample }: { sample: Sample }) {
   const codeStyle = { m: 0, px: 1.5, py: 1.1, bgcolor: 'action.hover', borderRadius: 1, overflowX: 'auto', userSelect: 'text', fontSize: 12 }
   return (
     <>
-      {available && <Button size="small" startIcon={<AddChartRounded />} sx={{ mt: 0.4, minHeight: 25, fontSize: 11.5 }}
-        onClick={(event) => { event.stopPropagation(); setCopyStatus(''); setOpen(true) }}>
+      {available && <Button size="small" startIcon={compact ? undefined : <AddChartRounded />}
+        sx={compact ? { ml: 'auto', flexShrink: 0, minWidth: 0, whiteSpace: 'nowrap', px: 0.5, py: 0.3, fontSize: 11.5 }
+          : { mt: 0.4, minHeight: 25, fontSize: 11.5 }}
+        onClick={(event) => { event.stopPropagation(); setCopyStatus(''); setOpen(true) }}
+        onDoubleClick={(event) => event.stopPropagation()}>
         接入训练监控
       </Button>}
       <Dialog open={open} onClose={() => setOpen(false)} aria-labelledby={titleId}
@@ -252,12 +255,9 @@ export function GpuMini({ sample, fallback, watchAlias }: { sample?: Sample; fal
     </Box>
   )
   return (
-    <>
-      <GpuTooltip sample={sample} watchAlias={watchAlias}>
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, mt: 0.4 }}>{line('负载', util)}{line('显存', mem)}</Box>
-      </GpuTooltip>
-      <TrainingSetup sample={sample} />
-    </>
+    <GpuTooltip sample={sample} watchAlias={watchAlias}>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, mt: 0.4 }}>{line('负载', util)}{line('显存', mem)}</Box>
+    </GpuTooltip>
   )
 }
 
@@ -291,16 +291,13 @@ export function GpuBars({ sample, fallback, compact, watchAlias }: { sample?: Sa
     </Box>
   )
   return (
-    <>
-      <GpuTooltip sample={sample} watchAlias={watchAlias}>
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: compact ? 0.3 : 0.6, mt: compact ? 0.2 : 0.6 }}>
-          <Typography noWrap sx={{ fontSize: compact ? 12 : 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.2 }}>{modelSummary(g)}</Typography>
-          {line('负载', util, `${Math.max(...g.map((x) => x.temp))}°C`)}
-          {line('显存', mem, `${gb(used)}/${gb(total)} G`)}
-        </Box>
-      </GpuTooltip>
-      <TrainingSetup sample={sample} />
-    </>
+    <GpuTooltip sample={sample} watchAlias={watchAlias}>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: compact ? 0.3 : 0.6, mt: compact ? 0.2 : 0.6 }}>
+        <Typography noWrap sx={{ fontSize: compact ? 12 : 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.2 }}>{modelSummary(g)}</Typography>
+        {line('负载', util, `${Math.max(...g.map((x) => x.temp))}°C`)}
+        {line('显存', mem, `${gb(used)}/${gb(total)} G`)}
+      </Box>
+    </GpuTooltip>
   )
 }
 

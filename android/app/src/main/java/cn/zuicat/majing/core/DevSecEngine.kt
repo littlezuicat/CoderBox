@@ -78,8 +78,9 @@ object DevSecEngine {
      * Pure UDP STUN Binding Request to Google & Cloudflare STUN servers (no WebView required!)
      * to detect public reflexive IPv4 address (WebRTC ICE leak equivalent).
      */
-    private fun probeStunPublicIps(): List<String> {
+    private fun probeStunPublicIps(): List<String>? {
         val found = linkedSetOf<String>()
+        var receivedBinding = false
         val servers = listOf("stun.l.google.com" to 19302, "stun.cloudflare.com" to 3478)
         for ((host, port) in servers) {
             runCatching {
@@ -92,17 +93,25 @@ object DevSecEngine {
                 DatagramSocket().use { sock ->
                     sock.soTimeout = 2500
                     val addr = InetAddress.getByName(host)
+                    sock.connect(addr, port)
                     sock.send(DatagramPacket(req.array(), 20, addr, port))
                     val buf = ByteArray(512)
                     val pkt = DatagramPacket(buf, buf.size)
                     sock.receive(pkt)
                     val len = pkt.length
+                    if (len < 20) return@use
+                    val header = ByteBuffer.wrap(buf, 0, len)
+                    if (header.short.toInt() != 0x0101) return@use
+                    val end = 20 + (header.short.toInt() and 0xFFFF)
+                    if (end > len || header.int != 0x2112A442) return@use
+                    if (!buf.copyOfRange(8, 20).contentEquals(txId)) return@use
+                    receivedBinding = true
                     var pos = 20
-                    while (pos + 4 <= len) {
+                    while (pos + 4 <= end) {
                         val attrType = ((buf[pos].toInt() and 0xFF) shl 8) or (buf[pos + 1].toInt() and 0xFF)
                         val attrLen = ((buf[pos + 2].toInt() and 0xFF) shl 8) or (buf[pos + 3].toInt() and 0xFF)
                         pos += 4
-                        if (pos + attrLen > len) break
+                        if (pos + attrLen > end) break
                         if ((attrType == 0x0020 || attrType == 0x0001) && attrLen >= 8 && buf[pos + 1].toInt() == 0x01) {
                             val ipBytes = ByteArray(4)
                             if (attrType == 0x0020) { // XOR-MAPPED-ADDRESS
@@ -121,7 +130,7 @@ object DevSecEngine {
                 }
             }
         }
-        return found.toList()
+        return if (receivedBinding) found.toList() else null
     }
 
     suspend fun runAllChecks(onUpdate: (DevSecItem) -> Unit) = withContext(Dispatchers.IO) {
@@ -243,22 +252,26 @@ object DevSecEngine {
             }
             val dStun = async {
                 val ips = probeStunPublicIps()
-                val leak = ips.any { it != claudeIp && claudeIp.isNotBlank() }
+                val leak = ips.orEmpty().any { it != claudeIp && claudeIp.isNotBlank() }
                 onUpdate(
                     DevSecItem(
                         "webrtc",
                         "WebRTC / STUN 泄露",
                         when {
+                            ips == null -> CheckState.UNKNOWN
                             ips.isEmpty() -> CheckState.PASS
+                            claudeIp.isBlank() -> CheckState.UNKNOWN
                             leak -> CheckState.WARN
                             else -> CheckState.PASS
                         },
                         when {
+                            ips == null -> "未收到 STUN 响应"
                             ips.isEmpty() -> "未暴露公网 UDP 出口"
+                            claudeIp.isBlank() -> "已检测到公网 UDP 出口，无法比较 Claude 出口"
                             leak -> "暴露非代理出口 IP"
                             else -> "与代理出口一致"
                         },
-                        ips.joinToString(", ")
+                        ips.orEmpty().joinToString(", ")
                     )
                 )
             }

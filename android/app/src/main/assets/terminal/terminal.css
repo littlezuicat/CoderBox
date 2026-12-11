@@ -1,0 +1,11 @@
+body {
+  margin: 0;
+  background: #101318;
+  overflow: hidden;
+}
+
+#terminal {
+  position: fixed;
+  inset: 0;
+  padding: 4px;
+}

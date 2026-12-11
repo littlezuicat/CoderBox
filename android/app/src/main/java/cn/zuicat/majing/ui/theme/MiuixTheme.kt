@@ -2,8 +2,11 @@ package cn.zuicat.majing.ui.theme
 
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -44,7 +47,37 @@ fun MiuixMajingTheme(
             CompositionLocalProvider(
                 LocalContentColor provides MiuixTheme.colorScheme.onBackground,
             ) {
-                content()
+                val colors = MiuixTheme.colorScheme
+                val colorScheme = remember(colors, darkTheme) {
+                    val base = if (darkTheme) darkColorScheme() else lightColorScheme()
+                    base.copy(
+                        primary = colors.primary,
+                        onPrimary = colors.onPrimary,
+                        primaryContainer = colors.primaryContainer,
+                        onPrimaryContainer = colors.onPrimaryContainer,
+                        secondary = colors.secondary,
+                        onSecondary = colors.onSecondary,
+                        secondaryContainer = colors.secondaryContainer,
+                        onSecondaryContainer = colors.onSecondaryContainer,
+                        background = colors.background,
+                        onBackground = colors.onBackground,
+                        surface = colors.surface,
+                        onSurface = colors.onSurface,
+                        surfaceContainer = colors.surfaceContainer,
+                        surfaceContainerHigh = colors.surfaceContainerHigh,
+                        surfaceContainerHighest = colors.surfaceContainerHighest,
+                        surfaceVariant = colors.surfaceVariant,
+                        onSurfaceVariant = colors.onSurfaceVariantSummary,
+                        surfaceTint = colors.primary,
+                        error = colors.error,
+                        onError = colors.onError,
+                        errorContainer = colors.errorContainer,
+                        onErrorContainer = colors.onErrorContainer,
+                        outline = colors.outline,
+                        outlineVariant = colors.dividerLine,
+                    )
+                }
+                MaterialTheme(colorScheme = colorScheme, content = content)
             }
         }
     )

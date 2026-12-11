@@ -1,13 +1,13 @@
 package cn.zuicat.majing.ui.viewmodel
 
 import android.content.SharedPreferences
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import cn.zuicat.majing.core.AccountClient
 import cn.zuicat.majing.core.DeviceIdentity
 import cn.zuicat.majing.data.repository.HostRepository
 import cn.zuicat.majing.data.repository.SettingsRepositoryImpl
-import cn.zuicat.majing.ui.UiMode
 import cn.zuicat.majing.ui.screen.settings.SettingsUiState
 import cn.zuicat.majing.ui.theme.ColorMode
 import kotlinx.coroutines.Job
@@ -26,13 +26,15 @@ class SettingsViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(readPrefs(SettingsUiState()))
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
-    private val _loginWaitCode = MutableStateFlow<String?>(null)
-    val loginWaitCode: StateFlow<String?> = _loginWaitCode.asStateFlow()
+    private val _pendingLogin = MutableStateFlow<PendingAccountLogin?>(null)
+    val pendingLogin = _pendingLogin.asStateFlow()
 
     private val _toast = MutableStateFlow("")
     val toast: StateFlow<String> = _toast.asStateFlow()
 
     private var pollJob: Job? = null
+
+    data class PendingAccountLogin(val userCode: String, val verificationUrl: String)
 
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         _uiState.update { readPrefs(it) }
@@ -86,54 +88,43 @@ class SettingsViewModel : ViewModel() {
     }
 
     fun startAccountLogin(onOpenUrl: (String) -> Unit) {
-        pollJob?.cancel()
-        viewModelScope.launch {
+        if (pollJob?.isActive == true) return
+        pollJob = viewModelScope.launch {
             val res = AccountClient.startLogin()
             if (res.isFailure) {
                 _toast.value = res.exceptionOrNull()?.message ?: "无法发起授权登录"
                 return@launch
             }
             val start = res.getOrThrow()
-            _loginWaitCode.value = start.userCode
+            _pendingLogin.value = PendingAccountLogin(start.userCode, start.verificationUrl)
             onOpenUrl(start.verificationUrl)
-            pollJob = viewModelScope.launch {
-                val deadline = System.currentTimeMillis() + start.expiresIn * 1000L
-                while (isActive && System.currentTimeMillis() < deadline) {
-                    delay(2500)
-                    when (val p = AccountClient.pollLogin(start.deviceCode)) {
-                        AccountClient.PollResult.Pending -> Unit
-                        is AccountClient.PollResult.Ok -> {
-                            _loginWaitCode.value = null
-                            _toast.value = "登录成功：${p.profile.name}"
-                            refreshDynamic()
-                            return@launch
-                        }
-                        AccountClient.PollResult.Denied -> {
-                            _loginWaitCode.value = null
-                            _toast.value = "你拒绝了本次授权"
-                            return@launch
-                        }
-                        AccountClient.PollResult.Expired -> {
-                            _loginWaitCode.value = null
-                            _toast.value = "授权请求已过期，请重试"
-                            return@launch
-                        }
-                        is AccountClient.PollResult.Error -> {
-                            _loginWaitCode.value = null
-                            _toast.value = p.message
-                            return@launch
-                        }
+            val deadline = SystemClock.elapsedRealtime() + start.expiresIn * 1000L
+            while (isActive) {
+                delay(2500)
+                if (SystemClock.elapsedRealtime() >= deadline) break
+                val message = when (val result = AccountClient.pollLogin(start.deviceCode)) {
+                    AccountClient.PollResult.Pending -> continue
+                    is AccountClient.PollResult.Ok -> {
+                        refreshDynamic()
+                        "登录成功：${result.profile.name}"
                     }
+                    AccountClient.PollResult.Denied -> "已拒绝本次授权"
+                    AccountClient.PollResult.Expired -> "授权请求已过期，请重试"
+                    is AccountClient.PollResult.Error -> result.message
                 }
-                _loginWaitCode.value = null
+                _pendingLogin.value = null
+                _toast.value = message
+                return@launch
             }
+            _pendingLogin.value = null
+            _toast.value = "授权请求已过期，请重试"
         }
     }
 
     fun cancelAccountLogin() {
         pollJob?.cancel()
         pollJob = null
-        _loginWaitCode.value = null
+        _pendingLogin.value = null
     }
 
     fun unbindAccount() {
@@ -191,7 +182,6 @@ class SettingsViewModel : ViewModel() {
     }
 
     private fun readPrefs(cur: SettingsUiState): SettingsUiState = cur.copy(
-        uiMode = repo.uiMode,
         checkUpdate = repo.checkUpdate,
         themeMode = repo.themeMode,
         miuixMonet = repo.miuixMonet,
@@ -211,7 +201,6 @@ class SettingsViewModel : ViewModel() {
         logLevel = repo.logLevel,
     )
 
-    fun setUiMode(mode: UiMode) { repo.uiMode = mode.value }
     fun setCheckUpdate(enabled: Boolean) { repo.checkUpdate = enabled }
     fun setThemeMode(mode: Int) { repo.themeMode = mode }
     fun setMiuixMonet(enabled: Boolean) {

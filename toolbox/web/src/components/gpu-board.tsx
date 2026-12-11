@@ -2,7 +2,7 @@
 // 同时导出左侧主机列表里用的迷你双条（GpuMini / GpuBars）和状态 hook（useGpu）。
 import LocalFireDepartmentRounded from '@mui/icons-material/LocalFireDepartmentRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { alpha, Box, CircularProgress, Divider, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Box, ButtonBase, CircularProgress, Divider, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
 import { keyframes } from '@mui/material/styles'
 import { useEffect, useState, type ReactElement } from 'react'
 
@@ -14,7 +14,6 @@ type Training = {
   name: string
   fraction: number | null
   eta: number | null
-  completed: { unit: 'epoch' | 'step' | 'seconds'; value: number } | null
 }
 export type Sample = {
   t: number; state: 'ok' | 'nogpu' | 'error'; os?: string; error?: string; gpus: Gpu[]
@@ -99,22 +98,13 @@ function TrainingFlame() {
 function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Training; now: number; isStale: boolean }) {
   const fraction = training?.fraction ?? null
   const eta = training?.eta ?? null
-  const completed = training?.completed
   const hasTotal = fraction !== null
   const finishing = fraction === 1
   const estimated = eta !== null && eta >= now
   const estimating = hasTotal && !finishing && !estimated
-  const showBar = !training || hasTotal
-  let label = '训练中'
+  let label = isStale ? '状态未更新' : '空闲'
   if (hasTotal) {
     label = finishing ? '收尾中' : estimated ? trainingEta(eta, now) : '正在估算结束时间'
-  } else if (!training) {
-    label = isStale ? '状态未更新' : isIdle(gpu) ? '空闲' : '占用中'
-  } else if (completed?.unit === 'seconds') {
-    label = '已运行 ' + fmtDur(completed.value)
-  } else if (completed) {
-    const count = completed.value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-    label = '已训练 ' + count + (completed.unit === 'epoch' ? ' 轮' : ' 步')
   }
 
   return (
@@ -123,19 +113,70 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
       <Box sx={{ display: 'flex', flex: '0 0 16px' }}>
         {training && <TrainingFlame />}
       </Box>
-      {showBar && <>
-        <Box component="strong" sx={{ minWidth: '4.5ch' }}>{hasTotal ? Math.floor(fraction * 1000) / 10 + '%' : '—'}</Box>
-        <LinearProgress
-          aria-hidden={!hasTotal}
-          aria-label={hasTotal ? 'GPU' + gpu.index + (estimating ? ' 正在估算结束时间' : ' 训练进度') : undefined}
-          variant={estimating ? 'indeterminate' : 'determinate'} value={(fraction ?? 0) * 100}
-          sx={{ flex: 1, minWidth: 32, height: 4, borderRadius: 2, bgcolor: 'rgba(255,255,255,.22)',
-            '& .MuiLinearProgress-bar': { bgcolor: '#8cc2ff', borderRadius: 2, animationDuration: '4s' },
-            '@media (prefers-reduced-motion: reduce)': { '& .MuiLinearProgress-bar': { animation: 'none' } },
-          }} />
-      </>}
+      <Box component="strong" sx={{ minWidth: '4.5ch' }}>{hasTotal ? Math.floor(fraction * 1000) / 10 + '%' : '—'}</Box>
+      <LinearProgress
+        aria-hidden={!hasTotal}
+        aria-label={hasTotal ? 'GPU' + gpu.index + (estimating ? ' 正在估算结束时间' : ' 训练进度') : undefined}
+        variant={estimating ? 'indeterminate' : 'determinate'} value={(fraction ?? 0) * 100}
+        sx={{ flex: 1, minWidth: 32, height: 4, borderRadius: 2, bgcolor: 'rgba(255,255,255,.22)',
+          '& .MuiLinearProgress-bar': { bgcolor: '#8cc2ff', borderRadius: 2, animationDuration: '4s' },
+          '@media (prefers-reduced-motion: reduce)': { '& .MuiLinearProgress-bar': { animation: 'none' } },
+        }} />
       <Box component="span" sx={{ color: hasTotal ? 'rgba(255,255,255,.86)' : 'inherit' }}>{label}</Box>
     </Box>
+  )
+}
+
+const wandbAgentPrompt = `请检查当前项目的训练入口和配置，在服务器实际运行该项目的 Python 环境中用 python -m pip install wandb 安装 W&B。以最小改动为训练增加离线 W&B 记录，保持训练逻辑和启动方式。
+
+- 初始化 W&B 时设 mode="offline"，把本次训练配置里的总轮数以数值写入 config["epochs"]。项目已有 W&B 初始化时复用现有 Run。
+- 每完成一轮，用 wandb.log({"epoch": 已完成的轮数}) 记录从 1 开始的累计轮数。项目按步训练时，用 config["max_steps"] 记录总步数，用 wandb.log({"global_step": 已完成的步数}) 更新进度。
+- 多进程或多卡训练时只由主进程记录，文件保存在训练工作目录的 wandb/ 下。
+
+码境工具箱会自动查找服务器上 wandb/ 里的本地文件，显示训练进度。完成后请告诉我改动的位置和使用的记录字段。`
+
+function GpuTooltipCard({ gpu, training, untracked, now, isStale }: {
+  gpu: Gpu; training?: Training; untracked: boolean; now: number; isStale: boolean
+}) {
+  const [copyStatus, setCopyStatus] = useState('')
+  const showPrompt = !isStale && training?.fraction == null && (!!training || untracked || !isIdle(gpu))
+  const heading = (
+    <Box component="span" sx={{ display: 'flex', alignItems: 'baseline', gap: 1.1, fontSize: 12, whiteSpace: 'nowrap',
+      fontVariantNumeric: 'tabular-nums', '& small': { fontSize: 'inherit', color: 'rgba(255,255,255,.77)' } }}>
+      <strong>GPU{gpu.index}</strong>
+      <span><small>负载</small> {gpu.util}%</span>
+      <span><small>显存</small> {gb(gpu.mem_used)}/{gb(gpu.mem_total)} GB</span>
+    </Box>
+  )
+  const padding = { px: '8px', py: '4px' }
+  if (!showPrompt) {
+    return (
+      <Box sx={padding}>
+        {heading}
+        <TrainingLine gpu={gpu} training={training} now={now} isStale={isStale} />
+      </Box>
+    )
+  }
+
+  const copyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(wandbAgentPrompt)
+      setCopyStatus('已复制提示词')
+    } catch {
+      setCopyStatus('复制失败，点我重试')
+    }
+  }
+  return (
+    <ButtonBase disableRipple onClick={copyPrompt} sx={{ ...padding, width: '100%', display: 'block',
+      textAlign: 'left', borderRadius: 'inherit', '&:hover, &.Mui-focusVisible': { bgcolor: 'rgba(255,255,255,.1)' } }}>
+      {heading}
+      <Box component="span" sx={{ display: 'block', mt: 0.35, fontSize: 13, color: 'rgba(255,255,255,.9)' }}>
+        <span>加几行代码，自动显示训练进度和预计结束时间</span>
+        <Box component="span" aria-live="polite" sx={{ display: 'block', color: '#c0ddff' }}>
+          {copyStatus || '点击复制提示词，交给 AI 修改'}
+        </Box>
+      </Box>
+    </ButtonBase>
   )
 }
 
@@ -152,31 +193,16 @@ function GpuTooltip({ sample, watchAlias, children }: { sample: Sample; watchAli
   const now = Date.now() / 1000
   const isStale = stale(sample)
   const details = (
-    <Stack divider={<Divider sx={{ mx: 0.9, my: 0.45, borderColor: 'rgba(255,255,255,.16)' }} />}>
-      {sample.gpus.map((gpu) => {
-        const training = isStale ? undefined : sample.training?.[gpu.uuid]
-        const untracked = !isStale && !training && sample.training_untracked?.includes(gpu.uuid)
-        return (
-          <div key={gpu.uuid || gpu.index}>
-            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.1, fontSize: 12, whiteSpace: 'nowrap',
-              fontVariantNumeric: 'tabular-nums', '& small': { fontSize: 'inherit', color: 'rgba(255,255,255,.77)' } }}>
-              <strong>GPU{gpu.index}</strong>
-              <span><small>负载</small> {gpu.util}%</span>
-              <span><small>显存</small> {gb(gpu.mem_used)}/{gb(gpu.mem_total)} GB</span>
-            </Box>
-            {untracked ? (
-              <Box sx={{ mt: 0.35, fontSize: 13, color: 'rgba(255,255,255,.86)' }}>
-                服务器 <code>pip install wandb</code>，记录进度和总量
-              </Box>
-            ) : (
-              <TrainingLine gpu={gpu} training={training} now={now} isStale={isStale} />
-            )}
-          </div>
-        )
-      })}
+    <Stack sx={{ borderRadius: 'inherit' }} divider={<Divider sx={{ mx: '15px', borderColor: 'rgba(255,255,255,.16)' }} />}>
+      {sample.gpus.map((gpu) => (
+        <GpuTooltipCard key={gpu.uuid || gpu.index} gpu={gpu} now={now} isStale={isStale}
+          training={isStale ? undefined : sample.training?.[gpu.uuid]}
+          untracked={sample.training_untracked?.includes(gpu.uuid) ?? false} />
+      ))}
     </Stack>
   )
-  return <Tooltip title={details} placement="right" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>{children}</Tooltip>
+  return <Tooltip title={details} placement="right" leaveDelay={220} slotProps={{ tooltip: { sx: { p: 0 } } }}
+    onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>{children}</Tooltip>
 }
 
 // ----------------------------------------------------------------------------------- 左侧主机列表里的迷你双条（上：负载，下：显存）

@@ -85,8 +85,7 @@ class MajingApplication : Application(), ViewModelStoreOwner {
     fun rustDocumentStorage(request: String): String {
         return runCatching {
             val cls = Class.forName("com.carriez.flutter_hbb.DocumentStorage")
-            val ctor = cls.getConstructor(android.content.Context::class.java)
-            val inst = ctor.newInstance(this)
+            val inst = cls.getMethod("shared", android.content.Context::class.java).invoke(null, this)
             cls.getMethod("request", String::class.java).invoke(inst, request) as String
         }.getOrDefault("""{"ok":false,"error":"unavailable"}""")
     }

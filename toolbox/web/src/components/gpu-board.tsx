@@ -50,14 +50,11 @@ export function useGpu(watch: boolean) {
 
 function trainingEta(eta: number, now: number) {
   const remaining = eta - now
-  if (remaining > 86400) {
-    const date = new Intl.DateTimeFormat('zh-CN', {
-      year: new Date(eta * 1000).getFullYear() === new Date(now * 1000).getFullYear() ? undefined : 'numeric',
-      month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
-    }).format(eta * 1000)
-    return '预计 ' + date + ' 结束'
-  }
-  return remaining < 60 ? '预计 1 分钟内结束' : '预计 ' + fmtDur(remaining) + '后结束'
+  if (remaining < 60) return '预计 1m 内结束'
+  const duration = remaining < 3600
+    ? Math.floor(remaining / 60) + 'm'
+    : Math.round(remaining / 360) / 10 + 'h'
+  return '预计 ' + duration + ' 后结束'
 }
 
 const networkLayers = [[5, 15], [2, 10, 18], [5, 15]].map(

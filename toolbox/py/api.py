@@ -350,8 +350,9 @@ class Api:
         return {"level": mlog.current_level(), "path": mlog.log_path(), "size": n}
 
     def log_set_level(self, level):
-        """切换日志档位：off / info / debug，立即生效。"""
+        """切换调试日志：off / debug，立即生效。"""
         from majing import log as mlog
+        level = mlog.normalize_level(level)
         if level not in mlog.LEVELS:
             return {"ok": False, "error": "不认识的档位。"}
         logging.getLogger("majing").info("日志档位：%s → %s", mlog.current_level(), level)

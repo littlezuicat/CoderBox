@@ -4,10 +4,9 @@ import CropSquareRounded from '@mui/icons-material/CropSquareRounded'
 import DescriptionOutlined from '@mui/icons-material/DescriptionOutlined'
 import FilterNoneRounded from '@mui/icons-material/FilterNoneRounded'
 import HorizontalRuleRounded from '@mui/icons-material/HorizontalRuleRounded'
-import CheckCircleOutline from '@mui/icons-material/CheckCircleOutline'
 import ErrorOutline from '@mui/icons-material/ErrorOutline'
 import SyncRounded from '@mui/icons-material/SyncRounded'
-import { alpha, Box, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, List, ListItem, ListItemButton, ListItemIcon, ListItemText, Paper, ThemeProvider, Typography } from '@mui/material'
+import { alpha, Box, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Paper, ThemeProvider } from '@mui/material'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import Logo from './components/logo'
@@ -36,25 +35,8 @@ const NAV = [
   { key: 'settings', label: '设置', icon: <NavIcon k="settings" />, Page: memo(SettingsPage), files: '' },
 ]
 
-// 顶部栏（新布局）里每项压成两个字，完整名字放在悬停提示里
+// 顶部栏里每项压成两个字，完整名字放在悬停提示里
 const SHORT: Record<string, string> = { files: '文件', ssh: '主机', security: '安全', library: '图书馆', online: '工具', settings: '设置' }
-
-function NavItem({ selected, icon, children, onClick }: any) {
-  return (
-    <ListItem sx={{ py: 0.5, maxWidth: 250, mx: 'auto', padding: '4px 0px' }}>
-      <ListItemButton selected={selected} onClick={onClick}
-        sx={[{ borderRadius: 2, marginLeft: 1.25, paddingLeft: 1, paddingRight: 1, marginRight: 1.25, cursor: 'pointer', '& .MuiListItemText-primary': { color: 'text.primary', fontWeight: '700' } },
-          ({ palette: { mode, primary } }: any) => {
-            const bgcolor = mode === 'light' ? alpha(primary.main, 0.15) : alpha(primary.main, 0.35)
-            const color = mode === 'light' ? '#1f1f1f' : '#ffffff'
-            return { '&.Mui-selected': { bgcolor }, '&.Mui-selected:hover': { bgcolor }, '&.Mui-selected .MuiListItemText-primary': { color } }
-          }]}>
-        <ListItemIcon sx={{ color: 'text.primary', marginLeft: '6px', cursor: 'inherit' }}>{icon}</ListItemIcon>
-        <ListItemText sx={{ textAlign: 'center', marginLeft: '-35px' }} primary={children} />
-      </ListItemButton>
-    </ListItem>
-  )
-}
 
 export default function App() {
   const [ready, setReady] = useState(false)
@@ -62,7 +44,6 @@ export default function App() {
   const [sysDark, setSysDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
   const mode: 'light' | 'dark' = pref === 'system' ? (sysDark ? 'dark' : 'light') : pref
   const [page, setPage] = useState(0)
-  const [top, setTop] = useState(true)         // 新布局 demo：功能在顶部，SSH 页是 VS Code 式工作区
   const [upd, setUpd] = useState<{ state: string; text: string }>({ state: 'ok', text: '最新' })
   const [macRelease, setMacRelease] = useState<{ text: string; url: string } | null>(null)
   const [version, setVersion] = useState('')
@@ -76,7 +57,6 @@ export default function App() {
       const q = new URLSearchParams(location.search)
       const t = i.settings?.theme
       setPref(q.get('dark') ? 'dark' : t === 'dark' || t === 'system' ? t : 'light')
-      setTop(q.get('layout') === 'ide' ? true : q.get('layout') === 'side' ? false : i.settings?.layout_demo !== false)
       const pq = q.get('page')
       const pk = pq === 'ppt' || pq === 'convert' || pq === 'pdf' ? 'files' : pq
       const k = NAV.findIndex((n) => n.key === pk); if (k >= 0) setPage(k)
@@ -117,7 +97,7 @@ export default function App() {
   useEffect(() => { if (ready && appMode === 'app') api.set_titlebar(mode) }, [mode, ready, appMode])
   // 弹窗（MUI 遮罩）打开时，顶栏里原生的那一块也要压暗：监听遮罩出现/消失，告诉后端。（菜单的遮罩是透明的，不算）
   useEffect(() => {
-    if (!ready || appMode !== 'app' || !top || !isReal()) return
+    if (!ready || appMode !== 'app' || !isReal()) return
     let dim = false
     // 按遮罩当前的真实不透明度判断（关闭时 MUI 会让遮罩留在 DOM 里一小会儿，只是 opacity 变 0），所以 style/class 变化也要看；下一帧合并一次
     const check = () => {
@@ -129,7 +109,7 @@ export default function App() {
     const mo = new MutationObserver(sched)
     mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
     return () => { mo.disconnect(); cancelAnimationFrame(raf); if (dim) api.win_dim(false) }
-  }, [ready, appMode, top])
+  }, [ready, appMode])
   // 允许把文件拖进窗口。这里必须是页面自己的轻量监听：pywebview 的 DOM dragover 处理器每次都要把整个事件序列化发给 Python，
   // 拖动时会把页面主线程占满（定时器停摆、框不变色、入队要等几秒），所以 main.py 只登记 drop，dragover 由这里放行。
   useEffect(() => {
@@ -177,11 +157,11 @@ export default function App() {
     }
   })
 
-  // 新布局用顶部栏当标题栏：去掉系统标题栏（旧布局恢复）；最大化状态要跟着窗口变化，好换最大化/还原图标
+  // 用顶部栏当标题栏：去掉系统标题栏；最大化状态要跟着窗口变化，好换最大化/还原图标
   const [zoomed, setZoomed] = useState(false)
   // 原生标题栏按钮（最小化/最大化/关闭由 Windows 画在右上角，悬停最大化有贴靠布局浮层）：后端返回按钮区大小（CSS 像素），这里给它留出位置
   const [cap, setCap] = useState<{ w: number; h: number } | null>(null)
-  useEffect(() => { if (ready && appMode === 'app' && platform !== 'darwin') Promise.resolve(api.win_borderless(top)).then((r: any) => setCap(r && r.w ? r : null)).catch(() => setCap(null)) }, [top, ready, appMode, platform])
+  useEffect(() => { if (ready && appMode === 'app' && platform !== 'darwin') Promise.resolve(api.win_borderless(true)).then((r: any) => setCap(r && r.w ? r : null)).catch(() => setCap(null)) }, [ready, appMode, platform])
   // 顶栏空白处：按下 = 交给 Windows 的标题栏拖动（移动 / 最大化时下拖还原 / 拖到屏幕边缘贴边分屏）；系统拖动会吞掉鼠标松开，所以双击自己用时间间隔判断
   const [nativeDrag, setNativeDrag] = useState(false)
   useEffect(() => { if (ready && appMode === 'app' && isReal() && platform !== 'darwin') Promise.resolve(api.win_native_drag()).then((ok: any) => setNativeDrag(!!ok)).catch(() => { /* */ }) }, [ready, appMode, platform])
@@ -199,7 +179,7 @@ export default function App() {
     if (blankRef.current) ro.observe(blankRef.current)
     window.addEventListener('resize', send)
     return () => { ro.disconnect(); window.removeEventListener('resize', send) }
-  }, [cap, top])
+  }, [cap])
   const lastBarDown = useRef(0)
   const barDown = useCallback((e: { button: number; target: unknown; currentTarget: unknown }) => {
     if (nativeDrag || e.button !== 0 || e.target !== e.currentTarget) return
@@ -219,86 +199,47 @@ export default function App() {
     if (m !== 'system' && isReal()) { try { await api.set_titlebar(m) } catch { /* 失败就直接切 */ } }
     setPref(m); api.settings_set('theme', m)
   }, [])      // 引用要稳定，页面组件才能 memo
-  const changeTop = useCallback((v: boolean) => { setTop(v); api.settings_set('layout_demo', v) }, [])
   if (!ready) return null
   if (appMode !== 'app') return <ThemeProvider theme={theme}>{appMode === 'installer' ? <Installer /> : <Uninstaller />}</ThemeProvider>
-  if (top) {
-    const showWinBtns = isReal() && !cap && platform !== 'darwin'
-    // 新布局（demo）：功能放顶部一行，下面整块给内容；SSH 页是“主机列表 + VS Code 式工作区”
-    return (
-      <ThemeProvider theme={theme}>
-        {releaseDialog}
-        <Paper square elevation={0} className="windows layout" sx={({ palette }) => ({ bgcolor: palette.background.paper })}>
-          <Box onMouseDown={barDown}
-            sx={{ flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 1.5, pr: cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
-              ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *:not(.btns)': { WebkitAppRegion: 'no-drag' } } : {}) }}>
-            <Logo dark={mode === 'dark'} height={17} style={{ display: 'block', marginRight: 12, flexShrink: 0 }} />
-            {NAV.map((n, i) => (
-              <Box key={n.key} onClick={() => setPage(i)} title={n.label}
-                sx={({ palette: { mode: m, primary } }) => ({ display: 'flex', alignItems: 'center', gap: 0.6, px: 1.1, height: 28, borderRadius: 1.5, cursor: 'pointer', flexShrink: 0, whiteSpace: 'nowrap', fontSize: 13, fontWeight: i === page ? 600 : 400, color: i === page ? 'text.primary' : 'text.secondary',
-                  '& svg': { fontSize: 15, opacity: i === page ? 1 : 0.8 }, bgcolor: i === page ? alpha(primary.main, m === 'light' ? 0.1 : 0.25) : 'transparent', '&:hover': { bgcolor: i === page ? undefined : 'action.hover', color: 'text.primary' } })}>
-                {n.icon}{SHORT[n.key] || n.label}
-              </Box>
-            ))}
-            <Box ref={blankRef} sx={{ flex: 1, alignSelf: 'stretch', ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
-            {/* 正常（已是最新）时不显示版本号；只在更新中/更新出错时显示一条状态 */}
-            {upd.state !== 'ok' && <Box title={upd.text} sx={{ display: 'flex', alignItems: 'center', gap: 0.7, color: 'text.secondary', fontSize: 12, flexShrink: 0, mr: showWinBtns ? 1.5 : 0, '@media (max-width: 940px)': { display: 'none' }, ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }}>
-              {upd.state === 'busy' ? <SyncRounded sx={{ fontSize: 16 }} color="primary" /> : upd.state === 'err' ? <ErrorOutline sx={{ fontSize: 16 }} color="error" /> : null}
-              {upd.text}
-            </Box>}
-            {showWinBtns && (
-              <Box className="btns" sx={{ display: 'flex', alignSelf: 'stretch', flexShrink: 0 }}>
-                {[
-                  { t: '最小化', f: () => api.win_cmd('min'), i: <HorizontalRuleRounded sx={{ fontSize: 18 }} /> },
-                  { t: zoomed ? '还原' : '最大化', f: () => api.win_cmd('toggle'), i: zoomed ? <FilterNoneRounded sx={{ fontSize: 14 }} /> : <CropSquareRounded sx={{ fontSize: 16 }} /> },
-                  { t: '关闭', f: () => api.win_cmd('close'), i: <CloseRounded sx={{ fontSize: 17 }} />, close: true },
-                ].map((b) => (
-                  <Box key={b.t} title={b.t} onClick={b.f}
-                    sx={{ width: 46, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'default', color: 'text.secondary',
-                      '&:hover': { bgcolor: b.close ? '#e81123' : 'action.hover', color: b.close ? '#fff' : 'text.primary' } }}>{b.i}</Box>
-                ))}
-              </Box>
-            )}
-          </Box>
-          <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
-            {NAV.map((n, i) => <div key={n.key} style={{ display: i === page ? 'block' : 'none', height: '100%' }}><n.Page pref={pref} setPref={changePref} version={version} active={i === page} top={top} setTop={changeTop} ide={n.key === 'ssh'} /></div>)}
-          </Box>
-        </Paper>
-        <ShareToast />
-        <ShareApprovalDialog />
-      </ThemeProvider>
-    )
-  }
+  const showWinBtns = isReal() && !cap && platform !== 'darwin'
   return (
     <ThemeProvider theme={theme}>
       {releaseDialog}
       <Paper square elevation={0} className="windows layout" sx={({ palette }) => ({ bgcolor: palette.background.paper })}>
-        <div className="layout-content">
-          <div className="layout-content__left">
-            <div className="the-logo" style={{ margin: '0 10px', padding: '14px 0 0', flex: '0 0 84px', height: 84, alignSelf: 'auto' }}>
-              <div style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3 }}>
-                <Logo dark={mode === 'dark'} height={25} style={{ display: 'block' }} />
-                <Typography sx={{ fontSize: 12.5, letterSpacing: '0.35em', mr: '-0.35em', color: 'text.primary', lineHeight: 1.2, userSelect: 'none' }}>码境工具箱</Typography>
-              </div>
-            </div>
-            <div style={{ flex: '0 0 1px', height: 1, margin: '0 26px 6px', background: 'var(--divider-color)' }} />
-            <List className="the-menu">
-              {NAV.map((n, i) => <NavItem key={n.key} selected={i === page} icon={n.icon} onClick={() => setPage(i)}>{n.label}</NavItem>)}
-            </List>
-            <div className="the-traffic">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderRadius: 12, background: mode === 'dark' ? '#282a36' : '#fff' }} title={upd.text}>
-                {upd.state === 'busy' ? <SyncRounded fontSize="small" color="primary" /> : upd.state === 'err' ? <ErrorOutline fontSize="small" color="error" /> : <CheckCircleOutline fontSize="small" color="success" />}
-                <Typography variant="body2" sx={{ fontSize: 12.5, lineHeight: 1.3 }}>{upd.state === 'ok' ? `v${version} · ${upd.text}` : upd.text}</Typography>
-              </div>
-            </div>
-          </div>
-          <div className="layout-content__right">
-            <div className="the-bar"></div>
-            <div className="the-content">
-              {NAV.map((n, i) => <div key={n.key} style={{ display: i === page ? 'block' : 'none', height: '100%' }}><n.Page pref={pref} setPref={changePref} version={version} active={i === page} top={top} setTop={changeTop} /></div>)}
-            </div>
-          </div>
-        </div>
+        <Box onMouseDown={barDown}
+          sx={{ flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 1.5, pr: cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
+            ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *:not(.btns)': { WebkitAppRegion: 'no-drag' } } : {}) }}>
+          <Logo dark={mode === 'dark'} height={17} style={{ display: 'block', marginRight: 12, flexShrink: 0 }} />
+          {NAV.map((n, i) => (
+            <Box key={n.key} onClick={() => setPage(i)} title={n.label}
+              sx={({ palette: { mode: m, primary } }) => ({ display: 'flex', alignItems: 'center', gap: 0.6, px: 1.1, height: 28, borderRadius: 1.5, cursor: 'pointer', flexShrink: 0, whiteSpace: 'nowrap', fontSize: 13, fontWeight: 700, color: i === page ? 'text.primary' : 'text.secondary',
+                '& svg': { fontSize: 15, strokeWidth: 0.7, opacity: i === page ? 1 : 0.8 }, bgcolor: i === page ? alpha(primary.main, m === 'light' ? 0.1 : 0.25) : 'transparent', '&:hover': { bgcolor: i === page ? undefined : 'action.hover', color: 'text.primary' } })}>
+              {n.icon}{SHORT[n.key] || n.label}
+            </Box>
+          ))}
+          <Box ref={blankRef} sx={{ flex: 1, alignSelf: 'stretch', ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
+          {/* 正常（已是最新）时不显示版本号；只在更新中/更新出错时显示一条状态 */}
+          {upd.state !== 'ok' && <Box title={upd.text} sx={{ display: 'flex', alignItems: 'center', gap: 0.7, color: 'text.secondary', fontSize: 12, flexShrink: 0, mr: showWinBtns ? 1.5 : 0, '@media (max-width: 940px)': { display: 'none' }, ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }}>
+            {upd.state === 'busy' ? <SyncRounded sx={{ fontSize: 16 }} color="primary" /> : upd.state === 'err' ? <ErrorOutline sx={{ fontSize: 16 }} color="error" /> : null}
+            {upd.text}
+          </Box>}
+          {showWinBtns && (
+            <Box className="btns" sx={{ display: 'flex', alignSelf: 'stretch', flexShrink: 0 }}>
+              {[
+                { t: '最小化', f: () => api.win_cmd('min'), i: <HorizontalRuleRounded sx={{ fontSize: 18 }} /> },
+                { t: zoomed ? '还原' : '最大化', f: () => api.win_cmd('toggle'), i: zoomed ? <FilterNoneRounded sx={{ fontSize: 14 }} /> : <CropSquareRounded sx={{ fontSize: 16 }} /> },
+                { t: '关闭', f: () => api.win_cmd('close'), i: <CloseRounded sx={{ fontSize: 17 }} />, close: true },
+              ].map((b) => (
+                <Box key={b.t} title={b.t} onClick={b.f}
+                  sx={{ width: 46, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'default', color: 'text.secondary',
+                    '&:hover': { bgcolor: b.close ? '#e81123' : 'action.hover', color: b.close ? '#fff' : 'text.primary' } }}>{b.i}</Box>
+              ))}
+            </Box>
+          )}
+        </Box>
+        <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
+          {NAV.map((n, i) => <div key={n.key} style={{ display: i === page ? 'block' : 'none', height: '100%' }}><n.Page pref={pref} setPref={changePref} version={version} active={i === page} ide={n.key === 'ssh'} /></div>)}
+        </Box>
       </Paper>
       <ShareToast />
       <ShareApprovalDialog />

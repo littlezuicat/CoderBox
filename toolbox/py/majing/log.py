@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
-"""日志。三档（设置 → 日志，存在设置项 log_level）：关闭 / 日志(info，打包版默认) / 调试(debug，源码版默认)。
-· 日志：启动信息、SSH 连接成败、各接口返回失败、前端 JS 报错、异常堆栈。
-· 调试：再加上每个前端→后端的接口调用（参数、耗时、结果）、paramiko 的握手细节。
+"""日志。开关保存在 log_level：off 关闭，debug 记录调试日志。
+调试日志记录启动、连接、错误、接口调用及 paramiko 握手细节。
 源码版写 toolbox\\logs\\debug.log；打包版写 %APPDATA%\\MajingToolbox\\app.log（单个 3MB，留 2 份旧的）。
 密码、令牌之类的字段一律写成 ***，不会进日志；上传时（core/logupload.py）还会再过一遍打码。"""
 import functools
@@ -34,35 +33,34 @@ def log_path():
     return os.path.join(d, name)
 
 
-LEVELS = {"off": None, "info": logging.INFO, "debug": logging.DEBUG}
+LEVELS = {"off": None, "debug": logging.DEBUG}
 _handler = None
 
 
+def normalize_level(value):
+    """兼容旧版的 info 设置。"""
+    return "debug" if value == "info" else value
+
+
 def current_level():
-    """设置里选的档位；没选过：源码版 debug，打包版 info。"""
+    """返回生效的档位。源码版默认调试，打包版默认关闭。"""
     try:
         from majing.settings import settings
-        v = settings.get("log_level")
+        v = normalize_level(settings.get("log_level"))
     except Exception:                                              # noqa: BLE001
         v = None
-    return v if v in LEVELS else ("debug" if is_source() else "info")
+    return v if v in ("off", "debug") else ("debug" if is_source() else "off")
 
 
 def apply_level(v):
-    """立即生效（不用重启）：关闭 = 什么都不写；日志 = INFO；调试 = DEBUG（并带上 paramiko 的握手细节）。"""
-    if v not in LEVELS:
-        v = "info"
-    lvl = LEVELS[v]
+    """立即启用调试日志或关闭日志。"""
+    enabled = normalize_level(v) == "debug"
     root = logging.getLogger("majing")
     pm = logging.getLogger("paramiko")
-    if lvl is None:
-        root.setLevel(logging.CRITICAL + 10)
-        pm.setLevel(logging.CRITICAL + 10)
-    else:
-        root.setLevel(lvl)
-        pm.setLevel(logging.INFO if v == "debug" else logging.ERROR)
+    root.setLevel(logging.DEBUG if enabled else logging.CRITICAL + 10)
+    pm.setLevel(logging.INFO if enabled else logging.CRITICAL + 10)
     if _handler is not None:
-        if v == "debug":
+        if enabled:
             if _handler not in pm.handlers:
                 pm.addHandler(_handler)
         elif _handler in pm.handlers:

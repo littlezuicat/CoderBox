@@ -205,7 +205,7 @@ function GpuTooltip({ sample, watchAlias, children }: { sample: Sample; watchAli
               <span><small>负载</small> {gpu.util}%</span>
               <span><small>显存</small> {gb(gpu.mem_used)}/{gb(gpu.mem_total)} GB</span>
             </Box>
-            {noProgress ? <Box sx={{ mt: 0.35, fontSize: 13 }}>{status}</Box>
+            {noProgress ? <Box sx={{ mt: 0.35, fontSize: 13, color: hasTraining ? '#ffe09a' : '#c5e3ff' }}>{status}</Box>
               : <TrainingLine gpu={gpu} training={training} now={now} isStale={isStale} />}
           </Box>
         )

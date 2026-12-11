@@ -3,13 +3,13 @@
 import AddChartRounded from '@mui/icons-material/AddChartRounded'
 import LocalFireDepartmentRounded from '@mui/icons-material/LocalFireDepartmentRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { alpha, Box, Button, CircularProgress, Divider, IconButton, LinearProgress, Stack, TextField, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Box, Button, CircularProgress, Divider, IconButton, LinearProgress, Portal, Stack, TextField, Tooltip, Typography, useTheme } from '@mui/material'
 import { keyframes } from '@mui/material/styles'
 import { useEffect, useState, type ReactElement } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
-import { HostDialogLayout, rounded } from './common'
+import { CornerNotice, HostDialogLayout, rounded } from './common'
 
 export type Gpu = { index: number; uuid: string; name: string; util: number; mem_used: number; mem_total: number; temp: number }
 type Training = {
@@ -133,16 +133,16 @@ const wandbAgentPrompt = '安装wandb，微调训练代码，离线记录实验�
 
 export function TrainingSetup({ sample }: { sample?: Sample }) {
   const [open, setOpen] = useState(false)
-  const [copyStatus, setCopyStatus] = useState('')
+  const [copyNotice, setCopyNotice] = useState<{ kind: 'success' | 'error'; id: number }>()
   const available = sample?.state === 'ok' && sample.os === 'linux' && !stale(sample) && !!sample.training_untracked?.length
-  if (!available && !open) return null
+  if (!available && !open && !copyNotice) return null
 
   const copyPrompt = async () => {
     try {
       await navigator.clipboard.writeText(wandbAgentPrompt)
-      setCopyStatus('已复制提示词')
+      setCopyNotice(previous => ({ kind: 'success', id: (previous?.id ?? 0) + 1 }))
     } catch {
-      setCopyStatus('复制失败，请重试')
+      setCopyNotice(previous => ({ kind: 'error', id: (previous?.id ?? 0) + 1 }))
     }
   }
   return (
@@ -150,7 +150,7 @@ export function TrainingSetup({ sample }: { sample?: Sample }) {
       {available && <Tooltip title="接入训练监控">
         <IconButton size="small" color="primary" aria-label="接入训练监控" aria-haspopup="dialog"
           sx={{ ml: 'auto', flexShrink: 0 }}
-          onClick={(event) => { event.stopPropagation(); setCopyStatus(''); setOpen(true) }}
+          onClick={(event) => { event.stopPropagation(); setOpen(true) }}
           onDoubleClick={(event) => event.stopPropagation()}>
           <AddChartRounded sx={{ fontSize: 16 }} />
         </IconButton>
@@ -161,10 +161,17 @@ export function TrainingSetup({ sample }: { sample?: Sample }) {
           <Button onClick={() => setOpen(false)} sx={rounded}>关闭</Button>
           <Button variant="contained" onClick={copyPrompt} sx={rounded}>复制提示词</Button>
         </>}>
-        <Typography variant="body2" sx={{ mb: 1.5 }}>把提示词发给 AI 编程助手，即可接入训练进度。</Typography>
+        <Typography variant="body2" sx={{ mb: 1.5 }}>请把下面这句话发给Agent</Typography>
         <TextField fullWidth size="small" multiline label="提示词" value={wandbAgentPrompt} slotProps={{ input: { readOnly: true } }} />
-        <Typography component="div" variant="caption" aria-live="polite" sx={{ mt: 0.5, minHeight: '1.5em' }}>{copyStatus}</Typography>
       </HostDialogLayout>
+      <Portal>
+        <Box onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+          <CornerNotice key={copyNotice?.id} open={!!copyNotice} severity={copyNotice?.kind ?? 'success'}
+            onClose={() => setCopyNotice(undefined)}>
+            {copyNotice?.kind === 'error' ? '复制失败，请重试' : '已复制提示词'}
+          </CornerNotice>
+        </Box>
+      </Portal>
     </>
   )
 }

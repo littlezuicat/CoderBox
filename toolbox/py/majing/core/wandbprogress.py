@@ -27,14 +27,20 @@ _MAX_VALUE_FILE = 2 * 1024 * 1024
 _READ_SIZE = 4 * 1024 * 1024
 
 _COUNTERS = (
-    ("step", ("trainer/global_step", "train/global_step", "global_step", "train/iteration", "iteration", "train/step", "step"),
-     ("max_steps", "total_steps", "max_train_steps", "total_iter", "max_iters")),
-    ("epoch", ("epoch", "train/epoch", "trainer/epoch", "train/epoch_completed"),
-     ("max_epochs", "epochs", "num_train_epochs", "total_epochs")),
+    ("step",
+     ("trainer/global_step", "train/global_step", "global_step", "train/iteration", "iteration", "train/step", "step", "iter", "train/iter"),
+     ("max_steps", "max_step", "total_steps", "total_step", "max_train_steps", "num_train_steps", "num_steps", "num_step",
+      "total_iters", "total_iter", "max_iters", "max_iter", "num_iters", "num_iter", "n_iters", "n_iter", "train_iters", "train_steps")),
+    ("epoch",
+     ("epoch", "train/epoch", "trainer/epoch", "train/epoch_completed"),
+     ("max_epochs", "max_epoch", "epochs", "num_train_epochs", "total_epochs", "total_epoch",
+      "num_epochs", "num_epoch", "n_epochs", "n_epoch", "train_epochs", "train_epoch", "nepochs", "epoches")),
 )
+_PROGRESS_KEYS = ("progress", "train/progress", "trainer/progress")
 _METRICS = frozenset(name for _, names, _ in _COUNTERS for name in names)
-_HISTORY_KEYS = _METRICS | {"_timestamp", "_runtime"}
 _TOTALS = frozenset(name for _, _, names in _COUNTERS for name in names)
+_SUMMARY_KEYS = _METRICS | _TOTALS | frozenset(_PROGRESS_KEYS)
+_HISTORY_KEYS = _SUMMARY_KEYS | {"_timestamp", "_runtime"}
 _WINDOW = 600
 _RUN = re.compile(r"(?:offline-)?run-\d{8}_\d{6}-([A-Za-z0-9_-]+)$")
 _TRAIN_COMMAND = re.compile(r"(?<![a-z0-9])(?:train(?:ing)?|finetun(?:e|ing)|torchrun|deepspeed|(?:max[_-])?epochs)(?![a-z0-9])", re.I)
@@ -191,6 +197,7 @@ class Run:
         self.config = {}
         self.summary = {}
         self.counters = {}
+        self.reported_totals = {}
         self.samples = {}
         self.observed = deque(maxlen=256)
         self.observed_counter = None
@@ -205,7 +212,7 @@ class Run:
             if field == 2:
                 self._history(body)
             elif field == 3:
-                _values(body, self.summary, _METRICS)
+                _values(body, self.summary, _SUMMARY_KEYS)
             elif field == 5:
                 _values(body, self.config, _TOTALS)
             elif field == 17:
@@ -213,7 +220,7 @@ class Run:
                     if tag == 4:
                         _values(data, self.config, _TOTALS)
                     elif tag == 5:
-                        _values(data, self.summary, _METRICS)
+                        _values(data, self.summary, _SUMMARY_KEYS)
                     elif tag == 8:
                         self.name = data.decode("utf-8", "replace")[:160]
                     elif tag == 17:
@@ -228,9 +235,17 @@ class Run:
         runtime = values.get("_runtime")
         if not _numeric(timestamp) and self.start and _numeric(runtime):
             timestamp = self.start + runtime
-        for key in values.keys() & _METRICS:
+        for key in values.keys() & _TOTALS:
+            value = values[key]
+            if _numeric(value) and value > 0:
+                self.reported_totals[key] = value
+        for key in values.keys() & (_METRICS | frozenset(_PROGRESS_KEYS)):
             value = values[key]
             if _numeric(value):
+                if key in _PROGRESS_KEYS:
+                    if not (0 <= value <= 1.001):
+                        continue
+                    value = min(1.0, max(0.0, float(value)))
                 self.counters[key] = value
                 if _numeric(timestamp):
                     history = self.samples.setdefault(key, deque(maxlen=8192))
@@ -240,27 +255,49 @@ class Run:
         result = {"name": self.name, "fraction": None, "eta": None, "completed": None}
         if self.pending:
             return result
-        match = _counter({**self.summary, **self.counters}, {**self.yaml_config, **self.config})
-        if not match:
-            if self.start:
-                result["completed"] = {"unit": "seconds", "value": max(0, now - self.start)}
+        all_values = {**self.summary, **self.counters}
+        all_totals = {
+            **self.yaml_config,
+            **{k: v for k, v in self.summary.items() if k in _TOTALS},
+            **self.reported_totals,
+            **self.config,
+        }
+        match = _counter(all_values, all_totals)
+        if match and match[3] is not None:
+            key, unit, current, total = match
+            result["completed"] = {"unit": unit, "value": current}
+            result["fraction"] = current / total
+            if current == total:
+                return result
+            if key != self.observed_counter:
+                self.observed.clear()
+                self.observed_counter = key
+            _append(self.observed, now, current)
+            samples = self.samples.get(key)
+            if samples and samples[-1][1] == current and samples[-1][0] <= now + 30:
+                result["eta"] = _estimate(samples, now, total)
+            else:
+                result["eta"] = _estimate(self.observed, now, total)
             return result
-        key, unit, current, total = match
-        result["completed"] = {"unit": unit, "value": current}
-        if total is None:
+        if match:
+            result["completed"] = {"unit": match[1], "value": match[2]}
+        prog_key = next((k for k in _PROGRESS_KEYS if _numeric(all_values.get(k)) and 0 <= all_values[k] <= 1.001), None)
+        if prog_key is not None:
+            frac = min(1.0, max(0.0, float(all_values[prog_key])))
+            result["fraction"] = frac
+            if frac < 1.0:
+                if prog_key != self.observed_counter:
+                    self.observed.clear()
+                    self.observed_counter = prog_key
+                _append(self.observed, now, frac)
+                samples = self.samples.get(prog_key)
+                if samples and abs(samples[-1][1] - frac) <= 1e-9 and samples[-1][0] <= now + 30:
+                    result["eta"] = _estimate(samples, now, 1.0)
+                else:
+                    result["eta"] = _estimate(self.observed, now, 1.0)
             return result
-        result["fraction"] = current / total
-        if current == total:
-            return result
-        if key != self.observed_counter:
-            self.observed.clear()
-            self.observed_counter = key
-        _append(self.observed, now, current)
-        samples = self.samples.get(key)
-        if samples and samples[-1][1] == current and samples[-1][0] <= now + 30:
-            result["eta"] = _estimate(samples, now, total)
-        else:
-            result["eta"] = _estimate(self.observed, now, total)
+        if not match and self.start:
+            result["completed"] = {"unit": "seconds", "value": max(0, now - self.start)}
         return result
 
 

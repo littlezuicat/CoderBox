@@ -20,7 +20,10 @@ import javax.crypto.spec.SecretKeySpec
  */
 object HostSyncCrypto {
     const val SYNC_URL = "https://www.zuicat.cn/toolbox/api/vault"
+    const val SYNC_AUTO_URL = "https://www.zuicat.cn/toolbox/api/vault?ns=hosts"
     const val SCHEMA_HOSTS_V1 = "majing-hosts-v1"
+
+    fun decodeSyncKey(base64Key: String): ByteArray = Base64.getDecoder().decode(base64Key)
 
     private val WRAP_AAD = "majing-sync-wrap-v1".toByteArray(Charsets.UTF_8)
     private val BLOB_AAD = "majing-sync-blob-v1".toByteArray(Charsets.UTF_8)

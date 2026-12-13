@@ -136,6 +136,11 @@ class Api:
         """窗口加载完成后调用：自动更新。（旧的“设备 ID 远程连接”组件不再随工具箱启动，被连功能改为 SSH 管理里的“共享本机 SSH”。）"""
         self._thread(self._update_loop)
         gpumon.monitor.start(self._emit)             # GPU 采样只在界面要求时做（gpu_sample_now），这里只记下事件推送函数
+        try:
+            from majing.core import hostsync
+            hostsync.monitor.start(self._emit)       # 登录码境账号后全自动三端同步 SSH 设备（无感后台运行）
+        except Exception:                                    # noqa: BLE001
+            pass
         self._thread(self._share.start, 0)           # 共享默认常开（弹窗授权 / 可选无人值守密码，不支持关闭）
         self._thread(rdesk.start_local_rpc)          # 本机 Session-1 回环桥（支持经 Windows OpenSSH 直接拉起远程桌面）
         self._thread(self._auto_tun_bypass)          # 启动后台静默自动绕过代理 TUN（无需用户点按钮）
@@ -1658,6 +1663,14 @@ class Api:
         self._busy["sshkey"] = "正在配置 SSH 密钥"
         try:
             r = sshhosts.setup_key_all(lambda i, n, a: self._emit("ssh:keyprogress", {"i": i, "n": n, "alias": a}))
+            try:
+                from majing.core import hostsync
+                hostsync.mark_key_updated()
+                for h in sshhosts.list_hosts():
+                    if h.get("common_key"):
+                        hostsync.mark_host_updated(h["alias"])
+            except Exception:                                # noqa: BLE001
+                pass
             return {"ok": True, **r}
         except Exception as e:
             return {"ok": False, "error": "配置失败：%s" % e}
@@ -1693,7 +1706,15 @@ class Api:
             return {"ok": False, "error": "正在配置中。"}
         self._busy["sshkey"] = "正在配置 SSH 密钥"
         try:
-            return sshhosts.setup_key_for(alias)
+            r = sshhosts.setup_key_for(alias)
+            if r and r.get("ok"):
+                try:
+                    from majing.core import hostsync
+                    hostsync.mark_key_updated()
+                    hostsync.mark_host_updated(alias)
+                except Exception:                            # noqa: BLE001
+                    pass
+            return r
         except Exception as e:
             return {"ok": False, "error": "配置失败：%s" % e}
         finally:
@@ -2066,7 +2087,16 @@ class Api:
             return {"ok": False, "error": "正在配置密钥中，请稍候。"}
         self._busy["sshkey"] = "正在连接共享设备并配置密钥"
         try:
-            return sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}))
+            r = sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}))
+            if r and r.get("ok"):
+                try:
+                    from majing.core import hostsync
+                    hostsync.mark_key_updated()
+                    if r.get("alias"):
+                        hostsync.mark_host_updated(r["alias"])
+                except Exception:                            # noqa: BLE001
+                    pass
+            return r
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": "连接失败：%s" % e}
         finally:
@@ -2234,8 +2264,14 @@ class Api:
                 continue
             self._acct_code = None
             self._emit("account:event", r)
-            if r.get("state") == "ok" and self._share.on and not self._share.sessions:
-                self._share.refresh_tunnel()
+            if r.get("state") == "ok":
+                if self._share.on and not self._share.sessions:
+                    self._share.refresh_tunnel()
+                try:
+                    from majing.core import hostsync
+                    hostsync.monitor.trigger_now()
+                except Exception:                            # noqa: BLE001
+                    pass
             return
         if getattr(self, "_acct_code", None) == code:
             self._acct_code = None
@@ -2245,6 +2281,11 @@ class Api:
         r = account.unbind(APP_VERSION)
         if self._share.on:
             self._share.refresh_tunnel()
+        try:
+            from majing.core import hostsync
+            hostsync.monitor.on_account_unbind()
+        except Exception:                                    # noqa: BLE001
+            pass
         return r
 
     def account_detail(self):

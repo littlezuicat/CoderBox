@@ -32,12 +32,18 @@ class HostViewModel : ViewModel() {
     val uiState: StateFlow<HostListUiState> = _uiState.asStateFlow()
 
     init {
+        HostRepository.startAutoSyncLoop()
+        HostRepository.triggerAutoSync()
         viewModelScope.launch {
             HostRepository.ensureLoaded()
             val did = runCatching { DeviceIdentity.getDeviceId() }.getOrDefault("")
             _uiState.update { it.copy(deviceId = did) }
             HostRepository.hosts.collect { list ->
+                val prevAliases = _uiState.value.hosts.map { it.alias }.toSet()
                 _uiState.update { it.copy(hosts = list) }
+                // 云同步拉到新增主机时自动探测其在线与 GPU 状态
+                list.filter { it.alias !in prevAliases && it.alias !in _uiState.value.runtime }
+                    .forEach { h -> launch { probeOneInternal(h) } }
             }
         }
     }

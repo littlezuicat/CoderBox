@@ -1331,6 +1331,8 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
     return () => clearInterval(t)
   }, [active])
   useEvent('share:state', (d: any) => setShare(d))
+  // 多端云同步拉到远端变更后自动无感刷新主机列表
+  useEvent('hosts:synced', () => { load().then((l) => { if (l && active) checkAll(l, true) }) })
   // 先走公网连上了、内网随后也通了：自动换成内网，状态点和地址跟着刷新
   useEvent('ssh:route', (d: any) => setChk((c) => (c[d.alias]?.st === 'ok' ? { ...c, [d.alias]: { ...c[d.alias], internal: !!d.internal, addr: d.addr, via: d.via ?? c[d.alias].via } } : c)))
   useEffect(() => { api.share_info().then(setShare) }, [])

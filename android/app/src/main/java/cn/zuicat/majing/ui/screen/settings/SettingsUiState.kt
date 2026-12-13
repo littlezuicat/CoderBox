@@ -33,5 +33,6 @@ data class SettingsUiState(
     val syncEnabled: Boolean = false,
     val syncLastOk: Long = 0L,
     val syncBusy: Boolean = false,
+    val syncCount: Int = 0,
     val syncMessage: String = "",
 )

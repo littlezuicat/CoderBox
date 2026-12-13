@@ -1,11 +1,13 @@
 package cn.zuicat.majing
 
+import cn.zuicat.majing.core.AutoHostSyncState
 import cn.zuicat.majing.core.DeviceIdentity
 import cn.zuicat.majing.core.DevSecEngine
 import cn.zuicat.majing.core.HostSyncCrypto
 import cn.zuicat.majing.core.HostVaultState
 import cn.zuicat.majing.core.LogProg
 import cn.zuicat.majing.core.SshManager
+import cn.zuicat.majing.core.exchangeAutoHostVault
 import cn.zuicat.majing.core.exchangeHostVault
 import cn.zuicat.majing.data.model.SshHost
 import cn.zuicat.majing.data.repository.LocalHostsStore
@@ -82,6 +84,68 @@ class MajingCoreTests {
             val expected = if (user == "bob") "属于另一码境账号" else "没有云端主机快照"
             assertTrue(failure.message.orEmpty().contains(expected))
         }
+    }
+
+    @Test
+    fun testAutoHostSyncSkipsPutWhenUnchangedAndRetries409() {
+        val key = ByteArray(32) { (it + 7).toByte() }
+        val keyB64 = java.util.Base64.getEncoder().encodeToString(key)
+        fun remote(rev: Int, hosts: String, user: String = "alice") = JSONObject()
+            .put("user", user)
+            .put("exists", true)
+            .put("rev", rev)
+            .put("sync_key", keyB64)
+            .put("blob", HostSyncCrypto.sealBlob(key, JSONObject().put("hosts", hosts).toString()))
+
+        // Case 1: pull-only when remote updated and local matches after merge -> no PUT
+        val local1 = linkedSetOf("a")
+        var uploads1 = 0
+        val out1 = exchangeAutoHostVault(
+            state = AutoHostSyncState(user = "alice", rev = 1),
+            fetchSnapshot = { remote(2, "a,b") },
+            mergeSnapshot = {
+                val before = local1.toSet()
+                local1.addAll(it.getString("hosts").split(","))
+                local1 != before
+            },
+            buildSnapshot = { JSONObject().put("hosts", local1.sorted().joinToString(",")) },
+            canonicalHash = { it.getString("hosts") },
+            upload = { uploads1++; 200 to JSONObject().put("rev", 3) },
+        )
+        assertTrue(out1.remoteChanged)
+        assertFalse(out1.uploaded)
+        assertEquals(0, uploads1)
+        assertEquals(2, out1.state.rev)
+
+        // Case 2: local has extra host -> PUT gets 409 once, fetches latest rev, merges and succeeds
+        val local2 = linkedSetOf("phone")
+        val revsUploaded = mutableListOf<Int>()
+        var fetches = 0
+        val out2 = exchangeAutoHostVault(
+            state = AutoHostSyncState(user = "alice", rev = 2),
+            fetchSnapshot = {
+                fetches++
+                if (fetches == 1) remote(3, "win") else remote(4, "win,mac")
+            },
+            mergeSnapshot = {
+                val before = local2.toSet()
+                local2.addAll(it.getString("hosts").split(","))
+                local2 != before
+            },
+            buildSnapshot = { JSONObject().put("hosts", local2.sorted().joinToString(",")) },
+            canonicalHash = { it.getString("hosts") },
+            upload = { req ->
+                val baseRev = req.getInt("base_rev")
+                revsUploaded.add(baseRev)
+                if (baseRev == 3) 409 to JSONObject().put("rev", 4)
+                else 200 to JSONObject().put("rev", 5).put("user", "alice")
+            },
+        )
+        assertEquals(listOf(3, 4), revsUploaded)
+        assertTrue(out2.remoteChanged)
+        assertTrue(out2.uploaded)
+        assertEquals(5, out2.state.rev)
+        assertEquals(setOf("mac", "phone", "win"), local2)
     }
 
     @Test

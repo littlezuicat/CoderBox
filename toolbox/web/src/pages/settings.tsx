@@ -103,14 +103,17 @@ function Account() {
   const [err, setErr] = useState('')
   const [edit, setEdit] = useState(false)
   const [email, setEmail] = useState<{ has: boolean; masked: string; ok: boolean } | null>(null)
+  const [syncSt, setSyncSt] = useState<{ busy?: boolean; last_ok?: number; count?: number; error?: string } | null>(null)
   const refresh = () => api.account_status().then(setSt)
   const loadEmail = () => api.account_detail().then((r: any) => setEmail(r.ok ? { has: r.has_email, masked: r.email, ok: r.email_verified } : null))
+  const loadSync = () => api.host_sync_status().then((r: any) => r && setSyncSt(r)).catch(() => { /* */ })
 
-  useEffect(() => { refresh() }, [])
-  useEffect(() => { if (st?.bound && !st.offline) loadEmail() }, [st?.bound, st?.offline])
+  useEffect(() => { refresh(); loadSync() }, [])
+  useEffect(() => { if (st?.bound && !st.offline) { loadEmail(); loadSync() } }, [st?.bound, st?.offline])
+  useEvent('hostsync:status', (r: any) => r && setSyncSt(r))
   useEvent('account:event', (r: any) => {
     setWait(null); setBusy(false)
-    if (r.state === 'ok') { setSt(r.status); setErr('') }
+    if (r.state === 'ok') { setSt(r.status); setErr(''); loadSync() }
     else if (r.state === 'denied') setErr('你在网页上拒绝了授权。')
     else if (r.state === 'expired') setErr('授权请求已过期，请重新点“用码境账号登录”。')
     else setErr(r.error || '授权失败，请重试。')
@@ -140,6 +143,12 @@ function Account() {
           {email?.has && <Typography variant="caption" color={email.ok ? 'text.primary' : 'warning.main'} sx={{ display: 'block', mb: 1.5 }}>
             {email.masked}{!email.ok && '（未验证）'}
           </Typography>}
+          <Typography variant="caption" color={syncSt?.error ? 'warning.main' : 'text.secondary'} sx={{ display: 'block', mb: 1.5 }}>
+            {syncSt?.busy ? 'SSH 设备云同步中…'
+              : syncSt?.error ? `SSH 设备自动同步失败：${syncSt.error}`
+              : syncSt?.last_ok ? `SSH 设备已自动三端同步${typeof syncSt.count === 'number' ? `（${syncSt.count} 台）` : ''}`
+              : 'SSH 设备自动三端同步已开启（Windows / macOS / Android）'}
+          </Typography>
           <Box sx={{ display: 'flex', gap: 1 }}>
             {!st.offline && <Button variant="outlined" startIcon={<EditOutlined />} sx={rounded} onClick={() => setEdit(true)}>编辑</Button>}
             <Button variant="outlined" color="error" startIcon={<LinkOffOutlined />} sx={rounded} onClick={unbind}>解除绑定</Button>
@@ -159,6 +168,9 @@ function Account() {
         <Box>
           {st.expired && <Typography variant="caption" color="warning.main" sx={{ display: 'block', mb: 1 }}>登录已过期，请重新登录。</Typography>}
           <Button variant="contained" size="large" disabled={busy} startIcon={<OpenInNew />} sx={rounded} onClick={login}>用码境账号登录</Button>
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+            登录后自动在 Windows / macOS / Android 三端同步 SSH 设备与通用密钥
+          </Typography>
         </Box>
       )}
       {err && <Typography variant="caption" color="error.main" sx={{ display: 'block', mt: 1, userSelect: 'text' }}>{err}</Typography>}

@@ -45,6 +45,7 @@ import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import cn.zuicat.majing.majingApp
 import cn.zuicat.majing.R
+import cn.zuicat.majing.data.repository.HostRepository
 import cn.zuicat.majing.ui.component.bottombar.BottomBar
 import cn.zuicat.majing.ui.component.bottombar.MainPagerState
 import cn.zuicat.majing.ui.component.bottombar.NavigationBadgeState
@@ -232,6 +233,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        HostRepository.triggerAutoSync()
     }
 }
 

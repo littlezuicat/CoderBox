@@ -2,17 +2,23 @@ package cn.zuicat.majing.data.repository
 
 import cn.zuicat.majing.BuildConfig
 import cn.zuicat.majing.core.AccountClient
+import cn.zuicat.majing.core.AutoHostSyncState
 import cn.zuicat.majing.core.DeviceIdentity
 import cn.zuicat.majing.core.HostSyncCrypto
-import cn.zuicat.majing.core.HostVaultState
 import cn.zuicat.majing.core.KeystoreCrypto
-import cn.zuicat.majing.core.exchangeHostVault
+import cn.zuicat.majing.core.exchangeAutoHostVault
 import cn.zuicat.majing.data.model.SshHost
 import cn.zuicat.majing.majingApp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,7 +31,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.Base64
+import java.security.MessageDigest
 
 @Serializable
 internal data class LocalHostsStore(
@@ -46,25 +52,39 @@ internal fun isHostDeleted(host: SshHost, deletedAt: Long?): Boolean =
 data class HostSyncStatus(
     val accountLoggedIn: Boolean = false,
     val enabled: Boolean = false,
+    val busy: Boolean = false,
     val user: String = "",
     val lastOk: Long = 0L,
+    val count: Int = 0,
+    val error: String = "",
 )
 
 /**
- * Local encrypted SSH hosts repository + Option B end-to-end encrypted cloud sync
- * (reusing `/toolbox/api/vault` with schema `majing-hosts-v1`, 100% compatible with PC `hostsync.py`).
+ * Local encrypted SSH hosts repository + passphrase-free automatic 3-way cloud sync
+ * (Windows / macOS / Android via `/toolbox/api/vault?ns=hosts`, schema `majing-hosts-v1`).
  */
 object HostRepository {
+    private const val POLL_INTERVAL_MS = 45_000L
+    private const val DEBOUNCE_MS = 1_500L
+
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private val syncMutex = Mutex()
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private var debounceJob: Job? = null
+    private var pollJob: Job? = null
 
     private fun dataDir(): File = File(majingApp.filesDir, "majing").apply { mkdirs() }
     private fun hostsFile(): File = File(dataDir(), "hosts.bin")
-    private fun syncStateFile(): File = File(dataDir(), "hostsync.bin")
+    private fun autoSyncStateFile(): File = File(dataDir(), "hostsync_auto.json")
+    private fun legacySyncStateFile(): File = File(dataDir(), "hostsync.bin")
 
     private val _hosts = MutableStateFlow<List<SshHost>>(emptyList())
     val hosts: StateFlow<List<SshHost>> = _hosts.asStateFlow()
+
+    private val _syncStatus = MutableStateFlow(HostSyncStatus())
+    val syncStatusFlow: StateFlow<HostSyncStatus> = _syncStatus.asStateFlow()
 
     private var store: LocalHostsStore = LocalHostsStore()
 
@@ -77,6 +97,7 @@ object HostRepository {
                 _hosts.value = store.hosts
             }
         }
+        refreshStatusSnapshot()
     }
 
     @Synchronized
@@ -111,6 +132,7 @@ object HostRepository {
         if (idx >= 0) list[idx] = updated else list.add(updated)
         store = store.copy(hosts = list, deleted = del)
         persist()
+        scheduleAutoSync()
     }
 
     @Synchronized
@@ -121,63 +143,110 @@ object HostRepository {
         val del = store.deleted + (alias to store.nextRevision(alias, now))
         store = store.copy(hosts = list, deleted = del)
         persist()
+        scheduleAutoSync()
     }
 
-    // ---------------- End-to-End Encrypted Cloud Sync (Option B) ----------------
+    // ---------------- Passphrase-Free Automatic Cloud Sync ----------------
 
-    private fun loadSyncState(): HostVaultState? {
-        val raw = KeystoreCrypto.readProtected(syncStateFile()) ?: return null
+    private fun loadAutoState(): AutoHostSyncState {
         return runCatching {
-            val j = JSONObject(raw.toString(Charsets.UTF_8))
-            HostVaultState(
-                key = Base64.getDecoder().decode(j.getString("k")),
-                wrap = j.getJSONObject("wrap"),
-                rev = j.optInt("rev", 0),
+            val f = autoSyncStateFile()
+            if (!f.isFile) return AutoHostSyncState()
+            val j = JSONObject(f.readText(Charsets.UTF_8))
+            AutoHostSyncState(
                 user = j.optString("user", ""),
+                rev = j.optInt("rev", 0),
+                hash = j.optString("hash", ""),
                 lastOk = j.optLong("last_ok", 0L),
             )
-        }.getOrNull()
+        }.getOrDefault(AutoHostSyncState())
     }
 
-    private fun saveSyncState(st: HostVaultState) {
+    private fun saveAutoState(st: AutoHostSyncState) {
         val j = JSONObject()
-            .put("k", Base64.getEncoder().encodeToString(st.key))
-            .put("wrap", st.wrap)
-            .put("rev", st.rev)
             .put("user", st.user)
+            .put("rev", st.rev)
+            .put("hash", st.hash)
             .put("last_ok", st.lastOk)
-        KeystoreCrypto.writeProtected(syncStateFile(), j.toString().toByteArray(Charsets.UTF_8))
+        val f = autoSyncStateFile()
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.writeText(j.toString(), Charsets.UTF_8)
+        tmp.renameTo(f)
     }
 
-    fun syncStatus(): HostSyncStatus {
-        val st = loadSyncState()
-        return HostSyncStatus(
-            accountLoggedIn = !AccountClient.loadToken().isNullOrBlank(),
-            enabled = st != null,
-            user = st?.user.orEmpty(),
-            lastOk = st?.lastOk ?: 0L,
+    private fun refreshStatusSnapshot(busy: Boolean? = null, error: String? = null) {
+        val logged = !AccountClient.loadToken().isNullOrBlank()
+        val st = if (logged) loadAutoState() else AutoHostSyncState()
+        val prev = _syncStatus.value
+        _syncStatus.value = HostSyncStatus(
+            accountLoggedIn = logged,
+            enabled = logged,
+            busy = busy ?: prev.busy,
+            user = st.user,
+            lastOk = st.lastOk,
+            count = store.hosts.size,
+            error = if (!logged) "" else (error ?: prev.error),
         )
     }
 
-    suspend fun disableSync(): Result<Unit> = withContext(Dispatchers.IO) {
-        syncMutex.withLock {
-            runCatching {
-                val file = syncStateFile()
-                check(!file.exists() || file.delete()) { "无法关闭本机云同步" }
+    fun syncStatus(): HostSyncStatus {
+        refreshStatusSnapshot()
+        return _syncStatus.value
+    }
+
+    fun startAutoSyncLoop() {
+        synchronized(this) {
+            if (pollJob?.isActive == true) return
+            pollJob = syncScope.launch {
+                while (isActive) {
+                    if (!AccountClient.loadToken().isNullOrBlank()) {
+                        syncAuto()
+                    } else {
+                        refreshStatusSnapshot(busy = false, error = "")
+                    }
+                    delay(POLL_INTERVAL_MS)
+                }
             }
         }
     }
 
-    private fun currentToken(): String = AccountClient.loadToken() ?: error("请先登录码境账号")
-
-    private fun verifySession(token: String) {
-        check(AccountClient.loadToken() == token) { "码境账号会话已变更，请重新打开主机云同步" }
+    fun scheduleAutoSync(delayMs: Long = DEBOUNCE_MS) {
+        if (AccountClient.loadToken().isNullOrBlank()) return
+        synchronized(this) {
+            debounceJob?.cancel()
+            debounceJob = syncScope.launch {
+                delay(delayMs)
+                syncAuto()
+            }
+        }
     }
 
-    private fun httpSync(token: String, body: JSONObject? = null): Pair<Int, JSONObject> {
+    fun triggerAutoSync() {
+        if (AccountClient.loadToken().isNullOrBlank()) {
+            refreshStatusSnapshot(busy = false, error = "")
+            return
+        }
+        syncScope.launch { syncAuto() }
+    }
+
+    fun clearSyncState() {
+        syncScope.launch {
+            syncMutex.withLock {
+                runCatching { autoSyncStateFile().delete() }
+                runCatching { legacySyncStateFile().delete() }
+                refreshStatusSnapshot(busy = false, error = "")
+            }
+        }
+    }
+
+    private fun verifySession(token: String) {
+        check(AccountClient.loadToken() == token) { "码境账号会话已变更" }
+    }
+
+    private fun httpAutoSync(token: String, body: JSONObject? = null): Pair<Int, JSONObject> {
         verifySession(token)
         val reqBuilder = Request.Builder()
-            .url(HostSyncCrypto.SYNC_URL)
+            .url(HostSyncCrypto.SYNC_AUTO_URL)
             .header("Authorization", "Bearer $token")
             .header("User-Agent", "MajingToolbox-Android/${BuildConfig.VERSION_NAME}")
             .header("Accept", "application/json")
@@ -193,70 +262,45 @@ object HostRepository {
         }
     }
 
-    suspend fun probeRemote(): Result<Boolean> = withContext(Dispatchers.IO) {
-        runCatching {
-            val (_, j) = httpSync(currentToken())
-            j.optBoolean("exists", false)
+    suspend fun syncAuto(): Result<Boolean> = withContext(Dispatchers.IO) {
+        val token = AccountClient.loadToken()
+        if (token.isNullOrBlank()) {
+            refreshStatusSnapshot(busy = false, error = "")
+            return@withContext Result.success(false)
         }
-    }
-
-    suspend fun enableSync(password: String): Result<String> = withContext(Dispatchers.IO) {
         syncMutex.withLock {
-            runCatching {
-                require(password.length >= 4) { "同步口令至少 4 位" }
+            refreshStatusSnapshot(busy = true, error = "")
+            val res = runCatching {
                 ensureLoaded()
-                val token = currentToken()
-                val (_, remote) = httpSync(token)
-                val exists = remote.getBoolean("exists")
-                val wrap = if (exists) remote.getJSONObject("wrap") else null
-                val key = wrap?.let { HostSyncCrypto.openWrap(password, it) } ?: HostSyncCrypto.randomKey32()
-                val initial = HostVaultState(
-                    key = key,
-                    wrap = wrap ?: HostSyncCrypto.makeWrap(password, key),
-                    rev = remote.optInt("rev", 0),
-                    user = remote.optString("user", ""),
-                    lastOk = 0,
+                val cur = loadAutoState()
+                val outcome = exchangeAutoHostVault(
+                    state = cur,
+                    fetchSnapshot = { httpAutoSync(token).second },
+                    mergeSnapshot = {
+                        verifySession(token)
+                        mergeWithRemote(it)
+                    },
+                    buildSnapshot = ::buildSnapshotJson,
+                    canonicalHash = ::canonicalSnapshotHash,
+                    upload = { httpAutoSync(token, it) },
                 )
-                syncVault(token, initial, remote, allowCreate = !exists)
-                "已开启端到端加密同步（共 ${getAll().size} 台主机）"
-            }
-        }
-    }
-
-    suspend fun syncNow(): Result<String> = withContext(Dispatchers.IO) {
-        syncMutex.withLock {
-            runCatching {
-                ensureLoaded()
-                val st = loadSyncState() ?: error("尚未开启主机云同步")
-                val token = currentToken()
-                syncVault(token, st, httpSync(token).second, allowCreate = false)
-                "同步完成，当前共 ${getAll().size} 台主机"
-            }
-        }
-    }
-
-    private fun syncVault(token: String, state: HostVaultState, remote: JSONObject, allowCreate: Boolean) {
-        val updated = exchangeHostVault(
-            state = state,
-            firstSnapshot = remote,
-            allowCreate = allowCreate,
-            fetchSnapshot = { httpSync(token).second },
-            mergeSnapshot = {
                 verifySession(token)
-                mergeWithRemote(it)
-            },
-            buildSnapshot = ::buildSnapshotJson,
-            upload = { httpSync(token, it) },
-        )
-        verifySession(token)
-        saveSyncState(updated)
+                saveAutoState(outcome.state)
+                outcome.remoteChanged
+            }
+            refreshStatusSnapshot(
+                busy = false,
+                error = res.exceptionOrNull()?.message.orEmpty(),
+            )
+            res
+        }
     }
 
     @Synchronized
     private fun buildSnapshotJson(): JSONObject {
         val (privPem, pubLine) = DeviceIdentity.ensureUniversalSshKey()
         val hostsArr = JSONArray()
-        for (h in store.hosts) {
+        for (h in store.hosts.sortedBy { it.alias.lowercase() }) {
             hostsArr.put(
                 JSONObject()
                     .put("alias", h.alias)
@@ -269,14 +313,15 @@ object HostRepository {
                     .put("note", h.note)
                     .put("is_share", h.isShare)
                     .put("share_code", h.shareCode)
+                    .put("use_common_key", h.useCommonKey)
                     .put("updated_at", h.updatedAt)
             )
         }
         val delObj = JSONObject()
-        store.deleted.forEach { (k, v) -> delObj.put(k, v) }
+        store.deleted.toSortedMap().forEach { (k, v) -> delObj.put(k, v) }
         val keyObj = JSONObject()
-            .put("private_pem", privPem)
-            .put("public_ssh", pubLine)
+            .put("private_pem", privPem.trim())
+            .put("public_ssh", pubLine.trim())
             .put("updated_at", store.keyUpdatedAt)
         return JSONObject()
             .put("schema", HostSyncCrypto.SCHEMA_HOSTS_V1)
@@ -285,12 +330,68 @@ object HostRepository {
             .put("ssh_key", keyObj)
     }
 
-    @Synchronized
-    private fun mergeWithRemote(remote: JSONObject) {
-        // If remote was an older deprecated vault snapshot without `schema == majing-hosts-v1`, treat remote hosts as empty and overwrite with hosts schema
-        if (remote.optString("schema") != HostSyncCrypto.SCHEMA_HOSTS_V1) {
-            return
+    internal fun canonicalSnapshotHash(snap: JSONObject): String {
+        val hostsArr = snap.optJSONArray("hosts") ?: JSONArray()
+        val hostRows = mutableListOf<Pair<String, String>>()
+        for (i in 0 until hostsArr.length()) {
+            val h = hostsArr.optJSONObject(i) ?: continue
+            val alias = h.optString("alias", "")
+            val extras = h.optJSONArray("extra_addrs")
+            val extraList = buildList {
+                if (extras != null) {
+                    for (j in 0 until extras.length()) add(extras.optString(j, ""))
+                }
+            }
+            val row = buildString {
+                append(alias).append('\u0000')
+                append(h.optString("host", "")).append('\u0000')
+                append(h.optInt("port", 22)).append('\u0000')
+                append(h.optString("user", "root").ifBlank { "root" }).append('\u0000')
+                append(h.optString("password", "")).append('\u0000')
+                append(extraList.joinToString("\u0001")).append('\u0000')
+                append(h.optString("proxy_jump", "")).append('\u0000')
+                append(h.optString("note", "")).append('\u0000')
+                append(h.optBoolean("is_share", false)).append('\u0000')
+                append(h.optString("share_code", "")).append('\u0000')
+                append(h.optBoolean("use_common_key", false)).append('\u0000')
+                append(h.optLong("updated_at", 0L))
+            }
+            hostRows.add(alias.lowercase() to row)
         }
+        hostRows.sortBy { it.first }
+
+        val delObj = snap.optJSONObject("deleted")
+        val delRows = mutableListOf<Pair<String, Long>>()
+        if (delObj != null) {
+            val keys = delObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                delRows.add(k to delObj.optLong(k, 0L))
+            }
+            delRows.sortBy { it.first }
+        }
+
+        val rk = snap.optJSONObject("ssh_key")
+        val canon = buildString {
+            append(snap.optString("schema", HostSyncCrypto.SCHEMA_HOSTS_V1)).append('\n')
+            hostRows.forEach { append("H:").append(it.second).append('\n') }
+            delRows.forEach { append("D:").append(it.first).append('=').append(it.second).append('\n') }
+            append("K:")
+            append(rk?.optString("private_pem", "")?.trim().orEmpty()).append('\u0000')
+            append(rk?.optString("public_ssh", "")?.trim().orEmpty()).append('\u0000')
+            append(rk?.optLong("updated_at", 0L) ?: 0L)
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(canon.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    @Synchronized
+    private fun mergeWithRemote(remote: JSONObject): Boolean {
+        if (remote.optString("schema") != HostSyncCrypto.SCHEMA_HOSTS_V1) {
+            return false
+        }
+        val prevHosts = store.hosts
+        val prevKeyTs = store.keyUpdatedAt
         val localMap = store.hosts.associateBy { it.alias }.toMutableMap()
         val delMap = store.deleted.toMutableMap()
 
@@ -301,6 +402,18 @@ object HostRepository {
                 val k = keys.next()
                 val ts = remoteDel.optLong(k, 0L)
                 if (ts > (delMap[k] ?: 0L)) delMap[k] = ts
+            }
+        }
+
+        var keyTs = store.keyUpdatedAt
+        val rKey = remote.optJSONObject("ssh_key")
+        if (rKey != null) {
+            val rPriv = rKey.optString("private_pem", "").trim()
+            val rPub = rKey.optString("public_ssh", "").trim()
+            val rTs = rKey.optLong("updated_at", 0L)
+            if (rPriv.isNotBlank() && (keyTs == 0L || rTs > keyTs)) {
+                DeviceIdentity.importUniversalSshKey(rPriv, rPub)
+                keyTs = if (rTs > 0L) rTs else System.currentTimeMillis() / 1000L
             }
         }
 
@@ -329,6 +442,7 @@ object HostRepository {
                 note = o.optString("note", ""),
                 isShare = o.optBoolean("is_share", false),
                 shareCode = o.optString("share_code", ""),
+                useCommonKey = o.optBoolean("use_common_key", false),
                 updatedAt = o.optLong("updated_at", 0L),
             )
             if (isHostDeleted(rh, delMap[alias])) continue
@@ -338,7 +452,6 @@ object HostRepository {
             }
         }
 
-        // Older clients can save and delete within the same timestamp second.
         val iter = localMap.entries.iterator()
         while (iter.hasNext()) {
             val (alias, h) = iter.next()
@@ -347,24 +460,13 @@ object HostRepository {
             }
         }
 
-        // Sync universal Ed25519 SSH key (prefer newer updated_at; if local has never been synced and remote has one, import PC's universal key!)
-        var keyTs = store.keyUpdatedAt
-        val rKey = remote.optJSONObject("ssh_key")
-        if (rKey != null) {
-            val rPriv = rKey.optString("private_pem", "")
-            val rPub = rKey.optString("public_ssh", "")
-            val rTs = rKey.optLong("updated_at", 0L)
-            if (rPriv.isNotBlank() && (keyTs == 0L || rTs > keyTs)) {
-                DeviceIdentity.importUniversalSshKey(rPriv, rPub)
-                keyTs = if (rTs > 0L) rTs else System.currentTimeMillis() / 1000L
-            }
-        }
-
+        val newHosts = localMap.values.sortedBy { it.alias.lowercase() }
         store = LocalHostsStore(
-            hosts = localMap.values.sortedBy { it.alias.lowercase() },
+            hosts = newHosts,
             deleted = delMap,
             keyUpdatedAt = keyTs,
         )
         persist()
+        return newHosts != prevHosts || keyTs != prevKeyTs
     }
 }

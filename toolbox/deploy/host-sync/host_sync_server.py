@@ -5,18 +5,22 @@
 它只存**密文**：桌面和手机客户端在本机加密 SSH 主机配置，再通过此服务交换密文。
 身份用码境账号：工具箱在 Authorization 头里带码境的登录凭证，本服务拿它去 code.zuicat.cn 的 /api/auth/me 核对是谁，
 每个账号一个文件。接口（nginx 把 /toolbox/api/vault 转到这里，见 README.md）：
-  GET    /  → {exists:false,user} 或 {exists:true,user,rev,wrap,blob,updated}
-  PUT    /  body {base_rev,wrap,blob} → {ok,user,rev}；base_rev 不是当前版本 → 409 {error,rev}
-  DELETE /  → 删除这个账号在服务器上的副本
+  GET    /?ns=hosts  → 免口令三端自动主机同步：{exists,user,rev,sync_key,[blob,updated]}
+  PUT    /?ns=hosts  body {base_rev,blob} → {ok,user,rev}；base_rev 过期 → 409 {error,rev}
+  DELETE /?ns=hosts  → 备份并清空该账号的主机同步快照
+  GET/PUT/DELETE /   → 兼容旧版带同步口令的 wrap+blob 桶（独立文件，互不干扰）
 环境变量：LISTEN_HOST(127.0.0.1) LISTEN_PORT(8765) DATA_DIR(/var/lib/toolbox-vault) AUTH_ME_URL(https://code.zuicat.cn/api/auth/me)
 """
+import base64
 import hashlib
+import hmac
 import json
 import os
 import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib import parse as urlparse
 from urllib import request as urlreq
 from urllib.error import HTTPError, URLError
 
@@ -56,20 +60,57 @@ def who(token):
     return uid
 
 
-def path_for(uid):
-    return os.path.join(DATA, hashlib.sha256(uid.encode()).hexdigest()[:40] + ".json")
+_MASTER_KEY = None
 
 
-def read(uid):
+def _master_key():
+    """持久化服务端主密钥（0600），用于为每个码境账号派生独立的 32 字节主机同步密钥。"""
+    global _MASTER_KEY
+    if _MASTER_KEY is not None:
+        return _MASTER_KEY
+    with LOCK:
+        if _MASTER_KEY is not None:
+            return _MASTER_KEY
+        os.makedirs(DATA, mode=0o700, exist_ok=True)
+        p = os.path.join(DATA, "master.key")
+        if os.path.isfile(p):
+            with open(p, "rb") as f:
+                k = f.read()
+            if len(k) == 32:
+                _MASTER_KEY = k
+                return k
+        k = os.urandom(32)
+        tmp = p + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(k)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+        _MASTER_KEY = k
+        return k
+
+
+def sync_key_for(uid):
+    raw = hmac.new(_master_key(), ("majing-hostsync-v2:" + str(uid)).encode("utf-8"), hashlib.sha256).digest()
+    return base64.b64encode(raw).decode("ascii")
+
+
+def path_for(uid, ns=""):
+    suffix = ".hosts.json" if ns == "hosts" else ".json"
+    return os.path.join(DATA, hashlib.sha256(uid.encode()).hexdigest()[:40] + suffix)
+
+
+def read(uid, ns=""):
     try:
-        with open(path_for(uid), "r", encoding="utf-8") as f:
+        with open(path_for(uid, ns), "r", encoding="utf-8") as f:
             return json.load(f)
     except FileNotFoundError:
         return None
 
 
-def write(uid, doc):
-    p = path_for(uid)
+def write(uid, doc, ns=""):
+    p = path_for(uid, ns)
     os.makedirs(DATA, mode=0o700, exist_ok=True)
     if os.path.exists(p):
         try:
@@ -116,12 +157,22 @@ class H(BaseHTTPRequestHandler):
             return None
         return uid
 
+    def _ns(self):
+        qs = urlparse.parse_qs(urlparse.urlsplit(self.path).query)
+        return "hosts" if (qs.get("ns") or [""])[0] == "hosts" else ""
+
     def do_GET(self):
         uid = self.user()
         if uid is None:
             return
+        ns = self._ns()
         with LOCK:
-            doc = read(uid)
+            doc = read(uid, ns)
+        if ns == "hosts":
+            sk = sync_key_for(uid)
+            if not doc:
+                return self.send(200, {"exists": False, "user": uid, "rev": 0, "sync_key": sk})
+            return self.send(200, {"exists": True, "user": uid, "rev": doc["rev"], "sync_key": sk, "blob": doc["blob"], "updated": doc["updated"]})
         if not doc:
             return self.send(200, {"exists": False, "user": uid})
         self.send(200, {"exists": True, "user": uid, "rev": doc["rev"], "wrap": doc["wrap"], "blob": doc["blob"], "updated": doc["updated"]})
@@ -130,31 +181,41 @@ class H(BaseHTTPRequestHandler):
         uid = self.user()
         if uid is None:
             return
+        ns = self._ns()
         n = int(self.headers.get("Content-Length") or 0)
         if n <= 0 or n > MAX_BODY:
             self.rfile.read(min(n, MAX_BODY)) if n > 0 else None
             return self.send(413, {"error": "数据太大或为空。"})
         try:
             b = json.loads(self.rfile.read(n).decode("utf-8"))
-            base, wrap, blob = int(b["base_rev"]), b["wrap"], b["blob"]
-            assert isinstance(wrap, dict) and isinstance(blob, dict) and isinstance(blob.get("ct"), str)
+            base, blob = int(b["base_rev"]), b["blob"]
+            assert isinstance(blob, dict) and isinstance(blob.get("ct"), str) and isinstance(blob.get("nonce"), str)
+            if ns == "hosts":
+                wrap = None
+            else:
+                wrap = b["wrap"]
+                assert isinstance(wrap, dict)
         except Exception:                                   # noqa: BLE001
             return self.send(400, {"error": "请求格式不对。"})
         with LOCK:
-            cur = read(uid)
+            cur = read(uid, ns)
             rev = cur["rev"] if cur else 0
             if base != rev:
                 return self.send(409, {"error": "服务器上有更新的版本。", "rev": rev})
-            write(uid, {"rev": rev + 1, "wrap": wrap, "blob": blob, "updated": int(time.time())})
+            doc = {"rev": rev + 1, "blob": blob, "updated": int(time.time())}
+            if wrap is not None:
+                doc["wrap"] = wrap
+            write(uid, doc, ns)
         self.send(200, {"ok": True, "user": uid, "rev": rev + 1})
 
     def do_DELETE(self):
         uid = self.user()
         if uid is None:
             return
+        ns = self._ns()
         with LOCK:
             try:
-                os.replace(path_for(uid), path_for(uid) + ".deleted")   # 先改名留一份，不直接抹掉；确认没问题后可手工清理
+                os.replace(path_for(uid, ns), path_for(uid, ns) + ".deleted")   # 先改名留一份，不直接抹掉；确认没问题后可手工清理
             except FileNotFoundError:
                 pass
         self.send(200, {"ok": True})

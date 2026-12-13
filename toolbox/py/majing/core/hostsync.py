@@ -1,18 +1,22 @@
 # -*- coding: utf-8 -*-
-"""PC ↔ 手机端 SSH 主机配置端到端加密同步（方式 B：零改服务器，复用 /toolbox/api/vault）。
+"""Windows / macOS / Android 三端 SSH 设备免口令全自动云同步。
 
 设计要点：
-· 通过现有的同步服务上传本地加密后的 SSH 主机配置。
-· 与手机端 Android `HostSyncCrypto.kt` / `HostRepository.kt` 100% 字节级兼容：
-  - KDF: Argon2id(t=3, m=64 MiB, p=4, len=32)
-  - 加密: AES-256-GCM (WRAP_AAD=b"majing-sync-wrap-v1", BLOB_AAD=b"majing-sync-blob-v1")
-  - Schema: "majing-hosts-v1"（同步主机列表、IP 池、跳板机、主机密码、通用 Ed25519 密钥与删除墓碑）。
-· 同步密钥 K 用 Windows DPAPI 存在 %APPDATA%\\MajingToolbox\\hostsync.bin，日常同步免输主口令。
+· 登录码境账号即自动启用同步，无需同步口令、无需手动点同步按钮。
+· 服务端端点：https://www.zuicat.cn/toolbox/api/vault?ns=hosts（与旧版口令库彻底隔离）。
+· 每账号由服务端主密钥派生独立 32 字节 AES-256-GCM 同步密钥（HTTPS + Bearer token 鉴权下发），
+  云端落盘始终为 AES-256-GCM 密文（BLOB_AAD=b"majing-sync-blob-v1"），与 Android 端字节级兼容。
+· Schema "majing-hosts-v1"：同步主机列表、多 IP 池、跳板机（拓扑排序写入）、主机密码、
+  共享设备、通用 Ed25519 密钥（macOS/Linux 自动设 0600 权限并绑定 IdentityFile）及删除墓碑。
+· 自动触发：应用启动、码境账号登录、本地增删改主机/共享设备/通用密钥（1.5s 防抖），
+  以及每 45 秒静默轮询（通过 rev + 内容哈希跳过无效 PUT，远端有变更实时推送 hosts:synced 刷新界面）。
 """
 import base64
+import hashlib
 import json
 import logging
 import os
+import sys
 import threading
 import time
 
@@ -28,6 +32,10 @@ log = logging.getLogger("majing.hostsync")
 SCHEMA = "majing-hosts-v1"
 WRAP_AAD = b"majing-sync-wrap-v1"
 BLOB_AAD = b"majing-sync-blob-v1"
+POLL_INTERVAL = 45
+DEBOUNCE_SECS = 1.5
+TOMBSTONE_TTL = 90 * 86400
+MAX_TOMBSTONES = 500
 _LOCK = threading.RLock()
 
 
@@ -39,6 +47,11 @@ def base_url():
     return (os.environ.get("MAJING_SYNC_URL") or "https://www.zuicat.cn/toolbox/api/vault").rstrip("/")
 
 
+def auto_url():
+    u = base_url()
+    return u if "ns=hosts" in u else (u + ("&" if "?" in u else "?") + "ns=hosts")
+
+
 def _b64(b):
     return base64.b64encode(b).decode("ascii")
 
@@ -47,70 +60,127 @@ def _unb64(s):
     return base64.b64decode(s.encode("ascii"))
 
 
-def _state_path():
+def _data_dir():
     base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
     d = os.path.join(base, "MajingToolbox")
     os.makedirs(d, exist_ok=True)
-    return os.path.join(d, "hostsync.bin")
+    return d
+
+
+def _state_path():
+    return os.path.join(_data_dir(), "hostsync_state.json")
+
+
+def _legacy_state_path():
+    return os.path.join(_data_dir(), "hostsync.bin")
 
 
 def _meta_path():
-    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
-    d = os.path.join(base, "MajingToolbox")
-    os.makedirs(d, exist_ok=True)
-    return os.path.join(d, "hostsync_meta.json")
+    return os.path.join(_data_dir(), "hostsync_meta.json")
+
+
+def _chmod_private(path, mode=0o600):
+    if sys.platform != "win32":
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            pass
 
 
 def _load_state():
     try:
-        with open(_state_path(), "rb") as f:
-            st = json.loads(account._unprotect(f.read()).decode("utf-8"))
-        st["k"] = _unb64(st["k"])
-        return st
-    except Exception:
-        return None
+        with open(_state_path(), "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:                                        # noqa: BLE001
+        return {}
 
 
 def _save_state(st):
-    s = dict(st)
-    s["k"] = _b64(st["k"])
     tmp = _state_path() + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(account._protect(json.dumps(s).encode("utf-8")))
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False)
+    _chmod_private(tmp, 0o600)
     os.replace(tmp, _state_path())
 
 
 def _load_meta():
     try:
         with open(_meta_path(), "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {"updated": {}, "deleted": {}, "key_updated_at": 0}
+            d = json.load(f)
+        if isinstance(d, dict):
+            d.setdefault("updated", {})
+            d.setdefault("deleted", {})
+            d.setdefault("key_updated_at", 0)
+            return d
+    except Exception:                                        # noqa: BLE001
+        pass
+    return {"updated": {}, "deleted": {}, "key_updated_at": 0}
 
 
 def _save_meta(m):
+    # 清理过于古老的墓碑，避免体积无限增长
+    del_map = m.get("deleted") or {}
+    if len(del_map) > MAX_TOMBSTONES:
+        cutoff = int(time.time()) - TOMBSTONE_TTL
+        kept = sorted(((k, int(v or 0)) for k, v in del_map.items() if int(v or 0) >= cutoff), key=lambda x: x[1], reverse=True)[:MAX_TOMBSTONES]
+        m["deleted"] = dict(kept)
     tmp = _meta_path() + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(m, f, ensure_ascii=False)
+    _chmod_private(tmp, 0o600)
     os.replace(tmp, _meta_path())
 
 
+def _next_rev(meta, alias):
+    now = int(time.time())
+    u = int((meta.get("updated") or {}).get(alias) or 0)
+    d = int((meta.get("deleted") or {}).get(alias) or 0)
+    return max(now, max(u, d) + 1)
+
+
+def _ensure_local_baseline(meta):
+    """给尚未登记时间戳的历史本地主机补一个固定基准时间（config mtime 或 1），绝不用 now，防止覆盖其他端的新修改或复活已删主机。"""
+    upd_map = meta.setdefault("updated", {})
+    del_map = meta.setdefault("deleted", {})
+    cfg_p = sshhosts._config_path()
+    try:
+        base_ts = max(1, int(os.path.getmtime(cfg_p)))
+    except OSError:
+        base_ts = 1
+    dirty = False
+    for h in sshhosts.list_hosts():
+        alias = h["alias"]
+        if alias not in upd_map:
+            # 若该主机存在但曾留有删除记录，保持不高于删除记录除非用户显式重新保存
+            upd_map[alias] = min(base_ts, int(del_map[alias]) - 1) if alias in del_map and int(del_map[alias]) > 1 else base_ts
+            dirty = True
+    if dirty:
+        _save_meta(meta)
+
+
 def mark_host_updated(alias):
+    alias = (alias or "").strip()
+    if not alias:
+        return
     with _LOCK:
         m = _load_meta()
-        now = int(time.time())
-        m.setdefault("updated", {})[alias] = now
+        m.setdefault("updated", {})[alias] = _next_rev(m, alias)
         m.setdefault("deleted", {}).pop(alias, None)
         _save_meta(m)
+    monitor.schedule()
 
 
 def mark_host_deleted(alias):
+    alias = (alias or "").strip()
+    if not alias:
+        return
     with _LOCK:
         m = _load_meta()
-        now = int(time.time())
-        m.setdefault("deleted", {})[alias] = now
+        m.setdefault("deleted", {})[alias] = _next_rev(m, alias)
         m.setdefault("updated", {}).pop(alias, None)
         _save_meta(m)
+    monitor.schedule()
 
 
 def mark_key_updated():
@@ -118,8 +188,10 @@ def mark_key_updated():
         meta = _load_meta()
         meta["key_updated_at"] = max(int(time.time()), int(meta.get("key_updated_at") or 0) + 1)
         _save_meta(meta)
+    monitor.schedule()
 
 
+# ------------------------------------------------------------------ 加密（保持与 Android HostSyncCrypto.kt 字节级兼容）
 def _kdf(password, salt, t=3, m=64, p=4):
     return Argon2id(salt=salt, length=32, iterations=t, lanes=p, memory_cost=m * 1024).derive(password.encode("utf-8"))
 
@@ -150,17 +222,53 @@ def unseal(k, blob):
     try:
         return json.loads(AESGCM(k).decrypt(_unb64(blob["nonce"]), _unb64(blob["ct"]), BLOB_AAD).decode("utf-8"))
     except Exception:
-        raise HostSyncError("云端密文解不开（可能在其他设备重置过同步），请关闭后重新开启。")
+        raise HostSyncError("云端同步密文校验失败。")
 
 
-def _req(method, body=None):
-    tok = account.token()
+def _canonical_hash(snap):
+    """计算快照规范化内容的 SHA-256，用于跳过无实质变动的 PUT。"""
+    hosts = sorted(
+        (
+            {
+                "alias": h.get("alias") or "",
+                "host": h.get("host") or "",
+                "port": int(h.get("port") or 22),
+                "user": h.get("user") or "root",
+                "password": h.get("password") or "",
+                "extra_addrs": list(h.get("extra_addrs") or []),
+                "proxy_jump": h.get("proxy_jump") or "",
+                "note": h.get("note") or "",
+                "is_share": bool(h.get("is_share")),
+                "share_code": h.get("share_code") or "",
+                "use_common_key": bool(h.get("use_common_key")),
+                "updated_at": int(h.get("updated_at") or 0),
+            }
+            for h in (snap.get("hosts") or [])
+        ),
+        key=lambda x: x["alias"].lower(),
+    )
+    rk = snap.get("ssh_key") or {}
+    norm = {
+        "schema": snap.get("schema") or SCHEMA,
+        "hosts": hosts,
+        "deleted": {k: int(v or 0) for k, v in sorted((snap.get("deleted") or {}).items())},
+        "ssh_key": {
+            "private_pem": (rk.get("private_pem") or "").strip(),
+            "public_ssh": (rk.get("public_ssh") or "").strip(),
+            "updated_at": int(rk.get("updated_at") or 0),
+        },
+    }
+    return hashlib.sha256(json.dumps(norm, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _req(method, body=None, token=None):
+    tok = token or account.token()
     if not tok:
-        raise HostSyncError("还没有登录码境账号，请先在设置页登录。")
+        raise HostSyncError("还没有登录码境账号。")
     try:
         r = requests.request(
             method,
-            base_url(),
+            auto_url(),
             json=body,
             timeout=20,
             headers={"Authorization": "Bearer " + tok, "User-Agent": "MajingToolbox/" + APP_VERSION, "Accept": "application/json"},
@@ -182,28 +290,13 @@ def _req(method, body=None):
     return r.status_code, j
 
 
-def status():
-    st = _load_state()
-    return {
-        "account": bool(account.token()),
-        "enabled": bool(st),
-        "user": (st or {}).get("user", ""),
-        "last_ok": (st or {}).get("last_ok", 0),
-    }
-
-
-def probe():
-    _, j = _req("GET")
-    return {"exists": bool(j.get("exists")), "user": j.get("user", "")}
-
-
 def _export_local_snapshot():
     meta = _load_meta()
+    _ensure_local_baseline(meta)
     upd_map = meta.get("updated") or {}
     pw_map = sshhosts._load_pw()
-    now = int(time.time())
     hosts_out = []
-    for h in sshhosts.list_hosts():
+    for h in sorted(sshhosts.list_hosts(), key=lambda x: x["alias"].lower()):
         alias = h["alias"]
         addrs = h.get("addrs") or []
         extra = []
@@ -224,7 +317,8 @@ def _export_local_snapshot():
             "note": "",
             "is_share": is_share,
             "share_code": h.get("user") if is_share else "",
-            "updated_at": int(upd_map.get(alias) or now),
+            "use_common_key": bool(h.get("common_key")),
+            "updated_at": int(upd_map.get(alias) or 1),
         })
 
     kp = sshhosts.key_path()
@@ -235,9 +329,9 @@ def _export_local_snapshot():
     if os.path.isfile(kp):
         try:
             with open(kp, "r", encoding="utf-8") as f:
-                priv_pem = f.read()
+                priv_pem = f.read().strip()
             if not key_ts:
-                key_ts = int(os.path.getmtime(kp))
+                key_ts = max(1, int(os.path.getmtime(kp)))
         except OSError:
             pass
     if os.path.isfile(pub_p):
@@ -250,144 +344,358 @@ def _export_local_snapshot():
     return {
         "schema": SCHEMA,
         "hosts": hosts_out,
-        "deleted": meta.get("deleted") or {},
+        "deleted": {k: int(v or 0) for k, v in (meta.get("deleted") or {}).items()},
         "ssh_key": {"private_pem": priv_pem, "public_ssh": pub_ssh, "updated_at": key_ts},
     }
 
 
+def _topo_order(remote_hosts, existing_aliases):
+    """按跳板机依赖做拓扑排序，确保跳板主机先写入 ~/.ssh/config，避免 save_host 校验跳板不存在而失败。"""
+    ready = set(existing_aliases)
+    pending = list(remote_hosts)
+    ordered = []
+    while pending:
+        progressed = False
+        nxt = []
+        for rh in pending:
+            alias = (rh.get("alias") or "").strip()
+            jump = (rh.get("proxy_jump") or "").strip()
+            if not jump or jump in ready:
+                ordered.append((rh, True))
+                if alias:
+                    ready.add(alias)
+                progressed = True
+            else:
+                nxt.append(rh)
+        if not progressed:
+            # 跳板已不存在或存在环：去掉无效 jump 兜底写入，不丢主机
+            for rh in nxt:
+                ordered.append((rh, False))
+            break
+        pending = nxt
+    return ordered
+
+
 def _merge_remote(remote):
+    """合并远端快照到本地 ~/.ssh/config 与通用密钥。返回 (hosts_changed, key_changed)。"""
     if not isinstance(remote, dict) or remote.get("schema") != SCHEMA:
-        return
+        return False, False
     meta = _load_meta()
+    _ensure_local_baseline(meta)
     upd_map = meta.setdefault("updated", {})
     del_map = meta.setdefault("deleted", {})
+    hosts_changed = False
+    key_changed = False
 
+    # 1) 合并删除墓碑
     for k, ts in (remote.get("deleted") or {}).items():
         ts = int(ts or 0)
         if ts > int(del_map.get(k) or 0):
             del_map[k] = ts
 
-    local_by_alias = {h["alias"]: h for h in sshhosts.list_hosts()}
-    for rh in (remote.get("hosts") or []):
-        alias = (rh.get("alias") or "").strip()
-        if not alias:
-            continue
-        r_ts = int(rh.get("updated_at") or 0)
-        if int(del_map.get(alias) or 0) > r_ts:
-            continue
-        l_ts = int(upd_map.get(alias) or 0)
-        if alias not in local_by_alias or r_ts > l_ts:
-            addrs = [{"host": rh.get("host") or "", "port": int(rh.get("port") or 22)}]
-            for ex in (rh.get("extra_addrs") or []):
-                ex = str(ex).strip()
-                if not ex:
-                    continue
-                if ":" in ex and not ex.startswith("["):
-                    eh, ep = ex.rsplit(":", 1)
-                    addrs.append({"host": eh, "port": int(ep) if ep.isdigit() else 22})
-                else:
-                    addrs.append({"host": ex, "port": 22})
-            payload = {
-                "alias": alias,
-                "host": rh.get("host") or "",
-                "port": int(rh.get("port") or 22),
-                "user": rh.get("user") or "root",
-                "jump": rh.get("proxy_jump") or "",
-                "addrs": addrs,
-            }
-            if rh.get("password"):
-                payload["password"] = rh["password"]
-            try:
-                sshhosts.save_host(payload)
-                upd_map[alias] = r_ts or int(time.time())
-            except Exception as e:
-                log.warning("合并远端主机 %s 失败：%s", alias, e)
-
-    for alias in list(local_by_alias.keys()):
-        if int(del_map.get(alias) or 0) > int(upd_map.get(alias) or 0):
-            try:
-                sshhosts.delete_host(alias)
-                upd_map.pop(alias, None)
-            except Exception as e:
-                log.warning("删除已移除主机 %s 失败：%s", alias, e)
-
-    # 同步通用 Ed25519 密钥（仅当本地不存在或远端更新）
+    # 2) 先同步通用 Ed25519 密钥（必须在写入主机之前，并给 macOS/Linux 设 0600 权限）
     rk = remote.get("ssh_key") or {}
     r_priv = (rk.get("private_pem") or "").strip()
     r_pub = (rk.get("public_ssh") or "").strip()
     r_kts = int(rk.get("updated_at") or 0)
     kp = sshhosts.key_path()
-    l_kts = int(meta.get("key_updated_at") or (os.path.getmtime(kp) if os.path.isfile(kp) else 0))
-    if r_priv and (not os.path.isfile(kp) or r_kts > l_kts):
+    has_local_key = os.path.isfile(kp)
+    l_kts = int(meta.get("key_updated_at") or (int(os.path.getmtime(kp)) if has_local_key else 0))
+    if r_priv and (not has_local_key or r_kts > l_kts):
         try:
+            d = sshhosts.ssh_dir()
+            os.makedirs(d, exist_ok=True)
+            _chmod_private(d, 0o700)
             with open(kp, "w", encoding="utf-8", newline="\n") as f:
                 f.write(r_priv + "\n")
+            _chmod_private(kp, 0o600)
             if r_pub:
                 with open(kp + ".pub", "w", encoding="utf-8", newline="\n") as f:
                     f.write(r_pub + "\n")
+                _chmod_private(kp + ".pub", 0o644)
             meta["key_updated_at"] = r_kts or int(time.time())
+            has_local_key = True
+            key_changed = True
         except OSError as e:
-            log.warning("写入同步密钥失败：%s", e)
+            log.warning("写入同步通用密钥失败：%s", e)
+
+    # 3) 筛选需要写入的远端主机并按跳板依赖拓扑排序
+    local_by_alias = {h["alias"]: h for h in sshhosts.list_hosts()}
+    pw_map = sshhosts._load_pw()
+    to_write = []
+    for rh in (remote.get("hosts") or []):
+        alias = (rh.get("alias") or "").strip()
+        if not alias:
+            continue
+        r_ts = int(rh.get("updated_at") or 0)
+        del_ts = int(del_map.get(alias) or 0)
+        if del_ts > 0 and del_ts >= r_ts:
+            continue
+        l_ts = int(upd_map.get(alias) or 0)
+        if alias not in local_by_alias or r_ts > l_ts:
+            to_write.append(rh)
+
+    for rh, keep_jump in _topo_order(to_write, set(local_by_alias.keys())):
+        alias = (rh.get("alias") or "").strip()
+        r_ts = int(rh.get("updated_at") or 0)
+        addrs = [{"host": rh.get("host") or "", "port": int(rh.get("port") or 22)}]
+        for ex in (rh.get("extra_addrs") or []):
+            ex = str(ex).strip()
+            if not ex:
+                continue
+            if ":" in ex and not ex.startswith("["):
+                eh, ep = ex.rsplit(":", 1)
+                addrs.append({"host": eh, "port": int(ep) if ep.isdigit() else 22})
+            else:
+                addrs.append({"host": ex, "port": 22})
+        existing = local_by_alias.get(alias)
+        use_common = bool(rh.get("use_common_key"))
+        if not use_common and has_local_key:
+            # 兼容尚未写入 use_common_key 的旧快照：共享设备或无密码主机在无自定义私钥时自动绑定通用密钥
+            if rh.get("is_share") or (not rh.get("password") and not (existing and existing.get("identity"))):
+                use_common = True
+        ident = kp if (use_common and has_local_key) else (existing.get("identity", "") if existing else "")
+        payload = {
+            "alias": alias,
+            "host": rh.get("host") or "",
+            "port": int(rh.get("port") or 22),
+            "user": rh.get("user") or "root",
+            "jump": (rh.get("proxy_jump") or "") if keep_jump else "",
+            "addrs": addrs,
+            "identity": ident,
+        }
+        r_pw = rh.get("password") or ""
+        if r_pw:
+            payload["password"] = r_pw
+        try:
+            saved = sshhosts.save_host(payload)
+            if not r_pw and pw_map.get(alias):
+                sshhosts.clear_password(alias)
+            local_by_alias[alias] = saved
+            upd_map[alias] = r_ts or int(time.time())
+            hosts_changed = True
+        except Exception as e:                               # noqa: BLE001
+            log.warning("合并远端主机 %s 失败：%s", alias, e)
+
+    # 4) 执行远端删除墓碑（同秒删除优先，与 Android isHostDeleted 保持一致）
+    for alias in list(local_by_alias.keys()):
+        del_ts = int(del_map.get(alias) or 0)
+        l_ts = int(upd_map.get(alias) or 0)
+        if del_ts > 0 and del_ts >= l_ts:
+            try:
+                sshhosts.delete_host(alias)
+                upd_map.pop(alias, None)
+                hosts_changed = True
+            except Exception as e:                           # noqa: BLE001
+                log.warning("删除已移除主机 %s 失败：%s", alias, e)
 
     _save_meta(meta)
+    return hosts_changed, key_changed
 
 
-def _push_or_merge(st):
-    for _ in range(4):
-        _, remote = _req("GET")
-        exists = bool(remote.get("exists"))
-        rev = int(remote.get("rev") or 0) if exists else 0
-        if exists:
-            _merge_remote(unseal(st["k"], remote["blob"]))
-        snap = _export_local_snapshot()
-        blob = seal(st["k"], snap)
-        code, resp = _req("PUT", {"base_rev": rev, "wrap": st["wrap"], "blob": blob})
-        if code == 409:
-            st["rev"] = int(resp.get("rev") or rev)
-            continue
-        st["rev"] = int(resp.get("rev") or rev + 1)
-        st["user"] = resp.get("user") or st.get("user") or ""
-        st["last_ok"] = int(time.time())
-        _save_state(st)
-        return len(snap["hosts"])
-    raise HostSyncError("同步冲突过多，请稍后重试。")
-
-
-def enable(password, confirm=None):
+def _sync_once():
+    """执行一次免口令双向同步（拉取合并 + 有实质变更才上传）。"""
+    tok = account.token()
+    if not tok:
+        return {"ok": False, "logged_in": False, "changed": False}
     with _LOCK:
-        if not password or len(password) < 4:
-            raise HostSyncError("同步口令至少 4 位。")
-        if confirm is not None and confirm != password:
-            raise HostSyncError("两次输入的同步口令不一致。")
-        _, remote = _req("GET")
-        exists = bool(remote.get("exists"))
-        user = remote.get("user") or ""
-        if exists:
-            wrap = remote["wrap"]
-            k = open_wrap(password, wrap)
-            st = {"k": k, "wrap": wrap, "rev": int(remote.get("rev") or 0), "user": user, "last_ok": 0}
-            n = _push_or_merge(st)
-            return {"ok": True, "count": n, "message": "已连接云端并合并同步（共 %d 台主机）" % n}
-        k = os.urandom(32)
-        wrap = make_wrap(password, k)
-        st = {"k": k, "wrap": wrap, "rev": 0, "user": user, "last_ok": 0}
-        n = _push_or_merge(st)
-        return {"ok": True, "count": n, "message": "已开启加密同步并上传（共 %d 台主机）" % n}
+        st = _load_state()
+        hosts_changed = False
+        key_changed = False
+        for _ in range(4):
+            _, remote = _req("GET", token=tok)
+            user = str(remote.get("user") or "")
+            sk_b64 = str(remote.get("sync_key") or "")
+            if not sk_b64:
+                raise HostSyncError("同步服务器未下发同步密钥，请先升级同步服务。")
+            k = _unb64(sk_b64)
+            exists = bool(remote.get("exists"))
+            rev = int(remote.get("rev") or 0) if exists else 0
+
+            # 切换码境账号时重置本地同步游标（保留本地主机，自动合并到新账号）
+            if st.get("user") and user and st.get("user") != user:
+                st = {}
+
+            remote_hash = ""
+            if exists:
+                remote_snap = unseal(k, remote["blob"])
+                remote_hash = _canonical_hash(remote_snap)
+                if rev != int(st.get("rev") or 0) or st.get("user") != user:
+                    hc, kc = _merge_remote(remote_snap)
+                    hosts_changed = hosts_changed or hc
+                    key_changed = key_changed or kc
+
+            snap = _export_local_snapshot()
+            local_hash = _canonical_hash(snap)
+            now = int(time.time())
+
+            if not exists or local_hash != remote_hash:
+                blob = seal(k, snap)
+                code, resp = _req("PUT", {"base_rev": rev, "blob": blob}, token=tok)
+                if code == 409:
+                    # 409 说明远端已有尚未合并的新版本，下一轮必须重新拉取并合并
+                    st["rev"] = -1
+                    continue
+                new_rev = int(resp.get("rev") or (rev + 1))
+                st = {"user": resp.get("user") or user, "rev": new_rev, "hash": local_hash, "last_ok": now}
+            else:
+                st = {"user": user, "rev": rev, "hash": local_hash, "last_ok": now}
+            _save_state(st)
+            return {
+                "ok": True,
+                "logged_in": True,
+                "user": st["user"],
+                "rev": st["rev"],
+                "count": len(snap["hosts"]),
+                "last_ok": now,
+                "changed": hosts_changed,
+                "key_changed": key_changed,
+            }
+        raise HostSyncError("同步冲突过多，稍后自动重试。")
+
+
+class Monitor:
+    """后台全自动同步调度器：启动拉取 + 变更防抖推送 + 定时静默轮询。"""
+
+    def __init__(self):
+        self._emit = lambda t, d=None: None
+        self._wake = threading.Event()
+        self._started = False
+        self._busy = False
+        self._error = ""
+        self._count = 0
+        self._lock = threading.Lock()
+        self._debounce = None
+
+    def start(self, emit):
+        self._emit = emit
+        with self._lock:
+            if self._started:
+                return
+            self._started = True
+        threading.Thread(target=self._loop, daemon=True, name="hostsync").start()
+
+    def status(self):
+        st = _load_state()
+        logged = bool(account.token())
+        with self._lock:
+            busy = self._busy
+            err = self._error if logged else ""
+            cnt = self._count
+        return {
+            "account": logged,
+            "enabled": logged,
+            "busy": busy,
+            "user": (st.get("user") or "") if logged else "",
+            "last_ok": int(st.get("last_ok") or 0) if logged else 0,
+            "count": cnt,
+            "error": err,
+        }
+
+    def schedule(self, delay=DEBOUNCE_SECS):
+        """本地主机或密钥变化后防抖触发后台同步。"""
+        if not account.token():
+            return
+        with self._lock:
+            if self._debounce is not None:
+                self._debounce.cancel()
+            t = threading.Timer(max(0.1, float(delay)), self._wake.set)
+            t.daemon = True
+            t.start()
+            self._debounce = t
+
+    def trigger_now(self):
+        self._wake.set()
+
+    def on_account_unbind(self):
+        with _LOCK:
+            for p in (_state_path(), _legacy_state_path()):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        with self._lock:
+            self._error = ""
+            self._count = 0
+        self._emit_status()
+
+    def _emit_status(self):
+        try:
+            self._emit("hostsync:status", self.status())
+        except Exception:                                    # noqa: BLE001
+            pass
+
+    def _run_once(self):
+        if not account.token():
+            return None
+        with self._lock:
+            if self._busy:
+                return None
+            self._busy = True
+        self._emit_status()
+        try:
+            r = _sync_once()
+            with self._lock:
+                self._error = ""
+                self._count = int(r.get("count") or 0)
+            if r.get("changed") or r.get("key_changed"):
+                try:
+                    self._emit("hosts:synced", {
+                        "count": r.get("count", 0),
+                        "rev": r.get("rev", 0),
+                        "last_ok": r.get("last_ok", 0),
+                        "key_changed": bool(r.get("key_changed")),
+                    })
+                except Exception:                            # noqa: BLE001
+                    pass
+            return r
+        except Exception as e:                               # noqa: BLE001
+            msg = str(e)
+            log.info("自动同步 SSH 设备失败：%s", msg)
+            with self._lock:
+                self._error = msg
+            return {"ok": False, "error": msg}
+        finally:
+            with self._lock:
+                self._busy = False
+            self._emit_status()
+
+    def _loop(self):
+        time.sleep(3)
+        while True:
+            self._wake.clear()
+            if account.token():
+                self._run_once()
+            self._wake.wait(POLL_INTERVAL)
+
+
+monitor = Monitor()
+
+
+# ------------------------------------------------------------------ 兼容旧调用接口
+def status():
+    return monitor.status()
+
+
+def probe():
+    _, j = _req("GET")
+    return {"exists": bool(j.get("exists")), "user": j.get("user", "")}
+
+
+def enable(password="", confirm=None):
+    r = monitor._run_once()
+    if r and r.get("ok"):
+        return {"ok": True, "count": r.get("count", 0), "message": "已开启自动同步（共 %d 台主机）" % r.get("count", 0)}
+    raise HostSyncError((r or {}).get("error") or "请先登录码境账号。")
 
 
 def sync_now():
-    with _LOCK:
-        st = _load_state()
-        if not st:
-            raise HostSyncError("还没有开启主机云同步。")
-        n = _push_or_merge(st)
-        return {"ok": True, "count": n, "last_ok": st["last_ok"], "message": "同步完成（共 %d 台主机）" % n}
+    r = monitor._run_once()
+    if r and r.get("ok"):
+        return {"ok": True, "count": r.get("count", 0), "last_ok": r.get("last_ok", 0), "message": "同步完成（共 %d 台主机）" % r.get("count", 0)}
+    raise HostSyncError((r or {}).get("error") or "请先登录码境账号。")
 
 
 def disable():
-    with _LOCK:
-        try:
-            os.remove(_state_path())
-        except OSError:
-            pass
-        return {"ok": True}
+    monitor.on_account_unbind()
+    return {"ok": True}

@@ -89,7 +89,6 @@ fun SettingPager(
     val pendingLogin by vm.pendingLogin.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
 
-    var showSyncDialog by remember { mutableStateOf(false) }
     var showKeyDialog by remember { mutableStateOf(false) }
     var showUnbindConfirm by remember { mutableStateOf(false) }
 
@@ -120,7 +119,7 @@ fun SettingPager(
         onOpenTheme = { navigator.push(Route.ColorPalette) },
         onOpenAbout = { navigator.push(Route.About) },
         onAccountClick = { if (uiState.accountBound) showUnbindConfirm = true else vm.startAccountLogin(openVerification) },
-        onHostSyncClick = { showSyncDialog = true },
+        onHostSyncClick = { if (!uiState.accountBound) vm.startAccountLogin(openVerification) },
         onCopyDeviceId = { if (uiState.deviceId.isNotBlank()) copyText("本机用户 ID", uiState.deviceId) },
         onSshKeyClick = { showKeyDialog = true },
         onOpenHostShare = { RemoteDesktopLauncher.launchHostShareMode(context) },
@@ -181,16 +180,6 @@ fun SettingPager(
         )
     }
 
-    if (showSyncDialog) {
-        HostSyncDialog(
-            uiState = uiState,
-            onDismiss = { showSyncDialog = false },
-            onEnable = vm::enableHostSync,
-            onSyncNow = vm::syncHostsNow,
-            onDisable = vm::disableHostSync,
-        )
-    }
-
     if (showKeyDialog) {
         val (pubKey, fp) = remember { vm.getUniversalPublicKey() }
         AppDialog(
@@ -200,7 +189,7 @@ fun SettingPager(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("指纹：$fp", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                     Text(pubKey, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                    Text("开启主机云同步后，手机与电脑端使用同一把通用密钥。", fontSize = 12.sp)
+                    Text("登录码境账号后，Windows / macOS / Android 三端自动共用同一把通用密钥。", fontSize = 12.sp)
                 }
             },
             confirmButton = {
@@ -286,17 +275,17 @@ private fun SettingPagerMiuix(
                             onClick = onAccountClick,
                         )
                         val syncSub = when {
-                            uiState.syncBusy -> "同步中…"
-                            uiState.syncEnabled -> {
-                                val t = if (uiState.syncLastOk > 0L) {
-                                    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(uiState.syncLastOk * 1000L))
-                                } else "刚刚"
-                                "已开启端到端加密同步 · 上次：$t"
+                            !uiState.accountBound -> "登录码境账号后，自动在 Windows / macOS / Android 三端同步 SSH 设备与通用密钥"
+                            uiState.syncBusy -> "正在自动同步…"
+                            uiState.syncMessage.isNotBlank() -> "自动同步暂未成功：${uiState.syncMessage}"
+                            uiState.syncLastOk > 0L -> {
+                                val t = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(uiState.syncLastOk * 1000L))
+                                "已自动同步（${uiState.syncCount} 台 · $t）"
                             }
-                            else -> "端到端加密同步电脑端 SSH 主机列表、密码与通用密钥"
+                            else -> "已开启三端自动同步（Windows / macOS / Android）"
                         }
                         ArrowPreference(
-                            title = "主机云同步（PC ↔ 手机）",
+                            title = "SSH 设备自动云同步",
                             summary = syncSub,
                             onClick = onHostSyncClick,
                         )
@@ -350,71 +339,4 @@ private fun SettingPagerMiuix(
             }
         }
     }
-}
-
-@Composable
-private fun HostSyncDialog(
-    uiState: SettingsUiState,
-    onDismiss: () -> Unit,
-    onEnable: (String) -> Unit,
-    onSyncNow: () -> Unit,
-    onDisable: () -> Unit,
-) {
-    var password by remember { mutableStateOf("") }
-    AppDialog(
-        onDismissRequest = onDismiss,
-        title = "主机云同步（PC ↔ 手机）",
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "主机和密钥在设备上加密，服务器仅保存密文。",
-                    fontSize = 12.5.sp,
-                )
-                if (!uiState.accountBound) {
-                    Text("请先在设置页登录码境账号。")
-                } else if (uiState.syncEnabled) {
-                    Text("已开启同步。密钥已由 Android Keystore 加密保存。")
-                    if (uiState.syncMessage.isNotBlank()) {
-                        Text(uiState.syncMessage, fontSize = 12.sp)
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        TextButton(
-                            if (uiState.syncBusy) "同步中…" else "立即同步",
-                            onClick = onSyncNow,
-                            enabled = !uiState.syncBusy,
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                        )
-                        TextButton("关闭同步", onClick = onDisable, enabled = !uiState.syncBusy)
-                    }
-                } else {
-                    Text("请使用与电脑端一致的同步口令，至少 4 位。")
-                    TextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = "同步口令",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            if (uiState.accountBound && !uiState.syncEnabled) {
-                TextButton(
-                    if (uiState.syncBusy) "同步中…" else "开启并同步",
-                    enabled = !uiState.syncBusy && password.length >= 4,
-                    onClick = { onEnable(password) },
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                )
-            }
-        },
-        dismissButton = {
-            TextButton("关闭", onClick = onDismiss)
-        }
-    )
 }

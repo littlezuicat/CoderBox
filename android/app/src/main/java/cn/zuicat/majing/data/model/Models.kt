@@ -14,6 +14,7 @@ data class SshHost(
     val note: String = "",
     val isShare: Boolean = false,
     val shareCode: String = "",
+    val useCommonKey: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis() / 1000L,
 ) {
     val allAddresses: List<String>

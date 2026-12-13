@@ -42,6 +42,20 @@ class SettingsViewModel : ViewModel() {
 
     init {
         repo.prefs.registerOnSharedPreferenceChangeListener(listener)
+        HostRepository.startAutoSyncLoop()
+        viewModelScope.launch {
+            HostRepository.syncStatusFlow.collect { syncSt ->
+                _uiState.update {
+                    it.copy(
+                        syncEnabled = syncSt.enabled,
+                        syncLastOk = syncSt.lastOk,
+                        syncBusy = syncSt.busy,
+                        syncCount = syncSt.count,
+                        syncMessage = syncSt.error,
+                    )
+                }
+            }
+        }
         refreshDynamic()
     }
 
@@ -105,6 +119,7 @@ class SettingsViewModel : ViewModel() {
                 val message = when (val result = AccountClient.pollLogin(start.deviceCode)) {
                     AccountClient.PollResult.Pending -> continue
                     is AccountClient.PollResult.Ok -> {
+                        HostRepository.triggerAutoSync()
                         refreshDynamic()
                         "登录成功：${result.profile.name}"
                     }
@@ -130,58 +145,9 @@ class SettingsViewModel : ViewModel() {
     fun unbindAccount() {
         viewModelScope.launch {
             AccountClient.unbind()
+            HostRepository.clearSyncState()
             _toast.value = "已解除码境账号绑定"
             refreshDynamic()
-        }
-    }
-
-    fun enableHostSync(password: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(syncBusy = true, syncMessage = "") }
-            val res = HostRepository.enableSync(password)
-            val syncSt = HostRepository.syncStatus()
-            _uiState.update {
-                it.copy(
-                    syncBusy = false,
-                    syncEnabled = syncSt.enabled,
-                    syncLastOk = syncSt.lastOk,
-                    syncMessage = res.getOrElse { e -> e.message ?: "同步失败" },
-                )
-            }
-            _toast.value = res.getOrElse { e -> e.message ?: "同步失败" }
-        }
-    }
-
-    fun syncHostsNow() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(syncBusy = true) }
-            val res = HostRepository.syncNow()
-            val syncSt = HostRepository.syncStatus()
-            _uiState.update {
-                it.copy(
-                    syncBusy = false,
-                    syncEnabled = syncSt.enabled,
-                    syncLastOk = syncSt.lastOk,
-                    syncMessage = res.getOrElse { e -> e.message ?: "同步失败" },
-                )
-            }
-            _toast.value = res.getOrElse { e -> e.message ?: "同步失败" }
-        }
-    }
-
-    fun disableHostSync() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(syncBusy = true) }
-            val result = HostRepository.disableSync()
-            val sync = HostRepository.syncStatus()
-            val message = result.fold(
-                onSuccess = { "已关闭本机云同步" },
-                onFailure = { it.message ?: "无法关闭本机云同步" },
-            )
-            _uiState.update {
-                it.copy(syncBusy = false, syncEnabled = sync.enabled, syncLastOk = sync.lastOk, syncMessage = message)
-            }
-            _toast.value = message
         }
     }
 

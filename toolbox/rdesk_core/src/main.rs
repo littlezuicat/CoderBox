@@ -74,6 +74,8 @@ struct Config {
     max_kbps: u32,
     /// 帧率上限，0 = 按连接方式取默认
     fps: u32,
+    /// 本机标识（设备 ID），放进中转请求里，中控据此“每人一条”
+    who: String,
 }
 
 fn parse_args() -> Result<Config> {
@@ -85,6 +87,7 @@ fn parse_args() -> Result<Config> {
     let mut force_relay = false;
     let mut max_kbps: u32 = 0;
     let mut fps: u32 = 0;
+    let mut who = String::new();
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
@@ -129,6 +132,12 @@ fn parse_args() -> Result<Config> {
                     max_kbps = args[i].trim().parse().unwrap_or(0);
                 }
             }
+            "--who" => {
+                i += 1;
+                if i < args.len() {
+                    who = args[i].chars().filter(|c| c.is_ascii_alphanumeric() || "_.@-".contains(*c)).take(64).collect();
+                }
+            }
             "--fps" => {
                 i += 1;
                 if i < args.len() {
@@ -160,6 +169,7 @@ fn parse_args() -> Result<Config> {
         force_relay,
         max_kbps,
         fps,
+        who,
     })
 }
 
@@ -314,10 +324,23 @@ fn create_symmetric_key_msg(their_pk_b: [u8; 32]) -> (Bytes, Bytes, secretbox::K
     (Vec::from(our_pk_b.0).into(), sealed_key.into(), key)
 }
 
-/// 中控的中转线路满了（每人同时只能一条公网中转）时会在握手阶段直接断开；标成 relay_busy 让界面提示、不再反复重试
-fn relay_busy_err(e: anyhow::Error) -> anyhow::Error {
-    if e.to_string().contains("reset during handshake") {
-        anyhow!("relay_busy：公网中转线路被占用（{e}）")
+/// 中转握手失败后问中控（relay-guard 的 GET /relaycheck）：这条 uuid 是不是被它拒绝了、为什么。
+/// 只有确认是“同一人已有一条 / 线路已满”才改写错误，其它原因（对端没响应等）原样报。
+async fn relay_err(e: anyhow::Error, relay_server: &str, uuid: &str) -> anyhow::Error {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = ensure_port(relay_server, RELAY_PORT);
+    let ask = async {
+        let mut s = tokio::net::TcpStream::connect(addr.as_str()).await.ok()?;
+        s.write_all(format!("GET /relaycheck?uuid={uuid} HTTP/1.0\r\n\r\n").as_bytes()).await.ok()?;
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).await.ok()?;
+        Some(String::from_utf8_lossy(&buf).to_string())
+    };
+    let txt = timeout(Duration::from_secs(3), ask).await.ok().flatten().unwrap_or_default();
+    if txt.contains("\"busy_person\"") {
+        anyhow!("relay_busy：你已有一条公网中转在用（{e}）")
+    } else if txt.contains("\"full\"") {
+        anyhow!("relay_full：公网中转线路已满（{e}）")
     } else {
         e
     }
@@ -408,6 +431,7 @@ async fn create_relay(
     uuid: String,
     relay_server: String,
     key: &str,
+    who: &str,
 ) -> Result<RdStream> {
     let relay_addr = ensure_port(&relay_server, RELAY_PORT);
     let mut conn = connect_tcp(relay_addr.as_str(), CONNECT_TIMEOUT_MS)
@@ -419,6 +443,8 @@ async fn create_relay(
         id: peer.to_owned(),
         uuid,
         conn_type: ConnType::DEFAULT_CONN.into(),
+        // hbbr 不看 token；relay-guard 按它做“每人一条”
+        token: if who.is_empty() { String::new() } else { format!("mj1:{who}") },
         ..Default::default()
     });
     conn.send(&msg_out).await?;
@@ -429,8 +455,8 @@ async fn request_relay_via_hbbs(
     peer: &str,
     relay_server: String,
     rendezvous_server: &str,
-    key: &str,
-) -> Result<RdStream> {
+    _key: &str,
+) -> Result<(String, String)> {
     let mut last_err = anyhow!("relay request timeout");
     for _ in 0..3 {
         let mut socket = match connect_tcp(rendezvous_server, CONNECT_TIMEOUT_MS).await {
@@ -460,7 +486,7 @@ async fn request_relay_via_hbbs(
                 } else {
                     rs.relay_server
                 };
-                return create_relay(peer, uuid, rs_srv, key).await;
+                return Ok((uuid, rs_srv));
             }
         }
     }
@@ -513,9 +539,17 @@ async fn connect_rustdesk(cfg: &Config) -> Result<(RdStream, &'static str, Strin
             } else {
                 rr.relay_server
             };
-            let mut conn = create_relay(&cfg.target, rr.uuid, relay_srv.clone(), &cfg.server_key).await?;
-            secure_peer_connection(&cfg.target, &signed_pk, &cfg.server_key, &mut conn).await.map_err(relay_busy_err)?;
-            Ok((conn, "relay", relay_srv))
+            let uuid = rr.uuid.clone();
+            let r = async {
+                let mut conn = create_relay(&cfg.target, rr.uuid, relay_srv.clone(), &cfg.server_key, &cfg.who).await?;
+                secure_peer_connection(&cfg.target, &signed_pk, &cfg.server_key, &mut conn).await?;
+                Ok::<_, anyhow::Error>(conn)
+            }
+            .await;
+            match r {
+                Ok(conn) => Ok((conn, "relay", relay_srv)),
+                Err(e) => Err(relay_err(e, &relay_srv, &uuid).await),
+            }
         }
         Some(rendezvous_message::Union::PunchHoleResponse(ph)) => {
             if ph.socket_addr.is_empty() {
@@ -552,9 +586,17 @@ async fn connect_rustdesk(cfg: &Config) -> Result<(RdStream, &'static str, Strin
             }
 
             // Fallback cleanly to hbbr relay
-            let mut conn = request_relay_via_hbbs(&cfg.target, relay_srv.clone(), &cfg.server, &cfg.server_key).await?;
-            secure_peer_connection(&cfg.target, &signed_pk, &cfg.server_key, &mut conn).await.map_err(relay_busy_err)?;
-            Ok((conn, "relay", relay_srv))
+            let (uuid, rs_srv) = request_relay_via_hbbs(&cfg.target, relay_srv.clone(), &cfg.server, &cfg.server_key).await?;
+            let r = async {
+                let mut conn = create_relay(&cfg.target, uuid.clone(), rs_srv.clone(), &cfg.server_key, &cfg.who).await?;
+                secure_peer_connection(&cfg.target, &signed_pk, &cfg.server_key, &mut conn).await?;
+                Ok::<_, anyhow::Error>(conn)
+            }
+            .await;
+            match r {
+                Ok(conn) => Ok((conn, "relay", relay_srv)),
+                Err(e) => Err(relay_err(e, &rs_srv, &uuid).await),
+            }
         }
         _ => bail!("unexpected response from rendezvous server"),
     }

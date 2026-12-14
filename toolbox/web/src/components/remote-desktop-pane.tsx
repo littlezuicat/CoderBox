@@ -1137,11 +1137,13 @@ export default function RemoteDesktopPane({
           if (!closingRef.current) {
             // 公网中转每人同时只能一条：线路被占用时中控在握手阶段直接断开。
             // 还没连上过就遇到这种情况，提示原因、不再反复重试（掉线重连时照常重试，旧会话释放需要几秒）
-            if (!everConnectedRef.current && /relay_busy/.test(String(msg.message || ''))) {
+            if (!everConnectedRef.current && /relay_busy|relay_full/.test(String(msg.message || ''))) {
               stopRecovery()
               relayBusy = true
               setStatus('error')
-              setStatusMsg('公网线路已被占用：公网远控每人同时只能连一条。请先断开其他公网远控（包括别的电脑上的），再点「重新连接」。')
+              setStatusMsg(/relay_full/.test(String(msg.message || ''))
+                ? '公网中转线路已满（同时在用的人太多），请稍后再点「重新连接」。'
+                : '这台电脑已有一条公网远控在用：每人同时只能连一条公网线路。请先关掉另一台公网远控，再点「重新连接」。')
               return
             }
             beginRecovery(msg.message || '远程桌面连接异常，正在尝试恢复…')

@@ -2386,18 +2386,21 @@ class Api:
     def rdesk_open_mac_privacy(self, kind="screen"):
         return rdesk.open_mac_privacy(str(kind or "screen"))
 
-    def rdesk_open(self, alias, force_relay=False):
+    def rdesk_open(self, alias, force_relay=False, reconnect=False):
         """对主机列表里任意一台带有图形桌面环境的已授权主机一键打开内置远程桌面。"""
+        quiet = bool(reconnect)
         try:
             return sshhosts.open_remote_desktop(
                 alias,
                 bool(force_relay),
-                on_progress=lambda pct, text: self._emit("rdesk:progress", {"alias": alias, "pct": pct, "text": text, "done": False}),
+                on_progress=None if quiet else (lambda pct, text: self._emit("rdesk:progress", {"alias": alias, "pct": pct, "text": text, "done": False})),
+                reconnect=quiet,
             )
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": "打开远程桌面失败：%s" % e}
         finally:
-            self._emit("rdesk:progress", {"alias": alias, "pct": 100, "text": "", "done": True})
+            if not quiet:
+                self._emit("rdesk:progress", {"alias": alias, "pct": 100, "text": "", "done": True})
 
     def rdesk_close(self, alias, stop_remote=False):
         """关闭指定主机的内嵌远程桌面通道。"""

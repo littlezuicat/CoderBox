@@ -3,7 +3,8 @@
 import ErrorOutline from '@mui/icons-material/ErrorOutline'
 import FullscreenExitRounded from '@mui/icons-material/FullscreenExitRounded'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
-import { alpha, Box, Button, CircularProgress, Divider, Tooltip, Typography, useTheme } from '@mui/material'
+import RefreshRounded from '@mui/icons-material/RefreshRounded'
+import { alpha, Box, Button, CircularProgress, Divider, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
@@ -44,14 +45,28 @@ type DisplayMeta = {
   scale?: number
 }
 
+const RECOVER_TIMEOUT_MS = 5 * 60 * 1000 // 被控掉线后持续尝试恢复 5 分钟，超时再断开
+const RECOVER_BACKOFF_MS = [1500, 2500, 4000, 6000, 8000]
+
+function formatCountdown(sec: number): string {
+  const s = Math.max(0, Math.ceil(sec))
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+}
+
 type Props = {
   alias: string
   session: EmbeddedDesktopSession
   active: boolean
   fullscreen?: boolean
+  closing?: boolean
   onExitFullscreen?: () => void
   onBackToIde: () => void
   onReconnect: () => void
+  onRecover?: () => Promise<{ ok: boolean; error?: string }>
+  onRecoveryTimeout?: () => void
+  onReconnectingChange?: (info: { active: boolean; remainingSec: number; attempt: number }) => void
   onClose: (stopRemote?: boolean) => void
   onMeta?: (meta: { mode?: string; peer_ip?: string; codec?: string; res?: string }) => void
 }
@@ -107,7 +122,21 @@ function detectCodecSpec(codecId: number, payload: Uint8Array, isKey: boolean): 
   return null
 }
 
-export default function RemoteDesktopPane({ alias, session, active, fullscreen = false, onExitFullscreen, onBackToIde, onReconnect, onClose, onMeta }: Props) {
+export default function RemoteDesktopPane({
+  alias,
+  session,
+  active,
+  fullscreen = false,
+  closing = false,
+  onExitFullscreen,
+  onBackToIde,
+  onReconnect,
+  onRecover,
+  onRecoveryTimeout,
+  onReconnectingChange,
+  onClose,
+  onMeta,
+}: Props) {
   const theme = useTheme()
   const canvasBg = theme.palette.background.paper
   const canvasDiv = theme.palette.mode === 'dark' ? '#3F4254' : '#D4D4D8'
@@ -156,12 +185,197 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
     return () => ro.disconnect()
   }, [])
 
-  const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>('connecting')
+  const [status, setStatus] = useState<'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'error'>('connecting')
   const [statusMsg, setStatusMsg] = useState('正在连接远程桌面…')
+  const [recoverAttempt, setRecoverAttempt] = useState(0)
+  const [recoverRemainSec, setRecoverRemainSec] = useState(300)
+  const [recoverLastErr, setRecoverLastErr] = useState('')
   const [focused, setFocused] = useState(false)
   const [fsBarOpen, setFsBarOpen] = useState(false)
   const fsHideTimerRef = useRef<number | null>(null)
-  const fsActive = Boolean(active && fullscreen)
+  const fsActive = Boolean(active && fullscreen && !closing)
+
+  const closingRef = useRef(closing)
+  closingRef.current = closing
+  const onRecoverRef = useRef(onRecover)
+  onRecoverRef.current = onRecover
+  const onRecoveryTimeoutRef = useRef(onRecoveryTimeout)
+  onRecoveryTimeoutRef.current = onRecoveryTimeout
+  const onReconnectingChangeRef = useRef(onReconnectingChange)
+  onReconnectingChangeRef.current = onReconnectingChange
+  const unmountedRef = useRef(false)
+  const recoverDeadlineRef = useRef(0)
+  const recoverAttemptRef = useRef(0)
+  const recoverInFlightRef = useRef(false)
+  const recoverTimerRef = useRef<number | null>(null)
+  const recoverTickRef = useRef<number | null>(null)
+  const wsGuardTimerRef = useRef<number | null>(null)
+
+  const clearRecoverTimers = () => {
+    if (recoverTimerRef.current !== null) {
+      window.clearTimeout(recoverTimerRef.current)
+      recoverTimerRef.current = null
+    }
+    if (recoverTickRef.current !== null) {
+      window.clearInterval(recoverTickRef.current)
+      recoverTickRef.current = null
+    }
+    if (wsGuardTimerRef.current !== null) {
+      window.clearTimeout(wsGuardTimerRef.current)
+      wsGuardTimerRef.current = null
+    }
+  }
+
+  const stopRecovery = () => {
+    const wasActive = recoverDeadlineRef.current > 0
+    recoverDeadlineRef.current = 0
+    recoverAttemptRef.current = 0
+    recoverInFlightRef.current = false
+    clearRecoverTimers()
+    setRecoverAttempt(0)
+    setRecoverLastErr('')
+    if (wasActive) {
+      onReconnectingChangeRef.current?.({ active: false, remainingSec: 0, attempt: 0 })
+    }
+  }
+
+  const runRecoveryAttemptRef = useRef<() => void>(() => {})
+
+  const scheduleRecoveryAttempt = (delayMs: number) => {
+    if (unmountedRef.current || closingRef.current || recoverDeadlineRef.current <= 0) return
+    if (recoverTimerRef.current !== null) {
+      window.clearTimeout(recoverTimerRef.current)
+      recoverTimerRef.current = null
+    }
+    const left = recoverDeadlineRef.current - Date.now()
+    if (left <= 0) {
+      stopRecovery()
+      onRecoveryTimeoutRef.current?.()
+      return
+    }
+    recoverTimerRef.current = window.setTimeout(() => {
+      recoverTimerRef.current = null
+      runRecoveryAttemptRef.current()
+    }, Math.min(delayMs, left))
+  }
+
+  const runRecoveryAttempt = async () => {
+    if (unmountedRef.current || closingRef.current || recoverDeadlineRef.current <= 0) return
+    if (Date.now() >= recoverDeadlineRef.current) {
+      stopRecovery()
+      onRecoveryTimeoutRef.current?.()
+      return
+    }
+    if (recoverInFlightRef.current) return
+    const fn = onRecoverRef.current
+    if (!fn) return
+    recoverInFlightRef.current = true
+    const nextAttempt = recoverAttemptRef.current + 1
+    recoverAttemptRef.current = nextAttempt
+    setRecoverAttempt(nextAttempt)
+    const remSec = Math.max(0, Math.ceil((recoverDeadlineRef.current - Date.now()) / 1000))
+    setRecoverRemainSec(remSec)
+    onReconnectingChangeRef.current?.({ active: true, remainingSec: remSec, attempt: nextAttempt })
+    try {
+      const r = await fn()
+      recoverInFlightRef.current = false
+      if (unmountedRef.current || closingRef.current || recoverDeadlineRef.current <= 0) return
+      if (r?.ok) {
+        setRecoverLastErr('')
+        // 新 ws_url 已下发，若 12 秒内未能收到 peer_info 则继续下一轮重连（保留原始 5 分钟截止时间）
+        if (wsGuardTimerRef.current !== null) window.clearTimeout(wsGuardTimerRef.current)
+        wsGuardTimerRef.current = window.setTimeout(() => {
+          wsGuardTimerRef.current = null
+          if (!unmountedRef.current && !closingRef.current && recoverDeadlineRef.current > 0) {
+            scheduleRecoveryAttempt(1500)
+          }
+        }, 12000)
+        return
+      }
+      setRecoverLastErr(r?.error || '目标主机暂不可达')
+    } catch (e: any) {
+      recoverInFlightRef.current = false
+      if (unmountedRef.current || closingRef.current || recoverDeadlineRef.current <= 0) return
+      setRecoverLastErr(e?.message || '重连请求异常')
+    }
+    if (Date.now() >= recoverDeadlineRef.current) {
+      stopRecovery()
+      onRecoveryTimeoutRef.current?.()
+      return
+    }
+    const idx = Math.min(recoverAttemptRef.current, RECOVER_BACKOFF_MS.length - 1)
+    scheduleRecoveryAttempt(RECOVER_BACKOFF_MS[idx])
+  }
+  runRecoveryAttemptRef.current = () => { void runRecoveryAttempt() }
+
+  const beginRecovery = (reason: string) => {
+    if (unmountedRef.current || closingRef.current) return
+    if (!onRecoverRef.current) {
+      setStatus('disconnected')
+      setStatusMsg(reason || '远程桌面已断开')
+      return
+    }
+    const now = Date.now()
+    if (recoverDeadlineRef.current <= 0) {
+      recoverDeadlineRef.current = now + RECOVER_TIMEOUT_MS
+      recoverAttemptRef.current = 0
+      setRecoverAttempt(0)
+      setRecoverLastErr('')
+    }
+    const remMs = recoverDeadlineRef.current - now
+    if (remMs <= 0) {
+      stopRecovery()
+      onRecoveryTimeoutRef.current?.()
+      return
+    }
+    const remSec = Math.ceil(remMs / 1000)
+    setStatus('reconnecting')
+    setStatusMsg(reason || '远端已掉线，正在尝试恢复连接…')
+    setRecoverRemainSec(remSec)
+    onReconnectingChangeRef.current?.({ active: true, remainingSec: remSec, attempt: recoverAttemptRef.current })
+
+    if (recoverTickRef.current === null) {
+      recoverTickRef.current = window.setInterval(() => {
+        if (unmountedRef.current || closingRef.current || recoverDeadlineRef.current <= 0) {
+          clearRecoverTimers()
+          return
+        }
+        const leftSec = Math.max(0, Math.ceil((recoverDeadlineRef.current - Date.now()) / 1000))
+        setRecoverRemainSec(leftSec)
+        onReconnectingChangeRef.current?.({ active: true, remainingSec: leftSec, attempt: recoverAttemptRef.current })
+        if (leftSec <= 0) {
+          stopRecovery()
+          onRecoveryTimeoutRef.current?.()
+        }
+      }, 1000)
+    }
+
+    if (!recoverInFlightRef.current) {
+      const idx = Math.min(recoverAttemptRef.current, RECOVER_BACKOFF_MS.length - 1)
+      scheduleRecoveryAttempt(RECOVER_BACKOFF_MS[idx])
+    }
+  }
+
+  // 主动关闭动画开始时立即终止任何重连与 WebSocket，避免误触发掉线恢复
+  useEffect(() => {
+    if (!closing) return
+    stopRecovery()
+    try { rdWsRef.current?.close() } catch { /* */ }
+    rdWsRef.current = null
+  }, [closing])
+
+  // 组件卸载时彻底释放 WebGL2 资源与重连定时器（重连换 ws_url 时保留最后一帧画面不闪黑）
+  useEffect(() => {
+    unmountedRef.current = false
+    return () => {
+      unmountedRef.current = true
+      clearRecoverTimers()
+      if (glRef.current) {
+        glRef.current.dispose()
+        glRef.current = null
+      }
+    }
+  }, [])
 
   const clearFsTimer = () => {
     if (fsHideTimerRef.current !== null) {
@@ -240,8 +454,12 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
 
   // ---------------- 自编译 RustDesk 无头核心 + WebCodecs 硬件解码 + WebGL2 零拷贝渲染（LAN 方案4 / 公网 FSR 1.0 方案2） ----------------
   useEffect(() => {
-    setStatus('connecting')
-    setStatusMsg('正在连接内嵌 RustDesk 核心…')
+    if (closingRef.current) return
+    // 若正在 5 分钟掉线自动恢复中，保持 reconnecting 态与冻结的最后一帧，直到 peer_info 到达才恢复 connected
+    if (recoverDeadlineRef.current <= 0) {
+      setStatus('connecting')
+      setStatusMsg('正在连接内嵌 RustDesk 核心…')
+    }
 
     let disposed = false
     let decoder: any = null
@@ -451,6 +669,7 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
             ...(pickPeerIp(msg.peer_ip) ? { peer_ip: pickPeerIp(msg.peer_ip) } : {}),
             ...(curD.width && curD.height ? { res: `${curD.width}×${curD.height}` } : {}),
           })
+          stopRecovery()
           setStatus('connected')
           setStatusMsg('')
           setTimeout(() => { try { rdWrapRef.current?.focus() } catch { /* */ } }, 60)
@@ -485,24 +704,24 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
         } else if (msg.type === 'clipboard' && typeof msg.text === 'string') {
           if (msg.text && navigator.clipboard?.writeText) navigator.clipboard.writeText(msg.text).catch(() => {})
         } else if (msg.type === 'error') {
-          setStatus('error')
-          setStatusMsg(msg.message || '远程桌面连接失败')
+          if (!closingRef.current) {
+            beginRecovery(msg.message || '远程桌面连接异常，正在尝试恢复…')
+          }
         } else if (msg.type === 'closed') {
-          setStatus('disconnected')
-          setStatusMsg(msg.reason || '远程桌面已断开')
+          if (!closingRef.current) {
+            beginRecovery(msg.reason || '被控端已掉线，正在尝试恢复连接…')
+          }
         }
       }
     }
 
     ws.onerror = () => {
-      if (disposed) return
-      setStatus('error')
-      setStatusMsg('无法连接到本机 RustDesk 协议引擎')
+      if (disposed || closingRef.current) return
+      beginRecovery('远程桌面通道中断，正在尝试恢复连接…')
     }
     ws.onclose = () => {
-      if (disposed) return
-      setStatus((prev) => (prev === 'error' ? prev : 'disconnected'))
-      setStatusMsg((prev) => prev || '远程桌面连接已关闭')
+      if (disposed || closingRef.current) return
+      beginRecovery('远程桌面连接已中断，正在尝试恢复连接…')
     }
 
     return () => {
@@ -510,10 +729,6 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
       clearSettleTimer()
       rdWsRef.current = null
       closeDecoder()
-      if (glRef.current) {
-        glRef.current.dispose()
-        glRef.current = null
-      }
       try { ws.close() } catch { /* */ }
     }
   }, [session.ws_url])
@@ -657,6 +872,13 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
         flexDirection: 'column',
         bgcolor: canvasBg,
         zIndex: fsActive ? 13000 : 5,
+        opacity: closing ? 0 : 1,
+        transform: closing ? 'scale(0.965) translateY(6px)' : 'scale(1) translateY(0)',
+        filter: closing ? 'blur(4px)' : 'none',
+        pointerEvents: closing ? 'none' : 'auto',
+        transformOrigin: 'center center',
+        transition: 'opacity 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 280ms cubic-bezier(0.22, 1, 0.36, 1), filter 280ms ease',
+        willChange: 'opacity, transform',
       }}
     >
       {/* 全屏状态：顶部边缘触发区 + 滑出悬浮工具栏 */}
@@ -748,7 +970,120 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
             style={{ width: '100%', height: '100%', display: 'block', cursor: rdCursorCss }}
           />
         </div>
-        {status !== 'connected' && (
+        {closing && (
+          <Box sx={{
+            position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
+            bgcolor: alpha(theme.palette.mode === 'dark' ? '#0b1120' : '#0f172a', 0.28),
+            backdropFilter: 'blur(6px)',
+            zIndex: 4,
+            pointerEvents: 'none',
+          }}>
+            <Box sx={{
+              display: 'inline-flex', alignItems: 'center', gap: 1,
+              px: 2.2, py: 1.1, borderRadius: 999,
+              bgcolor: alpha(theme.palette.mode === 'dark' ? '#1e293b' : '#0f172a', 0.88),
+              color: '#f8fafc',
+              border: '1px solid rgba(255,255,255,0.14)',
+              boxShadow: '0 12px 32px rgba(0,0,0,0.32)',
+              '@keyframes rdeskCloseBadge': {
+                '0%': { opacity: 0, transform: 'scale(0.92)' },
+                '45%': { opacity: 1, transform: 'scale(1)' },
+                '100%': { opacity: 0.9, transform: 'scale(0.98)' },
+              },
+              animation: 'rdeskCloseBadge 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards',
+            }}>
+              <PowerSettingsNewRounded sx={{ fontSize: 18, color: '#fca5a5' }} />
+              <Typography sx={{ fontSize: 13.5, fontWeight: 600, letterSpacing: 0.2 }}>
+                已关闭远程连接
+              </Typography>
+            </Box>
+          </Box>
+        )}
+        {!closing && status === 'reconnecting' && (
+          <Box sx={{
+            position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
+            bgcolor: alpha(theme.palette.mode === 'dark' ? '#0b1120' : '#0f172a', 0.52),
+            backdropFilter: 'blur(6px)',
+            zIndex: 3, p: 2,
+          }}>
+            <Box sx={{
+              width: '100%', maxWidth: 360,
+              px: 3, py: 2.6, borderRadius: 3,
+              bgcolor: alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.92 : 0.96),
+              border: 1, borderColor: 'divider',
+              boxShadow: '0 18px 48px rgba(0, 0, 0, 0.28)',
+              display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.4, textAlign: 'center',
+            }}>
+              <CircularProgress size={30} thickness={4} color="warning" />
+              <Box>
+                <Typography sx={{ fontSize: 15, fontWeight: 700, color: 'text.primary' }}>
+                  与 {alias} 的连接已断开，正在恢复…
+                </Typography>
+                <Typography variant="caption" sx={{ display: 'block', mt: 0.45, color: 'text.secondary' }}>
+                  {statusMsg}
+                </Typography>
+              </Box>
+              <Box sx={{ width: '100%' }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                    {recoverAttempt > 0 ? `第 ${recoverAttempt} 次尝试重连` : '准备重新连接…'}
+                  </Typography>
+                  <Typography variant="caption" sx={{ fontFamily: 'Consolas, monospace', fontWeight: 700, color: 'warning.main' }}>
+                    剩余 {formatCountdown(recoverRemainSec)}
+                  </Typography>
+                </Box>
+                <LinearProgress
+                  variant="determinate"
+                  color="warning"
+                  value={Math.max(0, Math.min(100, (recoverRemainSec / (RECOVER_TIMEOUT_MS / 1000)) * 100))}
+                  sx={{ height: 5, borderRadius: 999 }}
+                />
+                {recoverLastErr && (
+                  <Typography variant="caption" color="text.disabled" noWrap sx={{ display: 'block', mt: 0.55 }} title={recoverLastErr}>
+                    {recoverLastErr}
+                  </Typography>
+                )}
+              </Box>
+              <Box sx={{ display: 'flex', gap: 1, pt: 0.4, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <Button
+                  size="small"
+                  variant="contained"
+                  startIcon={<RefreshRounded sx={{ fontSize: 16 }} />}
+                  onClick={() => {
+                    if (recoverTimerRef.current !== null) {
+                      window.clearTimeout(recoverTimerRef.current)
+                      recoverTimerRef.current = null
+                    }
+                    runRecoveryAttemptRef.current()
+                  }}
+                  sx={{ textTransform: 'none', borderRadius: 1.5, fontWeight: 600 }}
+                >
+                  立即重试
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="inherit"
+                  onClick={onBackToIde}
+                  sx={{ textTransform: 'none', borderRadius: 1.5 }}
+                >
+                  返回文件
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="error"
+                  startIcon={<PowerSettingsNewRounded sx={{ fontSize: 15 }} />}
+                  onClick={() => { onExitFullscreen?.(); onClose(false) }}
+                  sx={{ textTransform: 'none', borderRadius: 1.5 }}
+                >
+                  关闭远控
+                </Button>
+              </Box>
+            </Box>
+          </Box>
+        )}
+        {!closing && status !== 'connected' && status !== 'reconnecting' && (
           <Box sx={{
             position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
             gap: 1.5, bgcolor: alpha(canvasBg, 0.92), color: 'text.primary', zIndex: 2, p: 2, textAlign: 'center',

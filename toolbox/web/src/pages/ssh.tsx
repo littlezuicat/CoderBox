@@ -1318,8 +1318,14 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const [rdProg, setRdProg] = useState<Record<string, { pct: number; text: string }>>({})   // 拉起远程桌面的实时进度
   const [deskSessions, setDeskSessions] = useState<Record<string, EmbeddedDesktopSession>>({})   // 内嵌在右侧红框里的远程桌面会话（按主机独立保活）
   const [deskView, setDeskView] = useState<Record<string, boolean>>({})                          // 当前主机右侧红框是否显示远程桌面
+  const [deskClosing, setDeskClosing] = useState<Record<string, boolean>>({})                    // 主动关闭远控时的过渡退场动画态
+  const [deskReconn, setDeskReconn] = useState<Record<string, { active: boolean; remainingSec: number; attempt: number }>>({})
   const [deskFs, setDeskFs] = useState<string>('')                                               // 当前处于全屏远控的主机别名
   const [rdToast, setRdToast] = useState('')                                                     // 右上角轻提示（如未检测到远程桌面）
+  const closeTimersRef = useRef<Record<string, number>>({})
+  const deskClosingRef = useRef(deskClosing); deskClosingRef.current = deskClosing
+  const deskViewRef = useRef(deskView); deskViewRef.current = deskView
+  const selRef = useRef(sel); selRef.current = sel
   const [rdSetup, setRdSetup] = useState<{ alias: string; installed: boolean; installed_ver: string; running: boolean; platform?: string; setup_kind?: string; has_rd_cache?: boolean; has_old_toolbox?: boolean } | null>(null)
   const [rdSetupBusy, setRdSetupBusy] = useState(false)
   const [rdSetupProg, setRdSetupProg] = useState<{ pct: number; text: string }>({ pct: 0, text: '' })
@@ -1435,6 +1441,11 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   }
   const activateEmbeddedDesktop = (alias: string, r: any): boolean => {
     if (!r?.ok || !r.embed || !r.ws_url) return false
+    if (closeTimersRef.current[alias]) {
+      window.clearTimeout(closeTimersRef.current[alias])
+      delete closeTimersRef.current[alias]
+    }
+    setDeskClosing((m) => (m[alias] ? { ...m, [alias]: false } : m))
     setDeskSessions((m) => ({
       ...m,
       [alias]: {
@@ -1489,11 +1500,50 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
       setRdProg((m) => { const n = { ...m }; delete n[alias]; return n })
     }
   }
-  const closeDesktop = async (alias: string, stopRemote = false) => {
+  const recoverDesktop = async (alias: string): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const r = await api.rdesk_open(alias, false, true)
+      if (r?.ok && r.embed && r.ws_url) {
+        if (deskClosingRef.current[alias]) {
+          api.rdesk_close(alias, false).catch(() => {})
+          return { ok: false, error: '已取消' }
+        }
+        setDeskSessions((m) => (m[alias] ? {
+          ...m,
+          [alias]: {
+            ...m[alias],
+            kind: r.kind || m[alias].kind,
+            mode: r.mode || m[alias].mode,
+            ws_url: r.ws_url,
+            peer_ip: r.peer_ip || m[alias].peer_ip || '',
+          },
+        } : m))
+        return { ok: true }
+      }
+      return { ok: false, error: r?.error || '目标主机暂不可达' }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || '重连失败' }
+    }
+  }
+  const closeDesktop = (alias: string, stopRemote = false, toastMsg?: string) => {
+    if (deskClosingRef.current[alias]) return
     setDeskFs((f) => (f === alias ? '' : f))
-    setDeskView((m) => ({ ...m, [alias]: false }))
-    setDeskSessions((m) => { const n = { ...m }; delete n[alias]; return n })
-    try { await api.rdesk_close(alias, stopRemote) } catch { /* */ }
+    setDeskReconn((m) => { if (!m[alias]) return m; const n = { ...m }; delete n[alias]; return n })
+    if (toastMsg) setRdToast(toastMsg)
+    // 立即通知后端释放远控进程，不阻塞前台退场动画
+    api.rdesk_close(alias, stopRemote).catch(() => {})
+    const finalize = () => {
+      delete closeTimersRef.current[alias]
+      setDeskView((m) => ({ ...m, [alias]: false }))
+      setDeskSessions((m) => { const n = { ...m }; delete n[alias]; return n })
+      setDeskClosing((m) => { if (!m[alias]) return m; const n = { ...m }; delete n[alias]; return n })
+    }
+    if (deskViewRef.current[alias] && selRef.current === alias) {
+      setDeskClosing((m) => ({ ...m, [alias]: true }))
+      closeTimersRef.current[alias] = window.setTimeout(finalize, 300)
+    } else {
+      finalize()
+    }
   }
   const runRemoteSetup = async () => {
     if (!rdSetup || rdSetupBusy) return
@@ -1703,6 +1753,26 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                 {(() => {
                   const ds = deskView[cur.alias] ? deskSessions[cur.alias] : null
                   if (!ds) return null
+                  const rc = deskReconn[cur.alias]
+                  if (rc?.active) {
+                    const mm = String(Math.floor(Math.max(0, rc.remainingSec) / 60)).padStart(2, '0')
+                    const ss = String(Math.max(0, rc.remainingSec) % 60).padStart(2, '0')
+                    return (
+                      <Tooltip title="被控端已掉线，正在自动尝试恢复连接，5 分钟内未恢复将自动断开">
+                        <Box sx={(th) => ({
+                          display: 'inline-flex', alignItems: 'center', gap: 0.55, minWidth: 0,
+                          px: 0.9, py: 0.2, borderRadius: 999,
+                          color: 'warning.main',
+                          bgcolor: alpha(th.palette.warning.main, dark ? 0.18 : 0.1),
+                        })}>
+                          <CircularProgress size={11} thickness={5} color="warning" />
+                          <Typography variant="caption" noWrap sx={{ fontWeight: 600, color: 'inherit', fontFamily: 'Consolas, monospace', minWidth: 0 }}>
+                            正在恢复连接 · {mm}:{ss}
+                          </Typography>
+                        </Box>
+                      </Tooltip>
+                    )
+                  }
                   const isLan = ds.mode === 'lan'
                   const isRelay = ds.mode === 'relay'
                   const label = isLan
@@ -1739,15 +1809,15 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                 <Box sx={{ flex: 1, minWidth: 8 }} />
                 <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
                 <Tooltip title={deskView[cur.alias] ? '切回文件管理器与终端（保持桌面在线）' : deskSessions[cur.alias] ? '切回已打开的内嵌远程桌面' : '在右侧区域内嵌打开远程桌面'}><span>
-                  <Button size="small" variant={deskView[cur.alias] ? 'contained' : 'text'} color={deskView[cur.alias] ? 'primary' : 'inherit'} aria-label="远程桌面" startIcon={rdBusy[cur.alias] ? <CircularProgress size={14} /> : deskView[cur.alias] ? <FolderOpenOutlined sx={{ fontSize: 16 }} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}><span className="host-action-label">{rdBusy[cur.alias] ? '准备桌面…' : deskView[cur.alias] ? '返回文件' : deskSessions[cur.alias] ? '切回桌面' : '远程桌面'}</span></Button>
+                  <Button size="small" variant={deskView[cur.alias] ? 'contained' : 'text'} color={deskView[cur.alias] ? 'primary' : deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} aria-label="远程桌面" startIcon={rdBusy[cur.alias] || (!deskView[cur.alias] && deskReconn[cur.alias]?.active) ? <CircularProgress size={14} color={deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} /> : deskView[cur.alias] ? <FolderOpenOutlined sx={{ fontSize: 16 }} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias] || !!deskClosing[cur.alias]} onClick={() => openDesktop(cur.alias)}><span className="host-action-label">{rdBusy[cur.alias] ? '准备桌面…' : deskView[cur.alias] ? '返回文件' : deskReconn[cur.alias]?.active ? '重连中…' : deskSessions[cur.alias] ? '切回桌面' : '远程桌面'}</span></Button>
                 </span></Tooltip>
                 {deskView[cur.alias] && deskSessions[cur.alias] ? (
                   <>
                     <Tooltip title="全屏显示远程桌面（鼠标滑到屏幕顶部可调出退出工具栏）"><span>
-                      <Button size="small" color="inherit" startIcon={<FullscreenRounded sx={{ fontSize: 17 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => setDeskFs(cur.alias)}><span className="host-action-label">全屏</span></Button>
+                      <Button size="small" color="inherit" disabled={!!deskClosing[cur.alias]} startIcon={<FullscreenRounded sx={{ fontSize: 17 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => setDeskFs(cur.alias)}><span className="host-action-label">全屏</span></Button>
                     </span></Tooltip>
                     <Tooltip title="关闭并断开当前远程桌面连接"><span>
-                      <Button size="small" color="error" startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">关闭远控</span></Button>
+                      <Button size="small" color="error" disabled={!!deskClosing[cur.alias]} startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">关闭远控</span></Button>
                     </span></Tooltip>
                   </>
                 ) : (
@@ -1771,7 +1841,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
               )}
               <Box sx={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
                 {ideHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => (
-                  <IdePane key={a} alias={a} active={!!active && a === sel && !deskView[a]} dark={dark} info={a === sel ? sysInfo : null}
+                  <IdePane key={a} alias={a} active={!!active && a === sel && (!deskView[a] || !!deskClosing[a])} dark={dark} info={a === sel ? sysInfo : null}
                     preview={preview} initialFile={a === initialHost ? initialFile : undefined}
                     renderTerm={(v, collapse, tabsSlot, req) => <TermPane alias={a} active={v} onResult={paneResult} onEmpty={collapse} tabsSlot={tabsSlot} req={req} />}
                     onResult={(al, ok, conn, e) => paneResult(al, ok, conn, e)} />
@@ -1783,9 +1853,13 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                     session={sess}
                     active={!!active && a === sel && !!deskView[a]}
                     fullscreen={deskFs === a}
+                    closing={!!deskClosing[a]}
                     onExitFullscreen={() => setDeskFs((f) => (f === a ? '' : f))}
                     onBackToIde={() => { setDeskFs((f) => (f === a ? '' : f)); setDeskView((m) => ({ ...m, [a]: false })) }}
                     onReconnect={() => openDesktop(a, true)}
+                    onRecover={() => recoverDesktop(a)}
+                    onRecoveryTimeout={() => closeDesktop(a, false, `与 ${a} 的远程连接已断开（重连超过 5 分钟未恢复）`)}
+                    onReconnectingChange={(info) => setDeskReconn((m) => (info.active ? { ...m, [a]: info } : (() => { if (!m[a]) return m; const n = { ...m }; delete n[a]; return n })()))}
                     onClose={(stopRemote) => closeDesktop(a, stopRemote)}
                     onMeta={(meta) => setDeskSessions((m) => (m[a] ? { ...m, [a]: { ...m[a], ...meta } } : m))}
                   />

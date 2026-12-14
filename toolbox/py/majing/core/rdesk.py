@@ -1659,6 +1659,20 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
             return {"ok": False, "error": "便携远程桌面进程未能正常启动"}
         if sys.platform == "win32":
             _start_cm_watcher()
+        elif sys.platform == "darwin":
+            try:
+                from majing.core import rdesk_hud
+                rpc_port = _LOCAL_RPC_SOCK.getsockname()[1] if _LOCAL_RPC_SOCK is not None else 0
+                rdesk_hud.show_hud(
+                    _LAST_CALLER.get("name") or "码境用户",
+                    _LAST_CALLER.get("avatar") or "",
+                    avatar_rgb=_LAST_CALLER.get("avatar_rgb"),
+                    avatar_size=_LAST_CALLER.get("avatar_size") or 0,
+                    rpc_port=rpc_port,
+                    rpc_token=_LOCAL_RPC_TOKEN or "",
+                )
+            except Exception:                                # noqa: BLE001
+                pass
 
         rev_started = False
         if caller_lan_ips and rev_port and rev_token:
@@ -1683,13 +1697,14 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
         }
         if sys.platform == "darwin":
             res["mac_perms"] = mac_permissions()
+            res["mac_hud"] = True
         return res
 
 
 def stop_host(keep_pw=False):
     """停止便携远程桌面宿主并清空临时密码（关闭共享 / 撤销授权 / 退出工具箱时调用）。"""
     global _HOST_PROC, _HOST_PW
-    if sys.platform == "win32":
+    if sys.platform in ("win32", "darwin"):
         try:
             from majing.core import rdesk_hud
             rdesk_hud.hide_hud()

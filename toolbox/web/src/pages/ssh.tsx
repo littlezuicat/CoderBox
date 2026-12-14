@@ -28,6 +28,8 @@ import DeleteOutline from '@mui/icons-material/DeleteOutline'
 import DesktopWindowsOutlined from '@mui/icons-material/DesktopWindowsOutlined'
 import DriveFileRenameOutline from '@mui/icons-material/DriveFileRenameOutline'
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
+import FullscreenRounded from '@mui/icons-material/FullscreenRounded'
+import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
 import ShareOutlined from '@mui/icons-material/ShareOutlined'
 import { alpha, Alert, Avatar, Badge, Box, Button, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Tab, Tabs, TextField, Tooltip, Typography, useTheme } from '@mui/material'
 import { FitAddon } from '@xterm/addon-fit'
@@ -1243,6 +1245,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
   const [rdProg, setRdProg] = useState<Record<string, { pct: number; text: string }>>({})   // 拉起远程桌面的实时进度
   const [deskSessions, setDeskSessions] = useState<Record<string, EmbeddedDesktopSession>>({})   // 内嵌在右侧红框里的远程桌面会话（按主机独立保活）
   const [deskView, setDeskView] = useState<Record<string, boolean>>({})                          // 当前主机右侧红框是否显示远程桌面
+  const [deskFs, setDeskFs] = useState<string>('')                                               // 当前处于全屏远控的主机别名
   const [rdSetup, setRdSetup] = useState<{ alias: string; installed: boolean; installed_ver: string; running: boolean; platform?: string } | null>(null)
   const [rdSetupBusy, setRdSetupBusy] = useState(false)
   const [rdSetupProg, setRdSetupProg] = useState<{ pct: number; text: string }>({ pct: 0, text: '' })
@@ -1384,8 +1387,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
       const r = await api.rdesk_open(alias)
       if (r?.ok) {
         if (activateEmbeddedDesktop(alias, r)) {
-          const modeLabel = r.mode === 'lan' ? (r.peer_ip ? `内网直连 · ${r.peer_ip}` : '内网直连') : r.mode === 'relay' ? '中转' : 'P2P 直连'
-          setNote(`已在当前窗口打开 ${alias} 远程桌面（${modeLabel}）`)
+          setNote('')
         } else {
           const modeLabel = r.mode === 'lan' ? (r.peer_ip ? `内网直连 · ${r.peer_ip}` : '内网直连') : r.mode === 'relay' ? '中转' : (r.tun_active && r.tun_bypassed ? 'P2P 直连 · 已绕过 TUN' : 'P2P 直连')
           setNote(`已打开 ${alias} 远程桌面（${modeLabel}）`)
@@ -1403,10 +1405,10 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
     }
   }
   const closeDesktop = async (alias: string, stopRemote = false) => {
+    setDeskFs((f) => (f === alias ? '' : f))
     setDeskView((m) => ({ ...m, [alias]: false }))
     setDeskSessions((m) => { const n = { ...m }; delete n[alias]; return n })
     try { await api.rdesk_close(alias, stopRemote) } catch { /* */ }
-    if (stopRemote) setNote(`已停止 ${alias} 上的虚拟图形桌面`)
   }
   const runRemoteSetup = async () => {
     if (!rdSetup || rdSetupBusy) return
@@ -1415,9 +1417,12 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
     try {
       const r = await api.rdesk_setup(targetAlias)
       if (r?.ok) {
-        activateEmbeddedDesktop(targetAlias, r)
-        const modeLabel = r.mode === 'lan' ? (r.peer_ip ? `内网直连 · ${r.peer_ip}` : '内网直连') : r.mode === 'relay' ? '中转' : (r.tun_active && r.tun_bypassed ? 'P2P 直连 · 已绕过 TUN' : 'P2P 直连')
-        setNote(`已打开 ${targetAlias} 远程桌面（${modeLabel}）`)
+        if (activateEmbeddedDesktop(targetAlias, r)) {
+          setNote('')
+        } else {
+          const modeLabel = r.mode === 'lan' ? (r.peer_ip ? `内网直连 · ${r.peer_ip}` : '内网直连') : r.mode === 'relay' ? '中转' : (r.tun_active && r.tun_bypassed ? 'P2P 直连 · 已绕过 TUN' : 'P2P 直连')
+          setNote(`已打开 ${targetAlias} 远程桌面（${modeLabel}）`)
+        }
         setRdSetup(null)
       } else {
         setRdSetupErr(r?.error || '自动安装或启动失败')
@@ -1582,7 +1587,39 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, height: 50, flex: '0 0 auto', borderBottom: 1, borderColor: 'divider' }}>
                 <Typography sx={{ fontWeight: 700, fontSize: 14.5 }}>{cur.alias}</Typography>
                 <SysInfoBadge info={sysInfo} addr={addrOf(cur)} />
-                {note && <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0 }}>· {note}</Typography>}
+                {(() => {
+                  const ds = deskView[cur.alias] ? deskSessions[cur.alias] : null
+                  if (!ds) return null
+                  const isLan = ds.mode === 'lan'
+                  const isRelay = ds.mode === 'relay'
+                  const label = isLan
+                    ? '局域网高速连接'
+                    : isRelay
+                      ? '公网直连（速度慢，请将两台设备处于同一局域网下可以显著提升速度）'
+                      : '公网 P2P 直连'
+                  const detail = [
+                    isLan ? '局域网内网直连' : isRelay ? '公网中转连接' : '公网 P2P 直连',
+                    ds.peer_ip,
+                    ds.codec,
+                    ds.res,
+                  ].filter(Boolean).join(' · ')
+                  return (
+                    <Tooltip title={isRelay ? `${label}${detail ? `（${detail}）` : ''}` : detail || label}>
+                      <Box sx={{
+                        display: 'inline-flex', alignItems: 'center', gap: 0.4, minWidth: 0,
+                        color: isLan ? 'success.main' : isRelay ? 'warning.main' : 'primary.main',
+                      }}>
+                        {isRelay
+                          ? <ErrorOutline sx={{ fontSize: 15, flexShrink: 0 }} />
+                          : <BoltRounded sx={{ fontSize: 16, flexShrink: 0 }} />}
+                        <Typography variant="caption" noWrap sx={{ fontWeight: 600, color: 'inherit', minWidth: 0 }}>
+                          {label}
+                        </Typography>
+                      </Box>
+                    </Tooltip>
+                  )
+                })()}
+                {!deskView[cur.alias] && note && <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0 }}>· {note}</Typography>}
                 {vscNote[cur.alias] && <Typography variant="caption" color="text.disabled" noWrap sx={{ minWidth: 0 }}>· {vscNote[cur.alias]}</Typography>}
                 <Box sx={{ flex: 1, minWidth: 8 }} />
                 <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
@@ -1591,10 +1628,23 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                     <Button size="small" variant={deskView[cur.alias] ? 'contained' : 'text'} color={deskView[cur.alias] ? 'primary' : 'inherit'} startIcon={rdBusy[cur.alias] ? <CircularProgress size={14} /> : deskView[cur.alias] ? <FolderOpenOutlined sx={{ fontSize: 16 }} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}>{rdBusy[cur.alias] ? '准备桌面…' : deskView[cur.alias] ? '返回文件' : deskSessions[cur.alias] ? '切回桌面' : '远程桌面'}</Button>
                   </span></Tooltip>
                 )}
-                <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
-                  <Button size="small" color="inherit" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}>{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</Button>
-                </span></Tooltip>
-                <Tooltip title="在系统终端里打开"><IconButton size="small" onClick={() => api.open_terminal(cur.alias, CUR_DIR[cur.alias] || '')}><TerminalOutlined fontSize="small" /></IconButton></Tooltip>
+                {deskView[cur.alias] && deskSessions[cur.alias] ? (
+                  <>
+                    <Tooltip title="全屏显示远程桌面（鼠标滑到屏幕顶部可调出退出工具栏）"><span>
+                      <Button size="small" color="inherit" startIcon={<FullscreenRounded sx={{ fontSize: 17 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} onClick={() => setDeskFs(cur.alias)}>全屏</Button>
+                    </span></Tooltip>
+                    <Tooltip title="关闭并断开当前远程桌面连接"><span>
+                      <Button size="small" color="error" startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} onClick={() => closeDesktop(cur.alias, false)}>关闭远控</Button>
+                    </span></Tooltip>
+                  </>
+                ) : (
+                  <>
+                    <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
+                      <Button size="small" color="inherit" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}>{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</Button>
+                    </span></Tooltip>
+                    <Tooltip title="在系统终端里打开"><IconButton size="small" onClick={() => api.open_terminal(cur.alias, CUR_DIR[cur.alias] || '')}><TerminalOutlined fontSize="small" /></IconButton></Tooltip>
+                  </>
+                )}
               </Box>
               {rdBusy[cur.alias] && (
                 <Box sx={{ px: 1.5, py: 0.75, borderBottom: 1, borderColor: 'divider', bgcolor: 'action.hover', flex: '0 0 auto' }}>
@@ -1621,9 +1671,12 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                     alias={a}
                     session={sess}
                     active={!!active && a === sel && !!deskView[a]}
-                    onBackToIde={() => setDeskView((m) => ({ ...m, [a]: false }))}
+                    fullscreen={deskFs === a}
+                    onExitFullscreen={() => setDeskFs((f) => (f === a ? '' : f))}
+                    onBackToIde={() => { setDeskFs((f) => (f === a ? '' : f)); setDeskView((m) => ({ ...m, [a]: false })) }}
                     onReconnect={() => openDesktop(a, true)}
                     onClose={(stopRemote) => closeDesktop(a, stopRemote)}
+                    onMeta={(meta) => setDeskSessions((m) => (m[a] ? { ...m, [a]: { ...m[a], ...meta } } : m))}
                   />
                 ))}
               </Box>

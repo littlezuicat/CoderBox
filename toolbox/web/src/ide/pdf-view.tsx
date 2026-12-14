@@ -1,12 +1,13 @@
 // PDF 查看：pdf.js 官方的 PDFViewer（文字可选、可搜索、链接可点）+ 自己的工具栏和缩略图。
 // 不用 WebView2 自带的 PDF 查看器（嵌在界面里不好看），也不用老版本的整页 viewer（老版 pdf.js 有已知的字体漏洞，PDF 来自服务器，不能冒这个险）。
+import ErrorOutlineRounded from '@mui/icons-material/ErrorOutlineRounded'
 import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded'
 import KeyboardArrowUpRounded from '@mui/icons-material/KeyboardArrowUpRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 import ViewSidebarRounded from '@mui/icons-material/ViewSidebarRounded'
 import ZoomInRounded from '@mui/icons-material/ZoomInRounded'
 import ZoomOutRounded from '@mui/icons-material/ZoomOutRounded'
-import { Box, IconButton, Typography } from '@mui/material'
+import { Box, CircularProgress, IconButton, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { useCtrlWheel } from './preview'
@@ -14,12 +15,11 @@ import { useCtrlWheel } from './preview'
 let pdfjsP: Promise<any> | null = null
 export const pdfjs = () => (pdfjsP ??= (async () => {
   const lib = await import('pdfjs-dist')
-  const W = (await import('pdfjs-dist/build/pdf.worker.min.mjs?worker')).default      // 用 ?worker 让 vite 打成 .js（本地小服务器对 .mjs 的类型不一定对）
-  lib.GlobalWorkerOptions.workerPort = new W()
-  ;(globalThis as any).pdfjsLib = lib                                                   // pdf_viewer 组件要从全局取 pdfjsLib
+  const WorkerCtor = (await import('pdfjs-dist/build/pdf.worker.min.mjs?worker')).default  // 用 ?worker 让 vite 打成 .js（本地小服务器对 .mjs 的类型不一定对）
+  ;(globalThis as any).pdfjsLib = lib                                                        // pdf_viewer 组件要从全局取 pdfjsLib
   const v = await import('pdfjs-dist/web/pdf_viewer.mjs')
   await import('pdfjs-dist/web/pdf_viewer.css')
-  return { lib, v }
+  return { lib, v, WorkerCtor }
 })())
 
 const sizeText = (n: number) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB')
@@ -87,10 +87,20 @@ export default function PdfView({ pv, dark, onMeta }: { pv: { bytes?: Uint8Array
     let dead = false
     ;(async () => {
       try {
-        const { lib, v } = await pdfjs()
+        const { lib, v, WorkerCtor } = await pdfjs()
         let d = pv.doc
         if (!d) {
-          d = await lib.getDocument({ data: pv.bytes!.slice(), cMapUrl: import.meta.env.BASE_URL + 'pdfjs/cmaps/', cMapPacked: true, useWasm: false }).promise
+          const worker = new lib.PDFWorker({ port: new WorkerCtor() })
+          const baseUrl = import.meta.env.BASE_URL
+          d = await lib.getDocument({
+            data: pv.bytes!.slice(),
+            worker,
+            disableWorkerRendering: true,
+            cMapUrl: baseUrl + 'pdfjs/cmaps/',
+            cMapPacked: true,
+            standardFontDataUrl: baseUrl + 'pdfjs/standard_fonts/',
+            useWasm: false,
+          }).promise
           pv.doc = d
         }
         if (dead) return
@@ -167,8 +177,18 @@ export default function PdfView({ pv, dark, onMeta }: { pv: { bytes?: Uint8Array
             sx={{ position: 'absolute', inset: 0, overflow: 'auto', '& .pdfViewer .page': { margin: '8px auto', border: 'none', filter: 'drop-shadow(0 1px 4px rgba(0,0,0,.3))' } }}>
             <div ref={viewerEl} className="pdfViewer" />
           </Box>
-          {err && <Typography sx={{ position: 'absolute', left: 0, top: 0, p: 3, color: 'error.main', fontSize: 14 }}>{err}</Typography>}
-          {!doc && !err && <Typography sx={{ position: 'absolute', left: 0, top: 0, p: 3, color: 'text.disabled', fontSize: 14 }}>正在加载…</Typography>}
+          {err && (
+            <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1, px: 3, userSelect: 'none' }}>
+              <ErrorOutlineRounded sx={{ fontSize: 38, color: 'warning.main', opacity: 0.9 }} />
+              <Typography sx={{ fontSize: 14, color: 'text.secondary', textAlign: 'center', maxWidth: 460, lineHeight: 1.6 }}>{err}</Typography>
+            </Box>
+          )}
+          {!doc && !err && (
+            <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.2, userSelect: 'none' }}>
+              <CircularProgress size={26} />
+              <Typography sx={{ fontSize: 13.5, fontWeight: 600, color: 'text.secondary' }}>正在渲染 PDF…</Typography>
+            </Box>
+          )}
         </Box>
       </Box>
     </Box>

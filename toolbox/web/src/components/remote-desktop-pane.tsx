@@ -147,6 +147,10 @@ export default function RemoteDesktopPane({
   const rdWrapRef = useRef<HTMLDivElement>(null)
   const rdCanvasRef = useRef<HTMLCanvasElement>(null)
   const rdWsRef = useRef<WebSocket | null>(null)
+  // 剪贴板双向同步：clipLastRef = 最近一次两边同步过的文本（防止对方发来的又原样发回去）；clipSeqRef = 本机剪贴板变化计数
+  const clipLastRef = useRef<string | null>(null)
+  const clipSeqRef = useRef<number | null>(null)
+  const keyQRef = useRef<Promise<void>>(Promise.resolve())
   const rdDisplayRef = useRef<DisplayMeta>({ idx: 0, x: 0, y: 0, width: 1920, height: 1080 })
   const srcSizeRef = useRef({ w: 1920, h: 1080 })
   const glRef = useRef<RdeskGlRenderer | null>(null)
@@ -702,7 +706,14 @@ export default function RemoteDesktopPane({
           waitingKey = true
           onMetaRef.current?.({ res: `${d.width}×${d.height}` })
         } else if (msg.type === 'clipboard' && typeof msg.text === 'string') {
-          if (msg.text && navigator.clipboard?.writeText) navigator.clipboard.writeText(msg.text).catch(() => {})
+          // 被控端复制了文本 → 写进本机剪贴板（后端直接写，不依赖网页的剪贴板权限和焦点）
+          if (msg.text && msg.text !== clipLastRef.current) {
+            clipLastRef.current = msg.text
+            Promise.resolve(api.clip_set?.(msg.text)).then((r: any) => {
+              if (r?.ok) clipSeqRef.current = r.seq
+              else navigator.clipboard?.writeText?.(msg.text).catch(() => {})
+            }).catch(() => { navigator.clipboard?.writeText?.(msg.text).catch(() => {}) })
+          }
         } else if (msg.type === 'error') {
           if (!closingRef.current) {
             beginRecovery(msg.message || '远程桌面连接异常，正在尝试恢复…')
@@ -775,12 +786,35 @@ export default function RemoteDesktopPane({
     }
   }
 
-  const sendRdCmd = (obj: any) => {
+  // 本机剪贴板有新文本就发给被控端（每 0.7 秒问一次后端，后端只比较变化计数，几乎没开销）
+  const pushClip = async () => {
+    try {
+      const r: any = await api.clip_poll?.(clipSeqRef.current)
+      if (!r) return
+      clipSeqRef.current = r.seq
+      const t = r.text
+      if (typeof t === 'string' && t && t !== clipLastRef.current) {
+        clipLastRef.current = t
+        sendRdCmdNow({ type: 'clipboard', text: t })
+      }
+    } catch { /* */ }
+  }
+  useEffect(() => {
+    if (!active || status !== 'connected') return
+    clipSeqRef.current = null                    // 刚连上：把本机当前剪贴板发过去一次
+    void pushClip()
+    const t = window.setInterval(() => { void pushClip() }, 700)
+    return () => window.clearInterval(t)
+  }, [active, status])
+
+  const sendRdCmdNow = (obj: any) => {
     const ws = rdWsRef.current
     if (ws && ws.readyState === WebSocket.OPEN) {
       try { ws.send(JSON.stringify(obj)) } catch { /* */ }
     }
   }
+
+  const sendRdCmd = sendRdCmdNow
 
   const rdMouseBtn = (btn: number) => (btn === 0 ? 1 : btn === 2 ? 2 : btn === 1 ? 4 : 0)
 
@@ -829,6 +863,9 @@ export default function RemoteDesktopPane({
     if (e.nativeEvent.isComposing) return
     e.preventDefault()
     e.stopPropagation()
+    // 按键按顺序排队发送：Ctrl+V 前先把本机剪贴板同步过去，免得刚复制就粘贴时远端还是旧内容
+    const sendRdCmd = (o: any) => { keyQRef.current = keyQRef.current.then(() => sendRdCmdNow(o)) }
+    if (down && (e.ctrlKey || e.metaKey) && e.code === 'KeyV') keyQRef.current = keyQRef.current.then(() => pushClip())
     const mods: number[] = []
     if (e.altKey) mods.push(1)
     if (e.ctrlKey) mods.push(4)

@@ -1201,6 +1201,16 @@ class Api:
             self._fs_on = False
             return False
 
+    def clip_poll(self, since=None):
+        """远程桌面剪贴板同步：本机剪贴板变了（计数和 since 不同）才带回文本。"""
+        from majing.core import clip
+        return clip.poll(since)
+
+    def clip_set(self, text):
+        """远程桌面剪贴板同步：把被控端复制的文本写进本机剪贴板。"""
+        from majing.core import clip
+        return clip.set_text(text)
+
     def rdesk_kbd_grab(self, on):
         """Windows 远程桌面激活聚焦时挂接低级键盘钩子（WH_KEYBOARD_LL），仅拦截系统保留组合键（Win+E/R/D/Tab/X/I/方向键、Alt+Tab、Alt+Esc、Ctrl+Esc、PrintScreen 等）转发给远端桌面，避免误触发本机资源管理器/开始菜单；普通打字与中文输入法完全不经过钩子。"""
         want = bool(on)

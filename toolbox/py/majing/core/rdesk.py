@@ -384,44 +384,85 @@ def _record_incoming_state(caller_machine_id="", caller_chain=None, caller_lan_i
         pass
 
 
+def _win_agent_active_cm():
+    """查询本机独立轻量远控组件（MajingRdeskAgent）的 /health，判断当前是否有活跃的入站远控会话。"""
+    if sys.platform != "win32":
+        return False, False
+    try:
+        aj = os.path.join(os.environ.get("LOCALAPPDATA") or "", "MajingRdeskAgent", "agent.json")
+        if not os.path.isfile(aj):
+            return False, False
+        ag = json.loads(open(aj, "r", encoding="utf-8").read())
+        port, tok = int(ag.get("port") or 0), str(ag.get("token") or "")
+        if port <= 0 or not tok:
+            return False, False
+        s = socket.create_connection(("127.0.0.1", port), timeout=0.35)
+        try:
+            s.settimeout(0.5)
+            s.sendall(("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Majing-Token: %s\r\nConnection: close\r\n\r\n" % tok).encode("ascii"))
+            resp = b""
+            while len(resp) < 8192:
+                ch = s.recv(2048)
+                if not ch:
+                    break
+                resp += ch
+        finally:
+            s.close()
+        body = resp.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in resp else b""
+        hj = json.loads(body.decode("utf-8", "replace")) if body else {}
+        return bool(hj.get("active_cm")), bool(hj.get("host_running"))
+    except Exception:                                        # noqa: BLE001
+        return False, False
+
+
+def is_being_controlled():
+    """判断本机当前是否正被他人远程桌面控制（覆盖工具箱自带宿主、独立轻量 Agent 以及 Linux RustDesk --cm）。"""
+    now = time.time()
+    if _host_alive():
+        with _LOCK:
+            ts = float(_INCOMING_CTRL.get("ts") or 0)
+        if sys.platform != "win32" or _CM_PIDS or (ts > 0 and now - ts < 18.0):
+            return True
+    if sys.platform == "win32":
+        active_cm, host_running = _win_agent_active_cm()
+        if active_cm:
+            return True
+        if host_running:
+            try:
+                p = _incoming_file_path()
+                if os.path.isfile(p):
+                    d = json.loads(open(p, "r", encoding="utf-8").read())
+                    if isinstance(d, dict) and now - float(d.get("ts") or 0) < 18.0:
+                        return True
+            except Exception:                                # noqa: BLE001
+                pass
+    elif sys.platform.startswith("linux"):
+        try:
+            r = subprocess.run(["pgrep", "-f", "rustdesk.*--cm"], capture_output=True, timeout=1.0)
+            if r.returncode == 0 and (r.stdout or b"").strip():
+                return True
+        except Exception:                                    # noqa: BLE001
+            pass
+    return False
+
+
 def active_incoming_info():
     """若本机当前正被远程桌面控制，返回当前控制链信息；否则返回空 dict。"""
     now = time.time()
     if _host_alive():
         with _LOCK:
             st = dict(_INCOMING_CTRL)
-        # Windows 有 --cm 窗口进程实时监测（未建连前给 18 秒建连宽限期）；macOS 以宿主存活为准
         if sys.platform != "win32" or _CM_PIDS or (now - float(st.get("ts") or 0) < 18.0):
             if st.get("chain") or st.get("lan_ips") or st.get("rd_ids"):
                 return st
-    # 若本机通过独立轻量组件 MajingRdeskAgent 被控，核对 agent /health 的 active_cm 与 rdesk_incoming.json
     try:
         p = _incoming_file_path()
         if os.path.isfile(p):
             d = json.loads(open(p, "r", encoding="utf-8").read())
             if isinstance(d, dict) and (now - float(d.get("ts") or 0) < 3600.0):
-                if sys.platform == "win32":
-                    aj = os.path.join(os.environ.get("LOCALAPPDATA") or "", "MajingRdeskAgent", "agent.json")
-                    if os.path.isfile(aj):
-                        ag = json.loads(open(aj, "r", encoding="utf-8").read())
-                        port, tok = int(ag.get("port") or 0), str(ag.get("token") or "")
-                        if port > 0 and tok:
-                            s = socket.create_connection(("127.0.0.1", port), timeout=0.4)
-                            try:
-                                s.settimeout(0.6)
-                                s.sendall(("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Majing-Token: %s\r\nConnection: close\r\n\r\n" % tok).encode("ascii"))
-                                resp = b""
-                                while len(resp) < 8192:
-                                    ch = s.recv(2048)
-                                    if not ch:
-                                        break
-                                    resp += ch
-                            finally:
-                                s.close()
-                            body = resp.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in resp else b""
-                            hj = json.loads(body.decode("utf-8", "replace")) if body else {}
-                            if hj.get("active_cm") or (hj.get("host_running") and now - float(d.get("ts") or 0) < 18.0):
-                                return d
+                active_cm, host_running = _win_agent_active_cm()
+                if active_cm or (host_running and now - float(d.get("ts") or 0) < 18.0):
+                    return d
     except Exception:                                        # noqa: BLE001
         pass
     return {}
@@ -470,7 +511,12 @@ def check_inbound_loopback(caller_machine_id="", caller_chain=None, caller_lan_i
 
 
 def check_outbound_loopback(target_addrs=None, target_meta=None):
-    """主控端发起远控前/拿到目标元数据后校验是否控制自己或反控正在控制自己的上游主机。"""
+    """主控端发起远控前/拿到目标元数据后校验：
+    1) 当本机当前正被远程桌面控制时，禁止再去远控任何其他主机（SSH 仍可正常使用）；
+    2) 禁止远程桌面控制本机自己。"""
+    if is_being_controlled():
+        return {"ok": False, "loopback": True, "error": "本机当前正被远程桌面控制，暂不允许远控其他主机（SSH 仍可正常使用）"}
+
     me = local_identity()
     t_ips = []
     for a in (target_addrs or []):
@@ -482,20 +528,10 @@ def check_outbound_loopback(target_addrs=None, target_meta=None):
     t_rd = str(meta.get("rd_id") or "").strip()
     t_lans = _clean_lan_list(list(meta.get("lan_ips") or []) + t_ips)
 
-    # 1) 禁止控制本机自己
     if any(ip in ("127.0.0.1", "localhost", "::1") for ip in t_ips):
         return {"ok": False, "loopback": True, "error": "不允许远程桌面控制本机自己（SSH 仍可正常使用）"}
     if _entities_match(me["machine_id"], me["rd_id"], me["lan_ips"], t_mid, t_rd, t_lans):
         return {"ok": False, "loopback": True, "error": "不允许远程桌面控制本机自己（SSH 仍可正常使用）"}
-
-    # 2) 若本机当前正被远程控制，禁止反控控制链上的任意上游主机（如 A→B 时禁止 B→A，或 A→B→C 时禁止 C→A）
-    inc = active_incoming_info()
-    if inc:
-        inc_chain = set(str(x).strip() for x in (inc.get("chain") or []) if str(x).strip())
-        inc_rds = set(str(x).strip() for x in (inc.get("rd_ids") or []) if str(x).strip())
-        inc_lans = set(_clean_lan_list(inc.get("lan_ips") or []))
-        if (t_mid and t_mid in inc_chain) or (t_rd and t_rd in inc_rds) or (inc_lans and set(t_lans) & inc_lans):
-            return {"ok": False, "loopback": True, "error": "不允许回环控制：目标主机当前正在远程控制本机桌面（SSH 仍可正常使用）"}
     return None
 
 
@@ -1872,6 +1908,10 @@ def _start_cm_watcher():
                     if not hud_shown:
                         hud_shown = True
                         try:
+                            close_all_embedded()
+                        except Exception:                    # noqa: BLE001
+                            pass
+                        try:
                             ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002)
                         except Exception:                    # noqa: BLE001
                             pass
@@ -2131,7 +2171,7 @@ def _rpc_handle(conn, tok):
             _rpc_send(conn, "403 Forbidden")
             return
         if path == "/health":
-            _rpc_send(conn, "200 OK", json.dumps({"ok": True, "hud": True, "agent_ver": AGENT_VERSION, "host_running": _host_alive()}).encode("utf-8"))
+            _rpc_send(conn, "200 OK", json.dumps({"ok": True, "hud": True, "agent_ver": AGENT_VERSION, "host_running": _host_alive(), "active_cm": bool(_CM_PIDS)}).encode("utf-8"))
             return
         if method != "POST":
             _rpc_send(conn, "405 Method Not Allowed")
@@ -2327,6 +2367,8 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     """
     if sys.platform not in ("win32", "darwin") and not sys.platform.startswith("linux"):
         return {"ok": False, "error": "内置远程桌面客户端目前仅支持 Windows、macOS 与 Linux"}
+    if is_being_controlled():
+        return {"ok": False, "loopback": True, "error": "本机当前正被远程桌面控制，暂不允许远控其他主机（SSH 仍可正常使用）"}
     rd_id = str(rd_id or "").strip()
     rd_pw = str(rd_pw or "")
     if not rd_id and not rev_target:

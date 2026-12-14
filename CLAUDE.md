@@ -210,6 +210,9 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
   - 客户端用 AliDNS（`223.5.5.5`）直解 `todesk.zuicat.cn` 拿到真实 IP 避开 Fake-IP（`198.18.x.x`）；启动 3 秒后后台静默检测（无界面按钮），若开启了 TUN 且尚未绕过则自动触发 Windows UAC 临时写入 `ActiveStore` `/32` 物理网卡路由（中控 IP + 对端公网 IP，不改 Clash 配置、重启失效）；同时自动清理 `peers/<ID>.toml` 里可能残留的 `force-always-relay` 标记。
 - **开机自启**（`py\majing\installer.py` + `py\main.py` + `web\src\pages\settings.tsx`）：设置页「常规与外观」提供开关（默认关闭），写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ClaudeToolbox` = `"<exe>" --autostart`，开机静默驻留托盘（点托盘或收到连接授权弹窗时自动唤起），卸载时自动清理。
 
+## 远控剪贴板双向同步（2026-12-14）
+- 内置远程桌面（`web\src\components\remote-desktop-pane.tsx` + `rdesk_core`）：本机 → 被控端：连上后每 0.7 秒 `api.clip_poll(seq)`（`py\majing\core\clip.py`，Windows 用 `GetClipboardSequenceNumber` 判断变化，只有变了才读文本），有新文本就发 `{type:'clipboard'}`；按 Ctrl+V 时先同步再发按键（按键走 `keyQRef` 队列保证顺序）。被控端 → 本机：核心转来的 `clipboard` 消息用 `api.clip_set` 写（失败再退到 `navigator.clipboard`）。`clipLastRef` 防回声。只同步文本（≤2MB），图片/文件不同步。clip.py 用自己的 `WinDLL` 句柄。**没验证**：真机两端实际复制粘贴（测试时用户剪贴板里有富文本，没敢写入测试，只做了只读测试）。
+
 ## 同账号设备自动发现 + 系统 sshd（2026-12-14）
 - **自动发现**（`py\majing\core\devdisco.py`）：登录同一码境账号的设备向 `www.zuicat.cn/toolbox/api/vault?ns=presence` 长轮询（20 秒）上报内网 IP、内置 SSH 的内网监听端口（`sshserver` 在 0.0.0.0 随机端口，只认同账号公钥/通用密钥，不认密码）、通用密钥公钥；自动在主机列表建主机（地址池：内网 → 反向直连 `<设备ID>.rev.majing:1` → 中转 code.zuicat.cn，中转限速 1 Mbps），不进 hostsync 云同步，用户删掉的不再加回（`%APPDATA%\MajingToolbox\devdisco.json`）。
 - **删除主机同步到所有同账号设备（2.0.179）**：普通主机本来就靠 hostsync 墓碑（`deleted` 表）同步删除；自动发现的设备各机别名不同，`api.ssh_delete` 改记 `@dev:<设备ID>` 墓碑（`hostsync.mark_device_deleted / hidden_devices`），其它设备合并后 `devdisco._sync_hosts` 删掉并不再加回（主循环的 sig 带上这组 ID）。安卓端原样保留 `deleted` 表，所以不会丢。`devdisco.unhide` 用 `mark_host_updated("@dev:…")` 盖过（只在本机）。删除按钮加了确认框：登录码境账号时写「将在所有同账号设备上同步删除」，没登录写「只删除本机的这条主机记录」。隔离测试（两台设备子进程 + 快照文件当云端）16 项通过，没在两台真机上验证。

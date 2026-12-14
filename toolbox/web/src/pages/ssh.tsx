@@ -1554,15 +1554,6 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
           >
             {unBusy ? '保存中…' : '完成设置'}
           </Button>
-          <Button
-            fullWidth
-            color="inherit"
-            disabled={unBusy}
-            onClick={() => setUnDlgOpen(false)}
-            sx={{ borderRadius: 2, mt: 0.8, color: 'text.secondary', textTransform: 'none' }}
-          >
-            暂不设置
-          </Button>
         </DialogContent>
       </Dialog>
     </>

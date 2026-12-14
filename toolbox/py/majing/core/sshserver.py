@@ -753,6 +753,7 @@ class ShareServer:
                     "sid": k, "ip": v["ip"], "since": v["since"],
                     "kinds": list(v.get("kinds", {})), "who": v.get("who", ""),
                     "uid": v.get("uid", ""), "name": v.get("name", ""), "avatar": v.get("avatar", ""),
+                    "self": self._same_account(v.get("uid", "")),   # 同账号自己的设备（后台取信息、反向直连），界面不当成“有人连上”
                 } for k, v in self.sessions.items()],
                 "approved": [{
                     "uid": v["uid"], "username": v["username"],

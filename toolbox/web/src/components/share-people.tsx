@@ -19,6 +19,7 @@ export type ShareAskReq = {
 export function groupSessions(list: any[]) {
   const m = new Map<string, { key: string; uid: string; who: string; name: string; avatar: string; label: string; since: number; sids: any[] }>()
   for (const x of list || []) {
+    if (x.self) continue                                     // 同账号自己的设备在后台连，不算“有人连上”
     const pub = x.ip === '127.0.0.1'
     const key = pub ? `w:${x.uid || x.who || ''}` : `i:${x.ip}`
     const g = m.get(key)

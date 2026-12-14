@@ -170,16 +170,24 @@ def embedded_core_exe():
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         cands.append(os.path.join(meipass, "majing", "bin", name))
+    if getattr(sys, "frozen", False):
+        cands.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "majing", "bin", name))
+        cands.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)), name))
     for p in cands:
         ap = os.path.abspath(p)
         if os.path.isfile(ap):
+            if sys.platform != "win32" and not os.access(ap, os.X_OK):
+                try:
+                    os.chmod(ap, 0o755)
+                except OSError:
+                    pass
             return ap
     return ""
 
 
 def available():
     """本机是否具备可用的内置远程桌面组件（支持自编译无头核心及原有二进制）。"""
-    if sys.platform not in ("win32", "darwin"):
+    if sys.platform not in ("win32", "darwin") and not sys.platform.startswith("linux"):
         return False
     return bool(embedded_core_exe() or bundled_installer() or os.path.isfile(_unpacked_exe()))
 
@@ -1973,8 +1981,8 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     优先使用自编译无头 RustDesk 1.5.5 协议核心（majing_rdesk_core）直出 WebView2 内嵌画布，零外部弹窗；
     通道优先级：局域网/内网双向直连（正向或反向内网桥） → 绕 TUN 公网 P2P 打洞 → 兜底 jing 中转。
     """
-    if sys.platform not in ("win32", "darwin"):
-        return {"ok": False, "error": "内置远程桌面客户端目前仅支持 Windows 与 macOS"}
+    if sys.platform not in ("win32", "darwin") and not sys.platform.startswith("linux"):
+        return {"ok": False, "error": "内置远程桌面客户端目前仅支持 Windows、macOS 与 Linux"}
     rd_id = str(rd_id or "").strip()
     rd_pw = str(rd_pw or "")
     if not rd_id and not rev_target:

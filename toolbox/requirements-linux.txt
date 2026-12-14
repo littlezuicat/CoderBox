@@ -1,0 +1,12 @@
+# Linux 运行时依赖（对应 Windows 的 requirements.txt，去掉仅限 Windows 的 pythonnet/pywin32/pywinpty）
+# GTK3 + WebKit2GTK 4.1 绑定（gi / cairo）由系统 python3-gi / python3-gi-cairo 提供（venv 需加 --system-site-packages）
+pywebview==6.2.1
+paramiko
+requests
+cryptography>=44.0.0,<=48.0.1
+Pillow
+pillow-heif
+python-pptx
+fonttools
+pymupdf==1.27.2.3
+PyYAML>=6.0.2

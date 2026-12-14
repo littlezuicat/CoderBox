@@ -124,7 +124,7 @@ class Api:
         if w is None:
             return
         try:
-            w.evaluate_js("window.__emit && window.__emit(%s, %s)" % (json.dumps(typ), json.dumps(data, ensure_ascii=False)))
+            w.evaluate_js("window.__emit && window.__emit(%s, %s)" % (json.dumps(typ), json.dumps(data)))
         except Exception:
             pass
 
@@ -1119,7 +1119,7 @@ class Api:
     def win_fullscreen(self, on):
         """远程桌面全屏切换：盖住整块显示器（含任务栏与标题栏），退出时精准还原窗口位置/最大化状态与自定义标题栏挖孔。"""
         want = bool(on)
-        if sys.platform == "darwin":
+        if sys.platform == "darwin" or sys.platform.startswith("linux"):
             try:
                 cur = bool(getattr(self, "_fs_on", False))
                 if want != cur and self._window is not None:
@@ -1371,6 +1371,27 @@ class Api:
                 return True
             except Exception:                                # noqa: BLE001
                 return False
+        if sys.platform.startswith("linux"):
+            try:
+                GLib = __import__("gi.repository", fromlist=["GLib"]).GLib
+
+                def _front_gtk():
+                    n = getattr(self._window, "native", None)
+                    if n is not None:
+                        try:
+                            n.deiconify()
+                        except Exception:                    # noqa: BLE001
+                            pass
+                        try:
+                            n.present()
+                        except Exception:                    # noqa: BLE001
+                            pass
+                    return False
+
+                GLib.idle_add(_front_gtk)
+                return True
+            except Exception:                                # noqa: BLE001
+                return False
         if sys.platform != "win32":
             return False
         import ctypes
@@ -1552,9 +1573,7 @@ class Api:
 
     # ------------------------------------------------------------------ PPT
     def ppt_detect(self):
-        if sys.platform in ("win32", "darwin"):
-            return ppt_engine.detect()
-        return "模拟引擎（开发）"
+        return ppt_engine.detect()
 
     def _drop_old(self, paths):
         """重新转换前，删掉这个会话里上一次生成的输出（只删自己生成过的），免得每调一次参数桌面上就多一份“xxx (2)”。"""
@@ -2515,7 +2534,24 @@ class Api:
                 subprocess.Popen(["osascript", "-e", 'tell application "Terminal" to do script "%s"' % esc, "-e", 'tell application "Terminal" to activate'],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             else:
-                subprocess.Popen(["x-terminal-emulator", "-e", ssh] + (["-t", alias, cd] if cd else [alias]))
+                ssh_args = [ssh] + (["-t", alias, cd] if cd else [alias])
+                term_cmd = None
+                for cand, flag in (
+                    ("x-terminal-emulator", "-e"),
+                    ("gnome-terminal", "--"),
+                    ("konsole", "-e"),
+                    ("xfce4-terminal", "-x"),
+                    ("kitty", ""),
+                    ("alacritty", "-e"),
+                    ("xterm", "-e"),
+                ):
+                    exe_path = shutil.which(cand)
+                    if exe_path:
+                        term_cmd = [exe_path, flag, *ssh_args] if flag else [exe_path, *ssh_args]
+                        break
+                if not term_cmd:
+                    return {"ok": False, "error": "未找到可用的 Linux 终端程序（如 gnome-terminal / konsole / xterm）"}
+                subprocess.Popen(term_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return {"ok": True}
         except Exception as e:
             return {"ok": False, "error": str(e)}
@@ -2722,6 +2758,24 @@ class Api:
             if info or feed_error:
                 if manual:
                     self._emit("update:state", {"state": "ok", "text": "暂无可下载的 macOS 新版"})
+                return
+        if sys.platform.startswith("linux") and mode != "payload":
+            try:
+                release = updater.linux_release(cur)
+            except Exception:
+                ulog.exception("获取 Linux 整包版本失败")
+                if manual:
+                    self._emit("update:state", {"state": "err", "text": "检查 Linux 整包更新失败"})
+                return
+            if release:
+                text = "Linux 新版 v%s 可下载" % release["version"]
+                self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"]})
+                self._mac_update_notified = release["version"]
+                self._emit("update:mac-release", {"text": text, "url": release["release_url"]})
+                return
+            if info or feed_error:
+                if manual:
+                    self._emit("update:state", {"state": "ok", "text": "暂无可下载的 Linux 新版"})
                 return
         if feed_error:
             if manual:

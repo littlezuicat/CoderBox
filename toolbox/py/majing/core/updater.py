@@ -38,7 +38,13 @@ def update_dir():
 
 def exe_path():
     """正在运行的程序文件；开发模式（没打包）返回 None。"""
-    return sys.executable if getattr(sys, "frozen", False) else None
+    if not getattr(sys, "frozen", False):
+        return None
+    if sys.platform.startswith("linux"):
+        appimg = os.environ.get("APPIMAGE")
+        if appimg and os.path.isfile(appimg):
+            return appimg
+    return sys.executable
 
 
 def runtime_id():
@@ -149,6 +155,54 @@ def mac_release(current="0", arch=None, require_digest=False):
             candidates.append({"version": version, "size": int(asset["size"]), "sha256": digest,
                                "url": MAC_RELEASES + "/download/" + tag + "/" + name,
                                "release_url": MAC_RELEASES + "/tag/" + tag})
+    return max(candidates, key=lambda item: parse_version(item["version"]), default=None)
+
+
+def linux_release(current="0", arch=None, require_digest=False):
+    """Find the newest published Linux package (.deb / .AppImage) for the current architecture."""
+    m = (arch or platform.machine() or "").lower()
+    if m in ("x86_64", "amd64"):
+        arch = "x86_64"
+    elif m in ("aarch64", "arm64"):
+        arch = "arm64"
+    else:
+        raise ValueError("未识别的 Linux 架构: %s" % m)
+    response = requests.get(
+        "https://api.github.com/repos/" + MAC_REPO + "/releases",
+        params={"per_page": 30},
+        timeout=12,
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "CoderBox-Updater"},
+    )
+    response.raise_for_status()
+    candidates = []
+    for release in response.json():
+        tag = release.get("tag_name", "")
+        match = re.fullmatch(r"v(\d+\.\d+\.\d+)(?:-linux)?", tag)
+        if release.get("draft") or not match:
+            continue
+        version = match.group(1)
+        if parse_version(version) <= parse_version(current):
+            continue
+        want_names = (
+            "CoderBox-%s-linux-%s.deb" % (version, arch),
+            "CoderBox-%s-linux-%s.AppImage" % (version, arch),
+        )
+        assets = {a.get("name"): a for a in release.get("assets", []) if a.get("state") == "uploaded"}
+        for name in want_names:
+            asset = assets.get(name)
+            if not asset:
+                continue
+            digest = str(asset.get("digest") or "").removeprefix("sha256:")
+            if require_digest and not SHA_RE.fullmatch(digest):
+                continue
+            candidates.append({
+                "version": version,
+                "size": int(asset["size"]),
+                "sha256": digest,
+                "url": MAC_RELEASES + "/download/" + tag + "/" + name,
+                "release_url": MAC_RELEASES + "/tag/" + tag,
+            })
+            break
     return max(candidates, key=lambda item: parse_version(item["version"]), default=None)
 
 

@@ -153,12 +153,36 @@ def release():
         _mutex = None
 
 
+def _linux_sock_path(key):
+    import tempfile
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return os.path.join(tempfile.gettempdir(), "majing-toolbox-%d-%s.sock" % (uid, key))
+
+
 def signal_existing(key):
     """叫已经在跑的那个实例把窗口显示出来（它可能正藏在托盘里）。"""
     if sys.platform == "darwin":
         center = __import__("Foundation").NSDistributedNotificationCenter.defaultCenter()
         center.postNotificationName_object_userInfo_deliverImmediately_("cn.zuicat.coderbox.show." + key, None, None, True)
         return True
+    if sys.platform.startswith("linux"):
+        sock_path = _linux_sock_path(key)
+        if not os.path.exists(sock_path):
+            return False
+        import socket
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.settimeout(1.5)
+            s.connect(sock_path)
+            s.sendall(b"SHOW\n")
+            return True
+        except OSError:
+            return False
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
     if sys.platform != "win32":
         return False
     u = _u()
@@ -373,3 +397,149 @@ class MacTray:
             remove_on_main()
         else:
             __import__("PyObjCTools.AppHelper", fromlist=["callAfter"]).callAfter(remove_on_main)
+
+
+class LinuxTray:
+    """Linux 托盘图标 + 单实例 Unix Socket 唤醒（优先 AyatanaAppIndicator3，回退 AppIndicator3；无托盘支持时不隐藏窗口）。"""
+
+    def __init__(self, key, tip, icon_path, on_open, on_quit):
+        self.key = key
+        self.tip = tip
+        self.icon_path = icon_path
+        self.on_open = on_open
+        self.on_quit = on_quit
+        self._added = False
+        self._sock_path = _linux_sock_path(key)
+        self._sock = None
+        self._stop = threading.Event()
+        self._indicator = None
+        self._menu = None
+
+    def start(self):
+        global _tray
+        _tray = self
+        self._start_ipc()
+        self._start_indicator()
+
+    def _start_ipc(self):
+        import socket
+        try:
+            if os.path.exists(self._sock_path):
+                os.unlink(self._sock_path)
+        except OSError:
+            pass
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.bind(self._sock_path)
+            os.chmod(self._sock_path, 0o600)
+            s.listen(4)
+            s.settimeout(1.0)
+            self._sock = s
+        except OSError:
+            return
+
+        def _serve():
+            while not self._stop.is_set():
+                try:
+                    conn, _ = s.accept()
+                except OSError:
+                    continue
+                try:
+                    conn.settimeout(1.0)
+                    data = conn.recv(64)
+                    if b"SHOW" in data:
+                        threading.Thread(target=self.on_open, daemon=True).start()
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+
+        threading.Thread(target=_serve, daemon=True, name="linux-tray-ipc").start()
+
+    def _start_indicator(self):
+        import logging
+        try:
+            gi = __import__("gi")
+            gi.require_version("Gtk", "3.0")
+            ind_mod = None
+            for ns in ("AyatanaAppIndicator3", "AppIndicator3"):
+                try:
+                    gi.require_version(ns, "0.1")
+                    ind_mod = getattr(__import__("gi.repository", fromlist=[ns]), ns)
+                    break
+                except (ValueError, ImportError):
+                    continue
+            if ind_mod is None:
+                return
+            repo = __import__("gi.repository", fromlist=["Gtk", "GLib"])
+            Gtk, GLib = repo.Gtk, repo.GLib
+
+            def _setup():
+                try:
+                    icon_val = self.icon_path if (self.icon_path and os.path.isfile(self.icon_path)) else "utilities-terminal"
+                    ind = ind_mod.Indicator.new(
+                        "cn.zuicat.coderbox",
+                        icon_val,
+                        ind_mod.IndicatorCategory.APPLICATION_STATUS,
+                    )
+                    if self.icon_path and os.path.isfile(self.icon_path):
+                        ind.set_icon_full(self.icon_path, self.tip)
+                    if hasattr(ind, "set_title"):
+                        ind.set_title(self.tip)
+                    menu = Gtk.Menu()
+                    item_open = Gtk.MenuItem(label="打开码境工具箱")
+                    item_open.connect("activate", lambda *_: threading.Thread(target=self.on_open, daemon=True).start())
+                    menu.append(item_open)
+                    menu.append(Gtk.SeparatorMenuItem())
+                    item_quit = Gtk.MenuItem(label="退出")
+                    item_quit.connect("activate", lambda *_: threading.Thread(target=self.on_quit, daemon=True).start())
+                    menu.append(item_quit)
+                    menu.show_all()
+                    ind.set_menu(menu)
+                    ind.set_status(ind_mod.IndicatorStatus.ACTIVE)
+                    self._indicator = ind
+                    self._menu = menu
+                    self._added = True
+                except Exception:                                  # noqa: BLE001
+                    logging.getLogger("majing.tray").exception("初始化 Linux 托盘图标失败")
+                return False
+
+            GLib.idle_add(_setup)
+        except Exception:                                          # noqa: BLE001
+            logging.getLogger("majing.tray").debug("Linux 托盘环境不可用，关闭窗口将直接退出", exc_info=True)
+
+    def remove(self):
+        self._stop.set()
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+        try:
+            if os.path.exists(self._sock_path):
+                os.unlink(self._sock_path)
+        except OSError:
+            pass
+        ind = self._indicator
+        self._indicator = None
+        self._added = False
+        if ind is not None:
+            try:
+                gi_repo = __import__("gi.repository", fromlist=["GLib"])
+                GLib = gi_repo.GLib
+
+                def _hide():
+                    try:
+                        # 0 = PASSIVE
+                        ind.set_status(0)
+                    except Exception:                              # noqa: BLE001
+                        pass
+                    return False
+
+                GLib.idle_add(_hide)
+            except Exception:                                      # noqa: BLE001
+                pass

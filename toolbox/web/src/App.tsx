@@ -251,7 +251,7 @@ export default function App() {
   )
   const releaseDialog = <Dialog open={!!macRelease} onClose={() => setMacRelease(null)}>
     <DialogTitle>{macRelease?.text}</DialogTitle>
-    <DialogContent><DialogContentText>打开发布页，下载 Apple 芯片或 Intel 的安装包，然后替换「应用程序」里的工具箱。</DialogContentText></DialogContent>
+    <DialogContent><DialogContentText>{platform.startsWith('linux') ? '打开发布页，下载最新版 .deb 或 .AppImage 安装包更新工具箱。' : '打开发布页，下载 Apple 芯片或 Intel 的安装包，然后替换「应用程序」里的工具箱。'}</DialogContentText></DialogContent>
     <DialogActions>
       <Button onClick={() => setMacRelease(null)}>稍后</Button>
       <Button variant="contained" onClick={() => { if (macRelease) void api.open_url(macRelease.url); setMacRelease(null) }}>打开下载页</Button>
@@ -286,10 +286,10 @@ export default function App() {
   const [zoomed, setZoomed] = useState(false)
   // 原生标题栏按钮（最小化/最大化/关闭由 Windows 画在右上角，悬停最大化有贴靠布局浮层）：后端返回按钮区大小（CSS 像素），这里给它留出位置
   const [cap, setCap] = useState<{ w: number; h: number } | null>(null)
-  useEffect(() => { if (ready && appMode === 'app' && platform !== 'darwin') Promise.resolve(api.win_borderless(true)).then((r: any) => setCap(r && r.w ? r : null)).catch(() => setCap(null)) }, [ready, appMode, platform])
+  useEffect(() => { if (ready && appMode === 'app' && platform === 'win32') Promise.resolve(api.win_borderless(true)).then((r: any) => setCap(r && r.w ? r : null)).catch(() => setCap(null)) }, [ready, appMode, platform])
   // 顶栏空白处：按下 = 交给 Windows 的标题栏拖动（移动 / 最大化时下拖还原 / 拖到屏幕边缘贴边分屏）；系统拖动会吞掉鼠标松开，所以双击自己用时间间隔判断
   const [nativeDrag, setNativeDrag] = useState(false)
-  useEffect(() => { if (ready && appMode === 'app' && isReal() && platform !== 'darwin') Promise.resolve(api.win_native_drag()).then((ok: any) => setNativeDrag(!!ok)).catch(() => { /* */ }) }, [ready, appMode, platform])
+  useEffect(() => { if (ready && appMode === 'app' && isReal() && platform === 'win32') Promise.resolve(api.win_native_drag()).then((ok: any) => setNativeDrag(!!ok)).catch(() => { /* */ }) }, [ready, appMode, platform])
   // 顶栏空白处（导航和版本号之间）：把它的位置告诉后端，后端把这块从网页控件上挖掉，让 Windows 当真正的标题栏处理（拖动、贴边、顶端布局条、双击最大化）
   const blankRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -325,7 +325,7 @@ export default function App() {
   }, [])      // 引用要稳定，页面组件才能 memo
   if (!ready) return null
   if (appMode !== 'app') return <ThemeProvider theme={theme}>{appMode === 'installer' ? <Installer /> : <Uninstaller />}</ThemeProvider>
-  const showWinBtns = windowsPreview || (isReal() && !cap && platform !== 'darwin')
+  const showWinBtns = windowsPreview || (isReal() && !cap && platform === 'win32')
   return (
     <ThemeProvider theme={theme}>
       {updateDialog}

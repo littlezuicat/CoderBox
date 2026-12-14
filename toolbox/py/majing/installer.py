@@ -63,14 +63,19 @@ def _meta(d):
 
 
 def is_installed_run():
-    """当前进程是不是从装好的目录里运行的（Windows：exe 旁边有 install.json；macOS：打包后的 .app）。"""
-    if sys.platform == "darwin":
+    """当前进程是不是从装好的目录里运行的（Windows：exe 旁边有 install.json；macOS/Linux：打包运行）。"""
+    if sys.platform == "darwin" or sys.platform.startswith("linux"):
         return bool(getattr(sys, "frozen", False))
     return bool(getattr(sys, "frozen", False)) and os.path.exists(_meta(os.path.dirname(os.path.abspath(sys.executable))))
 
 
 def _mac_agent_plist():
     return os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", "cn.zuicat.coderbox.plist")
+
+
+def _linux_autostart_desktop():
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(cfg, "autostart", "cn.zuicat.coderbox.desktop")
 
 
 def _autostart_target():
@@ -80,6 +85,16 @@ def _autostart_target():
             return os.path.abspath(sys.executable)
         app_bin = "/Applications/MajingToolbox.app/Contents/MacOS/MajingToolbox"
         return app_bin if os.path.isfile(app_bin) else ""
+    if sys.platform.startswith("linux"):
+        appimg = os.environ.get("APPIMAGE")
+        if appimg and os.path.isfile(appimg):
+            return os.path.abspath(appimg)
+        if getattr(sys, "frozen", False) and os.path.isfile(sys.executable):
+            return os.path.abspath(sys.executable)
+        for cand in ("/usr/bin/coderbox", "/opt/coderbox/MajingToolbox"):
+            if os.path.isfile(cand):
+                return cand
+        return ""
     if is_installed_run():
         return os.path.abspath(sys.executable)
     ex = existing_install()
@@ -93,10 +108,13 @@ def _autostart_target():
 
 
 def autostart_get():
-    """读取当前开机自启状态（Windows: HKCU\\...\\Run；macOS: ~/Library/LaunchAgents/cn.zuicat.coderbox.plist，均免管理员）。"""
+    """读取当前开机自启状态（Windows: HKCU\\...\\Run；macOS: LaunchAgents；Linux: ~/.config/autostart/*.desktop，均免管理员）。"""
     target = _autostart_target()
     if sys.platform == "darwin":
         p = _mac_agent_plist()
+        return {"enabled": os.path.isfile(p), "supported": bool(target), "exe": target}
+    if sys.platform.startswith("linux"):
+        p = _linux_autostart_desktop()
         return {"enabled": os.path.isfile(p), "supported": bool(target), "exe": target}
     if sys.platform != "win32":
         return {"enabled": False, "supported": False, "exe": ""}
@@ -146,8 +164,38 @@ def autostart_set(enable):
             except OSError as e:
                 return {"ok": False, "error": "移除 macOS 开机自启配置失败：%s" % e}
         return {"ok": True, **autostart_get()}
+    if sys.platform.startswith("linux"):
+        p = _linux_autostart_desktop()
+        if enable:
+            target = _autostart_target()
+            if not target:
+                return {"ok": False, "error": "开发模式下无法设置开机自启，请使用 .deb 或 .AppImage 安装版。"}
+            try:
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                content = (
+                    "[Desktop Entry]\n"
+                    "Type=Application\n"
+                    "Name=%s\n"
+                    "Comment=CoderBox 科研与开发效率工具箱\n"
+                    "Exec=\"%s\" --autostart\n"
+                    "Icon=coderbox\n"
+                    "Terminal=false\n"
+                    "X-GNOME-Autostart-enabled=true\n"
+                ) % (APP_NAME, target.replace('"', '\\"'))
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(content)
+            except OSError as e:
+                return {"ok": False, "error": "写入 Linux 开机自启配置失败：%s" % e}
+        else:
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                return {"ok": False, "error": "移除 Linux 开机自启配置失败：%s" % e}
+        return {"ok": True, **autostart_get()}
     if sys.platform != "win32":
-        return {"ok": False, "error": "仅 Windows 与 macOS 支持开机自启"}
+        return {"ok": False, "error": "当前系统不支持开机自启"}
     import winreg
     if enable:
         target = _autostart_target()

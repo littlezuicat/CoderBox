@@ -139,6 +139,13 @@ const FALLBACK_X64_URL = `${REPO}/releases/download/v${FALLBACK_MAC}/CoderBox-${
           <span id="dl-linux-label">敬请期待 · 查看源码</span>
         </a>
         <p id="linux-foot" class="mt-2.5 min-h-[1.25rem] text-center text-xs text-muted">AppImage / .deb 即将上线</p>
+        <a
+          id="dl-linux-alt"
+          href={`${REPO}/releases`}
+          class="mt-2.5 hidden text-center text-xs text-muted underline-offset-4 hover:text-primary hover:underline"
+        >
+          下载通用便携版 (.AppImage)
+        </a>
       </div>
     </div>
 
@@ -292,25 +299,40 @@ const FALLBACK_X64_URL = `${REPO}/releases/download/v${FALLBACK_MAC}/CoderBox-${
   fetch('https://api.github.com/repos/littlezuicat/CoderBox/releases/latest')
     .then((r) => r.json())
     .then((rel) => {
+      let linuxDeb = null;
+      let linuxAppImage = null;
       for (const a of rel.assets || []) {
         if (/macos-arm64\.dmg$/i.test(a.name)) macUrls.arm64 = a.browser_download_url;
         if (/macos-x86_64\.dmg$/i.test(a.name)) macUrls.x86_64 = a.browser_download_url;
-        if (/linux.*\.(AppImage|deb|tar\.gz)$/i.test(a.name)) {
-          const btn = $('dl-linux');
-          const lbl = $('dl-linux-label');
-          const foot = $('linux-foot');
-          const note = $('linux-note');
-          if (btn && lbl) {
-            btn.href = a.browser_download_url;
-            btn.removeAttribute('target');
-            btn.removeAttribute('rel');
-            btn.className = 'btn-primary mt-6 inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 font-semibold';
-            $('dl-linux-ico-gh')?.classList.add('hidden');
-            $('dl-linux-ico-dl')?.classList.remove('hidden');
-            const ext = a.name.endsWith('.AppImage') ? '.AppImage' : a.name.endsWith('.deb') ? '.deb' : '.tar.gz';
-            lbl.textContent = '下载 Linux 版 (' + ext + ')';
-            if (note) note.textContent = 'SSH 管理、文件传输、远程桌面与实验记录。';
-            if (foot) foot.textContent = a.size ? '安装包 ' + mb(a.size) : '';
+        if (/linux.*\.deb$/i.test(a.name)) linuxDeb = a;
+        if (/linux.*\.AppImage$/i.test(a.name)) linuxAppImage = a;
+      }
+      const primaryLinux = linuxDeb || linuxAppImage;
+      if (primaryLinux) {
+        const btn = $('dl-linux');
+        const lbl = $('dl-linux-label');
+        const foot = $('linux-foot');
+        const alt = $('dl-linux-alt');
+        const note = $('linux-note');
+        const sub = $('linux-sub');
+        if (btn && lbl) {
+          btn.href = primaryLinux.browser_download_url;
+          btn.removeAttribute('target');
+          btn.removeAttribute('rel');
+          btn.className = 'btn-primary mt-6 inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 font-semibold';
+          $('dl-linux-ico-gh')?.classList.add('hidden');
+          $('dl-linux-ico-dl')?.classList.remove('hidden');
+          const isDeb = primaryLinux.name.endsWith('.deb');
+          lbl.textContent = isDeb ? '下载安装包 (.deb)' : '下载便携版 (.AppImage)';
+          if (sub) sub.textContent = 'Ubuntu 22.04+ / Debian / 通用 Linux · x86_64';
+          if (note) note.textContent = 'SSH 管理、内嵌远程桌面、文件转换、PDF/Word 预览与实验记录。';
+          if (linuxDeb && linuxAppImage && alt && foot) {
+            foot.classList.add('hidden');
+            alt.href = linuxAppImage.browser_download_url;
+            alt.textContent = '通用发行版？下载便携版 (.AppImage · ' + mb(linuxAppImage.size) + ')';
+            alt.classList.remove('hidden');
+          } else if (foot) {
+            foot.textContent = primaryLinux.size ? '安装包 ' + mb(primaryLinux.size) : '';
           }
         }
       }

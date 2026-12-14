@@ -386,26 +386,63 @@ class _ReverseHttpProxyLoan:
                 hp = hostport.rsplit(":", 1)
                 host = hp[0].strip("[]")
                 port = int(hp[1]) if len(hp) == 2 and hp[1].isdigit() else 80
-                upstream = socket.create_connection((host, port), timeout=15)
-                with self._lock:
-                    self._socks.add(upstream)
-                out_hdrs = ["%s %s %s" % (method, path, version)]
-                has_host = False
-                for ln in lines[1:]:
-                    low = ln.lower()
-                    if low.startswith("proxy-connection:") or low.startswith("connection:"):
-                        continue
-                    if low.startswith("host:"):
-                        has_host = True
-                    out_hdrs.append(ln)
-                if not has_host:
-                    out_hdrs.append("Host: " + hostport)
-                out_hdrs.append("Connection: close")
-                req_bytes = ("\r\n".join(out_hdrs) + "\r\n\r\n").encode("iso-8859-1") + rest
-                upstream.sendall(req_bytes)
-                chan.settimeout(None)
-                upstream.settimeout(None)
-                _pipe_pair(chan, upstream)
+
+                def _fetch_http(dst_host, dst_port, hdr_host):
+                    u = socket.create_connection((dst_host, dst_port), timeout=12)
+                    with self._lock:
+                        self._socks.add(u)
+                    out_hdrs = ["%s %s %s" % (method, path, version)]
+                    for ln in lines[1:]:
+                        low = ln.lower()
+                        if low.startswith(("proxy-connection:", "connection:", "host:")):
+                            continue
+                        out_hdrs.append(ln)
+                    out_hdrs.append("Host: " + hdr_host)
+                    out_hdrs.append("Connection: close")
+                    req_bytes = ("\r\n".join(out_hdrs) + "\r\n\r\n").encode("iso-8859-1") + rest
+                    u.sendall(req_bytes)
+                    u.settimeout(25.0)
+                    first = u.recv(65536)
+                    return u, first
+
+                # 透明加速国外官方源（archive.ubuntu.com / security.ubuntu.com / deb.debian.org -> mirrors.aliyun.com），
+                # 不改服务器 sources.list，且非 200/206/304 时自动无感回退原站。
+                mirror_host = ""
+                if method in ("GET", "HEAD") and port == 80:
+                    hl = host.lower()
+                    if (hl in ("archive.ubuntu.com", "security.ubuntu.com", "cn.archive.ubuntu.com", "us.archive.ubuntu.com") and path.startswith("/ubuntu/")) \
+                            or (hl in ("deb.debian.org", "security.debian.org") and path.startswith("/debian/")):
+                        mirror_host = "mirrors.aliyun.com"
+
+                first = b""
+                if mirror_host:
+                    try:
+                        u_m, first_m = _fetch_http(mirror_host, 80, mirror_host)
+                        status_line = first_m.split(b"\r\n", 1)[0]
+                        if b" 200 " in status_line or b" 206 " in status_line or b" 304 " in status_line:
+                            upstream, first = u_m, first_m
+                        else:
+                            with self._lock:
+                                self._socks.discard(u_m)
+                            try:
+                                u_m.close()
+                            except OSError:
+                                pass
+                    except Exception:                        # noqa: BLE001
+                        pass
+
+                if upstream is None:
+                    upstream, first = _fetch_http(host, port, hostport)
+
+                # 普通 HTTP 请求用 Connection: close，直接单向把响应流转发回 chan 后立即关闭，
+                # 避免 apt HTTP/1.1 长连接/管线在双向 _pipe_pair 的 chan->upstream 方向死等半关闭。
+                if first:
+                    chan.sendall(first)
+                    while True:
+                        data = upstream.recv(65536)
+                        if not data:
+                            break
+                        chan.sendall(data)
         except Exception:                                    # noqa: BLE001
             try:
                 chan.sendall(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
@@ -548,18 +585,18 @@ APT_PROXY_OPTS=""
 if [ -n "${MJ_PROXY:-}" ]; then
   export http_proxy="$MJ_PROXY" https_proxy="$MJ_PROXY" HTTP_PROXY="$MJ_PROXY" HTTPS_PROXY="$MJ_PROXY"
   PROXY_ENV="env http_proxy=$MJ_PROXY https_proxy=$MJ_PROXY HTTP_PROXY=$MJ_PROXY HTTPS_PROXY=$MJ_PROXY"
-  APT_PROXY_OPTS="-o Acquire::http::Proxy=$MJ_PROXY -o Acquire::https::Proxy=$MJ_PROXY"
+  APT_PROXY_OPTS="-o Acquire::http::Proxy=$MJ_PROXY -o Acquire::https::Proxy=$MJ_PROXY -o Acquire::http::Pipeline-Depth=0"
 fi
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
-  $SUDO $PROXY_ENV apt-get $APT_PROXY_OPTS update -qq
-  # 优先装 TigerVNC + Openbox + tint2 任务栏 + pcmanfm 文件管理器 + xterm + dbus-x11
-  $SUDO $PROXY_ENV apt-get $APT_PROXY_OPTS install -y --no-install-recommends \
-    tigervnc-standalone-server openbox tint2 xterm pcmanfm dbus-x11 x11-xserver-utils xfonts-base \
-    || $SUDO $PROXY_ENV apt-get $APT_PROXY_OPTS install -y --no-install-recommends xvfb x11vnc openbox xterm dbus-x11 x11-xserver-utils
+  APT_LOCK_OPT="-o DPkg::Lock::Timeout=60"
+  $SUDO $PROXY_ENV apt-get $APT_LOCK_OPT $APT_PROXY_OPTS update -qq
+  # 优先装最轻量真桌面栈：TigerVNC + Openbox + tint2 任务栏 + xterm + dbus-x11（避免拉取几十 MB GTK 图标主题）
+  $SUDO $PROXY_ENV apt-get $APT_LOCK_OPT $APT_PROXY_OPTS install -y --no-install-recommends \
+    tigervnc-standalone-server openbox tint2 xterm dbus-x11 x11-xserver-utils xfonts-base \
+    || $SUDO $PROXY_ENV apt-get $APT_LOCK_OPT $APT_PROXY_OPTS install -y --no-install-recommends xvfb x11vnc openbox xterm dbus-x11 x11-xserver-utils
   # 顺手补中文字体（可选，失败不影响启动）
-  $SUDO $PROXY_ENV apt-get $APT_PROXY_OPTS install -y --no-install-recommends fonts-wqy-zenhei >/dev/null 2>&1 || \
-    $SUDO $PROXY_ENV apt-get $APT_PROXY_OPTS install -y --no-install-recommends fonts-noto-cjk >/dev/null 2>&1 || true
+  $SUDO $PROXY_ENV apt-get $APT_LOCK_OPT $APT_PROXY_OPTS install -y --no-install-recommends fonts-wqy-zenhei >/dev/null 2>&1 || true
 elif command -v dnf >/dev/null 2>&1; then
   $SUDO $PROXY_ENV dnf install -y tigervnc-server-minimal openbox xterm dbus-x11 xorg-x11-server-utils || \
     $SUDO $PROXY_ENV dnf install -y xorg-x11-server-Xvfb x11vnc openbox xterm dbus-x11

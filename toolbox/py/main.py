@@ -17,6 +17,10 @@ if sys.platform == "win32":
         ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))      # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
     except Exception:                                                                 # noqa: BLE001  老系统没有这个接口就保持原样
         pass
+elif sys.platform.startswith("linux"):
+    # WebKit2GTK 2.42+ 在 NVIDIA 专有驱动或部分 Wayland 会话下启用 DMA-BUF 渲染容易白屏/EGL_BAD_ALLOC 崩溃
+    if os.path.exists("/dev/nvidia0") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 
 from majing import APP_NAME, APP_VERSION, installer, log
 from majing.core import updater
@@ -46,9 +50,9 @@ def mark_verified():
 
 
 def run_mode(args):
-    """怎么启动的：--uninstall = 卸载面板；Windows 打包版旁边没有 install.json = 安装面板；macOS .app 直接正常运行。
+    """怎么启动的：--uninstall = 卸载面板；Windows 打包版旁边没有 install.json = 安装面板；macOS/Linux 直接正常运行。
     --portable / --after-update / MAJING_PORTABLE 可以跳过安装面板（绿色运行、更新后重启、开发测试）。"""
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" or sys.platform.startswith("linux"):
         return "app"
     if "--uninstall" in args:
         return "uninstaller"
@@ -77,19 +81,84 @@ def _dark_theme():
             return r.returncode == 0 and "dark" in (r.stdout or "").lower()
         except Exception:                                    # noqa: BLE001
             pass
+    if t == "system" and sys.platform.startswith("linux"):
+        try:
+            import subprocess
+            r = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"], capture_output=True, text=True, timeout=2)
+            if r.returncode == 0 and "dark" in (r.stdout or "").lower():
+                return True
+            r2 = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"], capture_output=True, text=True, timeout=2)
+            if r2.returncode == 0 and "dark" in (r2.stdout or "").lower():
+                return True
+        except Exception:                                    # noqa: BLE001
+            pass
     return False
+
+
+def _patch_linux_gtk_eval():
+    """修复 pywebview 6.2.1 在 Linux WebKit2GTK 下 evaluate_javascript(length=len(script)) 把字符数当 UTF-8 字节数，导致含中文 JS 被截断的 Bug。"""
+    try:
+        gtk_mod = __import__("webview.platforms.gtk", fromlist=["BrowserView", "glib", "logger"])
+        BV = gtk_mod.BrowserView
+        if getattr(BV, "_majing_utf8_patched", False):
+            return
+
+        def _fixed_evaluate_js(self, script, parse_json=True):
+            result_semaphore = threading.Semaphore(0)
+            result = None
+
+            def _callback(wv, task):
+                nonlocal result
+                try:
+                    value = wv.evaluate_javascript_finish(task)
+                    res = self._convert_js_value(value)
+                    if parse_json and res:
+                        try:
+                            result = __import__("json").loads(res)
+                        except Exception:                    # noqa: BLE001
+                            pass
+                    else:
+                        result = res
+                except Exception as e:                       # noqa: BLE001
+                    gtk_mod.logger.exception(e)
+                result_semaphore.release()
+
+            def _run():
+                try:
+                    self.webview.evaluate_javascript(
+                        script=script,
+                        length=len(script.encode("utf-8")) if isinstance(script, str) else len(script),
+                        world_name=None,
+                        source_uri=None,
+                        cancellable=None,
+                        callback=_callback,
+                    )
+                except Exception:                            # noqa: BLE001
+                    gtk_mod.logger.exception("Error evaluating JavaScript")
+                    result_semaphore.release()
+
+            gtk_mod.glib.idle_add(_run)
+            result_semaphore.acquire()
+            return result
+
+        BV.evaluate_js = _fixed_evaluate_js
+        BV._majing_utf8_patched = True
+    except Exception:                                        # noqa: BLE001
+        pass
 
 
 def main():
     import webview
     from webview.dom import DOMEventHandler
+    if sys.platform.startswith("linux"):
+        _patch_linux_gtk_eval()
     args = sys.argv[1:]
     mode = run_mode(args)
     after_update = any(a.startswith("--after-update=") for a in args)
     show_after_update = mode == "app" and sys.platform == "win32" and after_update
     autostart_bg = mode == "app" and "--autostart" in args and not show_after_update
     tray_key = None
-    if mode == "app" and sys.platform in ("win32", "darwin"):
+    if mode == "app" and (sys.platform in ("win32", "darwin") or sys.platform.startswith("linux")):
         # 单实例：已经有一个在跑（可能正藏在托盘里）就把它叫出来，自己退出。更新后重启时旧进程马上就退，等它最多 15 秒。
         from majing import tray as tray_mod
         tray_key = tray_mod.instance_key(HERE)
@@ -261,16 +330,19 @@ def main():
         if tray_key:
             if sys.platform == "darwin":
                 tray_icon = tray_mod.MacTray(tray_key, APP_NAME, os.path.join(HERE, "res", "app-256.png"), show_window, really_quit)
+            elif sys.platform.startswith("linux"):
+                tray_icon = tray_mod.LinuxTray(tray_key, APP_NAME, os.path.join(HERE, "res", "app-256.png"), show_window, really_quit)
             else:
                 tray_icon = tray_mod.Tray(tray_key, APP_NAME, os.path.join(HERE, "res", "app.ico"), show_window, really_quit)
             tray_icon.start()
-            if sys.platform == "darwin" and not tray_icon._added and autostart_bg:
+            if (sys.platform == "darwin" or sys.platform.startswith("linux")) and not tray_icon._added and autostart_bg:
                 window.events.loaded += show_window
         threading.Thread(target=reveal_when_ready, daemon=True).start()
         window.events.loaded += on_loaded      # 去标题栏由前端按“新布局”开关决定（调 api.win_borderless）
         window.events.closing += on_closing
         window.events.closed += on_closed
-    webview.start(gui="edgechromium" if sys.platform == "win32" else None, debug=bool(os.environ.get("MAJING_DEBUG")))
+    gui_backend = "edgechromium" if sys.platform == "win32" else ("gtk" if sys.platform.startswith("linux") else None)
+    webview.start(gui=gui_backend, debug=bool(os.environ.get("MAJING_DEBUG")))
     if mode == "app":
         # 窗口已关、清理已做完：立刻结束进程。不然后台线程（SSH 连接等）会拖住进程十来秒，期间托盘窗口还在，再点开会叫不回来
         if tray_key:

@@ -78,8 +78,8 @@ def _has_progid(pid):
 
 
 def detect():
-    """看看装了什么（不启动）：'Microsoft PowerPoint' / 'WPS 演示' / None。"""
-    if sys.platform == "darwin":
+    """看看装了什么（不启动）：'Microsoft PowerPoint' / 'WPS 演示' / 'LibreOffice' / None。"""
+    if sys.platform != "win32":
         return "LibreOffice" if _libreoffice() else None
     if powerpoint_exe():
         return "Microsoft PowerPoint"
@@ -415,6 +415,4 @@ class LibreOfficeEngine:
 def make_engine():
     if sys.platform == "win32":
         return PptEngine()
-    if sys.platform == "darwin":
-        return LibreOfficeEngine()
-    return FakeEngine()
+    return LibreOfficeEngine()

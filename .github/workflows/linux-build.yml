@@ -1,0 +1,176 @@
+name: Linux Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      strict_selftest:
+        description: '严格自检（任一模块在 Linux 导入失败即判定构建失败）'
+        type: boolean
+        default: true
+      publish_release:
+        description: '构建完成后同时发布到 GitHub Release（预发布）'
+        type: boolean
+        default: false
+  push:
+    branches: [linux, 'linux/**', 'feat/linux*']
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/linux-build.yml'
+      - 'toolbox/MajingToolbox-linux.spec'
+      - 'toolbox/requirements-linux.txt'
+      - 'toolbox/tools/build_linux.sh'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linux-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Linux (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: toolbox/web/package-lock.json
+
+      - name: 安装 Rust 工具链（编译原生内置远控核心）
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Rust 依赖
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            toolbox/rdesk_core/target/
+          key: linux-rdesk-core-${{ hashFiles('toolbox/rdesk_core/Cargo.toml', 'toolbox/rdesk_core/Cargo.lock') }}
+          restore-keys: |
+            linux-rdesk-core-
+
+      - name: 安装 GTK3 / WebKit2GTK 4.1 / 打包系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-venv python3-pip python3-dev \
+            python3-gi python3-gi-cairo \
+            gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gir1.2-ayatanaappindicator3-0.1 \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libgirepository1.0-dev libcairo2-dev \
+            pkg-config dpkg-dev squashfs-tools file patchelf
+
+      - name: 创建 Python 虚拟环境并安装依赖
+        run: |
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/venv/bin/python" -m pip install -r toolbox/requirements-linux.txt pyinstaller
+
+      - name: 下载 appimagetool
+        run: |
+          curl -fSL --retry 3 --retry-delay 3 \
+            -o "$RUNNER_TEMP/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x "$RUNNER_TEMP/appimagetool"
+
+      - name: 构建、自检并打包 .deb 与 .AppImage
+        env:
+          PYTHON_BIN: ${{ runner.temp }}/venv/bin/python
+          APPIMAGETOOL: ${{ runner.temp }}/appimagetool
+        run: |
+          ARGS=()
+          if [[ "$GITHUB_REF" == refs/tags/v* || "${{ inputs.strict_selftest }}" == "true" ]]; then
+            ARGS+=(--strict-selftest)
+          fi
+          bash toolbox/tools/build_linux.sh "${ARGS[@]}"
+
+      - name: 生成构建与自检报告
+        if: always()
+        run: |
+          {
+            echo "## Linux (x86_64) 构建结果"
+            echo ""
+            if ls toolbox/dist/CoderBox-*-linux-*.* >/dev/null 2>&1; then
+              echo "### 产物"
+              for f in toolbox/dist/CoderBox-*-linux-*.deb toolbox/dist/CoderBox-*-linux-*.AppImage; do
+                [ -f "$f" ] || continue
+                sz="$(du -h "$f" | awk '{print $1}')"
+                sha="$(awk '{print $1}' "${f}.sha256" 2>/dev/null || true)"
+                echo "- \`$(basename "$f")\` (${sz}) · SHA-256: \`${sha}\`"
+              done
+              echo ""
+            fi
+            ST="toolbox/stage/linux-selftest-x86_64.txt"
+            if [ -f "$ST" ]; then
+              OK_CNT="$(grep -c '^ok ' "$ST" || true)"
+              FAIL_CNT="$(grep -c '^FAIL ' "$ST" || true)"
+              echo "### 模块自检 (--selftest)"
+              echo "- 通过: **${OK_CNT}** · 失败: **${FAIL_CNT}**"
+              if [ "$FAIL_CNT" -gt 0 ]; then
+                echo ""
+                echo "#### 失败模块"
+                echo '```text'
+                grep '^FAIL ' "$ST"
+                echo '```'
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传构建产物 (.deb + .AppImage + 自检报告)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CoderBox-linux-x86_64
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            toolbox/dist/CoderBox-*-linux-*.deb
+            toolbox/dist/CoderBox-*-linux-*.deb.sha256
+            toolbox/dist/CoderBox-*-linux-*.AppImage
+            toolbox/dist/CoderBox-*-linux-*.AppImage.sha256
+            toolbox/stage/linux-selftest-*.txt
+
+  release:
+    name: 发布到 GitHub Release
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: 创建或更新 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="$(python3 -c 'import re; print(re.search(r"APP_VERSION\s*=\s*\"(\d+\.\d+\.\d+)\"", open("toolbox/py/majing/__init__.py", encoding="utf-8").read()).group(1))')"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            PRERELEASE_FLAG=""
+          else
+            TAG="v${VER}-linux"
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          mapfile -t FILES < <(find artifacts -type f \( -name "CoderBox-${VER}-linux-*.deb" -o -name "CoderBox-${VER}-linux-*.deb.sha256" -o -name "CoderBox-${VER}-linux-*.AppImage" -o -name "CoderBox-${VER}-linux-*.AppImage.sha256" \) | sort)
+          test "${#FILES[@]}" -gt 0
+          for attempt in 1 2 3; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "${FILES[@]}" --clobber && break
+            else
+              gh release create "$TAG" "${FILES[@]}" \
+                --title "CoderBox ${TAG}" \
+                --notes "由 GitHub Actions 自动构建的桌面版安装包（Ubuntu/Debian \`.deb\` 与通用便携版 \`.AppImage\`）。" \
+                $PRERELEASE_FLAG && break
+            fi
+            echo "Release 上传第 ${attempt} 次发生并发冲突，3 秒后重试…" >&2
+            sleep 3
+          done

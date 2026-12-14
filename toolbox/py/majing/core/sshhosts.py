@@ -280,10 +280,71 @@ def unmark_temp_share(alias):
             _save_temp_shares(d)
 
 
+# ------------------------------------------------------------------ 主机元数据（备注 / 置顶）
+def _host_meta_path():
+    return os.path.join(_data_dir(), "host_meta.json")
+
+
+def _load_host_meta():
+    try:
+        with open(_host_meta_path(), "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            return {
+                "remarks": d.get("remarks") if isinstance(d.get("remarks"), dict) else {},
+                "pinned": d.get("pinned") if isinstance(d.get("pinned"), dict) else {},
+            }
+    except Exception:                                        # noqa: BLE001
+        pass
+    return {"remarks": {}, "pinned": {}}
+
+
+def _save_host_meta(d):
+    p = _host_meta_path()
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"remarks": d.get("remarks") or {}, "pinned": d.get("pinned") or {}}, f, ensure_ascii=False)
+    os.replace(tmp, p)
+
+
+def set_remark(alias, remark):
+    """给主机设置或清空显示备注（不改 ~/.ssh/config 里的 Host 别名）。"""
+    alias = (alias or "").strip()
+    remark = (remark or "").strip()[:80]
+    with _LOCK:
+        if not any(x["alias"] == alias for x in list_hosts()):
+            raise ValueError("没有这个主机。")
+        m = _load_host_meta()
+        if remark:
+            m["remarks"][alias] = remark
+        else:
+            m["remarks"].pop(alias, None)
+        _save_host_meta(m)
+    return next(x for x in list_hosts() if x["alias"] == alias)
+
+
+def set_pinned(alias, pinned):
+    """置顶或取消置顶主机。"""
+    alias = (alias or "").strip()
+    with _LOCK:
+        if not any(x["alias"] == alias for x in list_hosts()):
+            raise ValueError("没有这个主机。")
+        m = _load_host_meta()
+        if pinned:
+            m["pinned"][alias] = int(time.time())
+        else:
+            m["pinned"].pop(alias, None)
+        _save_host_meta(m)
+    return next(x for x in list_hosts() if x["alias"] == alias)
+
+
 def list_hosts():
     lines, _ = _read_lines()
     pw = _load_pw()
     temp_map = _load_temp_shares()
+    hmeta = _load_host_meta()
+    remarks_map = hmeta["remarks"]
+    pinned_map = hmeta["pinned"]
     hosts = []
     for s, e, pats in _blocks(lines):
         if len(pats) != 1 or any(c in pats[0] for c in "*?!") or _hidden(pats[0]):
@@ -297,6 +358,7 @@ def list_hosts():
         jump = f.get("proxyjump", "").strip()
         if jump.lower() == "none":
             jump = ""
+        pin_ts = int(pinned_map.get(alias) or 0)
         hosts.append({
             "alias": alias, "host": host, "user": f.get("user", ""), "port": port, "jump": jump,
             "addrs": [{**a, "internal": is_internal(a["host"])} for a in addrs],
@@ -304,6 +366,9 @@ def list_hosts():
             "managed": s > 0 and lines[s - 1].strip() == MARK,
             "auto": any(a["host"].lower().endswith(".rev.majing") for a in addrs),     # 自动发现的同账号设备（devdisco）
             "temp_share": alias in temp_map,                                          # 经临时密码/弹窗授权建立的临时共享会话（断开即清除）
+            "remark": str(remarks_map.get(alias) or ""),
+            "pinned": pin_ts > 0,
+            "pinned_at": pin_ts,
         })
     return hosts
 
@@ -423,6 +488,30 @@ def save_host(h, old_alias=None):
         elif h.get("clear_password"):                      # 编辑框里把已存的密码清空了 → 删掉
             data.pop(alias, None)
         _store_pw(data)
+        hm = _load_host_meta()
+        hm_changed = False
+        if old != alias:
+            if old in hm["remarks"]:
+                hm["remarks"][alias] = hm["remarks"].pop(old)
+                hm_changed = True
+            if old in hm["pinned"]:
+                hm["pinned"][alias] = hm["pinned"].pop(old)
+                hm_changed = True
+        if "remark" in h:
+            rv = str(h.get("remark") or "").strip()[:80]
+            if rv:
+                hm["remarks"][alias] = rv
+            else:
+                hm["remarks"].pop(alias, None)
+            hm_changed = True
+        if "pinned" in h:
+            if h.get("pinned"):
+                hm["pinned"][alias] = int(h.get("pinned_at") or hm["pinned"].get(alias) or time.time())
+            else:
+                hm["pinned"].pop(alias, None)
+            hm_changed = True
+        if hm_changed:
+            _save_host_meta(hm)
     return next(x for x in list_hosts() if x["alias"] == alias)
 
 
@@ -444,6 +533,9 @@ def delete_host(alias):
         pool_d = _load_pool()
         if pool_d.pop(alias, None) is not None:
             _store_pool(pool_d)
+        hm = _load_host_meta()
+        if (hm["remarks"].pop(alias, None) is not None) or (hm["pinned"].pop(alias, None) is not None):
+            _save_host_meta(hm)
         _put_status(alias, None)
     unmark_temp_share(alias)
     drop_exec(alias)
@@ -464,6 +556,352 @@ def clear_password(alias):
         data = _load_pw()
         if data.pop(alias, None) is not None:
             _store_pw(data)
+
+
+# ------------------------------------------------------------------ 跨账号主机配置分享（导出 + 同主机去重 + IP 池合并）
+def shared_keys_dir():
+    return os.path.join(ssh_dir(), "shared_keys")
+
+
+def save_shared_key_pem(pem_text):
+    """把接收到的私密 SSH 密钥保存到 ~/.ssh/shared_keys/shared_<hash>.key（0600），绝不碰本机通用密钥。"""
+    pem = (pem_text or "").strip()
+    if not pem:
+        return ""
+    d = shared_keys_dir()
+    os.makedirs(d, exist_ok=True)
+    if sys.platform != "win32":
+        try:
+            os.chmod(d, 0o700)
+        except OSError:
+            pass
+    import hashlib
+    tag = hashlib.sha256(pem.encode("utf-8")).hexdigest()[:12]
+    kp = os.path.join(d, "shared_%s.key" % tag)
+    if not os.path.isfile(kp):
+        tmp = kp + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(pem + "\n")
+        if sys.platform != "win32":
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+        os.replace(tmp, kp)
+    elif sys.platform != "win32":
+        try:
+            os.chmod(kp, 0o600)
+        except OSError:
+            pass
+    return kp
+
+
+def _load_all_known_host_keys():
+    """读取工具箱及 ~/.ssh/known_hosts 中的全部主机公钥映射：(host_lower, port) -> set('<type> <b64>')。"""
+    hk_map = {}
+    for path in (_known_hosts(), os.path.join(ssh_dir(), "known_hosts")):
+        if not os.path.isfile(path):
+            continue
+        try:
+            hk = paramiko.HostKeys(path)
+            for host_pat, sub in hk.items():
+                hp = str(host_pat or "").strip().lower()
+                if not hp or hp.startswith("|1|"):
+                    continue
+                if hp.startswith("[") and "]:" in hp:
+                    h_part, p_part = hp[1:].rsplit("]:", 1)
+                    port = int(p_part) if p_part.isdigit() else 22
+                else:
+                    h_part, port = hp, 22
+                s = hk_map.setdefault((h_part, port), set())
+                for ktype, pkey in sub.items():
+                    try:
+                        s.add("%s %s" % (ktype, pkey.get_base64()))
+                    except Exception:                        # noqa: BLE001
+                        pass
+        except Exception:                                    # noqa: BLE001
+            continue
+    return hk_map
+
+
+def _probe_server_key(host, port, timeout=1.3):
+    """无认证快速探测 SSH 主机公钥（用于不同 IP/端口识别是否为同一台物理机器）。"""
+    h = str(host or "").strip()
+    if not h or _is_rev(h):
+        return ""
+    s = None
+    t = None
+    try:
+        s = socket.create_connection((h, int(port or 22)), timeout=timeout)
+        s.settimeout(timeout)
+        t = paramiko.Transport(s)
+        t.set_log_channel("majing.probe")
+        t.banner_timeout = timeout
+        t.start_client(timeout=timeout + 0.5)
+        k = t.get_remote_server_key()
+        return "%s %s" % (k.get_name(), k.get_base64()) if k else ""
+    except Exception:                                        # noqa: BLE001
+        return ""
+    finally:
+        if t is not None:
+            try:
+                t.close()
+            except Exception:                                # noqa: BLE001
+                pass
+        elif s is not None:
+            try:
+                s.close()
+            except Exception:                                # noqa: BLE001
+                pass
+
+
+def _collect_host_keys(addrs, hk_map, probe=False):
+    keys = set()
+    for a in addrs or []:
+        ah = str(a.get("host") or "").strip().lower()
+        ap = int(a.get("port") or 22)
+        if not ah or _is_rev(ah):
+            continue
+        keys |= hk_map.get((ah, ap), set())
+    if probe and not keys:
+        for a in (addrs or [])[:3]:
+            k = _probe_server_key(a.get("host"), a.get("port", 22), timeout=1.2)
+            if k:
+                keys.add(k)
+                break
+    return sorted(keys)
+
+
+def export_share_hosts(aliases):
+    """导出指定主机的完整直连配置（含 IP 池、密码、可用私钥、跳板机与主机公钥指纹），供跨账号分享。"""
+    wanted = [str(a or "").strip() for a in (aliases or []) if str(a or "").strip()]
+    if not wanted:
+        raise ValueError("请选择要分享的主机。")
+    all_hosts = {h["alias"]: h for h in list_hosts()}
+    pw_map = _load_pw()
+    hk_map = _load_all_known_host_keys()
+
+    ordered_aliases = []
+    seen = set()
+
+    def _add_with_jump(al, stack):
+        if al in seen or al in stack:
+            return
+        h = all_hosts.get(al)
+        if not h:
+            return
+        stack.add(al)
+        jmp = (h.get("jump") or "").strip()
+        if jmp and jmp in all_hosts:
+            _add_with_jump(jmp, stack)
+        stack.discard(al)
+        seen.add(al)
+        ordered_aliases.append(al)
+
+    for al in wanted:
+        _add_with_jump(al, set())
+
+    out = []
+    for al in ordered_aliases:
+        h = all_hosts[al]
+        addrs = [{"host": a["host"], "port": int(a.get("port") or 22)}
+                 for a in (h.get("addrs") or [{"host": h["host"], "port": h["port"]}])
+                 if a.get("host") and not _is_rev(a.get("host"))]
+        if not addrs:
+            continue
+        priv_pem = ""
+        for cand in _key_candidates(h):
+            try:
+                raw = open(cand, "r", encoding="utf-8").read().strip()
+                if "PRIVATE KEY" in raw and len(raw) <= 16000:
+                    priv_pem = raw
+                    break
+            except OSError:
+                continue
+        hkeys = _collect_host_keys(addrs, hk_map, probe=True)
+        out.append({
+            "alias": al,
+            "remark": h.get("remark") or "",
+            "host": addrs[0]["host"],
+            "port": addrs[0]["port"],
+            "user": h.get("user") or "root",
+            "addrs": addrs,
+            "jump": h.get("jump") or "",
+            "password": pw_map.get(al) or "",
+            "private_key_pem": priv_pem,
+            "host_keys": hkeys,
+        })
+    if not out:
+        raise ValueError("没有找到可分享的主机地址。")
+    return out
+
+
+def _unique_alias(base, taken, suffix=""):
+    base = re.sub(r"[^A-Za-z0-9._-]", "-", str(base or "host")).strip(".-_")[:56] or "host"
+    if base not in taken:
+        return base
+    if suffix:
+        suf = re.sub(r"[^A-Za-z0-9._-]", "", suffix)[:12]
+        cand = ("%s-%s" % (base, suf))[:64]
+        if suf and cand not in taken:
+            return cand
+    i = 2
+    while True:
+        cand = ("%s-%d" % (base, i))[:64]
+        if cand not in taken:
+            return cand
+        i += 1
+
+
+def import_shared_hosts(shared_hosts, from_user=""):
+    """接收他人分享的主机列表：
+    · 同主机过滤：若已有主机的地址重叠，或 SSH 主机公钥指纹一致（即使地址不同，也是同一台物理机），
+      则不会新建重复主机；
+    · IP 池合并：若是同一台机器但分享带来了新的地址（如对方有内网 IP、本机只有公网 IP），
+      自动合并到已有主机的地址池（IP 池）里；
+    · 完整凭证：若带有私钥，独立保存到 ~/.ssh/shared_keys/，不覆盖本机通用密钥。
+    """
+    incoming = [h for h in (shared_hosts or []) if isinstance(h, dict) and (h.get("host") or h.get("addrs"))]
+    if not incoming:
+        return {"ok": True, "added": [], "merged": [], "skipped": [], "aliases": []}
+
+    hk_map = _load_all_known_host_keys()
+    local_list = [h for h in list_hosts() if not h.get("temp_share")]
+    taken_aliases = set(h["alias"] for h in list_hosts())
+    pw_map = _load_pw()
+
+    local_info = {}
+    for lh in local_list:
+        l_addrs = [{"host": a["host"], "port": int(a.get("port") or 22)}
+                   for a in (lh.get("addrs") or [{"host": lh["host"], "port": lh["port"]}])
+                   if a.get("host")]
+        l_addr_set = {(a["host"].lower(), a["port"]) for a in l_addrs if not _is_rev(a["host"])}
+        l_keys = set(_collect_host_keys(l_addrs, hk_map, probe=False))
+        local_info[lh["alias"]] = {
+            "host": lh,
+            "addrs": l_addrs,
+            "addr_set": l_addr_set,
+            "keys": l_keys,
+            "user": (lh.get("user") or "").strip().lower(),
+        }
+
+    alias_remap = {}
+    added, merged, skipped = [], [], []
+
+    for sh in incoming:
+        raw_alias = str(sh.get("alias") or "").strip() or "shared-host"
+        in_user = str(sh.get("user") or "root").strip()
+        in_user_l = in_user.lower()
+        in_addrs = _norm_addrs(sh.get("addrs") or [{"host": sh.get("host"), "port": sh.get("port", 22)}])
+        in_addrs = [a for a in in_addrs if not _is_rev(a["host"])]
+        if not in_addrs:
+            continue
+        in_addr_set = {(a["host"].lower(), a["port"]) for a in in_addrs}
+        in_keys = set(str(k).strip() for k in (sh.get("host_keys") or []) if str(k).strip())
+        if not in_keys:
+            in_keys = set(_collect_host_keys(in_addrs, hk_map, probe=True))
+
+        match_alias = None
+        for al, info in local_info.items():
+            same_u = (not info["user"]) or (not in_user_l) or (info["user"] == in_user_l)
+            if not same_u:
+                continue
+            if info["addr_set"] & in_addr_set:
+                match_alias = al
+                break
+        if match_alias is None and in_keys:
+            for al, info in local_info.items():
+                same_u = (not info["user"]) or (not in_user_l) or (info["user"] == in_user_l)
+                if not same_u:
+                    continue
+                if info["keys"] & in_keys:
+                    match_alias = al
+                    break
+            if match_alias is None:
+                probed = 0
+                for al, info in local_info.items():
+                    same_u = (not info["user"]) or (not in_user_l) or (info["user"] == in_user_l)
+                    if not same_u or info["keys"] or probed >= 4:
+                        continue
+                    probed += 1
+                    pk = _collect_host_keys(info["addrs"], hk_map, probe=True)
+                    if pk:
+                        info["keys"].update(pk)
+                        if info["keys"] & in_keys:
+                            match_alias = al
+                            break
+
+        sh_pw = str(sh.get("password") or "")
+        sh_pem = str(sh.get("private_key_pem") or "").strip()
+
+        if match_alias is not None:
+            alias_remap[raw_alias] = match_alias
+            info = local_info[match_alias]
+            lh = info["host"]
+            new_addrs = [a for a in in_addrs if (a["host"].lower(), a["port"]) not in info["addr_set"]]
+            need_cred = (not lh.get("has_password") and not lh.get("identity")) and (bool(sh_pw) or bool(sh_pem))
+            if new_addrs or need_cred:
+                merged_addrs = list(info["addrs"]) + new_addrs
+                ident = lh.get("identity") or ""
+                if not ident and sh_pem:
+                    ident = save_shared_key_pem(sh_pem)
+                payload = {
+                    "alias": match_alias,
+                    "host": merged_addrs[0]["host"],
+                    "port": merged_addrs[0]["port"],
+                    "user": lh.get("user") or in_user,
+                    "addrs": merged_addrs,
+                    "identity": ident,
+                    "keep_jump": True,
+                }
+                if sh_pw and not pw_map.get(match_alias):
+                    payload["password"] = sh_pw
+                saved = save_host(payload, match_alias)
+                info["host"] = saved
+                info["addrs"] = merged_addrs
+                info["addr_set"] |= {(a["host"].lower(), a["port"]) for a in new_addrs}
+                info["keys"] |= in_keys
+                if new_addrs:
+                    merged.append(match_alias)
+                else:
+                    skipped.append(match_alias)
+            else:
+                skipped.append(match_alias)
+            continue
+
+        new_alias = _unique_alias(raw_alias, taken_aliases, suffix=from_user)
+        taken_aliases.add(new_alias)
+        alias_remap[raw_alias] = new_alias
+        ident = save_shared_key_pem(sh_pem) if sh_pem else ""
+        raw_jump = str(sh.get("jump") or "").strip()
+        mapped_jump = alias_remap.get(raw_jump, raw_jump)
+        if mapped_jump and mapped_jump not in taken_aliases:
+            mapped_jump = ""
+        payload = {
+            "alias": new_alias,
+            "host": in_addrs[0]["host"],
+            "port": in_addrs[0]["port"],
+            "user": in_user,
+            "addrs": in_addrs,
+            "jump": mapped_jump,
+            "identity": ident,
+        }
+        if sh_pw:
+            payload["password"] = sh_pw
+        remark = str(sh.get("remark") or "").strip()[:80]
+        if remark:
+            payload["remark"] = remark
+        saved = save_host(payload)
+        local_info[new_alias] = {
+            "host": saved,
+            "addrs": list(in_addrs),
+            "addr_set": set(in_addr_set),
+            "keys": set(in_keys),
+            "user": in_user_l,
+        }
+        added.append(new_alias)
+
+    return {"ok": True, "added": added, "merged": merged, "skipped": skipped, "aliases": added + merged}
 
 
 # ------------------------------------------------------------------ 密码（明文保存，2026-12-14 用户要求：编辑主机时要能反复看到）

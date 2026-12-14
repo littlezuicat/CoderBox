@@ -23,6 +23,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,11 +38,158 @@ AUTH = os.environ.get("AUTH_ME_URL", "https://code.zuicat.cn/api/auth/me")
 COOKIE = "coderland_session"
 MAX_BODY = 8 * 1024 * 1024
 LOCK = threading.Lock()
-CACHE = {}                    # 凭证哈希 -> (过期时间, 用户标识)；只缓存 60 秒，减少对码境的请求
+CACHE = {}                    # 凭证哈希 -> (过期时间, {uid, username, name, avatar})；只缓存 60 秒，减少对码境的请求
+_USERS_LOADED = False
+USERS_IDX = {}                # uid -> {uid, username, name, avatar, devices: [...], seen}
+SHARES_LOADED = False
+HOST_SHARES = {}              # to_uid -> [offer_dict]
+SHARE_TTL = 7 * 86400
+SHARE_MAX_PER_USER = 50
+SHARE_MAX_HOSTS = 50
+SHARE_MAX_BODY = 512 * 1024
 
 
-def who(token):
-    """核对凭证，返回用户标识（字符串）；无效返回 None；码境连不上抛 RuntimeError。"""
+def _users_idx_path():
+    return os.path.join(DATA, "users_index.json")
+
+
+def _shares_path():
+    return os.path.join(DATA, "host_shares.json")
+
+
+def _load_users_idx():
+    global _USERS_LOADED
+    if _USERS_LOADED:
+        return
+    _USERS_LOADED = True
+    try:
+        with open(_users_idx_path(), "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            USERS_IDX.update(d)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def _save_users_idx():
+    try:
+        os.makedirs(DATA, mode=0o700, exist_ok=True)
+        p = _users_idx_path()
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(USERS_IDX, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+
+
+def _record_user(info, device_id=""):
+    uid = str(info.get("uid") or "")
+    if not uid:
+        return
+    with LOCK:
+        _load_users_idx()
+        cur = USERS_IDX.get(uid) or {"uid": uid, "username": "", "name": "", "avatar": "", "devices": [], "seen": 0}
+        changed = False
+        for k in ("username", "name", "avatar"):
+            v = str(info.get(k) or "")
+            if v and cur.get(k) != v:
+                cur[k] = v
+                changed = True
+        devs = list(cur.get("devices") or [])
+        if device_id and device_id not in devs:
+            devs.append(device_id)
+            devs = devs[-20:]
+            cur["devices"] = devs
+            changed = True
+        now = int(time.time())
+        if changed or now - int(cur.get("seen") or 0) > 3600:
+            cur["seen"] = now
+            USERS_IDX[uid] = cur
+            _save_users_idx()
+
+
+def _resolve_target(q):
+    """把目标用户名 / 账号 ID / 9位设备 ID 解析为 (uid, user_meta)。找不到返回 (None, None)。"""
+    key = str(q or "").strip()
+    if not key:
+        return None, None
+    key_l = key.lower()
+    # 1) 优先查当前在线设备 ID
+    with PCOND:
+        for uid, devs in PRES.items():
+            if key in devs:
+                with LOCK:
+                    _load_users_idx()
+                    return uid, USERS_IDX.get(uid) or {"uid": uid, "username": "", "name": ""}
+            for dev_id in devs:
+                if dev_id.lower() == key_l:
+                    with LOCK:
+                        _load_users_idx()
+                        return uid, USERS_IDX.get(uid) or {"uid": uid, "username": "", "name": ""}
+    # 2) 查持久化用户索引（用户名 / 设备 ID / uid）
+    with LOCK:
+        _load_users_idx()
+        if key in USERS_IDX:
+            return key, USERS_IDX[key]
+        for uid, rec in USERS_IDX.items():
+            if str(rec.get("username") or "").lower() == key_l:
+                return uid, rec
+        for uid, rec in USERS_IDX.items():
+            for d in rec.get("devices") or []:
+                if str(d).lower() == key_l:
+                    return uid, rec
+    return None, None
+
+
+def _load_shares():
+    global SHARES_LOADED
+    if SHARES_LOADED:
+        return
+    SHARES_LOADED = True
+    try:
+        with open(_shares_path(), "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            HOST_SHARES.update(d)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def _save_shares():
+    try:
+        os.makedirs(DATA, mode=0o700, exist_ok=True)
+        p = _shares_path()
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(HOST_SHARES, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+
+
+def _gc_shares(now):
+    dirty = False
+    for uid in list(HOST_SHARES):
+        lst = [o for o in (HOST_SHARES.get(uid) or []) if now - float(o.get("created_at") or 0) <= SHARE_TTL]
+        if len(lst) != len(HOST_SHARES.get(uid) or []):
+            dirty = True
+        if lst:
+            HOST_SHARES[uid] = lst[-SHARE_MAX_PER_USER:]
+        else:
+            HOST_SHARES.pop(uid, None)
+    if dirty:
+        _save_shares()
+
+
+def who_info(token):
+    """核对凭证，返回 {uid, username, name, avatar}；无效返回 None；码境连不上抛 RuntimeError。"""
     h = hashlib.sha256(token.encode()).hexdigest()
     hit = CACHE.get(h)
     if hit and hit[0] > time.time():
@@ -60,10 +208,25 @@ def who(token):
     uid = str(u.get("id") or u.get("username") or "")
     if not uid:
         return None
+    avatar = str(u.get("avatar_url") or "")
+    if avatar.startswith("/"):
+        avatar = "https://code.zuicat.cn" + avatar
+    info = {
+        "uid": uid,
+        "username": str(u.get("username") or ""),
+        "name": str(u.get("display_name") or u.get("username") or ""),
+        "avatar": avatar,
+    }
     if len(CACHE) > 500:
         CACHE.clear()
-    CACHE[h] = (time.time() + 60, uid)
-    return uid
+    CACHE[h] = (time.time() + 60, info)
+    _record_user(info)
+    return info
+
+
+def who(token):
+    info = who_info(token)
+    return info["uid"] if info else None
 
 
 _MASTER_KEY = None
@@ -274,6 +437,8 @@ def presence(uid, body, client_ip):
         old = devs.get(dev)
         changed = old is None or any(old.get(k) != info[k] for k in ("name", "lan_ips", "lan_port", "pub", "pub_ip", "sshd"))
         devs[dev] = {**info, "seen": now}
+        if old is None:
+            _record_user({"uid": uid}, device_id=dev)
         if changed:                                         # 新上线或地址变了：叫醒同账号的其它设备，马上重新尝试直连
             for d in devs:
                 if d != dev:
@@ -298,6 +463,146 @@ def presence(uid, body, client_ip):
         return 200, {"ok": True, "user": uid, "me": {"pub_ip": client_ip}, "peers": _peers(uid, dev, now), "events": events}
 
 
+def _clean_share_host(h):
+    if not isinstance(h, dict):
+        return None
+    alias = str(h.get("alias") or "").strip()[:64]
+    host = str(h.get("host") or "").strip()[:255]
+    if not alias or not host:
+        return None
+    try:
+        port = max(1, min(65535, int(h.get("port") or 22)))
+    except (TypeError, ValueError):
+        port = 22
+    addrs = []
+    for a in (h.get("addrs") or [])[:16]:
+        if isinstance(a, dict) and str(a.get("host") or "").strip():
+            ah = str(a.get("host")).strip()[:255]
+            if ah.lower().endswith(".rev.majing"):
+                continue
+            try:
+                ap = max(1, min(65535, int(a.get("port") or 22)))
+            except (TypeError, ValueError):
+                ap = 22
+            addrs.append({"host": ah, "port": ap})
+    if not addrs:
+        addrs = [{"host": host, "port": port}]
+    hkeys = []
+    for k in (h.get("host_keys") or [])[:16]:
+        ks = str(k or "").strip()[:512]
+        if ks and ks not in hkeys:
+            hkeys.append(ks)
+    return {
+        "alias": alias,
+        "remark": str(h.get("remark") or "").strip()[:80],
+        "host": addrs[0]["host"],
+        "port": addrs[0]["port"],
+        "user": str(h.get("user") or "root").strip()[:64] or "root",
+        "addrs": addrs,
+        "jump": str(h.get("jump") or "").strip()[:64],
+        "password": str(h.get("password") or "")[:512],
+        "private_key_pem": str(h.get("private_key_pem") or "")[:16384],
+        "host_keys": hkeys,
+    }
+
+
+def hostshare(uinfo, body):
+    """主机配置分享（跨账号）：send / list / respond。"""
+    uid = uinfo["uid"]
+    action = str(body.get("action") or "").strip().lower()
+    now = time.time()
+    if action == "list":
+        with LOCK:
+            _load_shares()
+            _gc_shares(now)
+            offers = list(HOST_SHARES.get(uid) or [])
+        return 200, {"ok": True, "offers": offers}
+
+    if action == "send":
+        target = str(body.get("target") or "").strip()
+        raw_hosts = body.get("hosts")
+        if not target:
+            return 400, {"error": "请输入对方的 ID 或用户名。"}
+        if not isinstance(raw_hosts, list) or not raw_hosts or len(raw_hosts) > SHARE_MAX_HOSTS:
+            return 400, {"error": "请选择 1～%d 台要分享的主机。" % SHARE_MAX_HOSTS}
+        cleaned = [x for x in (_clean_share_host(h) for h in raw_hosts) if x]
+        if not cleaned:
+            return 400, {"error": "没有可分享的有效主机配置。"}
+        to_uid, to_meta = _resolve_target(target)
+        if not to_uid:
+            return 404, {"error": "未找到“%s”对应的码境用户（请确认对方已登录码境工具箱）。" % target}
+        if to_uid == uid:
+            return 400, {"error": "不能将主机分享给自己（你的同账号设备会自动同步）。"}
+        offer = {
+            "id": secrets.token_hex(12),
+            "from_uid": uid,
+            "from_user": uinfo.get("username") or uid,
+            "from_name": uinfo.get("name") or uinfo.get("username") or uid,
+            "from_avatar": uinfo.get("avatar") or "",
+            "to_uid": to_uid,
+            "hosts": cleaned,
+            "created_at": int(now),
+        }
+        with LOCK:
+            _load_shares()
+            _gc_shares(now)
+            lst = HOST_SHARES.setdefault(to_uid, [])
+            lst.append(offer)
+            del lst[:-SHARE_MAX_PER_USER]
+            _save_shares()
+        online_devs = 0
+        with PCOND:
+            _pres_gc(now)
+            devs = PRES.get(to_uid) or {}
+            online_devs = len(devs)
+            for d in devs:
+                _push(to_uid, d, {"type": "hostshare", "offer": offer, "ts": now})
+            if devs:
+                PCOND.notify_all()
+        return 200, {
+            "ok": True,
+            "id": offer["id"],
+            "to_user": (to_meta or {}).get("username") or target,
+            "to_name": (to_meta or {}).get("name") or (to_meta or {}).get("username") or target,
+            "online_devices": online_devs,
+            "count": len(cleaned),
+        }
+
+    if action == "respond":
+        oid = str(body.get("id") or "").strip()
+        decision = str(body.get("decision") or "").strip().lower()
+        if not oid or decision not in ("accept", "reject"):
+            return 400, {"error": "参数无效。"}
+        found = None
+        with LOCK:
+            _load_shares()
+            _gc_shares(now)
+            lst = HOST_SHARES.get(uid) or []
+            keep = []
+            for o in lst:
+                if o.get("id") == oid and found is None:
+                    found = o
+                else:
+                    keep.append(o)
+            if keep:
+                HOST_SHARES[uid] = keep
+            else:
+                HOST_SHARES.pop(uid, None)
+            if found is not None:
+                _save_shares()
+        if found is None:
+            return 404, {"error": "这条分享请求已处理或已过期。"}
+        with PCOND:
+            devs = PRES.get(uid) or {}
+            for d in devs:
+                _push(uid, d, {"type": "hostshare_done", "id": oid, "decision": decision, "ts": now})
+            if devs:
+                PCOND.notify_all()
+        return 200, {"ok": True, "decision": decision, "offer": found}
+
+    return 400, {"error": "未知操作。"}
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "vault-sync"
     protocol_version = "HTTP/1.1"
@@ -317,20 +622,24 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def user(self):
+    def user_info(self):
         m = re.match(r"^Bearer ([A-Za-z0-9._~+/=-]{10,2048})$", self.headers.get("Authorization", ""))
         if not m:
             self.send(401, {"error": "没有登录凭证。"})
             return None
         try:
-            uid = who(m.group(1))
+            info = who_info(m.group(1))
         except RuntimeError:
             self.send(503, {"error": "暂时连不上码境账号服务，稍后再试。"})
             return None
-        if not uid:
+        if not info:
             self.send(401, {"error": "码境账号登录已失效。"})
             return None
-        return uid
+        return info
+
+    def user(self):
+        info = self.user_info()
+        return info["uid"] if info else None
 
     def _ns(self):
         qs = urlparse.parse_qs(urlparse.urlsplit(self.path).query)
@@ -361,21 +670,26 @@ class H(BaseHTTPRequestHandler):
         return ip
 
     def do_POST(self):
-        if self._ns_raw() != "presence":
+        ns = self._ns_raw()
+        if ns not in ("presence", "hostshare"):
             return self.send(404, {"error": "不支持的接口。"})
-        uid = self.user()
-        if uid is None:
+        uinfo = self.user_info()
+        if uinfo is None:
             return
+        cap = SHARE_MAX_BODY if ns == "hostshare" else 16 * 1024
         n = int(self.headers.get("Content-Length") or 0)
-        if n <= 0 or n > 16 * 1024:
-            self.rfile.read(min(n, 16 * 1024)) if n > 0 else None
+        if n <= 0 or n > cap:
+            self.rfile.read(min(n, cap)) if n > 0 else None
             return self.send(413, {"error": "数据太大或为空。"})
         try:
             body = json.loads(self.rfile.read(n).decode("utf-8"))
             assert isinstance(body, dict)
         except Exception:                                   # noqa: BLE001
             return self.send(400, {"error": "请求格式不对。"})
-        code, obj = presence(uid, body, self._client_ip())
+        if ns == "hostshare":
+            code, obj = hostshare(uinfo, body)
+        else:
+            code, obj = presence(uinfo["uid"], body, self._client_ip())
         self.send(code, obj)
 
     def _ns_raw(self):

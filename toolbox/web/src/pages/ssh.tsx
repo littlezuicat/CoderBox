@@ -34,7 +34,10 @@ import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import FullscreenRounded from '@mui/icons-material/FullscreenRounded'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
 import ShareOutlined from '@mui/icons-material/ShareOutlined'
-import { alpha, Alert, Badge, Box, Button, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Snackbar, Tab, Tabs, TextField, Tooltip, Typography, useTheme } from '@mui/material'
+import ChecklistRounded from '@mui/icons-material/ChecklistRounded'
+import VerticalAlignTopRounded from '@mui/icons-material/VerticalAlignTopRounded'
+import PushPinRounded from '@mui/icons-material/PushPinRounded'
+import { alpha, Alert, Badge, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Snackbar, Tab, Tabs, TextField, Tooltip, Typography, useTheme } from '@mui/material'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
@@ -56,7 +59,23 @@ import { groupSessions } from '../components/share-people'
 import { human, useEvent } from '../hooks'
 
 type Addr = { host: string; port: number; internal?: boolean | null }
-type Host = { jump?: string; common_key?: boolean; auto?: boolean; temp_share?: boolean; self_host?: boolean; same_account?: boolean; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
+type Host = { jump?: string; common_key?: boolean; auto?: boolean; temp_share?: boolean; self_host?: boolean; same_account?: boolean; remark?: string; pinned?: boolean; pinned_at?: number; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
+
+// 顶部栏“共享设备/远控”图标：圆角显示器 + 居中指针箭头 + 底座
+function RemoteControlIcon({ color = 'inherit', size = 19 }: { color?: 'inherit' | 'success'; size?: number }) {
+  return (
+    <Box
+      component="svg"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      sx={{ width: size, height: size, display: 'block', color: color === 'success' ? 'success.main' : 'currentColor' }}
+    >
+      <rect x="3" y="4" width="18" height="12.5" rx="2.8" fill="none" stroke="currentColor" strokeWidth="2.1" />
+      <path d="M10.1 7.4 L10.1 13.7 L11.9 12.1 L13.3 14.7 L14.7 13.9 L13.3 11.4 L15.6 11.1 Z" fill="currentColor" strokeLinejoin="round" />
+      <path d="M12 16.5 L12 20 M8.5 20 L15.5 20" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+    </Box>
+  )
+}
 const isPrivate = (h: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h.trim())
 const field = { size: 'small' as const, fullWidth: true, sx: { mb: 1.2, '& .MuiOutlinedInput-root': { borderRadius: 2 } } }
 const fmtDate = (t: number) => (t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false, year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '')
@@ -1611,6 +1630,13 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const [note, setNote] = useState('')
   const [share, setShare] = useState<any>({ on: false })
   const [shareOpen, setShareOpen] = useState(false)
+  const [ctxMenu, setCtxMenu] = useState<{ host: Host; left: number; top: number } | null>(null)
+  const [multiMode, setMultiMode] = useState(false)
+  const [multiSel, setMultiSel] = useState<string[]>([])
+  const [remarkDlg, setRemarkDlg] = useState<{ host: Host; value: string; busy: boolean; err: string } | null>(null)
+  const [shareHostDlg, setShareHostDlg] = useState<{ aliases: string[]; target: string; busy: boolean; err: string; needLogin: boolean } | null>(null)
+  const [delBatchDlg, setDelBatchDlg] = useState<{ aliases: string[]; busy: boolean; sync: boolean } | null>(null)
+  const [okToast, setOkToast] = useState('')
   const people = groupSessions(share.sessions || []).length          // 现在连着的人数（不是连接数）
   type Chk = { st: 'checking' | 'ok' | 'bad'; via?: string; ms?: number; error?: string; internal?: boolean; addr?: { host: string; port: number }; t?: number }
   const [chk, setChk] = useState<Record<string, Chk>>({})
@@ -1865,38 +1891,190 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     setChk((c) => { const x = { ...c }; delete x[dlg?.host?.alias || '']; delete x[h.alias]; return x })       // 改过的主机状态先作废，保存后马上自动重测这一台
     if (h.alias) { load(h.alias).then(() => { openFiles(h.alias); checkOne(h.alias) }) } else { setFileHosts((l) => l.filter((x) => x !== dlg?.host?.alias)); setTermHosts((l) => l.filter((x) => x !== dlg?.host?.alias)); load() }
   }
-  // 只有测通了的排上面，没测/测不通的都在下面；各自按字母
-  // 新布局：连得通的在上面，其中按总显存从大到小（没显卡/还没采到的算 0，排最后），再按字母
+  // 置顶主机排最前（按置顶时间倒序），其次同账号设备，其次测通的，再按总显存与字母
   const vram = (al: string) => { const s = gpuSamples[al]; return s?.state === 'ok' ? s.gpus.reduce((t, g) => t + g.mem_total, 0) : 0 }
-  const sorted = [...hosts].sort((a, b) => frozen.current ? frozen.current.indexOf(a.alias) - frozen.current.indexOf(b.alias) : ((b.same_account ? 1 : 0) - (a.same_account ? 1 : 0)) || ((chk[a.alias]?.st === 'ok' ? 0 : 1) - (chk[b.alias]?.st === 'ok' ? 0 : 1)) || (ide ? vram(b.alias) - vram(a.alias) : 0) || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' }))
+  const sorted = [...hosts].sort((a, b) => frozen.current
+    ? frozen.current.indexOf(a.alias) - frozen.current.indexOf(b.alias)
+    : ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0))
+      || ((b.pinned_at || 0) - (a.pinned_at || 0))
+      || ((b.same_account ? 1 : 0) - (a.same_account ? 1 : 0))
+      || ((chk[a.alias]?.st === 'ok' ? 0 : 1) - (chk[b.alias]?.st === 'ok' ? 0 : 1))
+      || (ide ? vram(b.alias) - vram(a.alias) : 0)
+      || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' }))
   sortedRef.current = sorted
   const cur = hosts.find((h) => h.alias === sel)
 
-  const hostActions = <Box sx={{ display: 'flex' }}>{ide && <><Tooltip title="共享设备"><IconButton size="small" onClick={() => setShareOpen(true)}><PeopleBadge n={people}><ShareOutlined fontSize="small" color={share.on ? 'success' : 'inherit'} /></PeopleBadge></IconButton></Tooltip><Tooltip title="添加主机"><IconButton size="small" onClick={() => setDlg({ host: null })}><AddRounded fontSize="small" /></IconButton></Tooltip></>}<Tooltip title="同步并测试连接"><span><IconButton size="small" disabled={refreshing} onClick={refresh}><RefreshRounded fontSize="small" sx={refreshing ? { animation: 'mj-spin 0.9s linear infinite', '@keyframes mj-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } } : undefined} /></IconButton></span></Tooltip></Box>
+  const toggleMulti = (alias: string) => setMultiSel((prev) => (prev.includes(alias) ? prev.filter((x) => x !== alias) : [...prev, alias]))
+  const exitMulti = () => { setMultiMode(false); setMultiSel([]) }
+  const openDeleteAsk = (aliases: string[]) => {
+    if (!aliases.length) return
+    setDelBatchDlg({ aliases, busy: false, sync: true })
+    api.account_status().then((s: any) => setDelBatchDlg((d) => (d ? { ...d, sync: !!s?.bound } : null))).catch(() => {})
+  }
+  const confirmDeleteBatch = async () => {
+    if (!delBatchDlg || delBatchDlg.busy) return
+    const list = delBatchDlg.aliases
+    setDelBatchDlg((d) => (d ? { ...d, busy: true } : null))
+    try {
+      await api.ssh_delete_batch(list)
+      const gone = new Set(list)
+      setFileHosts((l) => l.filter((x) => !gone.has(x)))
+      setTermHosts((l) => l.filter((x) => !gone.has(x)))
+      setIdeHosts((l) => l.filter((x) => !gone.has(x)))
+      setChk((c) => { const n = { ...c }; for (const al of list) delete n[al]; return n })
+      if (gone.has(sel)) setSel('')
+      setDelBatchDlg(null)
+      exitMulti()
+      await load()
+      setOkToast(list.length > 1 ? `已删除 ${list.length} 台主机` : `已删除 ${list[0]}`)
+    } finally {
+      setDelBatchDlg((d) => (d ? { ...d, busy: false } : null))
+    }
+  }
+  const submitRemark = async () => {
+    if (!remarkDlg || remarkDlg.busy) return
+    setRemarkDlg((d) => (d ? { ...d, busy: true, err: '' } : null))
+    try {
+      const r: any = await api.ssh_set_remark(remarkDlg.host.alias, remarkDlg.value.trim())
+      if (!r?.ok) {
+        setRemarkDlg((d) => (d ? { ...d, busy: false, err: r?.error || '保存备注失败' } : null))
+        return
+      }
+      setRemarkDlg(null)
+      await load()
+    } catch (e: any) {
+      setRemarkDlg((d) => (d ? { ...d, busy: false, err: e?.message || '保存备注失败' } : null))
+    }
+  }
+  const togglePinHost = async (h: Host) => {
+    const r: any = await api.ssh_set_pinned(h.alias, !h.pinned)
+    if (r?.ok) {
+      await load()
+      setOkToast(!h.pinned ? `已置顶 ${h.remark || h.alias}` : `已取消置顶 ${h.remark || h.alias}`)
+    }
+  }
+  const submitShareHosts = async () => {
+    if (!shareHostDlg || shareHostDlg.busy) return
+    const target = shareHostDlg.target.trim()
+    if (!target) {
+      setShareHostDlg((d) => (d ? { ...d, err: '请输入对方的 ID 或用户名' } : null))
+      return
+    }
+    setShareHostDlg((d) => (d ? { ...d, busy: true, err: '', needLogin: false } : null))
+    try {
+      const r: any = await api.ssh_share_send(shareHostDlg.aliases, target)
+      if (!r?.ok) {
+        setShareHostDlg((d) => (d ? { ...d, busy: false, err: r?.error || '发送分享失败', needLogin: !!r?.need_login } : null))
+        return
+      }
+      setShareHostDlg(null)
+      exitMulti()
+      const who = r.to_name || r.to_user || target
+      setOkToast(
+        r.online_devices > 0
+          ? `已向 ${who} 的 ${r.online_devices} 台在线设备发送 ${r.count} 台主机分享请求`
+          : `已向 ${who} 发送 ${r.count} 台主机分享请求，对方上线后将弹出确认`
+      )
+    } catch (e: any) {
+      setShareHostDlg((d) => (d ? { ...d, busy: false, err: e?.message || '发送分享失败' } : null))
+    }
+  }
+
+  const hostActions = <Box sx={{ display: 'flex' }}>{ide && <><Tooltip title="远程控制 / 共享设备"><IconButton size="small" onClick={() => setShareOpen(true)}><PeopleBadge n={people}><RemoteControlIcon color={share.on ? 'success' : 'inherit'} size={19} /></PeopleBadge></IconButton></Tooltip><Tooltip title="添加主机"><IconButton size="small" onClick={() => setDlg({ host: null })}><AddRounded fontSize="small" /></IconButton></Tooltip></>}<Tooltip title="同步并测试连接"><span><IconButton size="small" disabled={refreshing} onClick={refresh}><RefreshRounded fontSize="small" sx={refreshing ? { animation: 'mj-spin 0.9s linear infinite', '@keyframes mj-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } } : undefined} /></IconButton></span></Tooltip></Box>
+  const allSelectableAliases = sorted.map((h) => h.alias)
+  const allChecked = allSelectableAliases.length > 0 && allSelectableAliases.every((a) => multiSel.includes(a))
   const hostBody = (
           <>
+            {multiMode && (
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.4, px: 0.6, py: 0.55, mb: 0.8, borderRadius: 2, bgcolor: 'action.hover', border: 1, borderColor: 'divider' }}>
+                <Checkbox
+                  size="small"
+                  checked={allChecked}
+                  indeterminate={multiSel.length > 0 && !allChecked}
+                  onChange={() => setMultiSel(allChecked ? [] : allSelectableAliases)}
+                  sx={{ p: 0.25 }}
+                />
+                <Typography variant="caption" sx={{ fontWeight: 700, flex: 1, minWidth: 0 }} noWrap>
+                  已选 {multiSel.length}
+                </Typography>
+                <Tooltip title="分享选中主机">
+                  <span>
+                    <IconButton
+                      size="small"
+                      color="primary"
+                      disabled={multiSel.length === 0}
+                      onClick={() => setShareHostDlg({ aliases: [...multiSel], target: '', busy: false, err: '', needLogin: false })}
+                    >
+                      <ShareOutlined sx={{ fontSize: 16 }} />
+                    </IconButton>
+                  </span>
+                </Tooltip>
+                <Tooltip title="删除选中主机">
+                  <span>
+                    <IconButton
+                      size="small"
+                      color="error"
+                      disabled={multiSel.length === 0}
+                      onClick={() => openDeleteAsk([...multiSel])}
+                    >
+                      <DeleteOutline sx={{ fontSize: 17 }} />
+                    </IconButton>
+                  </span>
+                </Tooltip>
+                <Tooltip title="退出多选">
+                  <IconButton size="small" onClick={exitMulti}>
+                    <CloseRounded sx={{ fontSize: 16 }} />
+                  </IconButton>
+                </Tooltip>
+              </Box>
+            )}
             {hosts.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', py: 2 }}>还没有主机</Typography>}
             <Box sx={{ flex: 1, minHeight: 60, overflow: 'auto', mx: -0.5 }}>
               {sorted.map((h) => {
                 const c = chk[h.alias]
+                const checked = multiSel.includes(h.alias)
+                const titleText = h.remark || h.alias
                 return (
-                  <Box key={h.alias} onClick={() => choose(h.alias)} onDoubleClick={() => openTerm(h.alias)}
+                  <Box
+                    key={h.alias}
+                    onClick={() => (multiMode ? toggleMulti(h.alias) : choose(h.alias))}
+                    onDoubleClick={() => { if (!multiMode) openTerm(h.alias) }}
+                    onContextMenu={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setCtxMenu({ host: h, left: e.clientX, top: e.clientY })
+                    }}
                     sx={ide
                       ? {      // Clash Verge 节点卡片：白底圆角、没有描边；选中=淡蓝底 + 左边 3px 蓝条；悬停变灰
-                          py: 1, pl: 1.1, pr: 1.1, mb: 1, mx: 0.5, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: sel === h.alias ? 'primary.main' : 'transparent',
-                          bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return sel === h.alias ? alpha(th.palette.primary.main, d ? 0.16 : 0.12) : d ? '#282a36' : '#ffffff' },
+                          py: 1, pl: 1.1, pr: 1.1, mb: 1, mx: 0.5, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: (multiMode ? checked : sel === h.alias) ? 'primary.main' : 'transparent',
+                          bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; const on = multiMode ? checked : sel === h.alias; return on ? alpha(th.palette.primary.main, d ? 0.16 : 0.12) : d ? '#282a36' : '#ffffff' },
                           transition: 'background-color .15s',
-                          '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return sel === h.alias ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#33364a' : '#eeeeee' } },
+                          '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; const on = multiMode ? checked : sel === h.alias; return on ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#33364a' : '#eeeeee' } },
                         }
-                      : { py: 0.9, px: 0.8, borderRadius: 1.5, cursor: 'pointer', bgcolor: sel === h.alias ? 'action.selected' : 'transparent', '&:hover': { bgcolor: sel === h.alias ? 'action.selected' : 'action.hover' } }}>
+                      : { py: 0.9, px: 0.8, borderRadius: 1.5, cursor: 'pointer', bgcolor: (multiMode ? checked : sel === h.alias) ? 'action.selected' : 'transparent', '&:hover': { bgcolor: (multiMode ? checked : sel === h.alias) ? 'action.selected' : 'action.hover' } }}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5,
                       ...(preview && { '& .MuiIconButton-root': { p: 0.375 } }) }}>
+                    {multiMode && (
+                      <Checkbox
+                        size="small"
+                        checked={checked}
+                        onClick={(e) => { e.stopPropagation(); toggleMulti(h.alias) }}
+                        sx={{ p: 0.2, mr: 0.25, ml: -0.35, flexShrink: 0 }}
+                      />
+                    )}
                     <Tooltip title={!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}>
                       <Box sx={{ width: 9, height: 9, borderRadius: '50%', flexShrink: 0, mr: 0.8, bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled', opacity: c?.st === 'bad' ? 0.55 : 1, animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } } }} />
                     </Tooltip>
                     <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
-                        <Typography noWrap sx={{ fontWeight: 700, fontSize: ide ? 15 : 14 }}>{h.alias}</Typography>
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6 }}>
+                        <Tooltip title={h.remark ? `${h.remark}（${h.alias}）` : ''} disableHoverListener={!h.remark}>
+                          <Typography noWrap sx={{ fontWeight: 700, fontSize: ide ? 15 : 14 }}>{titleText}</Typography>
+                        </Tooltip>
+                        {h.pinned && (
+                          <Tooltip title="已置顶">
+                            <PushPinRounded sx={{ fontSize: 13, color: 'primary.main', transform: 'rotate(45deg)', flexShrink: 0 }} />
+                          </Tooltip>
+                        )}
                         {h.same_account && (
                           <Tooltip title="同账号登录">
                             <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', px: 0.5, borderRadius: 1, color: 'primary.main', bgcolor: 'action.hover', lineHeight: 1.6, flexShrink: 0, cursor: 'default' }}>
@@ -2014,6 +2192,162 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
           {rdToast}
         </Alert>
       </Snackbar>
+      <Snackbar
+        open={!!okToast}
+        autoHideDuration={3800}
+        onClose={() => setOkToast('')}
+        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+        sx={{ top: { xs: 80, sm: 80 }, right: { xs: 20, sm: 20 } }}
+      >
+        <Alert onClose={() => setOkToast('')} severity="success" variant="filled" sx={{ borderRadius: 2, fontWeight: 600 }}>
+          {okToast}
+        </Alert>
+      </Snackbar>
+
+      {/* 主机列表右键菜单 */}
+      <Menu
+        open={!!ctxMenu}
+        onClose={() => setCtxMenu(null)}
+        anchorReference="anchorPosition"
+        anchorPosition={ctxMenu ? { top: ctxMenu.top, left: ctxMenu.left } : undefined}
+        PaperProps={{
+          sx: {
+            borderRadius: 2.5,
+            minWidth: 164,
+            py: 0.5,
+            boxShadow: dark ? '0 10px 30px rgba(0,0,0,0.45)' : '0 8px 26px rgba(15,23,42,0.14)',
+            '& .MuiMenuItem-root': { fontSize: 13.5, py: 0.85, px: 1.6, mx: 0.5, borderRadius: 1.5 },
+            '& .MuiListItemIcon-root': { minWidth: 30, color: 'text.secondary' },
+          },
+        }}
+      >
+        <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); setRemarkDlg({ host: h, value: h.remark || '', busy: false, err: '' }) }}>
+          <ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon>
+          <ListItemText>设置备注</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); setDlg({ host: h }) }}>
+          <ListItemIcon><EditOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText>编辑</ListItemText>
+        </MenuItem>
+        <Divider sx={{ my: 0.5, mx: 1.2 }} />
+        <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); setShareHostDlg({ aliases: [h.alias], target: '', busy: false, err: '', needLogin: false }) }}>
+          <ListItemIcon><ShareOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText>分享</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); setMultiMode(true); setMultiSel((prev) => (prev.includes(h.alias) ? prev : [...prev, h.alias])) }}>
+          <ListItemIcon><ChecklistRounded fontSize="small" /></ListItemIcon>
+          <ListItemText>多选</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); void togglePinHost(h) }}>
+          <ListItemIcon><VerticalAlignTopRounded fontSize="small" color={ctxMenu?.host.pinned ? 'primary' : undefined} /></ListItemIcon>
+          <ListItemText>{ctxMenu?.host.pinned ? '取消置顶' : '置顶'}</ListItemText>
+        </MenuItem>
+        <Divider sx={{ my: 0.5, mx: 1.2 }} />
+        <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); openDeleteAsk([h.alias]) }} sx={{ color: 'error.main', '& .MuiListItemIcon-root': { color: 'error.main' } }}>
+          <ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon>
+          <ListItemText>删除</ListItemText>
+        </MenuItem>
+      </Menu>
+
+      {/* 设置备注弹窗 */}
+      <Dialog open={!!remarkDlg} onClose={() => !remarkDlg?.busy && setRemarkDlg(null)} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+        <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>设置备注</DialogTitle>
+        <DialogContent sx={{ pt: '8px !important' }}>
+          <TextField
+            autoFocus
+            size="small"
+            fullWidth
+            label="显示备注"
+            placeholder={`留空则显示原别名（${remarkDlg?.host.alias || ''}）`}
+            value={remarkDlg?.value || ''}
+            onChange={(e) => setRemarkDlg((d) => (d ? { ...d, value: e.target.value, err: '' } : null))}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !remarkDlg?.busy) void submitRemark() }}
+            inputProps={{ maxLength: 80 }}
+            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+          />
+          {remarkDlg?.err && <Alert severity="error" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}>{remarkDlg.err}</Alert>}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setRemarkDlg(null)} disabled={!!remarkDlg?.busy} sx={rounded}>取消</Button>
+          <Button variant="contained" onClick={() => void submitRemark()} disabled={!!remarkDlg?.busy} sx={rounded}>
+            {remarkDlg?.busy ? '保存中…' : '保存'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* 分享主机配置弹窗 */}
+      <Dialog open={!!shareHostDlg} onClose={() => !shareHostDlg?.busy && setShareHostDlg(null)} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+        <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>分享主机配置</DialogTitle>
+        <DialogContent sx={{ pt: '8px !important' }}>
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.8 }}>
+            将分享以下 {shareHostDlg?.aliases.length || 0} 台主机的完整连接配置（对方接受后可直接连接并同步到其所有设备）：
+          </Typography>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.6, mb: 1.6, maxHeight: 96, overflowY: 'auto' }}>
+            {(shareHostDlg?.aliases || []).map((al) => {
+              const hh = hosts.find((x) => x.alias === al)
+              return (
+                <Chip
+                  key={al}
+                  size="small"
+                  label={hh?.remark ? `${hh.remark} (${al})` : al}
+                  sx={{ borderRadius: 1.5, fontWeight: 600 }}
+                />
+              )
+            })}
+          </Box>
+          <TextField
+            autoFocus
+            size="small"
+            fullWidth
+            label="对方 ID 或用户名"
+            placeholder="输入对方的码境用户名或 9 位设备 ID"
+            value={shareHostDlg?.target || ''}
+            onChange={(e) => setShareHostDlg((d) => (d ? { ...d, target: e.target.value, err: '', needLogin: false } : null))}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !shareHostDlg?.busy) void submitShareHosts() }}
+            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+          />
+          {shareHostDlg?.err && (
+            <Alert
+              severity="error"
+              sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}
+              action={shareHostDlg.needLogin ? <Button size="small" color="inherit" onClick={() => { void api.account_login() }}>去登录</Button> : undefined}
+            >
+              {shareHostDlg.err}
+            </Alert>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setShareHostDlg(null)} disabled={!!shareHostDlg?.busy} sx={rounded}>取消</Button>
+          <Button
+            variant="contained"
+            onClick={() => void submitShareHosts()}
+            disabled={!!shareHostDlg?.busy || !shareHostDlg?.target.trim()}
+            sx={rounded}
+          >
+            {shareHostDlg?.busy ? '发送中…' : '确认分享'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* 单选/多选删除确认弹窗 */}
+      <Dialog open={!!delBatchDlg} onClose={() => !delBatchDlg?.busy && setDelBatchDlg(null)} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+        <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>
+          {(delBatchDlg?.aliases.length || 0) > 1 ? `删除选中的 ${delBatchDlg?.aliases.length} 台主机？` : `删除主机“${delBatchDlg?.aliases[0] || ''}”？`}
+        </DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.7 }}>
+            {delBatchDlg?.sync
+              ? '这会从本机及同账号已同步的其他设备中移除这些主机配置（不会删除服务器上的任何文件）。'
+              : '这会从本机 SSH 配置中移除这些主机（不会删除服务器上的任何文件）。'}
+          </Typography>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setDelBatchDlg(null)} disabled={!!delBatchDlg?.busy} sx={rounded}>取消</Button>
+          <Button variant="contained" color="error" onClick={() => void confirmDeleteBatch()} disabled={!!delBatchDlg?.busy} sx={rounded}>
+            {delBatchDlg?.busy ? '删除中…' : '确认删除'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </>
   )
   if (ide) {
@@ -2034,7 +2368,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
           {!cur ? <Typography color="text.secondary" sx={{ textAlign: 'center', pt: 10 }}>{hosts.length ? '从左边选一台主机开始' : '添加一个主机开始'}</Typography> : (
             <>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, height: 50, flex: '0 0 auto', borderBottom: 1, borderColor: 'divider' }}>
-                <Typography sx={{ fontWeight: 700, fontSize: 14.5 }}>{cur.alias}</Typography>
+                <Typography sx={{ fontWeight: 700, fontSize: 14.5 }}>{cur.remark || cur.alias}</Typography>
                 <SysInfoBadge info={sysInfo} addr={addrOf(cur)} />
                 {(() => {
                   const ds = deskView[cur.alias] ? deskSessions[cur.alias] : null
@@ -2174,7 +2508,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   return (
     <BasePage contentStyle={{ height: '100%' }} title={title} info="主机列表和 ~/.ssh/config 同步；传文件、开命令行都是两端直连，不经过中转。"
       header={<Box sx={{ display: 'flex', gap: 1 }}>
-        <Button variant="outlined" size="small" startIcon={<PeopleBadge n={people}><ShareOutlined /></PeopleBadge>} sx={rounded} onClick={() => setShareOpen(true)}>
+        <Button variant="outlined" size="small" startIcon={<PeopleBadge n={people}><RemoteControlIcon size={18} /></PeopleBadge>} sx={rounded} onClick={() => setShareOpen(true)}>
           共享设备{share.on && <Box component="span" sx={{ ml: 0.8, width: 8, height: 8, borderRadius: '50%', bgcolor: 'success.main', display: 'inline-block' }} />}
         </Button>
         <Button variant="contained" size="small" startIcon={<AddRounded />} sx={rounded} onClick={() => setDlg({ host: null })}>添加主机</Button>

@@ -14,7 +14,7 @@ import { api, emitLocal, isReal } from './bridge'
 import { NavIcon } from './components/nav-icons'
 import { initSettings, useEvent } from './hooks'
 import { previewExperiment } from './mock'
-import { ShareApprovalDialog, ShareToast } from './components/share-people'
+import { HostShareOfferDialog, ShareApprovalDialog, ShareToast } from './components/share-people'
 import FilesPage from './pages/files'
 import LibraryPage from './pages/library'
 import OnlinePage from './pages/online'
@@ -399,6 +399,7 @@ export default function App() {
       </Paper>
       <ShareToast />
       <ShareApprovalDialog />
+      <HostShareOfferDialog />
     </ThemeProvider>
   )
 }

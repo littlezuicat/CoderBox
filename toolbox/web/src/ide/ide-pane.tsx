@@ -1,7 +1,7 @@
 // 一台主机的“VS Code 式”工作区：左边资源管理器，右上编辑器（标签页），下面是终端，中间的分隔线都能拖。
 import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded'
 import KeyboardArrowUpRounded from '@mui/icons-material/KeyboardArrowUpRounded'
-import { Box, CircularProgress, IconButton, Tooltip } from '@mui/material'
+import { Box, ButtonBase, CircularProgress, IconButton, Tooltip, Typography } from '@mui/material'
 import { lazy, Suspense, useRef, useState } from 'react'
 
 import type { SysInfo } from '../components/sysinfo-bar'
@@ -47,14 +47,21 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
   return (
     <Box ref={wrap} sx={{ position: 'absolute', inset: 0, display: active ? 'flex' : 'none', minHeight: 0 }}>
       {!exOpen && (
-        <Box sx={{ flex: '0 0 34px', minWidth: 0, borderRight: 1, borderColor: 'divider', bgcolor: 'background.paper', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-          <Box sx={{ height: 34, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Tooltip title="展开文件栏">
-              <IconButton size="small" aria-label="展开文件栏" onClick={() => setExOpen(true)}>
-                <SidebarToggleIcon open={false} />
-              </IconButton>
-            </Tooltip>
-          </Box>
+        <Box sx={{ flex: '0 0 40px', minWidth: 0, borderRight: 1, borderColor: 'divider', bgcolor: 'background.paper', display: 'flex', flexDirection: 'column', alignItems: 'center', pt: 0.6 }}>
+          <Tooltip title="展开文件栏" placement="right">
+            <ButtonBase
+              aria-label="展开文件栏"
+              onClick={() => setExOpen(true)}
+              sx={{
+                display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                gap: 0.4, px: 0.5, py: 0.7, borderRadius: 1.5, color: 'text.secondary',
+                '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
+              }}
+            >
+              <SidebarToggleIcon open={false} />
+              <Typography sx={{ fontSize: 11, fontWeight: 600, lineHeight: 1.1, whiteSpace: 'nowrap' }}>展开</Typography>
+            </ButtonBase>
+          </Tooltip>
         </Box>
       )}
       <Box sx={{ flex: `0 0 ${exW}px`, minWidth: 0, borderRight: 0, bgcolor: 'background.paper', display: exOpen ? 'block' : 'none' }}>

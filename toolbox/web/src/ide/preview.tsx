@@ -5,24 +5,25 @@ import ArrowUpwardRounded from '@mui/icons-material/ArrowUpwardRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 import ZoomInRounded from '@mui/icons-material/ZoomInRounded'
 import ZoomOutRounded from '@mui/icons-material/ZoomOutRounded'
-import { Box, IconButton, Typography } from '@mui/material'
+import { Box, CircularProgress, IconButton, Typography } from '@mui/material'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 
-export type PKind = 'image' | 'pdf' | 'sheet'
+export type PKind = 'image' | 'pdf' | 'sheet' | 'doc'
 
 const IMG_MIME: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp',
   svg: 'image/svg+xml', ico: 'image/x-icon', avif: 'image/avif',
 }
 const SHEET_EXT = new Set(['xlsx', 'xlsm', 'xlsb', 'xls', 'ods'])
+const DOC_EXT = new Set(['docx', 'doc'])
 const MD_EXT = new Set(['md', 'markdown', 'mdown', 'mkd'])
 const CSV_EXT = new Set(['csv', 'tsv'])
 const MB = 1048576
-const LIMIT: Record<PKind, number> = { image: 60 * MB, pdf: 150 * MB, sheet: 40 * MB }
+const LIMIT: Record<PKind, number> = { image: 60 * MB, pdf: 150 * MB, sheet: 40 * MB, doc: 60 * MB }
 
 const extOf = (p: string) => (p.split('/').pop() || '').toLowerCase().split('.').slice(1).pop() || ''
 export const previewKind = (p: string): PKind | null => {
@@ -30,6 +31,7 @@ export const previewKind = (p: string): PKind | null => {
   if (IMG_MIME[e]) return 'image'
   if (e === 'pdf') return 'pdf'
   if (SHEET_EXT.has(e)) return 'sheet'
+  if (DOC_EXT.has(e)) return 'doc'
   return null
 }
 export const isMarkdown = (p: string) => MD_EXT.has(extOf(p))
@@ -56,7 +58,7 @@ export async function loadPreview(alias: string, path: string, kind: PKind): Pro
       return { ok: true, pv: { wb, X: XLSX, sheets: wb.SheetNames, size: bytes.length } }
     } catch (e) { return { ok: false, error: '表格解析失败：' + String(e) } }
   }
-  if (kind === 'pdf') return { ok: true, pv: { bytes, size: bytes.length } }          // PDF 交给 pdf.js 自己画（不用 WebView2 自带查看器，它的工具栏/侧栏嵌在界面里不好看）
+  if (kind === 'pdf' || kind === 'doc') return { ok: true, pv: { bytes, size: bytes.length } }
   const mime = IMG_MIME[extOf(path)] || 'application/octet-stream'
   return { ok: true, pv: { url: URL.createObjectURL(new Blob([bytes], { type: mime })), size: bytes.length } }
 }
@@ -113,8 +115,9 @@ function ImageView({ pv, dark, onMeta }: { pv: Loaded; dark: boolean; onMeta: (s
   )
 }
 
-// ---------------- PDF 在 pdf-view.tsx（用到时才加载 pdf.js）
+// ---------------- PDF 在 pdf-view.tsx，Word (.docx/.doc) 在 doc-view.tsx（用到时才懒加载）
 const PdfView = lazy(() => import('./pdf-view'))
+const DocView = lazy(() => import('./doc-view'))
 
 // ---------------- Excel：每个工作表一个标签，只渲染前面一部分行列，免得卡住 ----------------
 const MAX_ROWS = 2000, MAX_COLS = 80
@@ -188,9 +191,17 @@ function SheetView({ pv, onMeta }: { pv: Loaded; onMeta: (s: string) => void }) 
   )
 }
 
+const CenterLoading = ({ label }: { label: string }) => (
+  <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.2, userSelect: 'none' }}>
+    <CircularProgress size={26} />
+    <Typography sx={{ fontSize: 13.5, fontWeight: 600, color: 'text.secondary' }}>{label}</Typography>
+  </Box>
+)
+
 export function PreviewView({ kind, pv, dark, onMeta }: { kind: PKind; pv: Loaded; dark: boolean; onMeta: (s: string) => void }) {
   if (kind === 'image') return <ImageView pv={pv} dark={dark} onMeta={onMeta} />
-  if (kind === 'pdf') return <Suspense fallback={<Typography sx={{ p: 3, color: 'text.disabled', fontSize: 14 }}>正在加载…</Typography>}><PdfView pv={pv} dark={dark} onMeta={onMeta} /></Suspense>
+  if (kind === 'pdf') return <Suspense fallback={<CenterLoading label="正在加载 PDF 引擎…" />}><PdfView pv={pv} dark={dark} onMeta={onMeta} /></Suspense>
+  if (kind === 'doc') return <Suspense fallback={<CenterLoading label="正在加载 Word 预览引擎…" />}><DocView pv={pv} dark={dark} onMeta={onMeta} /></Suspense>
   return <SheetView pv={pv} onMeta={onMeta} />
 }
 

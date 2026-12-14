@@ -271,6 +271,23 @@ const CODE_TO_CONTROL_KEY: Record<string, number> = {
   Enter: 27, NumpadEnter: 72, ArrowRight: 28, ShiftLeft: 29, ShiftRight: 73,
   Space: 30, Tab: 31, ArrowUp: 32, Insert: 58, Pause: 46, ScrollLock: 62, NumLock: 63,
   ContextMenu: 65, PrintScreen: 57,
+  Numpad0: 33, Numpad1: 34, Numpad2: 35, Numpad3: 36, Numpad4: 37,
+  Numpad5: 38, Numpad6: 39, Numpad7: 40, Numpad8: 41, Numpad9: 42,
+  NumpadMultiply: 66, NumpadAdd: 67, NumpadSubtract: 68, NumpadDecimal: 69, NumpadDivide: 70,
+}
+
+// 物理主键区字符键 → 未按 Shift 时的基础 ASCII 码：
+// 走 RustDesk Legacy chr（服务端 enigo Key::Layout → SendInput 虚拟键码）而非 KEYEVENTF_UNICODE，
+// 远端 Windows/macOS/Linux 输入法（微软拼音/搜狗/微信/Fcitx 等）才能正常接收按键组词；
+// 同时即使用户本机误开中文输入法导致浏览器回报 e.key==='Process'，e.code 依然精准透传。
+const CODE_TO_CHAR: Record<string, number> = {
+  Minus: 45, Equal: 61, BracketLeft: 91, BracketRight: 93, Backslash: 92,
+  Semicolon: 59, Quote: 39, Backquote: 96, Comma: 44, Period: 46, Slash: 47,
+}
+function codeToBaseChar(code: string): number {
+  if (/^Key[A-Z]$/.test(code)) return code.charCodeAt(3) + 32
+  if (/^Digit[0-9]$/.test(code)) return code.charCodeAt(5)
+  return CODE_TO_CHAR[code] || 0
 }
 
 type CodecSpec = { name: string; codec: string; is444?: boolean }
@@ -1186,6 +1203,7 @@ export default function RemoteDesktopPane({
     if (!pt) return
     const b = rdMouseBtn(e.button)
     if (!b) return
+    sendRdCmd({ type: 'mouse', mask: 0, x: pt.x, y: pt.y, alt: e.altKey, ctrl: e.ctrlKey, shift: e.shiftKey, meta: e.metaKey })
     sendRdCmd({ type: 'mouse', mask: (b << 3) | 1, x: pt.x, y: pt.y, alt: e.altKey, ctrl: e.ctrlKey, shift: e.shiftKey, meta: e.metaKey })
   }
 
@@ -1196,6 +1214,9 @@ export default function RemoteDesktopPane({
     if (!pt) return
     const b = rdMouseBtn(e.button)
     if (!b) return
+    // 移动有 14 ms 节流，松手前最后一下移动可能被丢；被控端抬起按键时不看坐标、用的是最后一次移动的位置，
+    // 所以先补发一次移动，拖放才落在松手的地方
+    sendRdCmd({ type: 'mouse', mask: 0, x: pt.x, y: pt.y, alt: e.altKey, ctrl: e.ctrlKey, shift: e.shiftKey, meta: e.metaKey })
     sendRdCmd({ type: 'mouse', mask: (b << 3) | 2, x: pt.x, y: pt.y, alt: e.altKey, ctrl: e.ctrlKey, shift: e.shiftKey, meta: e.metaKey })
   }
 
@@ -1210,7 +1231,10 @@ export default function RemoteDesktopPane({
 
   const handleRdKey = (e: React.KeyboardEvent<HTMLDivElement>, down: boolean) => {
     if (status !== 'connected') return
-    if (e.nativeEvent.isComposing) return
+    const ck = CODE_TO_CONTROL_KEY[e.code]
+    const baseChr = ck ? 0 : codeToBaseChar(e.code)
+    // 已匹配物理控制键或主键区字符键时，即便本机输入法触发 e.key==='Process'/isComposing 也直接按物理键透传给远端输入法
+    if (!ck && !baseChr && e.nativeEvent.isComposing) return
     e.preventDefault()
     e.stopPropagation()
     // 按键按顺序排队发送：Ctrl+V 前先同步最新本机剪贴板，若刚推送了新内容则短暂等待远端写入系统剪贴板再触发粘贴
@@ -1222,31 +1246,29 @@ export default function RemoteDesktopPane({
         else if (sent === 'text') await new Promise((res) => setTimeout(res, 70))
       })
     }
+    // 修饰键列表必须排除当前按键自身，否则 RustDesk 服务端 press_modifiers 会在 keydown 末尾立刻弹起该修饰键，
+    // 导致 Shift/Ctrl/Alt 无法保持按下（会破坏 Shift 大小写/标点以及 Shift / Ctrl+Space 切换远端输入法）
     const mods: number[] = []
-    if (e.altKey) mods.push(1)
-    if (e.ctrlKey) mods.push(4)
-    if (e.shiftKey) mods.push(29)
-    if (e.metaKey) mods.push(23)
+    if (e.altKey && e.code !== 'AltLeft' && e.code !== 'AltRight') mods.push(1)
+    if (e.ctrlKey && e.code !== 'ControlLeft' && e.code !== 'ControlRight') mods.push(4)
+    if (e.shiftKey && e.code !== 'ShiftLeft' && e.code !== 'ShiftRight') mods.push(29)
+    if (e.metaKey && e.code !== 'MetaLeft' && e.code !== 'MetaRight') mods.push(23)
 
-    const ck = CODE_TO_CONTROL_KEY[e.code]
     if (ck) {
       sendRdCmd({ type: 'key', down, control_key: ck, modifiers: mods })
       return
     }
+    if (baseChr > 0) {
+      sendRdCmd({ type: 'key', down, chr: baseChr, modifiers: mods })
+      return
+    }
     if (e.ctrlKey || e.altKey || e.metaKey) {
-      let ch = 0
-      if (e.key && e.key.length === 1) {
-        ch = e.key.toLowerCase().charCodeAt(0)
-      } else if (/^Key[A-Z]$/.test(e.code)) {
-        ch = e.code.slice(3).toLowerCase().charCodeAt(0)
-      } else if (/^Digit[0-9]$/.test(e.code)) {
-        ch = e.code.slice(5).charCodeAt(0)
-      }
+      const ch = e.key && e.key.length === 1 ? e.key.toLowerCase().charCodeAt(0) : 0
       if (ch > 0) sendRdCmd({ type: 'key', down, chr: ch, modifiers: mods })
     } else if (e.key && e.key.length === 1) {
       const cp = e.key.codePointAt(0) || 0
       if (down && cp > 0) {
-        // RustDesk 服务端对 KeyEvent::Unicode 无视 down 标志直接输入字符，因此仅在 keydown 发送一次，避免松键再多打一个字符
+        // 仅对非标准物理键/直接 Unicode 字符走 Unicode 注入，且只在 keydown 发一次避免松键重打
         sendRdCmd({ type: 'key', down: true, press: true, unicode: cp, modifiers: [] })
       }
     }

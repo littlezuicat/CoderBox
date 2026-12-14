@@ -211,7 +211,13 @@ fn base_bitrate(width: u32, height: u32) -> u32 {
 
 /// 把码率上限换成 RustDesk 的自定义画质值：倍数 b = ((q>>8)&0xFFF)*2/100，范围 0.2~40。
 /// 这是上限，被控端检测到延迟升高时会自己往下降。
-fn custom_quality(kbps: u32, width: i32, height: i32) -> i32 {
+///
+/// RustDesk 1.5.5 的显卡硬编（vram.rs / hwcodec.rs）把码率控制的帧率写死成 30、固定码率：
+/// 每帧大小 = 码率 / 30，和实际帧率无关（622 实测 30M 时每帧恒为 126 KB，哪怕只有拖动图标那点变化）。
+/// 所以按“目标帧率下总码率不超过上限”换算：60 帧、上限 30M → 给编码器 15M（每帧约 62 KB）。
+/// 帧小了单帧在 Wi-Fi 上传得快、不排队，被控端测到的延迟低，帧率才升得上去。
+fn custom_quality(kbps: u32, fps: u32, width: i32, height: i32) -> i32 {
+    let kbps = ((kbps as u64 * 30) / fps.max(30) as u64) as u32;
     let (w, h) = if width > 0 && height > 0 {
         (width as u32, height as u32)
     } else {
@@ -246,7 +252,7 @@ fn quality_message(kbps: u32, fps: u32, width: i32, height: i32) -> Message {
     let mut m = Misc::new();
     m.set_option(OptionMessage {
         image_quality: ImageQuality::NotSet.into(),
-        custom_image_quality: custom_quality(kbps, width, height),
+        custom_image_quality: custom_quality(kbps, fps, width, height),
         custom_fps: fps as i32,
         ..Default::default()
     });
@@ -564,7 +570,7 @@ fn build_login_request(cfg: &Config, hash: &Hash, is_lan: bool) -> Message {
     let opt = OptionMessage {
         // 延迟优先：码率封顶在链路带宽以下（先按 1080p 算，拿到真实分辨率后再校准）
         image_quality: ImageQuality::NotSet.into(),
-        custom_image_quality: custom_quality(kbps, 1920, 1080),
+        custom_image_quality: custom_quality(kbps, fps, 1920, 1080),
         custom_fps: fps as i32,
         show_remote_cursor: option_message::BoolOption::Yes.into(),
         disable_audio: option_message::BoolOption::Yes.into(),

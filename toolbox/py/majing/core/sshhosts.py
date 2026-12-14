@@ -1363,6 +1363,14 @@ def ensure_key():
     st = key_status()
     if st["exists"]:
         return st
+    try:                                                     # 登录了码境账号：先拿账号里已有的通用密钥，别自己另生成一把
+        from majing.core import hostsync
+        if hostsync.pull_account_key():
+            st = key_status()
+            if st["exists"]:
+                return st
+    except Exception as e:                                   # noqa: BLE001
+        log.info("取账号里的通用密钥失败，本机生成：%s", e)
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ed25519
     k = ed25519.Ed25519PrivateKey.generate()
@@ -1377,7 +1385,7 @@ def ensure_key():
         f.write("%s %s\n" % (pub, comment))
     try:
         from majing.core import hostsync
-        hostsync.mark_key_updated()
+        hostsync.mark_key_updated(generated=True)
     except Exception:
         log.warning("记录通用 SSH 密钥更新时间失败", exc_info=True)
     return key_status()

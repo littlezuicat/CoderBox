@@ -1967,7 +1967,6 @@ class Api:
             r = sshhosts.setup_key_all(lambda i, n, a: self._emit("ssh:keyprogress", {"i": i, "n": n, "alias": a}))
             try:
                 from majing.core import hostsync
-                hostsync.mark_key_updated()
                 for h in sshhosts.list_hosts():
                     if h.get("common_key"):
                         hostsync.mark_host_updated(h["alias"])
@@ -2012,7 +2011,6 @@ class Api:
             if r and r.get("ok"):
                 try:
                     from majing.core import hostsync
-                    hostsync.mark_key_updated()
                     hostsync.mark_host_updated(alias)
                 except Exception:                            # noqa: BLE001
                     pass
@@ -2440,7 +2438,6 @@ class Api:
             if r and r.get("ok"):
                 try:
                     from majing.core import hostsync
-                    hostsync.mark_key_updated()
                     if r.get("alias"):
                         hostsync.mark_host_updated(r["alias"])
                 except Exception:                            # noqa: BLE001

@@ -456,9 +456,30 @@ def _sync_hosts(peers):
                 ths.append(th)
         for th in ths:
             th.join(8)
+        manual = []                                          # 用户自己加的主机的地址：同一台机器已经手动配过，就不再自动加一条
+        for h in hosts:
+            if device_of_host(h):
+                continue
+            for a in [{"host": h.get("host"), "user": h.get("user")}] + list(h.get("addrs") or []):
+                if a.get("host"):
+                    manual.append((str(a["host"]).lower(), str(a.get("user") or h.get("user") or "").lower(), h["alias"]))
         for p in todo:
             dev = p["device_id"]
             sd = p.get("sshd") or {}
+            ips = {str(x).lower() for x in (p.get("lan_ips") or [])}
+            su = str(sd.get("user") or "").lower()
+            dup = next((al for host, u, al in manual if host in ips and (not su or not u or u == su)), None)
+            if dup:
+                cur = by_dev.pop(dev, None)
+                known.discard(dev)
+                if cur is not None:
+                    try:
+                        sshhosts.delete_host(cur["alias"])
+                        changed = True
+                        log.info("同账号设备 %s（%s）就是已有的主机 %s，去掉自动加的那条", cur["alias"], dev, dup)
+                    except Exception as e:                   # noqa: BLE001
+                        log.warning("去掉重复的同账号设备 %s 失败：%s", dev, e)
+                continue
             nat = checked.get(dev)
             if nat:
                 if natives.get(dev) != nat:

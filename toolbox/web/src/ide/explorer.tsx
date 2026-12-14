@@ -6,9 +6,9 @@ import CreateNewFolderOutlined from '@mui/icons-material/CreateNewFolderOutlined
 import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded'
 import FolderRounded from '@mui/icons-material/FolderRounded'
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
+import KeyboardArrowLeftRounded from '@mui/icons-material/KeyboardArrowLeftRounded'
 import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded'
 import NoteAddOutlined from '@mui/icons-material/NoteAddOutlined'
-import UndoRounded from '@mui/icons-material/UndoRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import { alpha, Box, Divider, IconButton, InputBase, LinearProgress, ListItemText, Menu, MenuItem, Tooltip, Typography, useTheme } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
@@ -31,7 +31,7 @@ type Undo = { label: string; run: () => Promise<any>; refresh: string[] }
 export const CUR_DIR: Record<string, string> = {}      // 每台主机文件树里“当前所在的目录”（选中的文件夹，没选就是打开的根目录），给“在系统终端打开”用
 let CLIP: null | { alias: string; items: Item[]; cut: boolean } = null      // 树里的剪切/复制板（跨主机不通用）
 
-export default function Explorer({ alias, active, compact = false, cloudPath, startFolder, onOpen, onTerm, onResult }: { alias: string; active?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void }) {
+export default function Explorer({ alias, active, compact = false, cloudPath, startFolder, onOpen, onTerm, onResult, onCollapse }: { alias: string; active?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void; onCollapse?: () => void }) {
   const dark = useTheme().palette.mode === 'dark'
   const [root, setRoot] = useState('')
   const [dirs, setDirs] = useState<Record<string, Ent[]>>({})
@@ -448,9 +448,16 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
           {ghost.n > 1 && <Box component="span" sx={{ ml: 0.3, px: 0.7, minWidth: 18, textAlign: 'center', borderRadius: 9, bgcolor: 'primary.main', color: 'primary.contrastText', fontSize: 11.5, fontWeight: 700, lineHeight: '18px' }}>{ghost.n}</Box>}
         </Box>
       )}
-      <Box sx={{ display: 'flex', alignItems: 'center', px: compact ? 0.5 : 1, height: 34, flexShrink: 0,
+      <Box sx={{ display: 'flex', alignItems: 'center', px: compact ? 0.5 : 0.75, height: 34, flexShrink: 0,
         ...(compact && { '& .MuiIconButton-root': { p: 0.375 }, '& .MuiSvgIcon-root': { fontSize: 15 } }) }}>
-        <Typography noWrap={compact} sx={{ fontSize: 11.5, fontWeight: 700, letterSpacing: compact ? 0 : 0.5, color: 'text.secondary', flex: 1 }}>资源管理器</Typography>
+        {onCollapse && (
+          <Tooltip title="收起文件栏">
+            <IconButton size="small" aria-label="收起文件栏" onClick={onCollapse}>
+              <KeyboardArrowLeftRounded sx={{ fontSize: 18 }} />
+            </IconButton>
+          </Tooltip>
+        )}
+        <Box sx={{ flex: 1 }} />
         <Tooltip title="打开文件夹"><span><IconButton size="small" disabled={!root} onClick={() => setPicker(true)}><FolderOpenOutlined sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
         {compact ? (
           <Tooltip title="文件操作"><span><IconButton size="small" aria-label="文件操作" disabled={!root} onClick={(e) => {
@@ -459,8 +466,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
           }}><MoreHorizRounded /></IconButton></span></Tooltip>
         ) : <>
           <Tooltip title="新建文件"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('file')}><NoteAddOutlined sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
-        <Tooltip title="新建文件夹"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('dir')}><CreateNewFolderOutlined sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
-        <Tooltip title={undos.length ? `撤销：${undos[undos.length - 1].label}（Ctrl+Z）` : '没有可撤销的操作'}><span><IconButton size="small" disabled={!undos.length || work} onClick={doUndo}><UndoRounded sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
+          <Tooltip title="新建文件夹"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('dir')}><CreateNewFolderOutlined sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
         </>}
         <Tooltip title="刷新"><span><IconButton size="small" disabled={initBusy} onClick={() => (root ? open.forEach((p) => refresh(p)) : loadRoot())}><RefreshRounded sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
       </Box>

@@ -1,5 +1,6 @@
 // 一台主机的“VS Code 式”工作区：左边资源管理器，右上编辑器（标签页），下面是终端，中间的分隔线都能拖。
 import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded'
+import KeyboardArrowRightRounded from '@mui/icons-material/KeyboardArrowRightRounded'
 import KeyboardArrowUpRounded from '@mui/icons-material/KeyboardArrowUpRounded'
 import { Box, CircularProgress, IconButton, Tooltip } from '@mui/material'
 import { lazy, Suspense, useRef, useState } from 'react'
@@ -31,6 +32,7 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
   renderTerm: (visible: boolean, collapse: () => void, tabsSlot: HTMLElement | null, req: { dir: string; n: number } | null) => React.ReactNode; onResult?: (alias: string, ok: boolean, conn: boolean, err?: string) => void
 }) {
   const [exW, setExW] = useState(preview ? 164 : 250)
+  const [exOpen, setExOpen] = useState(true)
   const [dockH, setDockH] = useState<number | undefined>(preview ? undefined : 280)
   const [dockOpen, setDockOpen] = useState(true)
   const [req, setReq] = useState<OpenReq>(initialFile ? { path: initialFile, n: 0 } : null)
@@ -45,10 +47,21 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
 
   return (
     <Box ref={wrap} sx={{ position: 'absolute', inset: 0, display: active ? 'flex' : 'none', minHeight: 0 }}>
-      <Box sx={{ flex: `0 0 ${exW}px`, minWidth: 0, borderRight: 0, bgcolor: 'background.paper' }}>
-        <Explorer alias={alias} compact={preview} startFolder={startFolder} cloudPath={info?.cloudPath} active={active} onOpen={(p) => setReq({ path: p, n: ++n.current })} onTerm={(d) => { setDockOpen(true); setTermReq({ dir: d, n: ++nt.current }) }} onResult={(ok, conn, err) => onResult?.(alias, ok, conn, err)} />
+      {!exOpen && (
+        <Box sx={{ flex: '0 0 34px', minWidth: 0, borderRight: 1, borderColor: 'divider', bgcolor: 'background.paper', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+          <Box sx={{ height: 34, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <Tooltip title="展开文件栏">
+              <IconButton size="small" aria-label="展开文件栏" onClick={() => setExOpen(true)}>
+                <KeyboardArrowRightRounded sx={{ fontSize: 18 }} />
+              </IconButton>
+            </Tooltip>
+          </Box>
+        </Box>
+      )}
+      <Box sx={{ flex: `0 0 ${exW}px`, minWidth: 0, borderRight: 0, bgcolor: 'background.paper', display: exOpen ? 'block' : 'none' }}>
+        <Explorer alias={alias} compact={preview} startFolder={startFolder} cloudPath={info?.cloudPath} active={active && exOpen} onCollapse={() => setExOpen(false)} onOpen={(p) => setReq({ path: p, n: ++n.current })} onTerm={(d) => { setDockOpen(true); setTermReq({ dir: d, n: ++nt.current }) }} onResult={(ok, conn, err) => onResult?.(alias, ok, conn, err)} />
       </Box>
-      <Splitter dir="v" onDrag={(d) => setExW((w) => clamp(w + d, 160, 520))} />
+      {exOpen && <Splitter dir="v" onDrag={(d) => setExW((w) => clamp(w + d, 160, 520))} />}
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         <Box sx={{ flex: 1, minHeight: 80, bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
           <Suspense fallback={<Box sx={{ p: 3, display: 'flex', gap: 1, alignItems: 'center', color: 'text.secondary' }}><CircularProgress size={16} />正在加载编辑器…</Box>}>

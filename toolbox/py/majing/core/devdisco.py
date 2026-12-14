@@ -419,6 +419,26 @@ def _sync_hosts(peers):
             d = device_of_host(h)
             if d:
                 by_dev[d] = h
+        natives = st.setdefault("native", {})
+        # 在别的同账号设备上删掉的（经云同步的删除标记传过来）：这里也删，并且不再加回
+        try:
+            from majing.core import hostsync
+            synced_hidden = hostsync.hidden_devices()
+        except Exception:                                    # noqa: BLE001
+            synced_hidden = set()
+        for d in list(by_dev):
+            if d in synced_hidden:
+                try:
+                    sshhosts.delete_host(by_dev[d]["alias"])
+                    changed = True
+                    log.info("同账号设备 %s（%s）已在别的设备上删除，本机同步删除", by_dev[d]["alias"], d)
+                except Exception as e:                       # noqa: BLE001
+                    log.warning("同步删除同账号设备 %s 失败：%s", d, e)
+                    continue
+                by_dev.pop(d)
+                known.discard(d)
+                natives.pop(d, None)
+        hidden |= synced_hidden
         # 之前自动加过、现在列表里没了：用户删掉的，记住不再加回
         for d in list(known):
             if d not in by_dev:
@@ -426,7 +446,6 @@ def _sync_hosts(peers):
                 hidden.add(d)
         taken = {h["alias"] for h in hosts}
         ident = ""
-        natives = st.setdefault("native", {})
         todo = [p for p in peers if p.get("device_id") and p["device_id"] not in hidden]
         checked = {}
         ths = []
@@ -488,6 +507,11 @@ def unhide(dev):
         st = _load_state()
         st["hidden"] = [d for d in st["hidden"] if d != dev]
         _save_state(st)
+    try:
+        from majing.core import hostsync
+        hostsync.mark_host_updated(hostsync.DEV_PREFIX + dev)   # 盖过同步来的删除标记
+    except Exception:                                        # noqa: BLE001
+        pass
     monitor.wake()
 
 
@@ -597,7 +621,13 @@ class Monitor:
                 for ev in j.get("events") or []:
                     if ev.get("type") == "rev" and ev.get("from") in peers:
                         threading.Thread(target=_serve_rev, args=(ev,), daemon=True, name="devdisco-rev").start()
-                sig = json.dumps([sorted((d, p.get("lan_ips"), p.get("lan_port"), p.get("name"), p.get("sshd")) for d, p in peers.items()), _my_lan_ips()], sort_keys=True)   # 本机换了网络也重新核对
+                try:
+                    from majing.core import hostsync
+                    gone = sorted(hostsync.hidden_devices())
+                except Exception:                            # noqa: BLE001
+                    gone = []
+                sig = json.dumps([sorted((d, p.get("lan_ips"), p.get("lan_port"), p.get("name"), p.get("sshd")) for d, p in peers.items()),
+                                  _my_lan_ips(), gone], sort_keys=True)   # 本机换了网络、别的设备删了某台，也重新整理
                 recheck = any((p.get("sshd") or {}).get("key") for p in peers.values()) and time.time() - self._native_t > NATIVE_RECHECK
                 if sig != self._last_sig or recheck or any(ev.get("type") == "peers" for ev in j.get("events") or []):
                     self._last_sig = sig

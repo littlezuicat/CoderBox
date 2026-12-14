@@ -1918,10 +1918,15 @@ class Api:
         return {"ok": True, "host": saved, "note": note}
 
     def ssh_delete(self, alias):
-        auto = any(h.get("auto") for h in sshhosts.list_hosts() if h["alias"] == alias)
+        cur = next((h for h in sshhosts.list_hosts() if h["alias"] == alias), None)
         sshhosts.delete_host(alias)
-        if auto:                                             # 删掉的是自动发现的同账号设备：devdisco 下一轮会记住不再加回
+        if cur and cur.get("auto"):                          # 自动发现的同账号设备：按设备 ID 记删除标记，经云同步让所有同账号设备都删掉、不再加回
             from majing.core import devdisco
+            try:
+                from majing.core import hostsync
+                hostsync.mark_device_deleted(devdisco.device_of_host(cur))
+            except Exception:
+                pass
             devdisco.monitor.wake()
             return True
         try:

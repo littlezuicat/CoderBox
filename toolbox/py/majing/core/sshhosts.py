@@ -1682,6 +1682,7 @@ def _spawn_win_rev_fallback(c, lan_ips, rev_port, rev_tok, direct_port):
 
 
 _CALLER_ID_CACHE = {"ts": 0.0, "name": "", "avatar": ""}
+_CALLER_AVATAR_CACHE = {"ts": 0.0, "url": "", "b64": "", "size": 0}
 
 
 def _local_caller_identity():
@@ -1707,7 +1708,329 @@ def _local_caller_identity():
     return name, avatar
 
 
-def open_remote_desktop(alias, force_relay=False, on_progress=None):
+def _local_caller_avatar_rgb(avatar_url, size=48):
+    """预先在本机下载并渲染圆形抗锯齿头像（48×48 RGB24，约 9 KB），随 /prep 直接发给远端轻量组件，即使远端断网也能显示真实头像。"""
+    url = str(avatar_url or "").strip()
+    if not url:
+        return "", 0
+    now = time.time()
+    if _CALLER_AVATAR_CACHE["url"] == url and now - _CALLER_AVATAR_CACHE["ts"] < 600.0:
+        return _CALLER_AVATAR_CACHE["b64"], _CALLER_AVATAR_CACHE["size"]
+    try:
+        from majing.core import rdesk_hud
+        raw = rdesk_hud.fetch_avatar_bytes(url)
+        if raw:
+            rgb = rdesk_hud.build_circle_rgb(raw, size=size)
+            if rgb:
+                b64 = base64.b64encode(rgb).decode("ascii")
+                _CALLER_AVATAR_CACHE.update({"ts": now, "url": url, "b64": b64, "size": size})
+                return b64, size
+    except Exception:                                        # noqa: BLE001
+        pass
+    _CALLER_AVATAR_CACHE.update({"ts": now, "url": url, "b64": "", "size": 0})
+    return "", 0
+
+
+def _run_stdin(c, cmd, stdin_bytes, timeout=62):
+    """通过 SSH exec 通道执行命令并从 stdin 喂入数据（规避 Windows cmd.exe 8191 字符命令行限制与引号转义问题）。"""
+    chan = c.get_transport().open_session()
+    chan.settimeout(timeout)
+    try:
+        chan.exec_command(cmd)
+        if stdin_bytes:
+            chan.sendall(stdin_bytes)
+        chan.shutdown_write()
+        out_chunks, err_chunks = [], []
+        while True:
+            got = False
+            while chan.recv_ready():
+                chunk = chan.recv(16384)
+                if not chunk:
+                    break
+                got = True
+                out_chunks.append(chunk)
+            while chan.recv_stderr_ready():
+                chunk = chan.recv_stderr(4096)
+                if not chunk:
+                    break
+                got = True
+                err_chunks.append(chunk)
+            if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
+                break
+            if not got:
+                time.sleep(0.03)
+        code = chan.recv_exit_status()
+        return (
+            code,
+            b"".join(out_chunks).decode("utf-8", "replace"),
+            b"".join(err_chunks).decode("utf-8", "replace"),
+        )
+    finally:
+        try:
+            chan.close()
+        except Exception:                                    # noqa: BLE001
+            pass
+
+
+def _file_sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(262144)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest().lower()
+
+
+def _win_to_sftp_path(sftp, win_path):
+    p = str(win_path).replace("\\", "/")
+    home = ""
+    try:
+        home = sftp.normalize(".") or ""
+    except Exception:                                        # noqa: BLE001
+        pass
+    if home.startswith("/") and len(p) >= 2 and p[1] == ":" and not p.startswith("/"):
+        return "/" + p
+    return p
+
+
+def _sftp_put_fast(sftp, local_path, remote_path, on_chunk=None):
+    """高速管道化 SFTP 上传（128 KB 块 + set_pipelined，局域网实测 40–100 MB/s）。"""
+    total = os.path.getsize(local_path)
+    sent = 0
+    last_t = 0.0
+    with open(local_path, "rb") as src, sftp.open(remote_path, "wb") as dst:
+        dst.set_pipelined(True)
+        while True:
+            buf = src.read(131072)
+            if not buf:
+                break
+            dst.write(buf)
+            sent += len(buf)
+            now = time.time()
+            if on_chunk and (now - last_t >= 0.25 or sent >= total):
+                last_t = now
+                on_chunk(sent, total)
+
+
+def _deploy_win_agent(c, alias, emit):
+    """在远程 Windows 主机上部署/静默热更新「码境轻量远控组件」（majing_rdesk_core.exe --agent + 隔离远控内核），
+    无需安装完整 75 MB 码境工具箱，全离线 SFTP 推送并复用已有远控内核缓存，启动后自动在右下角展示码境控制浮窗。"""
+    from majing.core import rdesk
+
+    core_local = rdesk.embedded_core_exe()
+    if not core_local or not os.path.isfile(core_local):
+        return {"ok": False, "error": "本机未找到码境轻量远控核心（majing_rdesk_core.exe）"}
+    rd_local = rdesk.bundled_installer()
+    core_sha = _file_sha256(core_local)
+    rd_sha = _file_sha256(rd_local) if (rd_local and os.path.isfile(rd_local)) else ""
+
+    emit(6, "正在检查 %s 远控组件状态…" % alias)
+    ps_probe = (
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "$dir = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent'; "
+        "New-Item -ItemType Directory -Force -Path $dir | Out-Null; "
+        "$core = Join-Path $dir 'majing_rdesk_core.exe'; "
+        "$coreSha = ''; if (Test-Path $core) { try { $coreSha = (Get-FileHash $core -Algorithm SHA256).Hash.ToLowerInvariant() } catch {} }; "
+        "$rdHomeExe = Join-Path $dir 'rd_home\\AppData\\Local\\rustdesk\\rustdesk.exe'; "
+        "$rdHomeVer = Join-Path $dir 'rd_home\\.rdesk_ver'; "
+        "$hasUnpacked = (Test-Path $rdHomeExe) -and (Test-Path $rdHomeVer) -and ((Get-Content $rdHomeVer -Raw -ErrorAction SilentlyContinue).Trim() -eq '1.5.5'); "
+        "$tbRdExe = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rustdesk_home\\AppData\\Local\\rustdesk\\rustdesk.exe'; "
+        "$tbRdVer = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rustdesk_home\\.rdesk_ver'; "
+        "$hasTbCache = (Test-Path $tbRdExe) -and (( -not (Test-Path $tbRdVer) ) -or ((Get-Content $tbRdVer -Raw -ErrorAction SilentlyContinue).Trim() -eq '1.5.5')); "
+        "$rdInst = Join-Path $dir 'rustdesk-1.5.5-x86_64.exe'; "
+        "$rdInstSha = ''; if (Test-Path $rdInst) { try { $rdInstSha = (Get-FileHash $rdInst -Algorithm SHA256).Hash.ToLowerInvariant() } catch {} }; "
+        "@{ dir = $dir; core_sha = $coreSha; has_unpacked = $hasUnpacked; has_tb_cache = $hasTbCache; rd_inst_sha = $rdInstSha } | ConvertTo-Json -Compress"
+    )
+    enc_p = base64.b64encode(ps_probe.encode("utf-16-le")).decode("ascii")
+    _rc, out_p, err_p = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc_p, timeout=20)
+    m_p = re.search(r"\{.*\}", (out_p or "").strip(), re.S)
+    if not m_p:
+        return {"ok": False, "error": "检查远端目录失败：%s" % ((err_p or out_p or "无响应").strip()[:160])}
+    try:
+        st = json.loads(m_p.group(0))
+    except Exception as e:                                   # noqa: BLE001
+        return {"ok": False, "error": "解析远端状态失败：%s" % e}
+
+    rem_dir = str(st.get("dir") or "").strip()
+    if not rem_dir:
+        return {"ok": False, "error": "无法获取远端用户目录"}
+    need_core = (str(st.get("core_sha") or "").lower() != core_sha)
+    has_unpacked = bool(st.get("has_unpacked"))
+    has_tb_cache = bool(st.get("has_tb_cache"))
+    need_rd_upload = (not has_unpacked) and (not has_tb_cache) and (not rd_sha or str(st.get("rd_inst_sha") or "").lower() != rd_sha)
+
+    if need_rd_upload and (not rd_local or not os.path.isfile(rd_local)):
+        return {"ok": False, "error": "本机未找到内置远控内核（%s）" % rdesk.RUSTDESK_BIN_NAME}
+
+    if need_core or need_rd_upload:
+        try:
+            sftp = c.open_sftp()
+        except Exception as e:                               # noqa: BLE001
+            return {"ok": False, "error": "无法通过 SFTP 传输远控组件：%s" % e}
+        try:
+            if need_core:
+                # 若旧版代理正在运行，先优雅退出以免锁定 exe 文件
+                ps_stop_old = (
+                    "$aj = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent\\agent.json'; "
+                    "if (Test-Path $aj) { try { $j = Get-Content $aj -Raw | ConvertFrom-Json; "
+                    "Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/shutdown') -Method Post -Headers @{ 'X-Majing-Token' = $j.token } -TimeoutSec 2 | Out-Null } catch {} }; "
+                    "Get-Process -Name 'majing_rdesk_core' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; "
+                    "Start-Sleep -Milliseconds 300"
+                )
+                _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.b64encode(ps_stop_old.encode("utf-16-le")).decode("ascii"), timeout=10)
+
+                p_end = 38 if need_rd_upload else 72
+                emit(12, "正在部署码境轻量远控核心…")
+                core_part_win = rem_dir + "\\majing_rdesk_core.exe.part"
+                core_part_sftp = _win_to_sftp_path(sftp, core_part_win)
+
+                def _cb_core(sent, total):
+                    frac = min(1.0, sent / max(1, total))
+                    pct = int(12 + (p_end - 12) * frac)
+                    emit(pct, "正在传输码境轻量远控核心（%.1f / %.1f MB）…" % (sent / 1048576.0, total / 1048576.0))
+
+                _sftp_put_fast(sftp, core_local, core_part_sftp, on_chunk=_cb_core)
+                ps_mv_core = (
+                    "$dir = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent'; "
+                    "Move-Item -Force (Join-Path $dir 'majing_rdesk_core.exe.part') (Join-Path $dir 'majing_rdesk_core.exe')"
+                )
+                rc_mv, _, err_mv = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.b64encode(ps_mv_core.encode("utf-16-le")).decode("ascii"), timeout=12)
+                if rc_mv != 0:
+                    return {"ok": False, "error": "替换远端远控核心失败：%s" % (err_mv.strip()[:160] or rc_mv)}
+
+            if need_rd_upload:
+                emit(40, "正在推送隔离远控内核（离线可用）…")
+                rd_part_win = rem_dir + "\\rustdesk-1.5.5-x86_64.exe.part"
+                rd_part_sftp = _win_to_sftp_path(sftp, rd_part_win)
+
+                def _cb_rd(sent, total):
+                    frac = min(1.0, sent / max(1, total))
+                    pct = int(40 + 38 * frac)
+                    emit(pct, "正在推送隔离远控内核（%.1f / %.1f MB）…" % (sent / 1048576.0, total / 1048576.0))
+
+                _sftp_put_fast(sftp, rd_local, rd_part_sftp, on_chunk=_cb_rd)
+                ps_mv_rd = (
+                    "$dir = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent'; "
+                    "Move-Item -Force (Join-Path $dir 'rustdesk-1.5.5-x86_64.exe.part') (Join-Path $dir 'rustdesk-1.5.5-x86_64.exe')"
+                )
+                rc_mv2, _, err_mv2 = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.b64encode(ps_mv_rd.encode("utf-16-le")).decode("ascii"), timeout=12)
+                if rc_mv2 != 0:
+                    return {"ok": False, "error": "保存远控内核失败：%s" % (err_mv2.strip()[:160] or rc_mv2)}
+            elif not has_unpacked and has_tb_cache:
+                emit(75, "检测到远端已有远控内核缓存，零传输直接复用…")
+        finally:
+            try:
+                sftp.close()
+            except Exception:                                # noqa: BLE001
+                pass
+
+    # 若 rd_home 尚未解压，直接本地复用缓存或自解压到隔离目录（一次完成，后续秒连）
+    if not has_unpacked:
+        emit(80, "正在初始化隔离远控环境…")
+        ps_unpack = (
+            "$ErrorActionPreference = 'Stop'; "
+            "$dir = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent'; "
+            "$rdHome = Join-Path $dir 'rd_home'; "
+            "$rdDstDir = Join-Path $rdHome 'AppData\\Local\\rustdesk'; "
+            "$rdDstExe = Join-Path $rdDstDir 'rustdesk.exe'; "
+            "$marker = Join-Path $rdHome '.rdesk_ver'; "
+            "$tbSrcDir = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rustdesk_home\\AppData\\Local\\rustdesk'; "
+            "New-Item -ItemType Directory -Force -Path (Join-Path $rdHome 'AppData\\Roaming\\RustDesk\\config') | Out-Null; "
+            "New-Item -ItemType Directory -Force -Path $rdDstDir | Out-Null; "
+            "if (Test-Path (Join-Path $tbSrcDir 'rustdesk.exe')) { "
+            "  Copy-Item -Path (Join-Path $tbSrcDir '*') -Destination $rdDstDir -Recurse -Force "
+            "} else { "
+            "  $inst = Join-Path $dir 'rustdesk-1.5.5-x86_64.exe'; "
+            "  $env:USERPROFILE = $rdHome; $env:APPDATA = Join-Path $rdHome 'AppData\\Roaming'; $env:LOCALAPPDATA = Join-Path $rdHome 'AppData\\Local'; "
+            "  & $inst --get-id *> $null; "
+            "  if (-not (Test-Path $rdDstExe)) { Copy-Item -Force $inst $rdDstExe } "
+            "} "
+            "[IO.File]::WriteAllText($marker, '1.5.5', [Text.Encoding]::ASCII)"
+        )
+        _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.b64encode(ps_unpack.encode("utf-16-le")).decode("ascii"), timeout=50)
+
+    # 通过一次性 InteractiveToken 计划任务 + UTF-16LE VBS 静默启动 --agent（0 黑窗闪烁、不留桌面快捷方式）
+    emit(88, "正在目标桌面会话启动码境轻量远控组件…")
+    ps_launch = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$dir = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent'
+$exe = Join-Path $dir 'majing_rdesk_core.exe'
+$vbs = Join-Path $dir 'launch_agent.vbs'
+$aj  = Join-Path $dir 'agent.json'
+Remove-Item $aj -Force -ErrorAction SilentlyContinue
+$q = [char]34
+$vbsBody = 'CreateObject(' + $q + 'WScript.Shell' + $q + ').Run ' + $q + $q + $q + $exe + $q + $q + ' --agent' + $q + ', 0, False'
+[IO.File]::WriteAllText($vbs, $vbsBody, [Text.Encoding]::Unicode)
+$taskName = 'MajingRdeskAgentLaunch'
+$escVbs = [System.Security.SecurityElement]::Escape($vbs)
+$escDir = [System.Security.SecurityElement]::Escape($dir)
+$xml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>wscript.exe</Command>
+      <Arguments>//B //Nologo "$escVbs"</Arguments>
+      <WorkingDirectory>$escDir</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"@
+$xmlFile = Join-Path $env:TEMP 'mj_agent_launch.xml'
+[IO.File]::WriteAllText($xmlFile, $xml, [Text.Encoding]::Unicode)
+schtasks.exe /Create /TN $taskName /XML $xmlFile /F | Out-Null
+schtasks.exe /Run /TN $taskName | Out-Null
+Start-Sleep -Milliseconds 400
+schtasks.exe /Delete /TN $taskName /F | Out-Null
+Remove-Item $xmlFile -Force -ErrorAction SilentlyContinue
+
+$ready = $false
+for ($i = 0; $i -lt 40; $i++) {
+  Start-Sleep -Milliseconds 350
+  if (Test-Path $aj) {
+    try {
+      $j = Get-Content $aj -Raw | ConvertFrom-Json
+      if ($j.port -and $j.token) {
+        $tc = New-Object System.Net.Sockets.TcpClient
+        $ar = $tc.BeginConnect('127.0.0.1', [int]$j.port, $null, $null)
+        if ($ar.AsyncWaitHandle.WaitOne(350, $false)) {
+          $tc.EndConnect($ar); $tc.Close(); $ready = $true; break
+        }
+        $tc.Close()
+      }
+    } catch {}
+  }
+}
+if ($ready) { Write-Output 'AGENT_OK' } else { Write-Output 'AGENT_TIMEOUT' }
+"""
+    rc_l, out_l, err_l = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.b64encode(ps_launch.encode("utf-16-le")).decode("ascii"), timeout=30)
+    if "AGENT_OK" not in (out_l or ""):
+        return {
+            "ok": False,
+            "error": "组件已部署，但目标主机当前没有已登录的交互桌面会话（或启动超时），请在对方电脑登录后重试。" + ((" (%s)" % err_l.strip()[:120]) if err_l.strip() else ""),
+        }
+    emit(94, "码境轻量远控组件已就绪")
+    return {"ok": True}
+
+
+def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_wake=True):
     """通过已连接/已授权的 SSH 主机一键拉起内置远程桌面：
     · 自动尝试双向内网直连（含跨路由器校园网反向内网桥，60+ Mbps / 2-3ms，0 消耗 jing 带宽），不通时无缝回退公网 P2P / jing 中转。
     · 若对端是运行码境工具箱共享通道的电脑：直接触发 __MAJING_RDESK_PREP__ 拿到隔离 ID + 临时会话密码 + 内网/公网 IP，零二次密码直连。
@@ -1821,9 +2144,13 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                 _prog(100, "远程桌面已启动")
                 return {**r, "alias": alias, "kind": "toolbox"}
 
-        # 2) Windows OpenSSH 主机（兼容默认 cmd.exe 或 powershell.exe）：通过 Session-1 工具箱本地回环桥拉起便携宿主
+        # 2) Windows OpenSSH 主机（兼容 cmd.exe / PowerShell / Git Bash）：
+        #    优先走码境轻量远控组件（MajingRdeskAgent）或已带浮窗的最新完整工具箱；
+        #    已装过轻量组件但重启后未启动或有新版本时自动静默拉起/热更新；未安装时弹窗确认部署轻量组件（无需装完整工具箱）。
         os_name = detect_os(c)
         if os_name == "Windows" or os_name.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
+            av_rgb_b64, av_rgb_sz = _local_caller_avatar_rgb(caller_avatar, size=48)
+            srv_ip_now = rdesk.resolve_server_ip()
             body_json = json.dumps({
                 "caller_ip": my_pub,
                 "caller_lan_ips": my_lan_ips if bridge else [],
@@ -1831,48 +2158,50 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                 "rev_token": bridge.token if bridge else "",
                 "caller_name": caller_name,
                 "caller_avatar": caller_avatar,
+                "caller_avatar_rgb": av_rgb_b64,
+                "caller_avatar_size": av_rgb_sz,
+                "server_ip": srv_ip_now,
+                "server_key": rdesk.SERVER_KEY,
             }, separators=(",", ":"))
+            want_ver = rdesk.AGENT_VERSION
             ps_rpc = (
                 "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-                "$p = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rdesk_local.json'; "
-                "if (Test-Path $p) { "
+                "$bodyStr = [Console]::In.ReadToEnd(); "
+                "$bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($bodyStr); "
+                "$wantVer = '%s'; "
+                "$aj = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent\\agent.json'; "
+                "if (Test-Path $aj) { "
                 "  try { "
-                "    $j = Get-Content $p -Raw | ConvertFrom-Json; "
-                "    $body = '%s'; "
-                "    $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/prep') -Method Post "
-                "      -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 55; "
-                "    $r | ConvertTo-Json -Compress; exit 0 "
+                "    $j = Get-Content $aj -Raw | ConvertFrom-Json; "
+                "    if ([string]$j.version -eq $wantVer -and $j.port -and $j.token) { "
+                "      $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/prep') -Method Post "
+                "        -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 55; "
+                "      $r | ConvertTo-Json -Compress; exit 0 "
+                "    } "
                 "  } catch {} "
                 "} "
-                "$rd = 'C:\\Program Files\\RustDesk\\rustdesk.exe'; "
-                "if (Test-Path $rd) { "
-                "  $id = ((& $rd --get-id 2>$null) -join '') -replace '[^0-9]',''; "
-                "  if ($id.Length -ge 6) { "
-                "    $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | "
-                "      Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '198.18.*' -and $_.InterfaceAlias -notmatch 'Mihomo|Clash|Wintun|TUN|TAP|WSL|vEthernet|Meta' } | "
-                "      Select-Object -ExpandProperty IPAddress); "
-                "    @{ ok = $true; kind = 'win-rustdesk'; rd_id = $id; rd_pw = ''; lan_ips = $ips } | ConvertTo-Json -Compress; exit 0 "
-                "  } "
+                "$tp = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rdesk_local.json'; "
+                "if (Test-Path $tp) { "
+                "  try { "
+                "    $tj = Get-Content $tp -Raw | ConvertFrom-Json; "
+                "    if ($tj.hud -eq $true -and $tj.port -and $tj.token) { "
+                "      $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $tj.port + '/prep') -Method Post "
+                "        -Headers @{ 'X-Majing-Token' = $tj.token } -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 55; "
+                "      $r | ConvertTo-Json -Compress; exit 0 "
+                "    } "
+                "  } catch {} "
                 "} "
-                "$instDir = ''; $instVer = ''; "
-                "try { "
-                "  $k = Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ClaudeToolbox' -ErrorAction Stop; "
-                "  if ($k.InstallLocation) { $instDir = [string]$k.InstallLocation }; "
-                "  if ($k.DisplayVersion) { $instVer = [string]$k.DisplayVersion } "
-                "} catch {}; "
-                "if (-not $instDir) { $instDir = Join-Path $env:LOCALAPPDATA 'Programs\\ClaudeToolbox' }; "
-                "$exeP = Join-Path $instDir 'ClaudeToolbox.exe'; "
-                "$metaP = Join-Path $instDir 'install.json'; "
-                "$hasExe = Test-Path $exeP; "
-                "if ($hasExe -and (Test-Path $metaP)) { "
-                "  try { $mj = Get-Content $metaP -Raw | ConvertFrom-Json; if ($mj.version) { $instVer = [string]$mj.version } } catch {} "
-                "}; "
-                "$running = @(Get-Process -Name 'ClaudeToolbox' -ErrorAction SilentlyContinue).Count -gt 0; "
-                "@{ ok = $false; need_setup = $true; os = 'windows'; installed = $hasExe; installed_ver = $instVer; install_dir = $instDir; running = $running } | ConvertTo-Json -Compress"
-            ) % (body_json.replace("'", "''"))
+                "$agExe = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent\\majing_rdesk_core.exe'; "
+                "$hasAg = Test-Path $agExe; "
+                "$rdCache1 = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent\\rd_home\\AppData\\Local\\rustdesk\\rustdesk.exe'; "
+                "$rdCache2 = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rustdesk_home\\AppData\\Local\\rustdesk\\rustdesk.exe'; "
+                "$hasRdCache = (Test-Path $rdCache1) -or (Test-Path $rdCache2); "
+                "$hasOldTb = Test-Path $tp; "
+                "@{ ok = $false; need_setup = $true; os = 'windows'; setup_kind = 'agent'; agent_installed = $hasAg; has_rd_cache = $hasRdCache; has_old_toolbox = $hasOldTb } | ConvertTo-Json -Compress"
+            ) % want_ver
             enc = base64.b64encode(ps_rpc.encode("utf-16-le")).decode("ascii")
             _cr, out_r, _er = _run_ticked(
-                lambda: _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, timeout=62),
+                lambda: _run_stdin(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, body_json.encode("utf-8"), timeout=62),
                 32, 64,
                 "正在 %s 上检查并启动远程桌面…" % alias,
                 "正在 %s 上初始化远程桌面（首次连接需解压组件，请稍候）" % alias,
@@ -1896,7 +2225,6 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                             if bridge.wait_ready(1.5):
                                 rev_target, rev_peer = bridge.target, bridge.peer_ip
                         else:
-                            # 对端尚未更新到 v2.0.136（或独立版 RustDesk）：SSH 后台拉起反向内网直连器
                             _prog(68, "正在建立内网直连桥接通道…")
                             _spawn_win_rev_fallback(c, my_lan_ips, bridge.lan_port, bridge.token, dport)
                             if bridge.wait_ready(6.0):
@@ -1918,20 +2246,29 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                     if not r.get("ok"):
                         return r
                     _prog(100, "远程桌面已启动")
-                    return {**r, "alias": alias, "kind": dw.get("kind") or "toolbox-win-ssh"}
+                    return {**r, "alias": alias, "kind": "majing-agent" if dw.get("agent") else (dw.get("kind") or "toolbox-win-ssh")}
                 if isinstance(dw, dict) and dw.get("need_setup"):
+                    # 已安装过轻量组件但主机重启后未唤醒或版本需热更新：静默拉起/热更新后直接连，不再弹窗打扰
+                    if dw.get("agent_installed") and _allow_auto_wake:
+                        dep = _deploy_win_agent(c, alias, lambda p, t: _prog(int(35 + p * 0.45), t))
+                        if not dep.get("ok"):
+                            return dep
+                        if bridge is not None:
+                            bridge.close()
+                            bridge = None
+                        return open_remote_desktop(alias, force_relay=force_relay, on_progress=on_progress, _allow_auto_wake=False)
                     return {
                         "ok": False,
                         "need_setup": True,
                         "os": "windows",
+                        "setup_kind": "agent",
                         "alias": alias,
-                        "installed": bool(dw.get("installed")),
-                        "installed_ver": str(dw.get("installed_ver") or ""),
-                        "install_dir": str(dw.get("install_dir") or ""),
-                        "running": bool(dw.get("running")),
-                        "error": "“%s”当前未运行最新版码境工具箱。" % alias,
+                        "installed": bool(dw.get("agent_installed")),
+                        "has_rd_cache": bool(dw.get("has_rd_cache")),
+                        "has_old_toolbox": bool(dw.get("has_old_toolbox")),
+                        "error": "“%s”尚未安装码境轻量远控组件。" % alias,
                     }
-            return {"ok": False, "error": "“%s”当前未运行最新版码境工具箱（请先在对方电脑更新并打开码境工具箱）。" % alias}
+            return {"ok": False, "error": "未能连接“%s”的远控组件，请确认对方已登录 Windows 桌面。" % alias}
 
         # 2b) macOS OpenSSH 主机：优先经桌面会话的码境工具箱回环桥拉起便携宿主，否则回退独立 RustDesk.app
         if os_name == "Darwin":
@@ -2129,256 +2466,6 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
             bridge.close()
 
 
-_REMOTE_WIN_SETUP_PS = r"""
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-
-$TargetVer = '__TARGET_VER__'
-$ExeVer    = '__EXE_VER__'
-$ExeUrl    = '__EXE_URL__'
-$ExeSha    = '__EXE_SHA__'
-$ExeSize   = [int64]__EXE_SIZE__
-$PlUrl     = '__PL_URL__'
-$PlSha     = '__PL_SHA__'
-$PlSize    = [int64]__PL_SIZE__
-
-function Emit-Prog([int]$pct, [string]$msg) {
-  [Console]::Out.WriteLine("PROG $pct $msg")
-  [Console]::Out.Flush()
-}
-
-function Download-Checked([string]$url, [string]$dest, [string]$expectSha, [int64]$expectSize, [int]$pStart, [int]$pEnd, [string]$label) {
-  $part = $dest + '.part'
-  New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent) | Out-Null
-  $req = [System.Net.HttpWebRequest]::Create($url)
-  $req.UserAgent = 'MajingToolbox-RemoteSetup'
-  $req.Timeout = 30000
-  $req.ReadWriteTimeout = 60000
-  $resp = $req.GetResponse()
-  $total = $resp.ContentLength
-  if ($total -le 0) { $total = $expectSize }
-  $stream = $resp.GetResponseStream()
-  $fs = [System.IO.File]::Create($part)
-  $sha = [System.Security.Cryptography.SHA256]::Create()
-  $buf = New-Object byte[] 262144
-  [int64]$got = 0
-  $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  $lastMs = -1000
-  try {
-    while (($n = $stream.Read($buf, 0, $buf.Length)) -gt 0) {
-      $fs.Write($buf, 0, $n)
-      $sha.TransformBlock($buf, 0, $n, $null, 0) | Out-Null
-      $got += $n
-      if ($sw.ElapsedMilliseconds - $lastMs -ge 600) {
-        $lastMs = $sw.ElapsedMilliseconds
-        $frac = if ($total -gt 0) { [Math]::Min(1.0, $got / [double]$total) } else { 0.0 }
-        $pct = [int]($pStart + ($pEnd - $pStart) * $frac)
-        $gMB = [Math]::Round($got / 1048576.0, 1)
-        $tMB = [Math]::Round($total / 1048576.0, 1)
-        Emit-Prog $pct ("{0} ({1:0.0} / {2:0.0} MB)" -f $label, $gMB, $tMB)
-      }
-    }
-    $sha.TransformFinalBlock($buf, 0, 0) | Out-Null
-  } finally {
-    $fs.Close(); $stream.Close(); $resp.Close()
-  }
-  $gotSha = ([System.BitConverter]::ToString($sha.Hash) -replace '-', '').ToLowerInvariant()
-  if ($expectSize -gt 0 -and $got -ne $expectSize) {
-    Remove-Item $part -Force -ErrorAction SilentlyContinue
-    throw ("下载不完整 ({0}/{1} 字节)" -f $got, $expectSize)
-  }
-  if ($expectSha -and $gotSha -ne $expectSha.ToLowerInvariant()) {
-    Remove-Item $part -Force -ErrorAction SilentlyContinue
-    throw "下载文件校验失败（SHA-256 不匹配）"
-  }
-  Move-Item -Force $part $dest
-}
-
-try {
-  Emit-Prog 4 '正在检查目标主机安装状态…'
-  $instDir = ''
-  try {
-    $k = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeToolbox' -ErrorAction Stop
-    if ($k.InstallLocation) { $instDir = [string]$k.InstallLocation }
-  } catch {}
-  if (-not $instDir) { $instDir = Join-Path $env:LOCALAPPDATA 'Programs\ClaudeToolbox' }
-  $exePath = Join-Path $instDir 'ClaudeToolbox.exe'
-  $installed = Test-Path $exePath
-  $needExe = $true
-  if ($installed -and $ExeSha) {
-    $curSha = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($curSha -eq $ExeSha.ToLowerInvariant()) { $needExe = $false }
-  }
-
-  $updDir = Join-Path $env:LOCALAPPDATA 'MajingToolbox\update'
-  New-Item -ItemType Directory -Force -Path $updDir | Out-Null
-
-  if ($needExe) {
-    $lbl = if ($installed) { '检测到旧版工具箱，正在下载最新版' } else { '未安装码境工具箱，正在下载最新版' }
-    Emit-Prog 8 ($lbl + '…')
-    $dlExe = Join-Path $updDir ("MajingToolbox-{0}.exe" -f $ExeVer)
-    $useCache = $false
-    if (Test-Path $dlExe) {
-      $cSha = (Get-FileHash $dlExe -Algorithm SHA256).Hash.ToLowerInvariant()
-      if ($cSha -eq $ExeSha.ToLowerInvariant()) { $useCache = $true }
-    }
-    if (-not $useCache) {
-      Download-Checked $ExeUrl $dlExe $ExeSha $ExeSize 10 66 $lbl
-    }
-    Emit-Prog 70 '正在安装最新版码境工具箱…'
-    Get-Process -Name 'ClaudeToolbox' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 600
-    New-Item -ItemType Directory -Force -Path $instDir | Out-Null
-    if (Test-Path $exePath) {
-      try { Remove-Item $exePath -Force -ErrorAction Stop } catch {
-        $old = $exePath + '.old'
-        Remove-Item $old -Force -ErrorAction SilentlyContinue
-        Move-Item -Force $exePath $old
-      }
-    }
-    Copy-Item -Force $dlExe $exePath
-    Remove-Item $dlExe -Force -ErrorAction SilentlyContinue
-    $unixNow = [int64]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
-    $meta = @{ version = $TargetVer; installed_at = $unixNow; dir = $instDir; from = 'remote-setup' } | ConvertTo-Json -Compress
-    [IO.File]::WriteAllText((Join-Path $instDir 'install.json'), $meta, [Text.UTF8Encoding]::new($false))
-
-    # 快捷方式与卸载注册表项（纯当前用户，无需管理员）
-    try {
-      $ws = New-Object -ComObject WScript.Shell
-      $deskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '码境工具箱.lnk'
-      if (-not $installed -or -not (Test-Path $deskLnk)) {
-        $s = $ws.CreateShortcut($deskLnk); $s.TargetPath = $exePath; $s.WorkingDirectory = $instDir; $s.IconLocation = "$exePath,0"; $s.Description = '码境工具箱'; $s.Save()
-      }
-      $smDir = Join-Path ([Environment]::GetFolderPath('Programs')) '码境工具箱'
-      New-Item -ItemType Directory -Force -Path $smDir | Out-Null
-      $smLnk = Join-Path $smDir '码境工具箱.lnk'
-      $s2 = $ws.CreateShortcut($smLnk); $s2.TargetPath = $exePath; $s2.WorkingDirectory = $instDir; $s2.IconLocation = "$exePath,0"; $s2.Description = '码境工具箱'; $s2.Save()
-    } catch {}
-    try {
-      $reg = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeToolbox'
-      New-Item -Path $reg -Force | Out-Null
-      Set-ItemProperty -Path $reg -Name 'DisplayName' -Value '码境工具箱'
-      Set-ItemProperty -Path $reg -Name 'DisplayVersion' -Value $TargetVer
-      Set-ItemProperty -Path $reg -Name 'Publisher' -Value 'zuicat'
-      Set-ItemProperty -Path $reg -Name 'InstallLocation' -Value $instDir
-      Set-ItemProperty -Path $reg -Name 'DisplayIcon' -Value "$exePath,0"
-      Set-ItemProperty -Path $reg -Name 'UninstallString' -Value "`"$exePath`" --uninstall"
-      Set-ItemProperty -Path $reg -Name 'URLInfoAbout' -Value 'https://www.zuicat.cn/'
-      Set-ItemProperty -Path $reg -Name 'NoModify' -Type DWord -Value 1
-      Set-ItemProperty -Path $reg -Name 'NoRepair' -Type DWord -Value 1
-      Set-ItemProperty -Path $reg -Name 'EstimatedSize' -Type DWord -Value ([int]($ExeSize / 1024))
-    } catch {}
-  } else {
-    Emit-Prog 50 '检测到已安装最新核心程序，检查增量更新…'
-  }
-
-  $plStore = Join-Path $env:LOCALAPPDATA 'MajingToolbox\payload'
-  $plDir = Join-Path $plStore $TargetVer
-  $plOk = Join-Path $plDir '.ok'
-  if ($PlUrl -and $TargetVer -ne $ExeVer -and -not (Test-Path $plOk)) {
-    Emit-Prog 74 ("正在同步最新更新包 (v{0})…" -f $TargetVer)
-    $dlPl = Join-Path $updDir ("payload-{0}.zip" -f $TargetVer)
-    Download-Checked $PlUrl $dlPl $PlSha $PlSize 75 84 '正在下载更新包'
-    $plTmp = $plDir + '.tmp'
-    if (Test-Path $plTmp) { Remove-Item $plTmp -Recurse -Force }
-    New-Item -ItemType Directory -Force -Path $plStore | Out-Null
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($dlPl, $plTmp)
-    if (Test-Path $plDir) { Remove-Item $plDir -Recurse -Force }
-    Move-Item -Force $plTmp $plDir
-    $unixNow2 = [int64]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
-    [IO.File]::WriteAllText($plOk, $unixNow2.ToString(), [Text.Encoding]::ASCII)
-    Remove-Item $dlPl -Force -ErrorAction SilentlyContinue
-  }
-  if (Test-Path $plDir) {
-    $lch = Join-Path $plDir '.launching'
-    $ver = Join-Path $plDir '.verified'
-    if ((Test-Path $lch) -and -not (Test-Path $ver)) { Remove-Item $lch -Force -ErrorAction SilentlyContinue }
-  }
-
-  # 确保重启为最新版并清理旧回环桥文件
-  Get-Process -Name 'ClaudeToolbox' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 400
-  $rpcFile = Join-Path $env:LOCALAPPDATA 'MajingToolbox\rdesk_local.json'
-  Remove-Item $rpcFile -Force -ErrorAction SilentlyContinue
-
-  Emit-Prog 88 '正在目标主机桌面会话启动码境工具箱…'
-  $taskName = 'MajingToolboxRemoteLaunch'
-  $escapedExe = [System.Security.SecurityElement]::Escape($exePath)
-  $escapedDir = [System.Security.SecurityElement]::Escape($instDir)
-  $xml = @"
-<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Principals>
-    <Principal id="Author">
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>$escapedExe</Command>
-      <Arguments>--autostart</Arguments>
-      <WorkingDirectory>$escapedDir</WorkingDirectory>
-    </Exec>
-  </Actions>
-</Task>
-"@
-  $xmlFile = Join-Path $env:TEMP 'mj_remote_launch.xml'
-  [IO.File]::WriteAllText($xmlFile, $xml, [Text.Encoding]::Unicode)
-  schtasks.exe /Create /TN $taskName /XML $xmlFile /F | Out-Null
-  schtasks.exe /Run /TN $taskName | Out-Null
-  Start-Sleep -Milliseconds 600
-  schtasks.exe /Delete /TN $taskName /F | Out-Null
-  Remove-Item $xmlFile -Force -ErrorAction SilentlyContinue
-
-  Emit-Prog 92 '正在等待远程桌面服务就绪…'
-  $ready = $false
-  for ($i = 0; $i -lt 90; $i++) {
-    Start-Sleep -Milliseconds 500
-    if (Test-Path $rpcFile) {
-      try {
-        $j = Get-Content $rpcFile -Raw | ConvertFrom-Json
-        if ($j.port -and $j.token) {
-          $tc = New-Object System.Net.Sockets.TcpClient
-          $ar = $tc.BeginConnect('127.0.0.1', [int]$j.port, $null, $null)
-          if ($ar.AsyncWaitHandle.WaitOne(400, $false)) {
-            $tc.EndConnect($ar); $tc.Close(); $ready = $true; break
-          }
-          $tc.Close()
-        }
-      } catch {}
-    }
-  }
-  if ($ready) {
-    [Console]::Out.WriteLine('DONE_OK')
-    [Console]::Out.Flush()
-  } else {
-    $alive = @(Get-Process -Name 'ClaudeToolbox' -ErrorAction SilentlyContinue).Count -gt 0
-    if ($alive) {
-      [Console]::Out.WriteLine('DONE_ERR 码境工具箱已启动但初始化超时，请稍后再点一次「远程桌面」。')
-    } else {
-      [Console]::Out.WriteLine('DONE_ERR 已完成安装/更新，但目标主机当前没有已登录的桌面会话，请在对方电脑登录后重试。')
-    }
-    [Console]::Out.Flush()
-  }
-} catch {
-  [Console]::Out.WriteLine('DONE_ERR ' + $_.Exception.Message)
-  [Console]::Out.Flush()
-  exit 1
-}
-"""
-
-
 _MAC_APP_FIND = """
 for app in "$HOME/Applications/MajingToolbox.app" /Applications/MajingToolbox.app; do
     if [ -x "$app/Contents/MacOS/MajingToolbox" ]; then
@@ -2466,11 +2553,8 @@ def _setup_remote_mac(c, alias, emit):
 
 
 def setup_remote_desktop(alias, on_progress=None):
-    """在远程 Windows SSH 主机上全自动检查→安装或更新最新版码境工具箱→在桌面会话静默启动→打开远程桌面。"""
-    import requests
-    from majing import APP_VERSION
-    from majing.core import updater
-
+    """在远程 Windows 主机上部署「码境轻量远控组件」（无需安装完整工具箱，含精简远控后台与右下角控制浮窗）并自动连接；
+    macOS 主机沿用原有工具箱安装启动逻辑。"""
     def emit(pct, text):
         if on_progress:
             try:
@@ -2488,115 +2572,15 @@ def setup_remote_desktop(alias, on_progress=None):
 
     if remote_os == "Darwin":
         return _setup_remote_mac(c, alias, emit)
-    if remote_os != "Windows":
-        return {"ok": False, "error": "仅支持为 Windows 与 macOS 主机自动安装工具箱。"}
+    if remote_os != "Windows" and not remote_os.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
+        return {"ok": False, "error": "仅支持为 Windows 与 macOS 主机自动部署远控组件。"}
 
-    emit(5, "正在获取最新版本信息…")
-    try:
-        resp = requests.get(
-            updater.BASE_URL + "version.json",
-            params={"t": int(time.time())},
-            timeout=12,
-            headers={"User-Agent": "MajingToolbox/" + APP_VERSION, "Cache-Control": "no-cache"},
-        )
-        resp.raise_for_status()
-        meta = json.loads(resp.content[:16384].decode("utf-8"))
-        target_ver = str(meta["version"])
-        exe_name = str(meta["exe"])
-        exe_sha = str(meta["sha256"]).lower()
-        exe_size = int(meta["size"])
-        exe_ver = str(meta.get("exe_version") or target_ver)
-        if not updater.EXE_RE.match(exe_name) or not updater.SHA_RE.match(exe_sha):
-            raise ValueError("版本信息格式异常")
-        exe_url = updater.BASE_URL + exe_name
-        pl = meta.get("payload") if isinstance(meta.get("payload"), dict) else None
-        pl_url, pl_sha, pl_size = "", "", 0
-        if pl and updater.PAYLOAD_RE.match(str(pl.get("file") or "")) and updater.SHA_RE.match(str(pl.get("sha256") or "").lower()):
-            pl_url = updater.BASE_URL + "payload/" + str(pl["file"])
-            pl_sha = str(pl["sha256"]).lower()
-            pl_size = int(pl.get("size") or 0)
-    except Exception as e:                                   # noqa: BLE001
-        return {"ok": False, "error": "获取最新版下载信息失败：%s" % e}
+    dep = _deploy_win_agent(c, alias, emit)
+    if not dep.get("ok"):
+        return dep
 
-    ps = (
-        _REMOTE_WIN_SETUP_PS
-        .replace("__TARGET_VER__", target_ver)
-        .replace("__EXE_VER__", exe_ver)
-        .replace("__EXE_URL__", exe_url)
-        .replace("__EXE_SHA__", exe_sha)
-        .replace("__EXE_SIZE__", str(exe_size))
-        .replace("__PL_URL__", pl_url)
-        .replace("__PL_SHA__", pl_sha)
-        .replace("__PL_SIZE__", str(pl_size))
-    )
-    # 用极短的 -EncodedCommand 引导器从 stdin 接收 UTF-8 BOM 的 Base64 脚本并落地执行（绕开 Windows cmd.exe 8191 字符命令行上限与 GBK 编码问题）
-    loader_ps = (
-        "$b = [Console]::In.ReadToEnd().Trim(); "
-        "$f = Join-Path $env:TEMP ('mj_setup_' + $PID + '.ps1'); "
-        "[IO.File]::WriteAllBytes($f, [Convert]::FromBase64String($b)); "
-        "try { & $f } finally { Remove-Item $f -Force -ErrorAction SilentlyContinue }"
-    )
-    loader_enc = base64.b64encode(loader_ps.encode("utf-16-le")).decode("ascii")
-    payload_b64 = base64.b64encode(ps.encode("utf-8-sig")).decode("ascii") + "\n"
-    try:
-        chan = c.get_transport().open_session()
-        chan.settimeout(360)
-        chan.exec_command("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + loader_enc)
-        chan.sendall(payload_b64.encode("ascii"))
-        chan.shutdown_write()
-        done_ok = False
-        done_err = ""
-        buf = b""
-        err_chunks = []
-        while True:
-            got_any = False
-            while chan.recv_ready():
-                chunk = chan.recv(4096)
-                if not chunk:
-                    break
-                got_any = True
-                buf += chunk
-                while b"\n" in buf:
-                    raw_ln, buf = buf.split(b"\n", 1)
-                    line = raw_ln.decode("utf-8", "replace").strip()
-                    if line.startswith("PROG "):
-                        parts = line.split(" ", 2)
-                        if len(parts) == 3 and parts[1].isdigit():
-                            emit(int(parts[1]), parts[2])
-                    elif line == "DONE_OK":
-                        done_ok = True
-                    elif line.startswith("DONE_ERR "):
-                        done_err = line[9:].strip()
-            while chan.recv_stderr_ready():
-                ec = chan.recv_stderr(4096)
-                if not ec:
-                    break
-                got_any = True
-                if len(err_chunks) < 16:
-                    err_chunks.append(ec)
-            if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
-                break
-            if not got_any:
-                time.sleep(0.08)
-        if buf:
-            line = buf.decode("utf-8", "replace").strip()
-            if line == "DONE_OK":
-                done_ok = True
-            elif line.startswith("DONE_ERR "):
-                done_err = line[9:].strip()
-        try:
-            chan.close()
-        except Exception:                                    # noqa: BLE001
-            pass
-        err_txt = b"".join(err_chunks).decode("utf-8", "replace").strip()
-        if not done_ok:
-            return {"ok": False, "error": done_err or err_txt[:240] or "远程安装/更新未完成。"}
-    except Exception as e:                                   # noqa: BLE001
-        drop_exec(alias)
-        return {"ok": False, "error": "远程安装过程出错：%s" % e}
-
-    emit(96, "工具箱已就绪，正在打开远程桌面…")
-    return open_remote_desktop(alias)
+    emit(96, "码境轻量远控组件已就绪，正在打开远程桌面…")
+    return open_remote_desktop(alias, _allow_auto_wake=False)
 
 
 def setup_key_all(progress=None):

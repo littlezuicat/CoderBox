@@ -98,6 +98,88 @@ def is_auto_host(h):
     return bool(device_of_host(h))
 
 
+# ------------------------------------------------------------------ 主机列表标注：本机自己 / 同账号设备（2026-12-14 用户要求）
+_SELF_CACHE = {"t": 0.0, "v": None}
+
+
+def _self_sig():
+    """本机的 (IP 集合, sshd 端口, 登录用户名)，30 秒缓存。"""
+    now = time.time()
+    if _SELF_CACHE["v"] is not None and now - _SELF_CACHE["t"] < 30:
+        return _SELF_CACHE["v"]
+    from majing.core import sshserver
+    ips = {"127.0.0.1", "localhost", "::1"}
+    try:
+        ips |= {ip.lower() for ip in sshserver.local_ips()}
+    except Exception:                                        # noqa: BLE001
+        pass
+    try:
+        from majing.core import syssshd
+        port, user = syssshd.sshd_port(), (syssshd.login_user() or "").lower()
+    except Exception:                                        # noqa: BLE001
+        port, user = 22, ""
+    _SELF_CACHE.update(t=now, v=(ips, port, user))
+    return _SELF_CACHE["v"]
+
+
+def is_self_host(h):
+    """这条主机就是本机自己：地址是本机 IP、端口是本机 sshd 端口、用户名是本机登录账号，三样都对上才算
+    （典型：622 上从账号同步下来的“622”）。只在列表里隐藏，不删、不影响同步。"""
+    ips, port, user = _self_sig()
+    if not user:
+        return False
+    for a in [{"host": h.get("host"), "port": h.get("port"), "user": h.get("user")}] + list(h.get("addrs") or []):
+        host = str(a.get("host") or "").lower()
+        u = str(a.get("user") or h.get("user") or "").lower()
+        try:
+            pt = int(a.get("port") or 22)
+        except (TypeError, ValueError):
+            continue
+        if host in ips and pt == port and u == user:
+            return True
+    return False
+
+
+def annotate_hosts(hosts):
+    """给 list_hosts 的结果加两个标记：self_host（本机自己，界面不显示）、same_account（同账号登录的设备，置顶+小人徽标）。
+    手动加的主机按“地址在对方上报的内网 IP 里 + 用户名对得上”认出是哪台同账号设备，认出后记下来，对方离线时徽标也不丢。"""
+    with monitor._lock:
+        peers = [dict(p) for p in monitor._peers.values()]
+    try:
+        st = _load_state()
+    except Exception:                                        # noqa: BLE001
+        st = {"known": [], "hidden": []}
+    same = dict(st.get("same") or {})
+    aliases = {h["alias"] for h in hosts}
+    for h in hosts:
+        dev = device_of_host(h)
+        if not dev:
+            for p in peers:
+                ips = {str(x).lower() for x in (p.get("lan_ips") or [])}
+                su = str((p.get("sshd") or {}).get("user") or "").lower()
+                for a in [{"host": h.get("host"), "user": h.get("user")}] + list(h.get("addrs") or []):
+                    u = str(a.get("user") or h.get("user") or "").lower()
+                    if str(a.get("host") or "").lower() in ips and (not su or not u or u == su):
+                        dev = p.get("device_id") or ""
+                        break
+                if dev:
+                    break
+            if dev:
+                same[h["alias"]] = dev
+            else:
+                dev = same.get(h["alias"], "")
+        h["same_account"] = bool(dev)
+        h["self_host"] = (not device_of_host(h)) and is_self_host(h)
+    same = {k: v for k, v in same.items() if k in aliases}
+    if same != (st.get("same") or {}):
+        st["same"] = same
+        try:
+            _save_state(st)
+        except OSError:
+            pass
+    return hosts
+
+
 def _blob_of(line):
     parts = str(line or "").split()
     for i, p in enumerate(parts):

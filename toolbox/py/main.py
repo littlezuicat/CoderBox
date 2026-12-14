@@ -166,10 +166,17 @@ def main():
                 except Exception:                                # noqa: BLE001
                     pass
                 window.show()
+                if mode == "app":
+                    api.win_cmd("max")                           # 默认最大化打开（保留还原尺寸）
             else:
                 if mode == "app":
                     api.set_titlebar("dark" if _dark_theme() else "light")
                 window.show()
+                if mode == "app":
+                    try:
+                        window.maximize()
+                    except Exception:                            # noqa: BLE001
+                        pass
         except Exception:                                    # noqa: BLE001
             try:
                 window.show()

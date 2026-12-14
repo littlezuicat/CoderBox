@@ -366,6 +366,8 @@ def save_host(h, old_alias=None):
             data[alias] = data.pop(old)
         if pw:
             data[alias] = pw
+        elif h.get("clear_password"):                      # 编辑框里把已存的密码清空了 → 删掉
+            data.pop(alias, None)
         _store_pw(data)
     return next(x for x in list_hosts() if x["alias"] == alias)
 
@@ -408,22 +410,47 @@ def clear_password(alias):
             _store_pw(data)
 
 
-# ------------------------------------------------------------------ 密码（加密保存）
+# ------------------------------------------------------------------ 密码（明文保存，2026-12-14 用户要求：编辑主机时要能反复看到）
 def _pw_path():
-    return os.path.join(_data_dir(), "hosts.bin")
+    return os.path.join(_data_dir(), "hosts_pw.json")
+
+
+def _old_pw_path():
+    return os.path.join(_data_dir(), "hosts.bin")          # 2.0.201 及以前：DPAPI 加密保存
 
 
 def _load_pw():
     try:
-        with open(_pw_path(), "rb") as f:
-            return json.loads(account._unprotect(f.read()).decode("utf-8"))
+        with open(_pw_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except FileNotFoundError:
+        pass
     except Exception:
         return {}
+    try:                                                    # 第一次：把旧的加密文件迁过来
+        with open(_old_pw_path(), "rb") as f:
+            d = json.loads(account._unprotect(f.read()).decode("utf-8"))
+    except Exception:
+        return {}
+    try:
+        _store_pw(d)
+        os.remove(_old_pw_path())
+    except OSError:
+        pass
+    return d
 
 
 def _store_pw(d):
-    with open(_pw_path(), "wb") as f:
-        f.write(account._protect(json.dumps(d, ensure_ascii=False).encode("utf-8")))
+    p = _pw_path()
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+
+
+def get_password(alias):
+    return _load_pw().get(alias, "")
 
 
 # ------------------------------------------------------------------ 连接

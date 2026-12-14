@@ -311,6 +311,7 @@ def _export_local_snapshot():
     meta = _load_meta()
     _ensure_local_baseline(meta)
     upd_map = meta.get("updated") or {}
+    jump_hint = meta.get("jump_hint") or {}        # 同步下来时本机没有那台跳板而去掉的跳板设置：上传时原样带回去，别让云端那份丢掉
     pw_map = sshhosts._load_pw()
     hosts_out = []
     for h in sorted(sshhosts.list_hosts(), key=lambda x: x["alias"].lower()):
@@ -332,7 +333,7 @@ def _export_local_snapshot():
             "user": h.get("user") or "root",
             "password": pw_map.get(alias) or "",
             "extra_addrs": extra,
-            "proxy_jump": h.get("jump") or "",
+            "proxy_jump": h.get("jump") or jump_hint.get(alias, ""),
             "note": "",
             "is_share": is_share,
             "share_code": h.get("user") if is_share else "",
@@ -492,6 +493,12 @@ def _merge_remote(remote):
             payload["password"] = r_pw
         try:
             saved = sshhosts.save_host(payload)
+            # 跳板是本机没有的主机（常见：另一台电脑把“这台设备自己”设成跳板，本机直连就行）：去掉但记下来，上传时带回去
+            r_jump = (rh.get("proxy_jump") or "").strip()
+            if r_jump and not keep_jump:
+                meta.setdefault("jump_hint", {})[alias] = r_jump
+            else:
+                (meta.get("jump_hint") or {}).pop(alias, None)
             if not r_pw and pw_map.get(alias):
                 sshhosts.clear_password(alias)
             local_by_alias[alias] = saved
@@ -510,6 +517,7 @@ def _merge_remote(remote):
             try:
                 sshhosts.delete_host(alias)
                 upd_map.pop(alias, None)
+                (meta.get("jump_hint") or {}).pop(alias, None)
                 hosts_changed = True
             except Exception as e:                           # noqa: BLE001
                 log.warning("删除已移除主机 %s 失败：%s", alias, e)

@@ -8,6 +8,7 @@ import base64
 import getpass
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -556,9 +557,74 @@ class _Limiter:
                     self.per_ip.pop(ip, None)
 
 
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+_FAKEIP = ipaddress.ip_network("198.18.0.0/15")     # Clash / Mihomo 的 fake-IP：域名都被解析到这里再由代理转发，等于能去公网，不算内网
+
+
+def _fwd_allowed(ip):
+    """跳板只转发到内网：RFC1918、本机回环、链路本地、运营商级 NAT（100.64/10，Tailscale 等）、IPv6 ULA。"""
+    try:
+        a = ipaddress.ip_address(ip.split("%")[0])
+    except ValueError:
+        return False
+    if getattr(a, "ipv4_mapped", None):
+        a = a.ipv4_mapped
+    if a.is_multicast or a.is_unspecified or a.is_reserved or (a.version == 4 and a in _FAKEIP):
+        return False
+    return a.is_private or a.is_loopback or a.is_link_local or (a.version == 4 and a in _CGNAT)
+
+
+def _fwd_pump(t, chanid, sock):
+    """等 paramiko 建好这条 direct-tcpip 通道（检查通过后才建），然后双向搬数据。"""
+    ch = None
+    for _ in range(100):
+        ch = t._channels.get(chanid)
+        if ch is not None or not t.is_active():
+            break
+        time.sleep(0.02)
+    if ch is None:
+        sock.close()
+        return
+
+    def up():                                    # 目标 → 通道
+        try:
+            while True:
+                b = sock.recv(65536)
+                if not b:
+                    break
+                ch.sendall(b)
+        except Exception:                        # noqa: BLE001
+            pass
+        finally:
+            try:
+                ch.shutdown_write()
+            except Exception:                    # noqa: BLE001
+                pass
+    th = threading.Thread(target=up, daemon=True, name="share-fwd-up")
+    th.start()
+    try:
+        while True:                              # 通道 → 目标
+            b = ch.recv(65536)
+            if not b:
+                break
+            sock.sendall(b)
+    except Exception:                            # noqa: BLE001
+        pass
+    try:
+        sock.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+    th.join(timeout=30)
+    try:
+        sock.close()
+    except OSError:
+        pass
+    ch.close()
+
+
 class _Iface(paramiko.ServerInterface):
-    def __init__(self, srv, ip, sid):
-        self.srv, self.ip, self.sid = srv, ip, sid
+    def __init__(self, srv, ip, sid, t=None):
+        self.srv, self.ip, self.sid, self.t = srv, ip, sid, t
         self.size = {}
 
     def get_allowed_auths(self, username):
@@ -572,6 +638,9 @@ class _Iface(paramiko.ServerInterface):
 
     def check_channel_request(self, kind, chanid):
         return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+
+    def check_channel_direct_tcpip_request(self, chanid, origin, destination):
+        return self.srv._forward_open(self.sid, self.t, chanid, destination)
 
     def check_channel_pty_request(self, channel, term, width, height, pw, ph, modes):
         self.size[channel.chanid] = (width, height)
@@ -936,7 +1005,7 @@ class ShareServer:
         try:
             t.add_server_key(self._hostkey)
             t.set_subsystem_handler("sftp", paramiko.SFTPServer, _SFTP)
-            t.start_server(server=_Iface(self, ip, sid))
+            t.start_server(server=_Iface(self, ip, sid, t))
         except Exception:
             try:
                 t.close()
@@ -1204,6 +1273,50 @@ class ShareServer:
         if username.startswith("relay-key+"):
             return self._auth_relay_key(username, body, sid=sid)
         return False
+
+    # ------------------------------------------------------------ 跳板转发（ssh -J / ProxyJump）
+    def _forward_open(self, sid, t, chanid, dest):
+        """别的设备把本机当跳板：只给同一个码境账号的设备开，只转发到内网/本机地址；
+        「共享设备」连进来的别人（经授权的其他账号）一律拒绝，免得被拿来当跳板进你的内网。"""
+        with self._lock:
+            meta = self._pend_meta.get(sid) or self.sessions.get(sid) or {}
+            uid = meta.get("uid") or ""
+        if t is None or not self._same_account(uid):
+            log.info("拒绝跳板转发：不是同账号设备（会话 %s）", sid)
+            return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+        try:
+            host, port = str(dest[0]), int(dest[1])
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except (OSError, ValueError, TypeError, IndexError) as e:
+            log.info("跳板转发：解析 %s 失败：%s", dest, e)
+            return paramiko.OPEN_FAILED_CONNECT_FAILED
+        addrs = [ai for ai in infos if _fwd_allowed(ai[4][0])]
+        if not addrs:
+            log.info("拒绝跳板转发到 %s:%s：不是内网地址", host, port)
+            return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+        sock, err = None, None
+        for fam, typ, proto, _c, sa in addrs[:4]:
+            s = socket.socket(fam, typ, proto)
+            s.settimeout(6)
+            try:
+                s.connect(sa)
+                sock = s
+                break
+            except OSError as e:
+                err = e
+                s.close()
+        if sock is None:
+            log.info("跳板转发到 %s:%s 连不上：%s", host, port, err)
+            return paramiko.OPEN_FAILED_CONNECT_FAILED
+        sock.settimeout(None)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        self._tag(sid, "跳板")
+        log.info("跳板转发：会话 %s → %s:%s", sid, host, port)
+        threading.Thread(target=_fwd_pump, args=(t, chanid, sock), daemon=True, name="share-fwd").start()
+        return paramiko.OPEN_SUCCEEDED
 
     # ------------------------------------------------------------ 会话内容
     def _resize(self, ch, w, h):

@@ -11,7 +11,8 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../bridge'
 
 export type SysInfo = {
-  ok: boolean; error?: string; family?: 'linux' | 'windows' | 'macos'; name?: string; arch?: string; at?: number
+  ok: boolean; error?: string; alias?: string; family?: 'linux' | 'windows' | 'macos'; name?: string; arch?: string; at?: number
+  hasDesktop?: boolean
   cpu?: { model: string; cores: number; usage: number }
   mem?: { total: number; used: number }
   container?: boolean; gpus?: number
@@ -32,14 +33,15 @@ const memCache = new Map<string, SysInfo>()
 const KEY = (alias: string) => `sysinfo:${alias}`
 function readCache(alias: string): SysInfo | null {
   const m = memCache.get(alias)
-  if (m) return m.ok && !m.disks ? null : m
+  if (m) return m.ok && (!m.disks || typeof m.hasDesktop !== 'boolean') ? null : m
   try {
     const raw = localStorage.getItem(KEY(alias))
     if (!raw) return null
     const v = JSON.parse(raw) as SysInfo
-    if (v.ok && !v.disks) return null            // 旧版缓存里没有分盘信息
-    memCache.set(alias, v)
-    return v
+    if (v.ok && (!v.disks || typeof v.hasDesktop !== 'boolean')) return null            // 旧版缓存里没有分盘或桌面检测信息
+    const withAlias = v.alias ? v : { ...v, alias }
+    memCache.set(alias, withAlias)
+    return withAlias
   } catch { return null }
 }
 function writeCache(alias: string, info: SysInfo) {
@@ -129,7 +131,7 @@ export default function SysInfoBar({ alias, connected, setInfo }: { alias: strin
     api.ssh_sysinfo(cur)
       .then((r: SysInfo) => {
         if (r?.ok) {
-          const e = { ...r, at: Date.now() }
+          const e = { ...r, alias: cur, at: Date.now() }
           writeCache(cur, e)
           if (aliasRef.current === cur) setInfo(e)
         } else if (aliasRef.current === cur && !readCache(cur)?.ok) {

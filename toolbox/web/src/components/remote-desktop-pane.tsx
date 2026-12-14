@@ -1,13 +1,15 @@
 // 内嵌远程桌面视图：直接替换主机右侧红框区域（文件树 + 编辑器 + 终端），不再额外弹窗。
 // 使用自编译 RustDesk 1.5.5 无头核心（majing_rdesk_core）直出 WebCodecs 硬件解码 Canvas。
-import AspectRatioRounded from '@mui/icons-material/AspectRatioRounded'
-import CloseRounded from '@mui/icons-material/CloseRounded'
-import ContentPasteRounded from '@mui/icons-material/ContentPasteRounded'
+import BoltRounded from '@mui/icons-material/BoltRounded'
+import ErrorOutline from '@mui/icons-material/ErrorOutline'
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
-import KeyboardRounded from '@mui/icons-material/KeyboardRounded'
-import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { Box, Button, CircularProgress, IconButton, Tooltip, Typography } from '@mui/material'
+import FullscreenExitRounded from '@mui/icons-material/FullscreenExitRounded'
+import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
+import { Box, Button, CircularProgress, Divider, Tooltip, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
+
+import { api } from '../bridge'
+import { useEvent } from '../hooks'
 
 export type EmbeddedDesktopSession = {
   alias: string
@@ -16,6 +18,8 @@ export type EmbeddedDesktopSession = {
   mode?: string
   ws_url: string
   peer_ip?: string
+  codec?: string
+  res?: string
 }
 
 type DisplayMeta = {
@@ -34,9 +38,32 @@ type Props = {
   alias: string
   session: EmbeddedDesktopSession
   active: boolean
+  fullscreen?: boolean
+  onExitFullscreen?: () => void
   onBackToIde: () => void
   onReconnect: () => void
   onClose: (stopRemote?: boolean) => void
+  onMeta?: (meta: { mode?: string; peer_ip?: string; codec?: string; res?: string }) => void
+}
+
+// Windows 虚拟键码 (VK) → RustDesk ControlKey（用于低级钩子拦截 Win+E/R/D/Tab、Alt+Tab 等系统快捷键）
+const VK_TO_CONTROL_KEY: Record<number, number> = {
+  0x08: 2, 0x09: 31, 0x0D: 27,
+  0x10: 29, 0xA0: 29, 0xA1: 73,
+  0x11: 4, 0xA2: 4, 0xA3: 74,
+  0x12: 1, 0xA4: 1, 0xA5: 75,
+  0x13: 46, 0x14: 3, 0x1B: 8, 0x20: 30,
+  0x21: 26, 0x22: 25, 0x23: 7, 0x24: 21,
+  0x25: 22, 0x26: 32, 0x27: 28, 0x28: 6,
+  0x2C: 57, 0x2D: 58, 0x2E: 5,
+  0x5B: 23, 0x5C: 64, 0x5D: 65,
+  0x70: 9, 0x71: 13, 0x72: 14, 0x73: 15, 0x74: 16, 0x75: 17,
+  0x76: 18, 0x77: 19, 0x78: 20, 0x79: 10, 0x7A: 11, 0x7B: 12,
+}
+
+const VK_OEM_CHR: Record<number, number> = {
+  0xBA: 59, 0xBB: 61, 0xBC: 44, 0xBD: 45, 0xBE: 46, 0xBF: 47,
+  0xC0: 96, 0xDB: 91, 0xDC: 92, 0xDD: 93, 0xDE: 39,
 }
 
 // RustDesk ControlKey protobuf 枚举值映射（与 message.proto 保持一致）
@@ -58,32 +85,103 @@ const CODEC_CONFIG: Record<number, { name: string; codec: string }> = {
   5: { name: 'H.265', codec: 'hvc1.1.6.L93.B0' },
 }
 
-export default function RemoteDesktopPane({ session, active, onBackToIde, onReconnect, onClose }: Props) {
+export default function RemoteDesktopPane({ alias, session, active, fullscreen = false, onExitFullscreen, onBackToIde, onReconnect, onClose, onMeta }: Props) {
   const rdWrapRef = useRef<HTMLDivElement>(null)
   const rdCanvasRef = useRef<HTMLCanvasElement>(null)
   const rdWsRef = useRef<WebSocket | null>(null)
   const rdDisplayRef = useRef<DisplayMeta>({ idx: 0, x: 0, y: 0, width: 1920, height: 1080 })
   const lastMoveTsRef = useRef(0)
   const cursorCacheRef = useRef<Record<string, string>>({})
+  const onMetaRef = useRef(onMeta)
+  onMetaRef.current = onMeta
   const [rdCursorCss, setRdCursorCss] = useState('default')
 
   const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>('connecting')
   const [statusMsg, setStatusMsg] = useState('正在连接远程桌面…')
-  const [scaleFit, setScaleFit] = useState(true)
-  const [clipTip, setClipTip] = useState('')
-  const [rdMeta, setRdMeta] = useState<{ mode?: string; peerIp?: string; codec?: string; res?: string; displays: DisplayMeta[]; curDisp: number }>({
-    mode: session.mode,
-    peerIp: session.peer_ip,
-    displays: [],
-    curDisp: 0,
+  const [focused, setFocused] = useState(false)
+  const [fsBarOpen, setFsBarOpen] = useState(false)
+  const fsHideTimerRef = useRef<number | null>(null)
+  const fsActive = Boolean(active && fullscreen)
+
+  const clearFsTimer = () => {
+    if (fsHideTimerRef.current !== null) {
+      window.clearTimeout(fsHideTimerRef.current)
+      fsHideTimerRef.current = null
+    }
+  }
+  const showFsBar = (autoHideMs = 0) => {
+    clearFsTimer()
+    setFsBarOpen(true)
+    if (autoHideMs > 0) {
+      fsHideTimerRef.current = window.setTimeout(() => {
+        setFsBarOpen(false)
+        fsHideTimerRef.current = null
+      }, autoHideMs)
+    }
+  }
+  const scheduleHideFsBar = (delayMs = 360) => {
+    clearFsTimer()
+    fsHideTimerRef.current = window.setTimeout(() => {
+      setFsBarOpen(false)
+      fsHideTimerRef.current = null
+    }, delayMs)
+  }
+
+  // 全屏切换同步原生窗口全屏（盖住任务栏与自定义标题栏）；进入全屏时短暂展示顶部工具栏提示
+  useEffect(() => {
+    if (!fsActive) {
+      clearFsTimer()
+      setFsBarOpen(false)
+      return
+    }
+    api.win_fullscreen?.(true)?.catch?.(() => {})
+    showFsBar(2200)
+    setTimeout(() => { try { rdWrapRef.current?.focus() } catch { /* */ } }, 80)
+    return () => {
+      clearFsTimer()
+      api.win_fullscreen?.(false)?.catch?.(() => {})
+    }
+  }, [fsActive])
+
+  // 远控聚焦或全屏时启用低级键盘钩子，拦截 Win+E/R/D/Tab、Alt+Tab 等系统快捷键发往远端，避免误触发本机
+  const grabKbd = Boolean(active && status === 'connected' && (focused || fsActive))
+  useEffect(() => {
+    if (!grabKbd) return
+    api.rdesk_kbd_grab?.(true)?.catch?.(() => {})
+    return () => {
+      api.rdesk_kbd_grab?.(false)?.catch?.(() => {})
+    }
+  }, [grabKbd])
+
+  useEvent('rdesk:llkey', (ev: any) => {
+    if (!active || !ev || typeof ev.vk !== 'number') return
+    const ws = rdWsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    const vk = ev.vk as number
+    const down = !!ev.down
+    const mods: number[] = []
+    if (ev.ctrl && vk !== 0x11 && vk !== 0xA2 && vk !== 0xA3) mods.push(4)
+    if (ev.alt && vk !== 0x12 && vk !== 0xA4 && vk !== 0xA5) mods.push(1)
+    if (ev.shift && vk !== 0x10 && vk !== 0xA0 && vk !== 0xA1) mods.push(29)
+    if (ev.win && vk !== 0x5B && vk !== 0x5C) mods.push(23)
+    const ck = VK_TO_CONTROL_KEY[vk]
+    if (ck) {
+      try { ws.send(JSON.stringify({ type: 'key', down, control_key: ck, modifiers: mods })) } catch { /* */ }
+      return
+    }
+    let chr = 0
+    if (vk >= 0x41 && vk <= 0x5A) chr = vk + 32
+    else if (vk >= 0x30 && vk <= 0x39) chr = vk
+    else if (VK_OEM_CHR[vk]) chr = VK_OEM_CHR[vk]
+    if (chr > 0) {
+      try { ws.send(JSON.stringify({ type: 'key', down, chr, modifiers: mods })) } catch { /* */ }
+    }
   })
-  const [quality, setQuality] = useState<'low' | 'balanced' | 'best'>('balanced')
 
   // ---------------- 自编译 RustDesk 无头核心 + WebCodecs 硬件解码 Canvas ----------------
   useEffect(() => {
     setStatus('connecting')
     setStatusMsg('正在连接内嵌 RustDesk 核心…')
-    setRdMeta({ mode: session.mode, peerIp: session.peer_ip, displays: [], curDisp: 0 })
 
     let disposed = false
     let decoder: any = null
@@ -141,7 +239,7 @@ export default function RemoteDesktopPane({ session, active, onBackToIde, onReco
               const resTag = `${fw}×${fh}`
               if (resTag !== lastRes) {
                 lastRes = resTag
-                setRdMeta((m) => ({ ...m, codec: info.name, res: resTag }))
+                onMetaRef.current?.({ codec: info.name, res: resTag })
               }
             }
             try { frame.close() } catch { /* */ }
@@ -160,7 +258,7 @@ export default function RemoteDesktopPane({ session, active, onBackToIde, onReco
         decoder.configure({ codec: info.codec, optimizeForLatency: true })
         curCodecId = codecId
         waitingKey = true
-        setRdMeta((m) => ({ ...m, codec: info.name }))
+        onMetaRef.current?.({ codec: info.name })
         return true
       } catch {
         return false
@@ -209,23 +307,20 @@ export default function RemoteDesktopPane({ session, active, onBackToIde, onReco
       if (typeof ev.data === 'string') {
         let msg: any = null
         try { msg = JSON.parse(ev.data) } catch { return }
-        const pickPeerIp = (incoming?: string, prev?: string) => (incoming && !incoming.startsWith('127.') ? incoming : (prev || incoming || ''))
+        const pickPeerIp = (incoming?: string) => (incoming && !incoming.startsWith('127.') ? incoming : undefined)
         if (msg.type === 'status') {
           if (msg.text) setStatusMsg(msg.text)
-          if (msg.mode) setRdMeta((m) => ({ ...m, mode: msg.mode, peerIp: pickPeerIp(msg.peer_ip, m.peerIp) }))
+          if (msg.mode) onMetaRef.current?.({ mode: msg.mode, ...(pickPeerIp(msg.peer_ip) ? { peer_ip: pickPeerIp(msg.peer_ip) } : {}) })
         } else if (msg.type === 'peer_info') {
           const displays: DisplayMeta[] = Array.isArray(msg.displays) ? msg.displays : []
           const curIdx = typeof msg.current_display === 'number' ? msg.current_display : 0
           const curD = displays[curIdx] || displays[0] || { idx: 0, x: 0, y: 0, width: 1920, height: 1080 }
           rdDisplayRef.current = curD
-          setRdMeta((m) => ({
-            ...m,
-            mode: msg.mode || m.mode,
-            peerIp: pickPeerIp(msg.peer_ip, m.peerIp),
-            displays,
-            curDisp: curIdx,
-            res: curD.width && curD.height ? `${curD.width}×${curD.height}` : m.res,
-          }))
+          onMetaRef.current?.({
+            ...(msg.mode ? { mode: msg.mode } : {}),
+            ...(pickPeerIp(msg.peer_ip) ? { peer_ip: pickPeerIp(msg.peer_ip) } : {}),
+            ...(curD.width && curD.height ? { res: `${curD.width}×${curD.height}` } : {}),
+          })
           setStatus('connected')
           setStatusMsg('')
           setTimeout(() => { try { rdWrapRef.current?.focus() } catch { /* */ } }, 60)
@@ -256,7 +351,7 @@ export default function RemoteDesktopPane({ session, active, onBackToIde, onReco
           const d: DisplayMeta = { idx: msg.display || 0, x: msg.x || 0, y: msg.y || 0, width: msg.width || 1920, height: msg.height || 1080 }
           rdDisplayRef.current = d
           waitingKey = true
-          setRdMeta((m) => ({ ...m, curDisp: d.idx, res: `${d.width}×${d.height}` }))
+          onMetaRef.current?.({ res: `${d.width}×${d.height}` })
         } else if (msg.type === 'clipboard' && typeof msg.text === 'string') {
           if (msg.text && navigator.clipboard?.writeText) navigator.clipboard.writeText(msg.text).catch(() => {})
         } else if (msg.type === 'error') {
@@ -310,16 +405,14 @@ export default function RemoteDesktopPane({ session, active, onBackToIde, onReco
     let relY = e.clientY - rect.top
     let drawW = rect.width
     let drawH = rect.height
-    if (scaleFit) {
-      const ca = cv.width / cv.height
-      const ra = rect.width / rect.height
-      if (ra > ca) {
-        drawW = rect.height * ca
-        relX -= (rect.width - drawW) / 2
-      } else {
-        drawH = rect.width / ca
-        relY -= (rect.height - drawH) / 2
-      }
+    const ca = cv.width / cv.height
+    const ra = rect.width / rect.height
+    if (ra > ca) {
+      drawW = rect.height * ca
+      relX -= (rect.width - drawW) / 2
+    } else {
+      drawH = rect.width / ca
+      relY -= (rect.height - drawH) / 2
     }
     const nx = Math.max(0, Math.min(1, relX / drawW))
     const ny = Math.max(0, Math.min(1, relY / drawH))
@@ -405,122 +498,126 @@ export default function RemoteDesktopPane({ session, active, onBackToIde, onReco
     }
   }
 
-  const sendLocalClipboard = async () => {
-    try {
-      const text = await navigator.clipboard.readText()
-      if (!text) return
-      sendRdCmd({ type: 'clipboard', text })
-      setClipTip('已同步到远端剪贴板')
-      setTimeout(() => setClipTip(''), 1800)
-    } catch {
-      setClipTip('读取本机剪贴板失败')
-      setTimeout(() => setClipTip(''), 1800)
-    }
-  }
-
-  const sendCtrlAltDel = () => {
-    sendRdCmd({ type: 'ctrl_alt_del' })
-  }
-
-  const cycleQuality = () => {
-    const next = quality === 'balanced' ? 'best' : quality === 'best' ? 'low' : 'balanced'
-    setQuality(next)
-    sendRdCmd({ type: 'quality', level: next })
-  }
-
-  const dotColor = status === 'connected' ? '#22c55e' : status === 'connecting' ? '#f59e0b' : '#ef4444'
-  const rdMode = rdMeta.mode || session.mode
-  const rdPeer = rdMeta.peerIp || session.peer_ip
-  const modeBadge = `内置 RustDesk · ${rdMode === 'lan' ? (rdPeer ? `内网直连 (${rdPeer})` : '内网直连') : rdMode === 'relay' ? '中转' : 'P2P 直连'}${rdMeta.codec ? ` · ${rdMeta.codec}` : ''}${rdMeta.res ? ` · ${rdMeta.res}` : ''}`
+  const isLan = session.mode === 'lan'
+  const isRelay = session.mode === 'relay'
+  const connLabel = isLan
+    ? '局域网高速连接'
+    : isRelay
+      ? '公网直连（速度慢，请将两台设备处于同一局域网下可以显著提升速度）'
+      : '公网 P2P 直连'
 
   return (
-    <Box sx={{ position: 'absolute', inset: 0, display: active ? 'flex' : 'none', flexDirection: 'column', bgcolor: '#0f172a', zIndex: 5 }}>
-      {/* 内嵌桌面紧凑控制条 */}
-      <Box sx={{
-        flex: '0 0 34px', display: 'flex', alignItems: 'center', gap: 0.7, px: 1.2,
-        bgcolor: 'background.paper', borderBottom: 1, borderColor: 'divider', userSelect: 'none',
-      }}>
-        <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: dotColor, flexShrink: 0 }} />
-        <Typography sx={{ fontSize: 12.5, fontWeight: 600, color: 'text.primary' }} noWrap>
-          {modeBadge}
-        </Typography>
-        {rdMeta.displays.length > 1 && (
-          <Box sx={{ display: 'flex', gap: 0.4, ml: 0.5 }}>
-            {rdMeta.displays.map((d) => (
-              <Box key={d.idx} onClick={() => sendRdCmd({ type: 'switch_display', display: d.idx })} sx={{
-                px: 0.7, py: 0.1, borderRadius: 1, fontSize: 11.5, cursor: 'pointer', fontWeight: 600,
-                bgcolor: rdMeta.curDisp === d.idx ? 'primary.main' : 'action.hover',
-                color: rdMeta.curDisp === d.idx ? '#fff' : 'text.secondary',
+    <Box
+      onMouseMove={(e) => {
+        if (fsActive && e.clientY <= 6) showFsBar(0)
+      }}
+      sx={{
+        position: fsActive ? 'fixed' : 'absolute',
+        inset: 0,
+        display: active ? 'flex' : 'none',
+        flexDirection: 'column',
+        bgcolor: '#0f172a',
+        zIndex: fsActive ? 13000 : 5,
+      }}
+    >
+      {/* 全屏状态：顶部边缘触发区 + 滑出悬浮工具栏 */}
+      {fsActive && (
+        <>
+          <Box
+            onMouseEnter={() => showFsBar(0)}
+            sx={{ position: 'fixed', top: 0, left: 0, right: 0, height: 6, zIndex: 13004 }}
+          />
+          <Box
+            onMouseEnter={() => { clearFsTimer(); setFsBarOpen(true) }}
+            onMouseLeave={() => scheduleHideFsBar(360)}
+            sx={{
+              position: 'fixed',
+              top: 0,
+              left: '50%',
+              transform: fsBarOpen ? 'translate(-50%, 10px)' : 'translate(-50%, -120%)',
+              opacity: fsBarOpen ? 1 : 0,
+              pointerEvents: fsBarOpen ? 'auto' : 'none',
+              transition: 'transform 180ms ease, opacity 180ms ease',
+              zIndex: 13005,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 0.9,
+              px: 1.5,
+              py: 0.55,
+              borderRadius: 2.5,
+              bgcolor: 'rgba(15, 23, 42, 0.88)',
+              backdropFilter: 'blur(12px)',
+              border: '1px solid rgba(255, 255, 255, 0.14)',
+              boxShadow: '0 10px 30px rgba(0, 0, 0, 0.45)',
+              color: '#f8fafc',
+              maxWidth: 'calc(100vw - 32px)',
+              userSelect: 'none',
+            }}
+          >
+            <Typography sx={{ fontSize: 13, fontWeight: 700, color: '#fff', flexShrink: 0 }}>{alias}</Typography>
+            <Tooltip title={connLabel}>
+              <Box sx={{
+                display: 'inline-flex', alignItems: 'center', gap: 0.35, minWidth: 0,
+                color: isLan ? '#4ade80' : isRelay ? '#fbbf24' : '#60a5fa',
               }}>
-                屏 {d.idx + 1}
+                {isRelay ? <ErrorOutline sx={{ fontSize: 15, flexShrink: 0 }} /> : <BoltRounded sx={{ fontSize: 16, flexShrink: 0 }} />}
+                <Typography variant="caption" noWrap sx={{ fontWeight: 600, color: 'inherit', maxWidth: 360 }}>
+                  {connLabel}
+                </Typography>
               </Box>
-            ))}
+            </Tooltip>
+            <Divider orientation="vertical" flexItem sx={{ borderColor: 'rgba(255,255,255,0.16)', my: 0.4 }} />
+            <Button
+              size="small"
+              startIcon={<FullscreenExitRounded sx={{ fontSize: 16 }} />}
+              onClick={() => onExitFullscreen?.()}
+              sx={{ color: '#f8fafc', fontWeight: 600, fontSize: 12.5, px: 1, py: 0.25, borderRadius: 1.5, textTransform: 'none', flexShrink: 0, '&:hover': { bgcolor: 'rgba(255,255,255,0.12)' } }}
+            >
+              退出全屏
+            </Button>
+            <Button
+              size="small"
+              startIcon={<FolderOpenOutlined sx={{ fontSize: 15 }} />}
+              onClick={() => { onExitFullscreen?.(); onBackToIde() }}
+              sx={{ color: '#cbd5e1', fontWeight: 600, fontSize: 12.5, px: 1, py: 0.25, borderRadius: 1.5, textTransform: 'none', flexShrink: 0, '&:hover': { bgcolor: 'rgba(255,255,255,0.12)', color: '#fff' } }}
+            >
+              返回文件
+            </Button>
+            <Button
+              size="small"
+              startIcon={<PowerSettingsNewRounded sx={{ fontSize: 15 }} />}
+              onClick={() => { onExitFullscreen?.(); onClose(false) }}
+              sx={{ color: '#fca5a5', fontWeight: 600, fontSize: 12.5, px: 1, py: 0.25, borderRadius: 1.5, textTransform: 'none', flexShrink: 0, '&:hover': { bgcolor: 'rgba(239,68,68,0.2)', color: '#fecaca' } }}
+            >
+              关闭远控
+            </Button>
           </Box>
-        )}
-        {clipTip && (
-          <Typography variant="caption" color="primary.main" noWrap sx={{ ml: 0.5 }}>{clipTip}</Typography>
-        )}
-        <Box sx={{ flex: 1 }} />
-        <Tooltip title="点击切换画质（均衡 / 高清 / 流畅）">
-          <Button size="small" variant="text" onClick={cycleQuality} disabled={status !== 'connected'}
-            sx={{ minWidth: 0, px: 0.7, py: 0.15, fontSize: 11.5, fontWeight: 600, color: 'text.secondary', textTransform: 'none' }}>
-            {quality === 'best' ? '高清' : quality === 'low' ? '流畅' : '均衡'}
-          </Button>
-        </Tooltip>
-        <Tooltip title={scaleFit ? '当前：自适应窗口缩放（点击切 1:1）' : '当前：1:1 原始像素（点击切自适应）'}>
-          <IconButton size="small" color={scaleFit ? 'primary' : 'default'} onClick={() => setScaleFit((v) => !v)}>
-            <AspectRatioRounded sx={{ fontSize: 17 }} />
-          </IconButton>
-        </Tooltip>
-        <Tooltip title="把本机剪贴板文字发送到远端桌面">
-          <IconButton size="small" disabled={status !== 'connected'} onClick={sendLocalClipboard}>
-            <ContentPasteRounded sx={{ fontSize: 16 }} />
-          </IconButton>
-        </Tooltip>
-        <Tooltip title="发送 Ctrl+Alt+Del">
-          <IconButton size="small" disabled={status !== 'connected'} onClick={sendCtrlAltDel}>
-            <KeyboardRounded sx={{ fontSize: 17 }} />
-          </IconButton>
-        </Tooltip>
-        <Tooltip title="重新连接桌面">
-          <IconButton size="small" onClick={onReconnect}>
-            <RefreshRounded sx={{ fontSize: 17 }} />
-          </IconButton>
-        </Tooltip>
-        <Button size="small" variant="text" startIcon={<FolderOpenOutlined sx={{ fontSize: 15 }} />} onClick={onBackToIde}
-          sx={{ minWidth: 0, px: 0.9, py: 0.25, fontSize: 12, fontWeight: 600, textTransform: 'none', borderRadius: 1.2 }}>
-          文件与终端
-        </Button>
-        <Tooltip title="断开桌面连接">
-          <IconButton size="small" onClick={() => onClose(false)}>
-            <CloseRounded sx={{ fontSize: 17 }} />
-          </IconButton>
-        </Tooltip>
-      </Box>
+        </>
+      )}
 
-      {/* 桌面画布区域（100% 占满红框剩余空间） */}
-      <Box sx={{ flex: 1, minHeight: 0, position: 'relative', overflow: scaleFit ? 'hidden' : 'auto', bgcolor: '#0f172a' }}>
+      {/* 桌面画布区域（100% 占满红框区域 / 全屏整屏） */}
+      <Box sx={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden', bgcolor: '#0f172a' }}>
         <div
           ref={rdWrapRef}
           tabIndex={0}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           onKeyDown={(e) => handleRdKey(e, true)}
           onKeyUp={(e) => handleRdKey(e, false)}
           style={{
             position: 'absolute', inset: 0, width: '100%', height: '100%',
             outline: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center',
-            overflow: scaleFit ? 'hidden' : 'auto',
+            overflow: 'hidden',
           }}
         >
           <canvas
             ref={rdCanvasRef}
             onMouseMove={onRdMouseMove}
-            onMouseDown={onRdMouseDown}
+            onMouseDown={(e) => { setFocused(true); onRdMouseDown(e) }}
             onMouseUp={onRdMouseUp}
             onWheel={onRdWheel}
             onContextMenu={(e) => e.preventDefault()}
-            style={scaleFit
-              ? { width: '100%', height: '100%', objectFit: 'contain', display: 'block', cursor: rdCursorCss }
-              : { display: 'block', cursor: rdCursorCss }}
+            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', cursor: rdCursorCss }}
           />
         </div>
         {status !== 'connected' && (

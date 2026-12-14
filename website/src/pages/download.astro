@@ -6,45 +6,14 @@ import WidgetWrapper from '~/components/ui/WidgetWrapper.astro';
 
 const metadata = {
   title: '下载',
-  description: '下载码境工具箱 Windows 版与 macOS 版（Apple 芯片 / Intel）。免费、开源、免管理员安装。',
+  description: '下载码境工具箱 Windows、macOS（自动识别 Apple 芯片与 Intel）与 Linux 版本。免费、开源、免管理员安装。',
 };
 
 const REPO = 'https://github.com/littlezuicat/CoderBox';
 // 兜底版本：页面加载后会去读最新版本号，读不到就用这里的。
-const FALLBACK_MAC = '2.0.139';
-
-const cards = [
-  {
-    id: 'win',
-    icon: 'tabler:brand-windows',
-    name: 'Windows',
-    sub: 'Windows 10 / 11 · 64 位',
-    href: '/toolbox/MajingToolbox.exe',
-    download: 'CoderBox-Setup.exe',
-    label: '下载安装包 (.exe)',
-    note: '全部功能。双击安装，免管理员权限。',
-  },
-  {
-    id: 'mac-arm',
-    icon: 'tabler:brand-apple',
-    name: 'macOS · Apple 芯片',
-    sub: 'M1 / M2 / M3 / M4 · macOS 12+',
-    href: `${REPO}/releases/download/v${FALLBACK_MAC}/CoderBox-${FALLBACK_MAC}-macos-arm64.dmg`,
-    download: '',
-    label: '下载 .dmg',
-    note: 'SSH 管理、实验记录、文件转换、PDF 修复。',
-  },
-  {
-    id: 'mac-x64',
-    icon: 'tabler:brand-apple',
-    name: 'macOS · Intel',
-    sub: 'Intel 处理器 · macOS 12+',
-    href: `${REPO}/releases/download/v${FALLBACK_MAC}/CoderBox-${FALLBACK_MAC}-macos-x86_64.dmg`,
-    download: '',
-    label: '下载 .dmg',
-    note: '功能同 Apple 芯片版。',
-  },
-];
+const FALLBACK_MAC = '2.0.196';
+const FALLBACK_ARM_URL = `${REPO}/releases/download/v${FALLBACK_MAC}/CoderBox-${FALLBACK_MAC}-macos-arm64.dmg`;
+const FALLBACK_X64_URL = `${REPO}/releases/download/v${FALLBACK_MAC}/CoderBox-${FALLBACK_MAC}-macos-x86_64.dmg`;
 ---
 
 <Layout metadata={metadata}>
@@ -62,25 +31,115 @@ const cards = [
     </p>
 
     <div class="grid gap-5 md:grid-cols-3">
-      {
-        cards.map((c) => (
-          <div class="flex flex-col rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-900/60">
-            <Icon name={c.icon} class="mb-4 h-10 w-10 text-primary" />
-            <h2 class="text-xl font-bold text-heading">{c.name}</h2>
-            <p class="mt-1 text-sm text-muted">{c.sub}</p>
-            <p class="mt-4 flex-1 text-sm text-muted">{c.note}</p>
-            <a
-              id={`dl-${c.id}`}
-              href={c.href}
-              {...(c.download ? { download: c.download } : {})}
-              class="btn-primary mt-6 inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 font-semibold"
-            >
-              <Icon name="tabler:download" class="h-5 w-5" />
-              {c.label}
-            </a>
-          </div>
-        ))
-      }
+      <!-- 1. Windows -->
+      <div
+        id="card-win"
+        class="relative flex flex-col rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition-shadow dark:border-slate-700 dark:bg-slate-900/60"
+      >
+        <div class="mb-4 flex items-center justify-between">
+          <Icon name="tabler:brand-windows" class="h-10 w-10 text-primary" />
+          <span
+            id="badge-win"
+            class="hidden rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary"
+          >
+            当前系统
+          </span>
+        </div>
+        <h2 class="text-xl font-bold text-heading">Windows</h2>
+        <p class="mt-1 text-sm text-muted">Windows 10 / 11 · 64 位</p>
+        <p class="mt-4 flex-1 text-sm text-muted">全部功能。双击安装，免管理员权限。</p>
+        <a
+          id="dl-win"
+          href="/toolbox/MajingToolbox.exe"
+          download="CoderBox-Setup.exe"
+          class="btn-primary mt-6 inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 font-semibold"
+        >
+          <Icon name="tabler:download" class="h-5 w-5" />
+          <span>下载安装包 (.exe)</span>
+        </a>
+        <p class="mt-2.5 min-h-[1.25rem] text-center text-xs text-muted">支持增量自动更新</p>
+      </div>
+
+      <!-- 2. macOS（自动识别 Apple 芯片 / Intel） -->
+      <div
+        id="card-mac"
+        class="relative flex flex-col rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition-shadow dark:border-slate-700 dark:bg-slate-900/60"
+      >
+        <div class="mb-4 flex items-center justify-between">
+          <Icon name="tabler:brand-apple" class="h-10 w-10 text-primary" />
+          <span
+            id="badge-mac"
+            class="hidden rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary"
+          >
+            当前系统
+          </span>
+        </div>
+        <h2 class="text-xl font-bold text-heading">macOS</h2>
+        <p id="mac-sub" class="mt-1 text-sm text-muted">Apple 芯片 / Intel · macOS 12+</p>
+        <p class="mt-4 flex-1 text-sm text-muted">SSH 管理、实验记录、文件转换、PDF 修复。自动匹配本机芯片架构。</p>
+        <a
+          id="dl-mac"
+          href={FALLBACK_ARM_URL}
+          class="btn-primary mt-6 inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 font-semibold"
+        >
+          <Icon name="tabler:download" class="h-5 w-5" />
+          <span id="dl-mac-label">下载 Apple 芯片版 (.dmg)</span>
+        </a>
+        <p class="mt-2.5 min-h-[1.25rem] text-center text-xs text-muted">
+          <a id="dl-mac-alt" href={FALLBACK_X64_URL} class="underline decoration-slate-400/70 underline-offset-2 hover:text-heading">
+            Intel 芯片？点击下载 Intel 版 (.dmg)
+          </a>
+        </p>
+      </div>
+
+      <!-- 3. Linux -->
+      <div
+        id="card-linux"
+        class="relative flex flex-col rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition-shadow dark:border-slate-700 dark:bg-slate-900/60"
+      >
+        <div class="mb-4 flex items-center justify-between">
+          <svg
+            class="h-10 w-10 text-primary"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M8 7a4 4 0 0 1 8 0c0 1.6.5 2.8 1.4 4.2c.9 1.4 1.6 2.8 1.6 4.6c0 2.3-1.4 3.9-3.6 4.2" />
+            <path d="M8 7c0 1.6-.5 2.8-1.4 4.2C5.7 12.6 5 14 5 15.8c0 2.3 1.4 3.9 3.6 4.2" />
+            <path d="M9.2 13.2c-.8 1.1-1.2 2.2-1.2 3.4c0 1.9 1.6 3.4 4 3.4s4-1.5 4-3.4c0-1.2-.4-2.3-1.2-3.4" />
+            <path d="M10.5 9.2L12 10.6l1.5-1.4" />
+            <circle cx="10.2" cy="7.2" r=".7" fill="currentColor" stroke="none" />
+            <circle cx="13.8" cy="7.2" r=".7" fill="currentColor" stroke="none" />
+            <path d="M7.5 20.5h3.5" />
+            <path d="M13 20.5h3.5" />
+          </svg>
+          <span
+            id="badge-linux"
+            class="hidden rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary"
+          >
+            当前系统
+          </span>
+        </div>
+        <h2 class="text-xl font-bold text-heading">Linux</h2>
+        <p id="linux-sub" class="mt-1 text-sm text-muted">Ubuntu / Debian / Arch · 64 位</p>
+        <p id="linux-note" class="mt-4 flex-1 text-sm text-muted">Linux 桌面安装包适配中，敬请期待。当前可通过源码在 Linux 本地运行。</p>
+        <a
+          id="dl-linux"
+          href={REPO}
+          target="_blank"
+          rel="noopener"
+          class="mt-6 inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-slate-50 px-5 py-3 font-semibold text-heading transition-colors hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800/70 dark:hover:bg-slate-800"
+        >
+          <Icon id="dl-linux-ico-gh" name="tabler:brand-github" class="h-5 w-5" />
+          <Icon id="dl-linux-ico-dl" name="tabler:download" class="hidden h-5 w-5" />
+          <span id="dl-linux-label">敬请期待 · 查看源码</span>
+        </a>
+        <p id="linux-foot" class="mt-2.5 min-h-[1.25rem] text-center text-xs text-muted">AppImage / .deb 即将上线</p>
+      </div>
     </div>
 
     <div class="mt-12 grid gap-5 md:grid-cols-2">
@@ -117,9 +176,102 @@ const cards = [
   </WidgetWrapper>
 </Layout>
 
-<script define:vars={{ REPO, FALLBACK_MAC }}>
+<script define:vars={{ REPO, FALLBACK_ARM_URL, FALLBACK_X64_URL }}>
   const $ = (id) => document.getElementById(id);
   const mb = (n) => (n / 1048576).toFixed(0) + ' MB';
+
+  const macUrls = { arm64: FALLBACK_ARM_URL, x86_64: FALLBACK_X64_URL };
+  let detectedOs = '';
+  let detectedMacArch = null; // 'arm64' | 'x86_64' | null
+
+  function detectVisitorOS() {
+    const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+    const ua = (navigator.userAgent || '').toLowerCase();
+    if (plat.includes('win') || ua.includes('windows')) return 'win';
+    if (plat.includes('mac') || ua.includes('macintosh') || ua.includes('mac os x')) return 'mac';
+    if ((plat.includes('linux') || ua.includes('linux')) && !ua.includes('android')) return 'linux';
+    return '';
+  }
+
+  function detectMacGpuArch() {
+    try {
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+      if (!gl) return null;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const renderer = String(
+        (ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '') || gl.getParameter(gl.RENDERER) || ''
+      );
+      if (/apple\s*(m\d|gpu)/i.test(renderer) && !/intel|amd|radeon|nvidia/i.test(renderer)) return 'arm64';
+      if (/intel|amd|radeon|nvidia/i.test(renderer)) return 'x86_64';
+    } catch {
+      // 忽略 WebGL 受限环境
+    }
+    return null;
+  }
+
+  async function detectMacArch() {
+    const qArch = new URLSearchParams(location.search).get('arch');
+    if (qArch === 'arm64' || qArch === 'x86_64') return qArch;
+    try {
+      if (navigator.userAgentData?.getHighEntropyValues) {
+        const hi = await navigator.userAgentData.getHighEntropyValues(['architecture', 'platform']);
+        const arch = String(hi.architecture || '').toLowerCase();
+        if (arch === 'arm') return 'arm64';
+        if (arch === 'x86') return 'x86_64';
+      }
+    } catch {
+      // 回退到 WebGL 识别
+    }
+    return detectMacGpuArch();
+  }
+
+  function highlightCurrentOs(os) {
+    const map = { win: ['card-win', 'badge-win'], mac: ['card-mac', 'badge-mac'], linux: ['card-linux', 'badge-linux'] };
+    const pair = map[os];
+    if (!pair) return;
+    const card = $(pair[0]);
+    const badge = $(pair[1]);
+    if (card) card.classList.add('ring-2', 'ring-primary/40', 'border-primary/40');
+    if (badge) badge.classList.remove('hidden');
+  }
+
+  function applyMacSelection() {
+    const mainBtn = $('dl-mac');
+    const mainLbl = $('dl-mac-label');
+    const altLink = $('dl-mac-alt');
+    const subEl = $('mac-sub');
+    if (!mainBtn || !mainLbl || !altLink || !subEl) return;
+
+    const isIntel = detectedMacArch === 'x86_64';
+    mainBtn.href = isIntel ? macUrls.x86_64 : macUrls.arm64;
+    altLink.href = isIntel ? macUrls.arm64 : macUrls.x86_64;
+
+    if (detectedOs === 'mac' && detectedMacArch) {
+      subEl.textContent = isIntel
+        ? '已自动识别为 Intel 处理器 · macOS 12+'
+        : '已自动识别为 Apple 芯片（M1–M4）· macOS 12+';
+      mainLbl.textContent = isIntel ? '下载 Intel 版 (.dmg)' : '下载 Apple 芯片版 (.dmg)';
+      altLink.textContent = isIntel ? '需要 Apple 芯片版？点击下载 (.dmg)' : '需要 Intel 版？点击下载 (.dmg)';
+    } else if (isIntel) {
+      subEl.textContent = 'Intel 处理器 · macOS 12+';
+      mainLbl.textContent = '下载 Intel 版 (.dmg)';
+      altLink.textContent = 'Apple 芯片？点击下载 Apple 芯片版 (.dmg)';
+    } else {
+      subEl.textContent = 'Apple 芯片 / Intel · macOS 12+';
+      mainLbl.textContent = '下载 Apple 芯片版 (.dmg)';
+      altLink.textContent = 'Intel 芯片？点击下载 Intel 版 (.dmg)';
+    }
+  }
+
+  (async () => {
+    detectedOs = detectVisitorOS();
+    highlightCurrentOs(detectedOs);
+    if (detectedOs === 'mac' || new URLSearchParams(location.search).has('arch')) {
+      detectedMacArch = await detectMacArch();
+    }
+    applyMacSelection();
+  })();
 
   // 版本号、大小、校验值、更新说明：来自分发服务器上的 version.json（和程序自动更新读的是同一份）
   fetch('/toolbox/version.json', { cache: 'no-store' })
@@ -136,14 +288,33 @@ const cards = [
       $('dl-notes').textContent = '暂时读取不到更新说明。';
     });
 
-  // macOS 安装包放在 GitHub Releases，文件名带版本号：读最新版本，读不到就用页面里的兜底链接
+  // macOS 与 Linux 安装包放在 GitHub Releases：自动拉取最新下载链接
   fetch('https://api.github.com/repos/littlezuicat/CoderBox/releases/latest')
     .then((r) => r.json())
     .then((rel) => {
       for (const a of rel.assets || []) {
-        if (/macos-arm64\.dmg$/.test(a.name)) $('dl-mac-arm').href = a.browser_download_url;
-        if (/macos-x86_64\.dmg$/.test(a.name)) $('dl-mac-x64').href = a.browser_download_url;
+        if (/macos-arm64\.dmg$/i.test(a.name)) macUrls.arm64 = a.browser_download_url;
+        if (/macos-x86_64\.dmg$/i.test(a.name)) macUrls.x86_64 = a.browser_download_url;
+        if (/linux.*\.(AppImage|deb|tar\.gz)$/i.test(a.name)) {
+          const btn = $('dl-linux');
+          const lbl = $('dl-linux-label');
+          const foot = $('linux-foot');
+          const note = $('linux-note');
+          if (btn && lbl) {
+            btn.href = a.browser_download_url;
+            btn.removeAttribute('target');
+            btn.removeAttribute('rel');
+            btn.className = 'btn-primary mt-6 inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 font-semibold';
+            $('dl-linux-ico-gh')?.classList.add('hidden');
+            $('dl-linux-ico-dl')?.classList.remove('hidden');
+            const ext = a.name.endsWith('.AppImage') ? '.AppImage' : a.name.endsWith('.deb') ? '.deb' : '.tar.gz';
+            lbl.textContent = '下载 Linux 版 (' + ext + ')';
+            if (note) note.textContent = 'SSH 管理、文件传输、远程桌面与实验记录。';
+            if (foot) foot.textContent = a.size ? '安装包 ' + mb(a.size) : '';
+          }
+        }
       }
+      applyMacSelection();
     })
     .catch(() => {});
 </script>

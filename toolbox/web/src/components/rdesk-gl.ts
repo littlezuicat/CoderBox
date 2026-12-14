@@ -209,8 +209,9 @@ void main() {
 }
 `
 
-// 方案 2 Pass 2：AMD FidelityFX FSR 1.0 RCAS（Robust Contrast-Adaptive Sharpening）
-// 针对桌面/代码文字优化：对压缩发糊的边缘强力拉回锐度，对高反差细字自动收敛避免白边过冲。
+// 方案 2 / 通用锐化 Pass 2：针对桌面文字（白底黑字 + 暗底白字）优化的 AMD FidelityFX CAS 对比度自适应锐化
+// 修复原版游戏向 RCAS 在纯白桌面背景（mx4≈1.0）下权重归零导致白底文字不锐化的问题，
+// 同时保持中心 5-tap 局部对比度收敛，杜绝过冲白边。
 const FS_FSR_RCAS = `#version 300 es
 precision highp float;
 uniform sampler2D uEasu;
@@ -232,23 +233,19 @@ void main() {
   vec3 f = texelFetch(uEasu, clamp(p + ivec2( 1,  0), ivec2(0), maxP), 0).rgb;
   vec3 h = texelFetch(uEasu, clamp(p + ivec2( 0,  1), ivec2(0), maxP), 0).rgb;
 
-  float bL = luma(b), dL = luma(d), eL = luma(e), fL = luma(f), hL = luma(h);
-  float nz = 0.25 * (bL + dL + fL + hL) - eL;
-  float range = max(max(max(bL, dL), max(fL, hL)), eL) - min(min(min(bL, dL), min(fL, hL)), eL);
-  nz = clamp(abs(nz) / max(range, 1e-5), 0.0, 1.0);
-  nz = -0.5 * nz + 1.0;
+  vec3 mn = min(min(min(b, d), min(f, h)), e);
+  vec3 mx = max(max(max(b, d), max(f, h)), e);
 
-  vec3 mn4 = min(min(b, d), min(f, h));
-  vec3 mx4 = max(max(b, d), max(f, h));
-  vec2 peakC = vec2(1.0, -4.0);
-  vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-5));
-  vec3 hitMax = (peakC.x - mx4) / min(4.0 * mn4 + peakC.y, vec3(-1e-5));
-  vec3 lobeRGB = max(-hitMin, hitMax);
-  float lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * uSharpness;
-  lobe *= nz;
+  // AMD CAS 局部自适应权重 + 针对白底细字/高反差文字边缘的梯度保底
+  vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0);
+  float edge = max(max(abs(luma(b) - luma(e)), abs(luma(h) - luma(e))),
+                   max(abs(luma(d) - luma(e)), abs(luma(f) - luma(e))));
+  float edgeBoost = smoothstep(0.03, 0.22, edge) * 0.62;
+  vec3 casW = max(sqrt(amp), vec3(edgeBoost));
 
-  float rcpL = 1.0 / (4.0 * lobe + 1.0);
-  vec3 col = clamp((lobe * (b + d + f + h) + e) * rcpL, 0.0, 1.0);
+  float peak = -1.0 / mix(8.0, 4.15, clamp(uSharpness, 0.0, 1.0));
+  vec3 w = casW * peak;
+  vec3 col = clamp((w * (b + d + f + h) + e) / (4.0 * w + 1.0), 0.0, 1.0);
   fragColor = vec4(col, 1.0);
 }
 `
@@ -520,13 +517,13 @@ export class RdeskGlRenderer {
 
     gl.bindVertexArray(this.vao)
 
+    // 局域网与公网均走两阶段 GPU 锐化管线：
+    // · 局域网（mode === 'lan'）：Pass 1 高精度抗振铃 Catmull-Rom（1:1 时无损直通）到 FBO + Pass 2 桌面级 AMD CAS 锐化（0.76）
+    // · 公网（mode === 'fsr'）：Pass 1 AMD FSR 1.0 EASU 12-tap 边缘自适应超分到 FBO + Pass 2 桌面级强 AMD CAS 锐化（0.94）
+    this.ensureFbo(vw, vh)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.easuFbo)
+    gl.viewport(0, 0, vw, vh)
     if (mode === 'lan') {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-      gl.viewport(0, 0, cw, ch)
-      gl.clearColor(br, bg, bb, 1.0)
-      gl.clear(gl.COLOR_BUFFER_BIT)
-      this.drawFrameDividers(cw, ch, vx, vy, vw, vh)
-      gl.viewport(vx, vy, vw, vh)
       gl.useProgram(this.progLan)
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, this.srcTex)
@@ -534,19 +531,14 @@ export class RdeskGlRenderer {
       gl.uniform2f(this.uLanSrcSize, this.srcW, this.srcH)
       gl.uniform2f(this.uLanOutSize, vw, vh)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
-      return
+    } else {
+      gl.useProgram(this.progEasu)
+      gl.activeTexture(gl.TEXTURE0)
+      gl.bindTexture(gl.TEXTURE_2D, this.srcTex)
+      gl.uniform1i(this.uEasuSrc, 0)
+      gl.uniform2f(this.uEasuSrcSize, this.srcW, this.srcH)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
-
-    // 方案 2：公网模式 → Pass 1 (AMD FSR 1.0 EASU 边缘自适应超分到 FBO) + Pass 2 (AMD RCAS 对比度自适应锐化到屏幕)
-    this.ensureFbo(vw, vh)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.easuFbo)
-    gl.viewport(0, 0, vw, vh)
-    gl.useProgram(this.progEasu)
-    gl.activeTexture(gl.TEXTURE0)
-    gl.bindTexture(gl.TEXTURE_2D, this.srcTex)
-    gl.uniform1i(this.uEasuSrc, 0)
-    gl.uniform2f(this.uEasuSrcSize, this.srcW, this.srcH)
-    gl.drawArrays(gl.TRIANGLES, 0, 3)
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.viewport(0, 0, cw, ch)
@@ -559,7 +551,7 @@ export class RdeskGlRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.easuTex)
     gl.uniform1i(this.uRcasTex, 0)
     gl.uniform2f(this.uRcasOutSize, vw, vh)
-    gl.uniform1f(this.uRcasSharp, 0.86)
+    gl.uniform1f(this.uRcasSharp, mode === 'lan' ? 0.76 : 0.94)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
   }
 

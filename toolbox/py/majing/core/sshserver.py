@@ -1259,6 +1259,7 @@ class ShareServer:
             # 已授权主控请求远程桌面参数：按需启动隔离便携 RustDesk 宿主并返回一次性会话密码与网络信息（兼容 JSON 反向内网直连参数）
             arg_str = stripped[len("__MAJING_RDESK_PREP__"):].strip()
             caller_ip, caller_lans, rev_port, rev_tok = "", [], 0, ""
+            caller_name, caller_avatar = "", ""
             if arg_str.startswith("{"):
                 try:
                     ao = json.loads(arg_str)
@@ -1267,6 +1268,8 @@ class ShareServer:
                         caller_lans = ao.get("caller_lan_ips") or []
                         rev_port = int(ao.get("rev_port") or 0)
                         rev_tok = str(ao.get("rev_token") or "").strip()
+                        caller_name = str(ao.get("caller_name") or "").strip()
+                        caller_avatar = str(ao.get("caller_avatar") or "").strip()
                 except Exception:                            # noqa: BLE001
                     pass
             elif arg_str:
@@ -1278,6 +1281,8 @@ class ShareServer:
                     caller_lan_ips=caller_lans,
                     rev_port=rev_port,
                     rev_token=rev_tok,
+                    caller_name=caller_name,
+                    caller_avatar=caller_avatar,
                 )
             except Exception as e:                             # noqa: BLE001
                 res = {"ok": False, "error": "启动远程桌面失败：%s" % e}

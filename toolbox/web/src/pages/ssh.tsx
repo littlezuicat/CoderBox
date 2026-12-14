@@ -754,20 +754,40 @@ const TERM_THEME = {
 
 function TermSession({ alias, visible, onResult, initCd }: { alias: string; visible: boolean; onResult?: PaneResult; initCd?: string }) {
   const box = useRef<HTMLDivElement>(null)
-  const S = useRef<{ term?: Terminal; fit?: FitAddon; id: string | null; buf: { id: string; data: string }[] }>({ id: null, buf: [] })
-  const [status, setStatus] = useState<'connecting' | 'on' | 'closed'>('connecting')
+  const S = useRef<{ term?: Terminal; fit?: FitAddon; id: string | null; buf: { id: string; data: string }[]; alive: boolean; started: boolean; lastCols: number; lastRows: number; retry?: { n: number; until: number; timer?: number } }>({ id: null, buf: [], alive: true, started: false, lastCols: 0, lastRows: 0 })
+  const [status, setStatus] = useState<'connecting' | 'on' | 'closed' | 'retry'>('connecting')
   const [msg, setMsg] = useState('')
   const termDark = useTheme().palette.mode === 'dark'
   const darkRef = useRef(termDark)
 
-  const connect = async () => {
+  const stopRetry = () => { const s = S.current; if (s.retry?.timer) clearTimeout(s.retry.timer); s.retry = undefined }
+  // 连接断了（对方重启、网络断）自动重连：间隔 1、2、3、5 秒…，最多试 5 分钟；shell 自己退出（敲 exit）不重连
+  const autoRetry = () => {
+    const s = S.current
+    if (!s.alive) return
+    const r = s.retry || (s.retry = { n: 0, until: Date.now() + 5 * 60_000 })
+    if (Date.now() > r.until) { stopRetry(); setStatus('closed'); s.term?.write('\x1b[90m[重连超过 5 分钟没成功，已停止]\x1b[0m\r\n'); return }
+    const wait = [1000, 2000, 3000][r.n] ?? 5000
+    r.n++; setStatus('retry'); setMsg(`第 ${r.n} 次重连`)
+    r.timer = window.setTimeout(() => { if (S.current.alive && S.current.retry === r) connect(true) }, wait)
+  }
+  const connect = async (auto = false) => {
     const s = S.current; const term = s.term!
-    setStatus('connecting'); setMsg('')
-    s.fit?.fit()
+    if (!term) return
+    s.started = true
+    if (!auto) stopRetry()
+    setStatus(auto ? 'retry' : 'connecting'); if (!auto) setMsg('')
+    if (box.current && box.current.offsetParent) { try { s.fit?.fit() } catch { /* */ } }
+    s.lastCols = term.cols; s.lastRows = term.rows
     const r = await api.term_open(alias, term.cols, term.rows)
+    if (!s.alive) { if (r.ok) api.term_close(r.id); return }
     onResult?.(alias, !!r.ok, !!r.conn, r.error)
-    if (!r.ok) { setStatus('closed'); setMsg(r.error || '连接失败'); return }
-    s.id = r.id; setStatus('on')
+    if (!r.ok) {
+      if (auto && s.retry) { autoRetry(); return }
+      setStatus('closed'); setMsg(r.error || '连接失败'); return
+    }
+    if (auto) term.write('\x1b[32m[已重新连接]\x1b[0m\r\n')
+    stopRetry(); s.id = r.id; setStatus('on')
     s.buf.filter((x) => x.id === r.id).forEach((x) => term.write(x.data)); s.buf = []
     if (initCd && !/^\/[A-Za-z]:/.test(initCd)) { const dir = initCd; api.term_input(r.id, "cd '" + dir.replace(/'/g, "'\\''") + "' && clear\n") }      // 从文件树“在此打开终端”来的：进到那个目录（Windows 主机暂不处理）
     term.focus()
@@ -778,26 +798,46 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
       theme: TERM_THEME[darkRef.current ? 'dark' : 'light'],
     })
     const fit = new FitAddon(); term.loadAddon(fit); term.open(box.current!)
-    S.current.term = term; S.current.fit = fit
+    S.current.term = term; S.current.fit = fit; S.current.started = false; S.current.lastCols = 0; S.current.lastRows = 0
     term.onData((d) => { if (S.current.id) api.term_input(S.current.id, d) })
-    term.onResize(({ cols, rows }) => { if (S.current.id) api.term_resize(S.current.id, cols, rows) })
+    term.onResize(({ cols, rows }) => {
+      const s = S.current
+      if (!s.id || (cols === s.lastCols && rows === s.lastRows)) return
+      s.lastCols = cols; s.lastRows = rows
+      api.term_resize(s.id, cols, rows)
+    })
     term.attachCustomKeyEventHandler((e) => {      // 选中文字时 Ctrl+C 是复制；Ctrl+Shift+C/V 也可用
       if (e.type === 'keydown' && e.ctrlKey && (e.key === 'c' || e.key === 'C') && (term.hasSelection() || e.shiftKey)) { navigator.clipboard?.writeText(term.getSelection()); return false }
       return true
     })
     const ro = new ResizeObserver(() => { if (box.current && box.current.offsetParent) { try { fit.fit() } catch { /* 隐藏时忽略 */ } } })
     ro.observe(box.current!)
-    connect()
-    return () => { ro.disconnect(); if (S.current.id) api.term_close(S.current.id); term.dispose() }
+    S.current.alive = true
+    return () => { S.current.alive = false; S.current.started = false; stopRetry(); ro.disconnect(); if (S.current.id) api.term_close(S.current.id); S.current.id = null; term.dispose() }
   }, [alias])
   useEffect(() => { darkRef.current = termDark; if (S.current.term) S.current.term.options.theme = TERM_THEME[termDark ? 'dark' : 'light'] }, [termDark])      // 切换主题时终端跟着换
-  useEffect(() => { if (visible) setTimeout(() => { try { S.current.fit?.fit() } catch { /* */ } S.current.term?.focus() }, 30) }, [visible])
+  useEffect(() => {
+    if (!visible) return
+    const t = window.setTimeout(() => {
+      const s = S.current
+      if (!s.alive) return
+      if (box.current && box.current.offsetParent) { try { s.fit?.fit() } catch { /* */ } }
+      if (!s.started) { void connect(); return }
+      s.term?.focus()
+    }, 30)
+    return () => window.clearTimeout(t)
+  }, [visible, alias])
 
   useEvent('term:data', (d: any) => { const s = S.current; if (s.id === d.id) s.term?.write(d.data); else if (!s.id) s.buf.push(d) })
   useEvent('term:close', (d: any) => {
     const s = S.current
     if (s.id !== d.id) return
-    s.id = null; setStatus('closed'); setMsg(d.reason || '')
+    s.id = null
+    if (!d.exited && s.alive) {          // 掉线：自动重连
+      s.term?.write('\r\n\x1b[33m[连接断开，正在自动重连…]\x1b[0m\r\n')
+      autoRetry(); return
+    }
+    setStatus('closed'); setMsg(d.reason || '')
     s.term?.write('\r\n\x1b[90m[连接已关闭]\x1b[0m\r\n')
   })
 
@@ -806,10 +846,11 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
       <Box sx={{ flex: 1, minHeight: 0, bgcolor: TERM_THEME[termDark ? 'dark' : 'light'].background, borderRadius: 2, p: 1, overflow: 'hidden', position: 'relative' }}>
         <div ref={box} style={{ width: '100%', height: '100%' }} />
         {status === 'connecting' && <Typography variant="caption" sx={{ position: 'absolute', top: 12, left: 16, color: termDark ? '#9aa0ad' : '#6e7781' }}>正在连接…</Typography>}
+        {status === 'retry' && <Typography variant="caption" sx={{ position: 'absolute', top: 8, right: 14, px: 1, py: 0.25, borderRadius: 1, bgcolor: 'warning.main', color: 'warning.contrastText' }}>连接断开，自动重连中（{msg}）</Typography>}
       </Box>
       {status === 'closed' && (
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mt: 1 }}>
-          <Button size="small" variant="contained" sx={rounded} onClick={connect}>重新连接</Button>
+          <Button size="small" variant="contained" sx={rounded} onClick={() => connect()}>重新连接</Button>
           {msg && <Typography variant="caption" color="text.secondary" sx={{ userSelect: 'text' }}>{softMsg(msg)}</Typography>}
         </Box>
       )}
@@ -1585,7 +1626,6 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const preview = Boolean(initialFile)
   const [ideHosts, setIdeHosts] = useState<string[]>([])         // 新布局：打开过的主机（各自保留文件树、编辑器、终端）
   const [hosts, setHosts] = useState<Host[]>([])
-  const [keyOn, setKeyOn] = useState<string | null>(null)      // 正在配置通用密钥的主机
   const [cfg, setCfg] = useState('')
   const [err, setErr] = useState('')
   const [sel, setSel] = useState(initialHost)
@@ -1716,6 +1756,8 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   useEvent('share:state', (d: any) => setShare(d))
   // 多端云同步拉到远端变更后自动无感刷新主机列表
   useEvent('hosts:synced', () => { load().then((l) => { if (l && active) checkAll(l, true) }) })
+  // 后台自动配好通用密钥后静默刷新主机与密钥徽标
+  useEvent('ssh:keyauto', (e: any) => { if (e?.ok && e?.alias) { load().then(() => checkOne(e.alias)) } })
   // 先走公网连上了、内网随后也通了：自动换成内网，状态点和地址跟着刷新
   useEvent('ssh:route', (d: any) => setChk((c) => (c[d.alias]?.st === 'ok' ? { ...c, [d.alias]: { ...c[d.alias], internal: !!d.internal, addr: d.addr, via: d.via ?? c[d.alias].via } } : c)))
   useEffect(() => { api.share_info().then(setShare) }, [])
@@ -1877,15 +1919,6 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   useEffect(() => { if (sel && tab === 0) setFileHosts((l) => (l.includes(sel) ? l : [...l, sel])) }, [sel, tab])
   useEffect(() => { if (sel && tab === 1) setTermHosts((l) => (l.includes(sel) ? l : [...l, sel])) }, [sel, tab])
 
-  // 点主机右边的“+密钥”：写入通用公钥、验证、改用通用密钥登录（旧密钥不动）
-  const addKey = async (alias: string) => {
-    setKeyOn(alias); setNote('')
-    const r = await api.ssh_key_one(alias)
-    setKeyOn(null)
-    setNote(r.ok ? `${alias}：已配置通用密钥，之后用密钥登录。` : `${alias}：配置密钥没成功：${r.error}`)
-    await load()
-    checkOne(alias)
-  }
   const onSaved = (h: Host, n: string) => {
     setNote(n)
     setChk((c) => { const x = { ...c }; delete x[dlg?.host?.alias || '']; delete x[h.alias]; return x })       // 改过的主机状态先作废，保存后马上自动重测这一台
@@ -2111,13 +2144,6 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                           ? <GpuMini sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} fallback={c?.st === 'ok' ? '等待采样…' : '未连接'} />
                           : <Typography noWrap variant="caption" color="text.secondary">{c?.st === 'bad' ? '未连接' : target(c?.st === 'ok' && c.addr ? { ...h, host: c.addr.host, port: c.addr.port } : h)}</Typography>}
                     </Box>
-                    {c?.st === 'ok' && (!h.common_key || c.via !== 'key') && (
-                      <Tooltip title={keyOn === h.alias ? '正在配置通用密钥…' : '配置通用密钥并改用它登录（旧密钥不动）'}>
-                        <span><IconButton size="small" disabled={!!keyOn} onClick={(e) => { e.stopPropagation(); addKey(h.alias) }} sx={{ position: 'relative' }}>
-                          {keyOn === h.alias ? <CircularProgress size={16} /> : <><VpnKeyOutlined fontSize="small" /><AddRounded sx={{ position: 'absolute', right: 1, top: 1, fontSize: 11, bgcolor: 'background.paper', borderRadius: '50%', color: 'primary.main' }} /></>}
-                        </IconButton></span>
-                      </Tooltip>
-                    )}
                     {!ide && <Tooltip title="打开命令行"><IconButton size="small" onClick={(e) => { e.stopPropagation(); openTerm(h.alias) }}><TerminalOutlined fontSize="small" /></IconButton></Tooltip>}
                     <Tooltip title="编辑"><IconButton size="small" onClick={(e) => { e.stopPropagation(); setDlg({ host: h }) }}><EditOutlined fontSize="small" /></IconButton></Tooltip>
                     </Box>

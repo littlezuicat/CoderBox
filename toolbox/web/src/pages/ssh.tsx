@@ -5,6 +5,8 @@ import DragIndicatorRounded from '@mui/icons-material/DragIndicatorRounded'
 import ArrowUpwardRounded from '@mui/icons-material/ArrowUpwardRounded'
 import UndoRounded from '@mui/icons-material/UndoRounded'
 import CheckCircleOutline from '@mui/icons-material/CheckCircleOutline'
+import CheckRounded from '@mui/icons-material/CheckRounded'
+import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded'
 import CreateNewFolderOutlined from '@mui/icons-material/CreateNewFolderOutlined'
 import DownloadOutlined from '@mui/icons-material/DownloadOutlined'
 import DriveFolderUploadOutlined from '@mui/icons-material/DriveFolderUploadOutlined'
@@ -964,15 +966,23 @@ function SysSshdBlock({ open }: { open: boolean }) {
 }
 
 function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean; st: any; hosts: Host[]; onClose: () => void; onConnected: (h: Host, note: string, rdesk?: any) => void }) {
-  const [role, setRole] = useState<0 | 1>(0)           // 0 = 我是被控，1 = 我是主控
-  // 被控端：可选长期密码（本机可查看）
-  const [unPw, setUnPw] = useState('')
-  const [unDirty, setUnDirty] = useState(false)
-  const [unShow, setUnShow] = useState(false)
+  const dark = useTheme().palette.mode === 'dark'
+  // 上半区（本机被控）：设备 ID + 临时/长期密码下拉切换与独立设置弹窗
+  const [pwView, setPwView] = useState<'temp' | 'perm'>('temp')
+  const [pwAnchor, setPwAnchor] = useState<HTMLElement | null>(null)
+  const [showHostPw, setShowHostPw] = useState(true)
+  const [copiedKey, setCopiedKey] = useState<'' | 'id' | 'pw'>('')
+  const copyTimerRef = useRef<number | null>(null)
+  // 长期密码设置弹窗（类 ToDesk 设置安全密码）
+  const [unDlgOpen, setUnDlgOpen] = useState(false)
+  const [unPw1, setUnPw1] = useState('')
+  const [unPw2, setUnPw2] = useState('')
+  const [unShow1, setUnShow1] = useState(false)
+  const [unShow2, setUnShow2] = useState(false)
   const [unBusy, setUnBusy] = useState(false)
-  const [unMsg, setUnMsg] = useState<{ ok: boolean; t: string } | null>(null)
+  const [unErr, setUnErr] = useState('')
   const [macPerms, setMacPerms] = useState<{ supported: boolean; screen: boolean; accessibility: boolean } | null>(null)
-  // 我是主控表单
+  // 下半区（远程控制设备）：主控连接表单
   const [alias, setAlias] = useState('')
   const [inputId, setInputId] = useState('')
   const [ctlPw, setCtlPw] = useState('')
@@ -988,14 +998,22 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   const ctlPwRef = useRef(''); ctlPwRef.current = ctlPw
 
   const savedUnPw = String(st?.unattended_pw || '')
-  const unSyncedRef = useRef<string | null>(null)
+  const hasUnPw = !!st?.has_unattended_pw
+
+  const copyText = (key: 'id' | 'pw', text: string) => {
+    if (!text) return
+    navigator.clipboard?.writeText(text).catch(() => {})
+    setCopiedKey(key)
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = window.setTimeout(() => { setCopiedKey(''); copyTimerRef.current = null }, 1500)
+  }
 
   useEffect(() => {
     if (open) {
       api.rdesk_mac_perms?.().then((p: any) => { if (p && typeof p.supported === 'boolean') setMacPerms(p) }).catch(() => {})
     } else {
-      unSyncedRef.current = null
-      setUnPw(''); setUnDirty(false); setUnShow(false); setUnMsg(null)
+      setPwAnchor(null); setUnDlgOpen(false); setUnPw1(''); setUnPw2(''); setUnShow1(false); setUnShow2(false); setUnErr('')
+      setCopiedKey(''); setShowHostPw(true)
       setAlias(''); setInputId(''); setCtlPw(''); setCtlPwShow(false)
       setBusy(false); setStep(''); setCtlProg(null); setCtlErr(''); setNeedLogin(false); setLoginBusy(false)
       wantDesktopRef.current = false
@@ -1003,12 +1021,8 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   }, [open])
 
   useEffect(() => {
-    if (!open) return
-    if (unSyncedRef.current !== savedUnPw) {
-      unSyncedRef.current = savedUnPw
-      if (!unDirty) setUnPw(savedUnPw)
-    }
-  }, [open, savedUnPw, unDirty])
+    if (!hasUnPw && pwView === 'perm') setPwView('temp')
+  }, [hasUnPw, pwView])
 
   useEffect(() => {
     if (!open || !ctlErr) return
@@ -1023,18 +1037,41 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
     return () => window.clearTimeout(id)
   }, [open, ctlErr])
 
-  const saveUnattended = async (pw: string) => {
-    const trimmed = pw.trim()
-    setUnBusy(true); setUnMsg(null)
-    const r = await api.share_set_unattended_pw(trimmed)
+  const openUnDialog = () => {
+    setPwAnchor(null)
+    setUnPw1(savedUnPw || '')
+    setUnPw2(savedUnPw || '')
+    setUnShow1(false)
+    setUnShow2(false)
+    setUnErr('')
+    setUnDlgOpen(true)
+  }
+
+  const submitUnattended = async () => {
+    const p1 = unPw1.trim()
+    const p2 = unPw2.trim()
+    if (p1.length < 4) { setUnErr('长期密码至少需要 4 位字符。'); return }
+    if (p1 !== p2) { setUnErr('两次输入的长期密码不一致。'); return }
+    setUnBusy(true); setUnErr('')
+    const r = await api.share_set_unattended_pw(p1)
     setUnBusy(false)
     if (r?.ok) {
-      unSyncedRef.current = trimmed
-      setUnPw(trimmed)
-      setUnDirty(false)
-      setUnMsg({ ok: true, t: trimmed ? '已保存' : '已取消长期密码' })
+      setUnDlgOpen(false)
+      setPwView('perm')
+      setShowHostPw(false)
     } else {
-      setUnMsg({ ok: false, t: r?.error || '保存失败' })
+      setUnErr(r?.error || '保存长期密码失败')
+    }
+  }
+
+  const clearUnattended = async () => {
+    setPwAnchor(null)
+    setUnBusy(true)
+    const r = await api.share_set_unattended_pw('')
+    setUnBusy(false)
+    if (r?.ok) {
+      setPwView('temp')
+      setShowHostPw(true)
     }
   }
 
@@ -1051,7 +1088,7 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   }
 
   useEvent('ssh:sharestep', (d: any) => {
-    if (!open || role !== 1 || !d?.step) return
+    if (!open || !busyRef.current || !d?.step) return
     const s = String(d.step)
     setStep(s)
     const desktop = wantDesktopRef.current
@@ -1077,7 +1114,7 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
     if (next) setCtlProg(next)
   })
   useEvent('rdesk:progress', (d: any) => {
-    if (!open || role !== 1 || !busyRef.current || !wantDesktopRef.current) return
+    if (!open || !busyRef.current || !wantDesktopRef.current) return
     if (d && !d.done && typeof d.pct === 'number') {
       const mapped = Math.min(99, 58 + Math.round(d.pct * 0.41))
       setCtlProg({ pct: mapped, text: d.text || '正在准备远程桌面…' })
@@ -1110,7 +1147,7 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   const doConnectRef = useRef(doConnect); doConnectRef.current = doConnect
   const loginBusyRef = useRef(loginBusy); loginBusyRef.current = loginBusy
   useEvent('account:event', (r: any) => {
-    if (!open || role !== 1 || !loginBusyRef.current) return
+    if (!open || !loginBusyRef.current) return
     setLoginBusy(false)
     if (r?.state === 'ok') { setNeedLogin(false); setCtlErr(''); doConnectRef.current(wantDesktopRef.current) }
     else if (r?.state && r.state !== 'pending') setCtlErr(r.error || '码境账号授权未完成，请重试。')
@@ -1124,7 +1161,10 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   const pub = st.public as { host: string; port: number; user: string; code?: string; username?: string } | undefined
   const uidCode = pub?.code || pub?.user || st.device_id || st.device_code || ''
   const tempPw: string = st.temp_pw || ''
-  const hasUnPw = !!st.has_unattended_pw
+  const activePw = pwView === 'perm' && hasUnPw ? savedUnPw : tempPw
+  const displayPw = pwView === 'perm' && hasUnPw
+    ? (showHostPw ? (savedUnPw || '已设置') : '••••••')
+    : (showHostPw ? (tempPw || '------') : '••••••')
   const sessGroups = groupSessions(st.sessions || [])
   const onlineUids = new Set(sessGroups.map((g) => g.uid).filter(Boolean))
   const approvedList: any[] = Array.isArray(st.approved) ? st.approved : []
@@ -1132,81 +1172,283 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   const extraSessions = sessGroups.filter((g) => !g.uid || !approvedUids.has(g.uid))
 
   return (
-    <Dialog open={open} onClose={() => !busy && onClose()} PaperProps={{ sx: { borderRadius: 3, width: 480 } }}>
-      <DialogTitle sx={{ fontWeight: 700, pb: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <span>共享设备</span>
-        <Tabs value={role} onChange={(_, v) => !busy && setRole(v)} sx={{ minHeight: 32, '& .MuiTab-root': { minHeight: 32, py: 0, px: 1.5, fontSize: 13, fontWeight: 700, minWidth: 0 } }}>
-          <Tab label={<Box sx={{ display: 'flex', alignItems: 'center', gap: 0.7 }}>我是被控{st.on && <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: 'success.main' }} />}</Box>} />
-          <Tab label="我是主控" />
-        </Tabs>
-      </DialogTitle>
-      <DialogContent sx={{ pt: '8px !important' }}>
-        {role === 0 ? (
-          <Box>
-            {uidCode && <CopyRow label="用户 ID" value={uidCode} big />}
-            {tempPw && (
-              <CopyRow label="临时密码" value={tempPw} big
-                extra={<Tooltip title="刷新临时密码"><IconButton size="small" onClick={() => api.share_reset_password()}><RefreshRounded fontSize="small" /></IconButton></Tooltip>} />
-            )}
-            {!pub && st.tunnel_error && (
-              <Typography variant="caption" color="warning.main" component="div" sx={{ ml: '72px', mt: 0.4 }}>{st.tunnel_error}</Typography>
-            )}
-            {macPerms?.supported && (!macPerms.screen || !macPerms.accessibility) && (
-              <Alert severity="warning" sx={{ borderRadius: 2, mt: 1, py: 0.4, '& .MuiAlert-message': { width: '100%' } }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.6 }}>
-                  <Typography variant="caption" sx={{ flex: 1, minWidth: 160 }}>
-                    macOS 远程桌面被控需授予{!macPerms.screen ? '「屏幕录制」' : ''}{!macPerms.screen && !macPerms.accessibility ? '和' : ''}{!macPerms.accessibility ? '「辅助功能」' : ''}权限
-                  </Typography>
-                  {!macPerms.screen && <Button size="small" color="inherit" sx={{ py: 0, fontWeight: 700 }} onClick={() => api.rdesk_open_mac_privacy('screen')}>屏幕录制</Button>}
-                  {!macPerms.accessibility && <Button size="small" color="inherit" sx={{ py: 0, fontWeight: 700 }} onClick={() => api.rdesk_open_mac_privacy('accessibility')}>辅助功能</Button>}
-                  <IconButton size="small" title="重新检测权限" onClick={() => api.rdesk_mac_perms().then((p: any) => p && setMacPerms(p))}><RefreshRounded sx={{ fontSize: 15 }} /></IconButton>
-                </Box>
-              </Alert>
-            )}
-
-            <Divider sx={{ my: 1.4 }} />
-
-            <Box sx={{ mb: 1.2 }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.6 }}>
-                <Typography sx={{ fontSize: 13.5, fontWeight: 700 }}>长期密码</Typography>
-                <Box component="span" sx={{ px: 0.8, borderRadius: 1, fontSize: 11, fontWeight: 700, bgcolor: 'action.hover', color: hasUnPw ? 'success.main' : 'text.secondary', lineHeight: 1.7 }}>
-                  {hasUnPw ? '已设置' : '未设置'}
-                </Box>
+    <>
+      <Dialog open={open} onClose={() => !busy && onClose()} PaperProps={{ sx: { borderRadius: 3, width: 520, maxWidth: 'calc(100vw - 32px)' } }}>
+        <DialogTitle sx={{ fontWeight: 700, pb: 1, pt: 2, px: 2.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <span>共享设备</span>
+            {st.on && <Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'success.main' }} />}
+          </Box>
+          <IconButton size="small" disabled={busy} onClick={onClose} sx={{ color: 'text.secondary' }}>
+            <CloseRounded fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent sx={{ pt: '4px !important', px: 2.5, pb: 2.2 }}>
+          {/* 上半区：本机设备 ID 与临时/长期密码（类 ToDesk 合并双列卡片） */}
+          <Box sx={(th) => ({
+            display: 'grid',
+            gridTemplateColumns: '1fr auto 1fr',
+            alignItems: 'center',
+            gap: 2,
+            px: 2,
+            py: 1.6,
+            borderRadius: 2.5,
+            bgcolor: alpha(th.palette.text.primary, dark ? 0.05 : 0.032),
+            border: 1,
+            borderColor: 'divider',
+          })}>
+            {/* 左列：本机设备 ID */}
+            <Box sx={{ minWidth: 0 }}>
+              <Typography sx={{ fontSize: 12, fontWeight: 600, color: 'text.secondary', mb: 0.6 }}>
+                本机设备 ID
+              </Typography>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6 }}>
+                <Typography sx={{
+                  fontSize: 21, fontWeight: 800, letterSpacing: 0.8, lineHeight: 1.2,
+                  fontFamily: 'Menlo, Monaco, Consolas, monospace', userSelect: 'all',
+                  color: 'text.primary',
+                }}>
+                  {uidCode || '获取中…'}
+                </Typography>
+                {uidCode && (
+                  <Tooltip title={copiedKey === 'id' ? '已复制' : '复制设备 ID'}>
+                    <IconButton size="small" onClick={() => copyText('id', uidCode)} sx={{ color: copiedKey === 'id' ? 'success.main' : 'text.secondary' }}>
+                      {copiedKey === 'id' ? <CheckRounded sx={{ fontSize: 17 }} /> : <ContentCopyOutlined sx={{ fontSize: 16 }} />}
+                    </IconButton>
+                  </Tooltip>
+                )}
               </Box>
-              {(() => {
-                const unTrim = unPw.trim()
-                const canSaveUn = !unBusy && (unTrim === '' ? (!!savedUnPw && unDirty) : (unTrim.length >= 4 && unTrim !== savedUnPw))
-                return (
-                  <Box sx={{ display: 'flex', gap: 0.8, alignItems: 'center' }}>
-                    <TextField size="small" fullWidth type={unShow ? 'text' : 'password'} autoComplete="new-password"
-                      placeholder={hasUnPw ? (savedUnPw ? '留空保存可取消长期密码' : '已设置，重新输入并保存后可查看') : '可选，至少 4 位'}
-                      value={unPw} onChange={(e) => { setUnPw(e.target.value); setUnDirty(true); setUnMsg(null) }}
-                      onKeyDown={(e) => { if (e.key === 'Enter' && canSaveUn) saveUnattended(unPw) }}
-                      sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
-                      InputProps={{
-                        endAdornment: (
-                          <InputAdornment position="end">
-                            <IconButton size="small" tabIndex={-1} title={unShow ? '隐藏密码' : '查看密码'} onClick={() => setUnShow((s) => !s)} edge="end">
-                              {unShow ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}
-                            </IconButton>
-                          </InputAdornment>
-                        ),
-                      }}
-                    />
-                    <Button size="small" variant="outlined" sx={{ ...rounded, whiteSpace: 'nowrap', px: 1.5 }} disabled={!canSaveUn} onClick={() => saveUnattended(unPw)}>
-                      保存
-                    </Button>
-                  </Box>
-                )
-              })()}
-              {unMsg && <Typography variant="caption" color={unMsg.ok ? 'success.main' : 'error.main'} component="div" sx={{ mt: 0.5 }}>{unMsg.t}</Typography>}
             </Box>
 
-            <Divider sx={{ my: 1.2 }} />
-            <SysSshdBlock open={open} />
-            <Divider sx={{ my: 1.2 }} />
-            <Typography variant="subtitle2" sx={{ mb: 0.6 }}>已授权用户</Typography>
-            {(approvedList.length > 0 || extraSessions.length > 0) ? (
+            <Divider orientation="vertical" flexItem sx={{ my: 0.3 }} />
+
+            {/* 右列：密码模式下拉（临时密码 / 长期密码） */}
+            <Box sx={{ minWidth: 0 }}>
+              <Box
+                onClick={(e) => setPwAnchor(e.currentTarget)}
+                sx={{
+                  display: 'inline-flex', alignItems: 'center', gap: 0.35, mb: 0.6,
+                  cursor: 'pointer', userSelect: 'none', borderRadius: 1, px: 0.4, ml: -0.4,
+                  color: 'text.secondary',
+                  '&:hover': { bgcolor: 'action.hover', color: 'text.primary' },
+                }}
+              >
+                <Typography sx={{ fontSize: 12, fontWeight: 600, color: 'inherit' }}>
+                  {pwView === 'perm' && hasUnPw ? '长期密码' : '临时密码'}
+                </Typography>
+                {hasUnPw && (
+                  <Box component="span" sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: 'success.main', ml: 0.2 }} />
+                )}
+                <KeyboardArrowDownRounded sx={{ fontSize: 16 }} />
+              </Box>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.3 }}>
+                <Typography noWrap sx={{
+                  fontSize: 21, fontWeight: 800, letterSpacing: 0.8, lineHeight: 1.2,
+                  fontFamily: 'Menlo, Monaco, Consolas, monospace',
+                  userSelect: showHostPw && activePw ? 'all' : 'none',
+                  color: 'text.primary', mr: 0.3, minWidth: 0,
+                }}>
+                  {displayPw}
+                </Typography>
+                <Tooltip title={showHostPw ? '隐藏密码' : '查看密码'}>
+                  <IconButton size="small" onClick={() => setShowHostPw((v) => !v)} sx={{ color: 'text.secondary', p: 0.5 }}>
+                    {showHostPw ? <VisibilityRounded sx={{ fontSize: 16 }} /> : <VisibilityOffRounded sx={{ fontSize: 16 }} />}
+                  </IconButton>
+                </Tooltip>
+                {pwView === 'perm' && hasUnPw ? (
+                  <Tooltip title="修改长期密码">
+                    <IconButton size="small" onClick={openUnDialog} sx={{ color: 'text.secondary', p: 0.5 }}>
+                      <EditOutlined sx={{ fontSize: 16 }} />
+                    </IconButton>
+                  </Tooltip>
+                ) : (
+                  <Tooltip title="刷新临时密码">
+                    <IconButton size="small" onClick={() => api.share_reset_password()} sx={{ color: 'text.secondary', p: 0.5 }}>
+                      <RefreshRounded sx={{ fontSize: 16 }} />
+                    </IconButton>
+                  </Tooltip>
+                )}
+                {activePw && (
+                  <Tooltip title={copiedKey === 'pw' ? '已复制' : '复制密码'}>
+                    <IconButton size="small" onClick={() => copyText('pw', activePw)} sx={{ color: copiedKey === 'pw' ? 'success.main' : 'text.secondary', p: 0.5 }}>
+                      {copiedKey === 'pw' ? <CheckRounded sx={{ fontSize: 16 }} /> : <ContentCopyOutlined sx={{ fontSize: 15 }} />}
+                    </IconButton>
+                  </Tooltip>
+                )}
+              </Box>
+            </Box>
+          </Box>
+
+          <Menu
+            anchorEl={pwAnchor}
+            open={!!pwAnchor}
+            onClose={() => setPwAnchor(null)}
+            PaperProps={{ sx: { borderRadius: 2, minWidth: 200 } }}
+          >
+            <MenuItem
+              selected={pwView === 'temp'}
+              onClick={() => { setPwView('temp'); setShowHostPw(true); setPwAnchor(null) }}
+            >
+              <ListItemIcon sx={{ minWidth: 28 }}>
+                {pwView === 'temp' ? <CheckRounded fontSize="small" color="primary" /> : null}
+              </ListItemIcon>
+              <ListItemText
+                primary="临时密码"
+                secondary="每次连接结束自动更新"
+                primaryTypographyProps={{ fontSize: 13.5, fontWeight: 600 }}
+                secondaryTypographyProps={{ fontSize: 11.5 }}
+              />
+            </MenuItem>
+            <MenuItem
+              selected={pwView === 'perm' && hasUnPw}
+              onClick={() => {
+                if (hasUnPw) { setPwView('perm'); setShowHostPw(false); setPwAnchor(null) }
+                else openUnDialog()
+              }}
+            >
+              <ListItemIcon sx={{ minWidth: 28 }}>
+                {pwView === 'perm' && hasUnPw ? <CheckRounded fontSize="small" color="primary" /> : <VpnKeyOutlined fontSize="small" />}
+              </ListItemIcon>
+              <ListItemText
+                primary={hasUnPw ? '长期密码（已设置）' : '设置长期密码'}
+                secondary="用于反复免确认直连"
+                primaryTypographyProps={{ fontSize: 13.5, fontWeight: 600 }}
+                secondaryTypographyProps={{ fontSize: 11.5 }}
+              />
+            </MenuItem>
+            {hasUnPw && <Divider sx={{ my: 0.5 }} />}
+            {hasUnPw && (
+              <MenuItem onClick={openUnDialog}>
+                <ListItemIcon sx={{ minWidth: 28 }}><EditOutlined fontSize="small" /></ListItemIcon>
+                <ListItemText primary="修改长期密码" primaryTypographyProps={{ fontSize: 13 }} />
+              </MenuItem>
+            )}
+            {hasUnPw && (
+              <MenuItem onClick={clearUnattended} disabled={unBusy} sx={{ color: 'error.main' }}>
+                <ListItemIcon sx={{ minWidth: 28, color: 'inherit' }}><DeleteOutline fontSize="small" /></ListItemIcon>
+                <ListItemText primary="清除长期密码" primaryTypographyProps={{ fontSize: 13 }} />
+              </MenuItem>
+            )}
+          </Menu>
+
+          {!pub && st.tunnel_error && (
+            <Typography variant="caption" color="warning.main" component="div" sx={{ mt: 0.7 }}>{st.tunnel_error}</Typography>
+          )}
+          {macPerms?.supported && (!macPerms.screen || !macPerms.accessibility) && (
+            <Alert severity="warning" sx={{ borderRadius: 2, mt: 1, py: 0.4, '& .MuiAlert-message': { width: '100%' } }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.6 }}>
+                <Typography variant="caption" sx={{ flex: 1, minWidth: 160 }}>
+                  macOS 远程桌面被控需授予{!macPerms.screen ? '「屏幕录制」' : ''}{!macPerms.screen && !macPerms.accessibility ? '和' : ''}{!macPerms.accessibility ? '「辅助功能」' : ''}权限
+                </Typography>
+                {!macPerms.screen && <Button size="small" color="inherit" sx={{ py: 0, fontWeight: 700 }} onClick={() => api.rdesk_open_mac_privacy('screen')}>屏幕录制</Button>}
+                {!macPerms.accessibility && <Button size="small" color="inherit" sx={{ py: 0, fontWeight: 700 }} onClick={() => api.rdesk_open_mac_privacy('accessibility')}>辅助功能</Button>}
+                <IconButton size="small" title="重新检测权限" onClick={() => api.rdesk_mac_perms().then((p: any) => p && setMacPerms(p))}><RefreshRounded sx={{ fontSize: 15 }} /></IconButton>
+              </Box>
+            </Alert>
+          )}
+
+          {/* 中间区：远程控制设备（主控连接框） */}
+          <Box sx={{ mt: 2.2 }}>
+            <Typography sx={{ fontSize: 14, fontWeight: 700, mb: 1 }}>远程控制设备</Typography>
+            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 1.1 }}>
+              <TextField
+                size="small"
+                fullWidth
+                placeholder="输入对方设备 ID 或码境用户名"
+                value={inputId}
+                onChange={onIdChange}
+                disabled={busy || loginBusy}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(true) }}
+                inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13.5 } }}
+                sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+              />
+              <Button
+                variant="contained"
+                startIcon={<DesktopWindowsOutlined sx={{ fontSize: 17 }} />}
+                disabled={busy || loginBusy || !parsedTarget}
+                onClick={() => doConnect(true)}
+                sx={{ ...rounded, height: 40, px: 2, whiteSpace: 'nowrap', flexShrink: 0, fontWeight: 700, textTransform: 'none' }}
+              >
+                {busy && wantDesktopRef.current ? (step === 'rdesk' ? '准备桌面…' : step.startsWith('key') ? '配密钥…' : '连接中…') : '连接桌面'}
+              </Button>
+            </Box>
+            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+              <TextField
+                size="small"
+                fullWidth
+                placeholder="密码（选填，留空弹窗授权）"
+                type={ctlPwShow ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={ctlPw}
+                onChange={(e) => { setCtlPw(e.target.value); setCtlErr('') }}
+                disabled={busy || loginBusy}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(true) }}
+                sx={{ flex: 1.35, '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
+                InputProps={{
+                  endAdornment: (
+                    <InputAdornment position="end">
+                      <IconButton size="small" tabIndex={-1} title={ctlPwShow ? '隐藏密码' : '显示密码'} onClick={() => setCtlPwShow((s) => !s)} edge="end">
+                        {ctlPwShow ? <VisibilityRounded sx={{ fontSize: 17 }} /> : <VisibilityOffRounded sx={{ fontSize: 17 }} />}
+                      </IconButton>
+                    </InputAdornment>
+                  ),
+                }}
+              />
+              <TextField
+                size="small"
+                fullWidth
+                placeholder="备注（选填）"
+                value={alias}
+                onChange={(e) => { setAlias(e.target.value); setCtlErr('') }}
+                disabled={busy || loginBusy}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(true) }}
+                sx={{ flex: 0.85, '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+              />
+              <Button
+                variant="outlined"
+                startIcon={<TerminalOutlined sx={{ fontSize: 16 }} />}
+                disabled={busy || loginBusy || !parsedTarget}
+                onClick={() => doConnect(false)}
+                sx={{ ...rounded, height: 40, px: 1.5, whiteSpace: 'nowrap', flexShrink: 0, fontWeight: 600, textTransform: 'none' }}
+              >
+                {busy && !wantDesktopRef.current ? (step.startsWith('key') ? '配密钥…' : '连接中…') : '仅连 SSH'}
+              </Button>
+            </Box>
+
+            {busy && ctlProg && (
+              <Box sx={{ mt: 1.2, px: 1.5, py: 1, borderRadius: 2, bgcolor: 'action.hover' }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.5 }}>
+                  <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.primary' }}>{ctlProg.text}</Typography>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'Consolas, monospace', ml: 1, flexShrink: 0 }}>{ctlProg.pct}%</Typography>
+                </Box>
+                <LinearProgress variant="determinate" value={ctlProg.pct} sx={{ borderRadius: 1, height: 5 }} />
+              </Box>
+            )}
+            {needLogin && (
+              <Alert severity="warning" sx={{ borderRadius: 2, mt: 1.1 }} action={
+                <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                  {loginBusy ? '等待授权…' : '去登录'}
+                </Button>
+              }>
+                {loginBusy ? '请在浏览器完成码境账号授权…' : (ctlErr || '连接共享设备需要先登录码境账号。')}
+              </Alert>
+            )}
+            {!needLogin && ctlErr && <Alert severity="error" sx={{ borderRadius: 2, mt: 1.1 }}>{ctlErr}</Alert>}
+          </Box>
+
+          <Divider sx={{ my: 1.8 }} />
+          <SysSshdBlock open={open} />
+          <Divider sx={{ my: 1.2 }} />
+
+          {/* 底部：已授权用户 */}
+          <Box>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: (approvedList.length > 0 || extraSessions.length > 0) ? 0.6 : 0 }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>已授权用户</Typography>
+              {approvedList.length === 0 && extraSessions.length === 0 && (
+                <Typography variant="caption" color="text.secondary">暂无</Typography>
+              )}
+            </Box>
+            {(approvedList.length > 0 || extraSessions.length > 0) && (
               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.6 }}>
                 {approvedList.map((u: any) => {
                   const online = onlineUids.has(u.uid)
@@ -1233,66 +1475,96 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
                   </Box>
                 ))}
               </Box>
-            ) : <Typography variant="body2" color="text.secondary">暂无</Typography>}
-          </Box>
-        ) : (
-          <Box sx={{ pt: 0.5 }}>
-            <TextField {...field} label="被控备注" placeholder="选填，留空用对方 ID" value={alias} onChange={(e) => { setAlias(e.target.value); setCtlErr('') }} autoFocus disabled={busy || loginBusy}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(false) }} />
-            <TextField {...field} label="用户 ID / 用户名" placeholder="482910374 或 码境用户名" value={inputId} onChange={onIdChange} disabled={busy || loginBusy}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(false) }}
-              inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13 } }} />
-            <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
-              label="密码（选填）" placeholder="临时密码或长期密码，留空则弹窗授权" type={ctlPwShow ? 'text' : 'password'} autoComplete="new-password" value={ctlPw}
-              onChange={(e) => { setCtlPw(e.target.value); setCtlErr('') }} disabled={busy || loginBusy}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(false) }}
-              InputProps={{
-                endAdornment: (
-                  <InputAdornment position="end">
-                    <IconButton size="small" tabIndex={-1} title={ctlPwShow ? '隐藏密码' : '显示密码'} onClick={() => setCtlPwShow((s) => !s)} edge="end">
-                      {ctlPwShow ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}
-                    </IconButton>
-                  </InputAdornment>
-                ),
-              }} />
-            {busy && ctlProg && (
-              <Box sx={{ mt: 0.5, mb: 1.2, px: 1.5, py: 1.1, borderRadius: 2, bgcolor: 'action.hover' }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.6 }}>
-                  <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.primary' }}>{ctlProg.text}</Typography>
-                  <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'Consolas, monospace', ml: 1, flexShrink: 0 }}>{ctlProg.pct}%</Typography>
-                </Box>
-                <LinearProgress variant="determinate" value={ctlProg.pct} sx={{ borderRadius: 1, height: 6 }} />
-              </Box>
             )}
-            {needLogin && (
-              <Alert severity="warning" sx={{ borderRadius: 2, mb: 1 }} action={
-                <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
-                  {loginBusy ? '等待授权…' : '去登录'}
-                </Button>
-              }>
-                {loginBusy ? '请在浏览器完成码境账号授权…' : (ctlErr || '连接共享设备需要先登录码境账号。')}
-              </Alert>
-            )}
-            {!needLogin && ctlErr && <Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{ctlErr}</Alert>}
           </Box>
-        )}
-      </DialogContent>
-      <DialogActions sx={{ px: 3, pb: 2, gap: 0.8 }}>
-        {role === 0 ? (
-          <Button onClick={onClose} sx={rounded}>收起</Button>
-        ) : (
-          <>
-            <Button onClick={onClose} sx={rounded} disabled={busy}>取消</Button>
-            <Button variant="outlined" sx={rounded} disabled={busy || loginBusy || !parsedTarget} onClick={() => doConnect(false)}>
-              {busy && !wantDesktopRef.current ? (step.startsWith('key') ? '配置密钥中…' : step === 'save' ? '保存中…' : '连接中…') : '连接 SSH'}
-            </Button>
-            <Button variant="contained" startIcon={<DesktopWindowsOutlined />} sx={rounded} disabled={busy || loginBusy || !parsedTarget} onClick={() => doConnect(true)}>
-              {busy && wantDesktopRef.current ? (step === 'rdesk' ? '准备桌面中…' : step.startsWith('key') ? '配置密钥中…' : '连接中…') : '连接并打开桌面'}
-            </Button>
-          </>
-        )}
-      </DialogActions>
-    </Dialog>
+        </DialogContent>
+      </Dialog>
+
+      {/* 独立设置长期密码弹窗（类 ToDesk 设置安全密码） */}
+      <Dialog
+        open={unDlgOpen}
+        onClose={() => !unBusy && setUnDlgOpen(false)}
+        PaperProps={{ sx: { borderRadius: 3, width: 390, maxWidth: 'calc(100vw - 32px)' } }}
+      >
+        <DialogTitle sx={{ fontWeight: 700, pb: 0.8, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <span>{hasUnPw ? '修改长期密码' : '设置长期密码'}</span>
+          <IconButton size="small" disabled={unBusy} onClick={() => setUnDlgOpen(false)} sx={{ color: 'text.secondary' }}>
+            <CloseRounded fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent sx={{ pt: '4px !important', pb: 2.5 }}>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2, lineHeight: 1.6 }}>
+            设置长期密码后，对方输入该密码即可反复免确认直连本设备。
+          </Typography>
+          <Typography sx={{ fontSize: 13, fontWeight: 600, mb: 0.6 }}>
+            <Box component="span" sx={{ color: 'error.main', mr: 0.4 }}>*</Box>长期密码
+          </Typography>
+          <TextField
+            size="small"
+            fullWidth
+            autoFocus
+            type={unShow1 ? 'text' : 'password'}
+            autoComplete="new-password"
+            placeholder="请输入至少 4 位密码"
+            value={unPw1}
+            onChange={(e) => { setUnPw1(e.target.value); setUnErr('') }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !unBusy) submitUnattended() }}
+            sx={{ mb: 1.6, '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
+            InputProps={{
+              endAdornment: (
+                <InputAdornment position="end">
+                  <IconButton size="small" tabIndex={-1} title={unShow1 ? '隐藏密码' : '显示密码'} onClick={() => setUnShow1((s) => !s)} edge="end">
+                    {unShow1 ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}
+                  </IconButton>
+                </InputAdornment>
+              ),
+            }}
+          />
+          <Typography sx={{ fontSize: 13, fontWeight: 600, mb: 0.6 }}>
+            <Box component="span" sx={{ color: 'error.main', mr: 0.4 }}>*</Box>确认长期密码
+          </Typography>
+          <TextField
+            size="small"
+            fullWidth
+            type={unShow2 ? 'text' : 'password'}
+            autoComplete="new-password"
+            placeholder="请再次输入长期密码"
+            value={unPw2}
+            onChange={(e) => { setUnPw2(e.target.value); setUnErr('') }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !unBusy) submitUnattended() }}
+            sx={{ mb: 1.5, '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
+            InputProps={{
+              endAdornment: (
+                <InputAdornment position="end">
+                  <IconButton size="small" tabIndex={-1} title={unShow2 ? '隐藏密码' : '显示密码'} onClick={() => setUnShow2((s) => !s)} edge="end">
+                    {unShow2 ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}
+                  </IconButton>
+                </InputAdornment>
+              ),
+            }}
+          />
+          {unErr && <Alert severity="error" sx={{ borderRadius: 2, mb: 1.5, py: 0.25 }}>{unErr}</Alert>}
+          <Button
+            variant="contained"
+            fullWidth
+            disabled={unBusy || unPw1.trim().length < 4 || !unPw2.trim()}
+            onClick={submitUnattended}
+            sx={{ borderRadius: 2, py: 1, fontWeight: 700, textTransform: 'none', mt: 0.5 }}
+          >
+            {unBusy ? '保存中…' : '完成设置'}
+          </Button>
+          <Button
+            fullWidth
+            color="inherit"
+            disabled={unBusy}
+            onClick={() => setUnDlgOpen(false)}
+            sx={{ borderRadius: 2, mt: 0.8, color: 'text.secondary', textTransform: 'none' }}
+          >
+            暂不设置
+          </Button>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
 

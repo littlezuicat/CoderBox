@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
+import { RdeskGlRenderer, type GlRenderMode } from './rdesk-gl'
 
 export type EmbeddedDesktopSession = {
   alias: string
@@ -77,12 +78,24 @@ const CODE_TO_CONTROL_KEY: Record<string, number> = {
   ContextMenu: 65, PrintScreen: 57,
 }
 
-const CODEC_CONFIG: Record<number, { name: string; codec: string }> = {
-  1: { name: 'VP9', codec: 'vp09.00.10.08' },
-  2: { name: 'VP8', codec: 'vp8' },
-  3: { name: 'H.264', codec: 'avc1.640028' },
-  4: { name: 'AV1', codec: 'av01.0.04M.08' },
-  5: { name: 'H.265', codec: 'hvc1.1.6.L93.B0' },
+type CodecSpec = { name: string; codec: string; is444?: boolean }
+
+function detectCodecSpec(codecId: number, payload: Uint8Array, isKey: boolean): CodecSpec | null {
+  if (codecId === 1) {
+    // VP9 uncompressed header byte 0: [frame_marker:2=0b10][profile_low:1][profile_high:1]...
+    if (isKey && payload.length > 0 && (payload[0] & 0xC0) === 0x80) {
+      const profile = ((payload[0] >> 5) & 1) | (((payload[0] >> 4) & 1) << 1)
+      if (profile === 1) return { name: 'VP9 4:4:4', codec: 'vp09.01.41.08', is444: true }
+      if (profile === 2) return { name: 'VP9 10bit', codec: 'vp09.02.41.10' }
+      if (profile === 3) return { name: 'VP9 4:4:4 10bit', codec: 'vp09.03.41.10', is444: true }
+    }
+    return { name: 'VP9', codec: 'vp09.00.41.08' }
+  }
+  if (codecId === 2) return { name: 'VP8', codec: 'vp8' }
+  if (codecId === 3) return { name: 'H.264', codec: 'avc1.640033' }
+  if (codecId === 4) return { name: 'AV1', codec: 'av01.0.08M.08' }
+  if (codecId === 5) return { name: 'H.265', codec: 'hvc1.1.6.L93.B0' }
+  return null
 }
 
 export default function RemoteDesktopPane({ alias, session, active, fullscreen = false, onExitFullscreen, onBackToIde, onReconnect, onClose, onMeta }: Props) {
@@ -90,11 +103,34 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
   const rdCanvasRef = useRef<HTMLCanvasElement>(null)
   const rdWsRef = useRef<WebSocket | null>(null)
   const rdDisplayRef = useRef<DisplayMeta>({ idx: 0, x: 0, y: 0, width: 1920, height: 1080 })
+  const srcSizeRef = useRef({ w: 1920, h: 1080 })
+  const glRef = useRef<RdeskGlRenderer | null>(null)
+  const renderModeRef = useRef<GlRenderMode>(session.mode === 'lan' ? 'lan' : 'fsr')
   const lastMoveTsRef = useRef(0)
   const cursorCacheRef = useRef<Record<string, string>>({})
   const onMetaRef = useRef(onMeta)
   onMetaRef.current = onMeta
   const [rdCursorCss, setRdCursorCss] = useState('default')
+
+  // 局域网走方案 4（源头 Best 码率 + 4:4:4 无损色度 + 物理像素锐利采样），公网走方案 2（WebGL2 AMD FSR 1.0 EASU + RCAS 实时超分锐化）
+  useEffect(() => {
+    const next: GlRenderMode = session.mode === 'lan' ? 'lan' : 'fsr'
+    if (renderModeRef.current !== next) {
+      renderModeRef.current = next
+      glRef.current?.redraw(next)
+    }
+  }, [session.mode])
+
+  // 监听容器尺寸/全屏/DPI 变化，立即按物理像素重绘 GPU 纹理（无需等待下一视频帧）
+  useEffect(() => {
+    const wrap = rdWrapRef.current
+    if (!wrap || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      glRef.current?.redraw(renderModeRef.current)
+    })
+    ro.observe(wrap)
+    return () => ro.disconnect()
+  }, [])
 
   const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>('connecting')
   const [statusMsg, setStatusMsg] = useState('正在连接远程桌面…')
@@ -178,25 +214,36 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
     }
   })
 
-  // ---------------- 自编译 RustDesk 无头核心 + WebCodecs 硬件解码 Canvas ----------------
+  // ---------------- 自编译 RustDesk 无头核心 + WebCodecs 硬件解码 + WebGL2 零拷贝渲染（LAN 方案4 / 公网 FSR 1.0 方案2） ----------------
   useEffect(() => {
     setStatus('connecting')
     setStatusMsg('正在连接内嵌 RustDesk 核心…')
 
     let disposed = false
     let decoder: any = null
-    let curCodecId = 0
+    let curCodecKey = ''
+    let curIs444 = false
+    let fellBackI420 = false
     let waitingKey = true
     let lastKeyframeReq = 0
     let syntheticPts = 0
     let lastRes = ''
+
+    const ensureGl = (): RdeskGlRenderer | null => {
+      if (glRef.current) return glRef.current
+      const cv = rdCanvasRef.current
+      if (!cv) return null
+      glRef.current = new RdeskGlRenderer(cv)
+      return glRef.current
+    }
 
     const closeDecoder = () => {
       if (decoder) {
         try { decoder.close() } catch { /* */ }
         decoder = null
       }
-      curCodecId = 0
+      curCodecKey = ''
+      curIs444 = false
       waitingKey = true
     }
 
@@ -210,11 +257,15 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
       }
     }
 
-    const ensureDecoder = (codecId: number) => {
-      if (decoder && decoder.state === 'configured' && curCodecId === codecId) return true
-      closeDecoder()
-      const info = CODEC_CONFIG[codecId]
+    const ensureDecoder = (codecId: number, payload: Uint8Array, isKey: boolean) => {
+      const info = detectCodecSpec(codecId, payload, isKey)
       if (!info) return false
+      const key = `${codecId}:${info.codec}`
+      if (decoder && decoder.state === 'configured' && (curCodecKey === key || (!isKey && curCodecKey.startsWith(`${codecId}:`)))) {
+        return true
+      }
+      if (!isKey && !decoder) return false
+      closeDecoder()
       const VD = (window as any).VideoDecoder
       if (!VD) {
         setStatus('error')
@@ -225,29 +276,32 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
         decoder = new VD({
           output: (frame: any) => {
             if (disposed) { try { frame.close() } catch { /* */ } return }
-            const cv = rdCanvasRef.current
-            if (cv) {
-              const fw = frame.displayWidth || frame.codedWidth || 1920
-              const fh = frame.displayHeight || frame.codedHeight || 1080
-              if (cv.width !== fw || cv.height !== fh) {
-                cv.width = fw
-                cv.height = fh
-                rdDisplayRef.current = { ...rdDisplayRef.current, width: fw, height: fh }
-              }
-              const ctx = cv.getContext('2d')
-              if (ctx) ctx.drawImage(frame, 0, 0, fw, fh)
-              const resTag = `${fw}×${fh}`
-              if (resTag !== lastRes) {
-                lastRes = resTag
-                onMetaRef.current?.({ codec: info.name, res: resTag })
-              }
+            const fw = frame.displayWidth || frame.codedWidth || 1920
+            const fh = frame.displayHeight || frame.codedHeight || 1080
+            if (srcSizeRef.current.w !== fw || srcSizeRef.current.h !== fh) {
+              srcSizeRef.current = { w: fw, h: fh }
+              rdDisplayRef.current = { ...rdDisplayRef.current, width: fw, height: fh }
+            }
+            const gl = ensureGl()
+            if (gl) {
+              gl.uploadAndDraw(frame, fw, fh, renderModeRef.current)
+            }
+            const resTag = `${fw}×${fh}`
+            if (resTag !== lastRes) {
+              lastRes = resTag
+              onMetaRef.current?.({ codec: info.name, res: resTag })
             }
             try { frame.close() } catch { /* */ }
           },
           error: () => {
             if (disposed) return
+            const was444 = curIs444
             waitingKey = true
             closeDecoder()
+            if (was444 && !fellBackI420) {
+              fellBackI420 = true
+              sendJson({ type: 'chroma', chroma: 'i420' })
+            }
             const now = Date.now()
             if (now - lastKeyframeReq > 1000) {
               lastKeyframeReq = now
@@ -256,11 +310,16 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
           },
         })
         decoder.configure({ codec: info.codec, optimizeForLatency: true })
-        curCodecId = codecId
+        curCodecKey = key
+        curIs444 = !!info.is444
         waitingKey = true
         onMetaRef.current?.({ codec: info.name })
         return true
       } catch {
+        if (info.is444 && !fellBackI420) {
+          fellBackI420 = true
+          sendJson({ type: 'chroma', chroma: 'i420' })
+        }
         return false
       }
     }
@@ -278,7 +337,17 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
         let pts = -1
         try { pts = Number(view.getBigInt64(4, false)) } catch { pts = -1 }
         const tsUs = pts >= 0 ? pts * 1000 : (syntheticPts += 33333)
-        if (!ensureDecoder(codecId)) return
+        const payload = new Uint8Array(buf, 12)
+        if (!ensureDecoder(codecId, payload, isKey)) {
+          if (!isKey) {
+            const now = Date.now()
+            if (now - lastKeyframeReq > 1200) {
+              lastKeyframeReq = now
+              sendJson({ type: 'refresh_video' })
+            }
+          }
+          return
+        }
         if (waitingKey && !isKey) {
           const now = Date.now()
           if (now - lastKeyframeReq > 1200) {
@@ -293,7 +362,7 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
           const chunk = new Chunk({
             type: isKey ? 'key' : 'delta',
             timestamp: tsUs,
-            data: new Uint8Array(buf, 12),
+            data: payload,
           })
           decoder.decode(chunk)
         } catch {
@@ -310,12 +379,17 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
         const pickPeerIp = (incoming?: string) => (incoming && !incoming.startsWith('127.') ? incoming : undefined)
         if (msg.type === 'status') {
           if (msg.text) setStatusMsg(msg.text)
-          if (msg.mode) onMetaRef.current?.({ mode: msg.mode, ...(pickPeerIp(msg.peer_ip) ? { peer_ip: pickPeerIp(msg.peer_ip) } : {}) })
+          if (msg.mode) {
+            renderModeRef.current = msg.mode === 'lan' ? 'lan' : 'fsr'
+            onMetaRef.current?.({ mode: msg.mode, ...(pickPeerIp(msg.peer_ip) ? { peer_ip: pickPeerIp(msg.peer_ip) } : {}) })
+          }
         } else if (msg.type === 'peer_info') {
           const displays: DisplayMeta[] = Array.isArray(msg.displays) ? msg.displays : []
           const curIdx = typeof msg.current_display === 'number' ? msg.current_display : 0
           const curD = displays[curIdx] || displays[0] || { idx: 0, x: 0, y: 0, width: 1920, height: 1080 }
           rdDisplayRef.current = curD
+          if (curD.width && curD.height) srcSizeRef.current = { w: curD.width, h: curD.height }
+          if (msg.mode) renderModeRef.current = msg.mode === 'lan' ? 'lan' : 'fsr'
           onMetaRef.current?.({
             ...(msg.mode ? { mode: msg.mode } : {}),
             ...(pickPeerIp(msg.peer_ip) ? { peer_ip: pickPeerIp(msg.peer_ip) } : {}),
@@ -379,33 +453,39 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
       disposed = true
       rdWsRef.current = null
       closeDecoder()
+      if (glRef.current) {
+        glRef.current.dispose()
+        glRef.current = null
+      }
       try { ws.close() } catch { /* */ }
     }
   }, [session.ws_url])
 
-  // 切回激活态时自动聚焦画布
+  // 切回激活态时自动聚焦画布并重绘当前物理分辨率
   useEffect(() => {
     if (!active) return
     const t = setTimeout(() => {
       try {
         window.dispatchEvent(new Event('resize'))
+        glRef.current?.redraw(renderModeRef.current)
         rdWrapRef.current?.focus()
       } catch { /* */ }
     }, 60)
     return () => clearTimeout(t)
   }, [active])
 
-  // RustDesk 鼠标坐标换算（处理 object-fit: contain 留黑边与多屏偏移）
+  // RustDesk 鼠标坐标换算（与 WebGL2 等比居中视口完全一致，兼容任意 DPI 与多屏偏移）
   const rdPoint = (e: React.MouseEvent<HTMLCanvasElement>): { x: number; y: number } | null => {
     const cv = rdCanvasRef.current
-    if (!cv || !cv.width || !cv.height) return null
+    const src = srcSizeRef.current
+    if (!cv || !src.w || !src.h) return null
     const rect = cv.getBoundingClientRect()
     if (!rect.width || !rect.height) return null
     let relX = e.clientX - rect.left
     let relY = e.clientY - rect.top
     let drawW = rect.width
     let drawH = rect.height
-    const ca = cv.width / cv.height
+    const ca = src.w / src.h
     const ra = rect.width / rect.height
     if (ra > ca) {
       drawW = rect.height * ca
@@ -418,8 +498,8 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
     const ny = Math.max(0, Math.min(1, relY / drawH))
     const d = rdDisplayRef.current
     return {
-      x: Math.round(d.x + nx * cv.width),
-      y: Math.round(d.y + ny * cv.height),
+      x: Math.round(d.x + nx * src.w),
+      y: Math.round(d.y + ny * src.h),
     }
   }
 
@@ -617,7 +697,7 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
             onMouseUp={onRdMouseUp}
             onWheel={onRdWheel}
             onContextMenu={(e) => e.preventDefault()}
-            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', cursor: rdCursorCss }}
+            style={{ width: '100%', height: '100%', display: 'block', cursor: rdCursorCss }}
           />
         </div>
         {status !== 'connected' && (

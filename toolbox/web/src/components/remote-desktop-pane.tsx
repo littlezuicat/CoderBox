@@ -258,6 +258,12 @@ const CODE_TO_CONTROL_KEY: Record<string, number> = {
 
 type CodecSpec = { name: string; codec: string; is444?: boolean }
 
+// 静止兜底刷新：静止且无操作满这么久才补关键帧；两次之间的最短间隔
+const SETTLE_QUIET_MS = 3000
+const SETTLE_COOLDOWN_MS = 20000
+// 公网下想用 H.265（同码率画质更好）前先确认本机能硬解
+const H265_CODEC = 'hvc1.1.6.L153.B0'
+
 function detectCodecSpec(codecId: number, payload: Uint8Array, isKey: boolean): CodecSpec | null {
   if (codecId === 1) {
     // VP9 uncompressed header byte 0: [frame_marker:2=0b10][profile_low:1][profile_high:1]...
@@ -272,7 +278,7 @@ function detectCodecSpec(codecId: number, payload: Uint8Array, isKey: boolean): 
   if (codecId === 2) return { name: 'VP8', codec: 'vp8' }
   if (codecId === 3) return { name: 'H.264', codec: 'avc1.640033' }
   if (codecId === 4) return { name: 'AV1', codec: 'av01.0.08M.08' }
-  if (codecId === 5) return { name: 'H.265', codec: 'hvc1.1.6.L93.B0' }
+  if (codecId === 5) return { name: 'H.265', codec: H265_CODEC }
   return null
 }
 
@@ -312,6 +318,8 @@ export default function RemoteDesktopPane({
   const srcSizeRef = useRef({ w: 1920, h: 1080 })
   const glRef = useRef<RdeskGlRenderer | null>(null)
   const renderModeRef = useRef<GlRenderMode>(session.mode === 'lan' ? 'lan' : 'fsr')
+  // 最近一次发给被控端的鼠标/键盘输入时间（静止兜底刷新只在不操作时做）
+  const lastInputAtRef = useRef(0)
   const lastMoveTsRef = useRef(0)
   const cursorCacheRef = useRef<Record<string, string>>({})
   const onMetaRef = useRef(onMeta)
@@ -596,6 +604,7 @@ export default function RemoteDesktopPane({
     if (!active || !ev || typeof ev.vk !== 'number') return
     const ws = rdWsRef.current
     if (!ws || ws.readyState !== WebSocket.OPEN) return
+    lastInputAtRef.current = Date.now()
     const vk = ev.vk as number
     const down = !!ev.down
     const mods: number[] = []
@@ -631,6 +640,14 @@ export default function RemoteDesktopPane({
     let curCodecKey = ''
     let curIs444 = false
     let fellBackI420 = false
+    let h265Asked = false
+    let h265Failed = false
+    // H.265 解不了 → 让被控端退回 H.264（只退一次）
+    const h265Fallback = () => {
+      if (h265Failed) return
+      h265Failed = true
+      sendJson({ type: 'codec', prefer: 'h264' })
+    }
     let waitingKey = true
     let lastKeyframeReq = 0
     let syntheticPts = 0
@@ -787,6 +804,7 @@ export default function RemoteDesktopPane({
           },
           error: () => {
             if (disposed) return
+            if (info.name === 'H.265') h265Fallback()
             const was444 = curIs444
             waitingKey = true
             closeDecoder()
@@ -809,6 +827,7 @@ export default function RemoteDesktopPane({
         onMetaRef.current?.({ codec: info.name })
         return true
       } catch {
+        if (info.name === 'H.265') h265Fallback()
         if (info.is444 && !fellBackI420) {
           fellBackI420 = true
           sendJson({ type: 'chroma', chroma: 'i420' })
@@ -857,24 +876,30 @@ export default function RemoteDesktopPane({
         }
         waitingKey = false
         pktLog.push({ t: pktNow, bytes: buf.byteLength, dropped: false })
-        // 画面运动静止后自动补一帧完整 IDR 关键帧，彻底消除 VP9 帧间编码残余块效应
+        // 静止兜底：RustDesk 被控端画面一停就会把最后一帧原地重复编码几十次把方块修干净（static_refresh），
+        // 所以这里不再“一停就刷新”（每次刷新都要重建采集和编码器，卡约 0.35 秒还要补一个大关键帧）。
+        // 只有画面静止满 3 秒、且这 3 秒里没有任何鼠标键盘操作时，才补一次完整关键帧兜底，两次至少隔 20 秒。
         if (isKey) {
           dirtySinceMotion = false
           clearSettleTimer()
         } else if (payload.byteLength >= 4096) {
           dirtySinceMotion = true
           clearSettleTimer()
-          const settleDelay = renderModeRef.current === 'lan' ? 360 : 650
-          settleTimer = window.setTimeout(() => {
+          const trySettle = () => {
             settleTimer = null
             if (disposed || !dirtySinceMotion) return
             const now = Date.now()
-            const cooldown = renderModeRef.current === 'lan' ? 1200 : 2800
-            if (now - lastSettleRefresh < cooldown) return
+            const quietFor = now - lastInputAtRef.current
+            if (quietFor < SETTLE_QUIET_MS) {
+              settleTimer = window.setTimeout(trySettle, SETTLE_QUIET_MS - quietFor + 50)
+              return
+            }
+            if (now - lastSettleRefresh < SETTLE_COOLDOWN_MS) return
             dirtySinceMotion = false
             lastSettleRefresh = now
             sendJson({ type: 'refresh_video' })
-          }, settleDelay)
+          }
+          settleTimer = window.setTimeout(trySettle, SETTLE_QUIET_MS)
         }
         try {
           const Chunk = (window as any).EncodedVideoChunk
@@ -917,6 +942,14 @@ export default function RemoteDesktopPane({
             ...(pickPeerIp(msg.peer_ip) ? { peer_ip: pickPeerIp(msg.peer_ip) } : {}),
             ...(curD.width && curD.height ? { res: `${curD.width}×${curD.height}` } : {}),
           })
+          // 公网：本机能硬解 H.265 就让被控端改用 H.265（同样 1.2 Mbps 画质更好）；被控端没有 H.265 硬编会自动保持 H.264
+          if (renderModeRef.current !== 'lan' && !h265Asked) {
+            h265Asked = true
+            const VD = (window as any).VideoDecoder
+            Promise.resolve(VD?.isConfigSupported?.({ codec: H265_CODEC, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true }))
+              .then((r: any) => { if (!disposed && r?.supported && !h265Failed) sendJson({ type: 'codec', prefer: 'h265' }) })
+              .catch(() => { /* 不支持就保持 H.264 */ })
+          }
           stopRecovery()
           isConnected = true
           if (connectedAtRef.current <= 0) connectedAtRef.current = Date.now()
@@ -1099,6 +1132,7 @@ export default function RemoteDesktopPane({
   }, [active, status])
 
   const sendRdCmdNow = (obj: any) => {
+    if (obj && (obj.type === 'mouse' || obj.type === 'key')) lastInputAtRef.current = Date.now()
     const ws = rdWsRef.current
     if (ws && ws.readyState === WebSocket.OPEN) {
       try { ws.send(JSON.stringify(obj)) } catch { /* */ }

@@ -298,6 +298,75 @@ const SETTLE_COOLDOWN_MS = 20000
 // 公网下想用 H.265（同码率画质更好）前先确认本机能硬解
 const H265_CODEC = 'hvc1.1.6.L153.B0'
 
+/** 从 H.265 关键帧（Annex B）的 SPS 读出显示尺寸（已扣掉 conformance window）。
+ * WebView2（Edge 159）的 H.265 硬解把 configure 里的尺寸当成可见区域，不给就用默认的 1280×720：
+ * 4K 被控端只显示左上角 1280×720 并被拉满（2026-12-15 worker 4K 实测）。H.264 没有这个问题。 */
+function hevcSpsSize(payload: Uint8Array): { w: number; h: number } | null {
+  try {
+    let sps: Uint8Array | null = null
+    for (let i = 0; i + 4 < payload.length; i++) {
+      if (payload[i] === 0 && payload[i + 1] === 0 && payload[i + 2] === 1) {
+        if (((payload[i + 3] >> 1) & 0x3f) === 33) {
+          let end = payload.length
+          for (let j = i + 3; j + 2 < payload.length; j++) {
+            if (payload[j] === 0 && payload[j + 1] === 0 && (payload[j + 2] === 1 || payload[j + 2] === 0)) { end = j; break }
+          }
+          sps = payload.subarray(i + 5, end)
+          break
+        }
+        i += 2
+      }
+    }
+    if (!sps) return null
+    const rb: number[] = []
+    let z = 0
+    for (const x of sps) {
+      if (z >= 2 && x === 3) { z = 0; continue }
+      rb.push(x)
+      z = x === 0 ? z + 1 : 0
+    }
+    let p = 0
+    const u = (n: number) => {
+      let v = 0
+      for (let k = 0; k < n; k++) {
+        if ((p >> 3) >= rb.length) throw new Error('eof')
+        v = v * 2 + ((rb[p >> 3] >> (7 - (p & 7))) & 1)
+        p++
+      }
+      return v
+    }
+    const ue = () => {
+      let lz = 0
+      while (u(1) === 0) { if (++lz > 31) throw new Error('bad ue') }
+      return (2 ** lz) - 1 + u(lz)
+    }
+    u(4)
+    const msl = u(3)
+    u(1)
+    u(2); u(1); u(5); u(32); u(48); u(8) // general profile_tier_level
+    const sub: [number, number][] = []
+    for (let k = 0; k < msl; k++) sub.push([u(1), u(1)])
+    if (msl > 0) for (let k = msl; k < 8; k++) u(2)
+    for (const [pp, lp] of sub) { if (pp) u(88); if (lp) u(8) }
+    ue()
+    const cf = ue()
+    if (cf === 3) u(1)
+    let w = ue()
+    let h = ue()
+    if (u(1)) {
+      const sx = cf === 1 || cf === 2 ? 2 : 1
+      const sy = cf === 1 ? 2 : 1
+      const l = ue(), r = ue(), t = ue(), b = ue()
+      w -= sx * (l + r)
+      h -= sy * (t + b)
+    }
+    if (w < 16 || h < 16 || w > 16384 || h > 16384) return null
+    return { w, h }
+  } catch {
+    return null
+  }
+}
+
 function detectCodecSpec(codecId: number, payload: Uint8Array, isKey: boolean): CodecSpec | null {
   if (codecId === 1) {
     // VP9 uncompressed header byte 0: [frame_marker:2=0b10][profile_low:1][profile_high:1]...
@@ -413,6 +482,9 @@ export default function RemoteDesktopPane({
   onReconnectingChangeRef.current = onReconnectingChange
   const unmountedRef = useRef(false)
   const recoverDeadlineRef = useRef(0)
+  // 这个窗格是否连上过；当前链路（lan/p2p/relay），用来识别“公网中转线路被占用”
+  const everConnectedRef = useRef(false)
+  const linkModeRef = useRef('')
   const recoverAttemptRef = useRef(0)
   const recoverInFlightRef = useRef(false)
   const recoverTimerRef = useRef<number | null>(null)
@@ -673,6 +745,7 @@ export default function RemoteDesktopPane({
     let disposed = false
     let decoder: any = null
     let curCodecKey = ''
+    let relayBusy = false   // 中转线路被占用：已提示，本条连接的关闭/出错不再触发重试
     let curIs444 = false
     let fellBackI420 = false
     let h265Asked = false
@@ -802,7 +875,9 @@ export default function RemoteDesktopPane({
     const ensureDecoder = (codecId: number, payload: Uint8Array, isKey: boolean) => {
       const info = detectCodecSpec(codecId, payload, isKey)
       if (!info) return false
-      const key = `${codecId}:${info.codec}`
+      // H.265 要把真实尺寸写进配置（见 hevcSpsSize），尺寸变了也要重配
+      const hevcSize = codecId === 5 && isKey ? hevcSpsSize(payload) : null
+      const key = `${codecId}:${info.codec}${hevcSize ? `:${hevcSize.w}x${hevcSize.h}` : ''}`
       if (decoder && decoder.state === 'configured' && (curCodecKey === key || (!isKey && curCodecKey.startsWith(`${codecId}:`)))) {
         return true
       }
@@ -861,7 +936,7 @@ export default function RemoteDesktopPane({
             }
           },
         })
-        decoder.configure({ codec: info.codec, optimizeForLatency: true })
+        decoder.configure({ codec: info.codec, optimizeForLatency: true, ...(hevcSize ? { codedWidth: hevcSize.w, codedHeight: hevcSize.h } : {}) })
         curCodecKey = key
         curCodecName = info.name
         curIs444 = !!info.is444
@@ -969,6 +1044,7 @@ export default function RemoteDesktopPane({
         if (msg.type === 'status') {
           if (msg.text) setStatusMsg(msg.text)
           if (msg.mode) {
+            linkModeRef.current = String(msg.mode)
             renderModeRef.current = msg.mode === 'lan' ? 'lan' : 'fsr'
             onMetaRef.current?.({ mode: msg.mode, ...(pickPeerIp(msg.peer_ip) ? { peer_ip: pickPeerIp(msg.peer_ip) } : {}) })
           }
@@ -995,6 +1071,7 @@ export default function RemoteDesktopPane({
           stopRecovery()
           isConnected = true
           if (connectedAtRef.current <= 0) connectedAtRef.current = Date.now()
+          everConnectedRef.current = true
           setStatus('connected')
           setStatusMsg('')
           pushStats()
@@ -1058,6 +1135,15 @@ export default function RemoteDesktopPane({
           }
         } else if (msg.type === 'error') {
           if (!closingRef.current) {
+            // 公网中转每人同时只能一条：线路被占用时中控在握手阶段直接断开。
+            // 还没连上过就遇到这种情况，提示原因、不再反复重试（掉线重连时照常重试，旧会话释放需要几秒）
+            if (!everConnectedRef.current && /relay_busy/.test(String(msg.message || ''))) {
+              stopRecovery()
+              relayBusy = true
+              setStatus('error')
+              setStatusMsg('公网线路已被占用：公网远控每人同时只能连一条。请先断开其他公网远控（包括别的电脑上的），再点「重新连接」。')
+              return
+            }
             beginRecovery(msg.message || '远程桌面连接异常，正在尝试恢复…')
           }
         } else if (msg.type === 'closed') {
@@ -1069,11 +1155,11 @@ export default function RemoteDesktopPane({
     }
 
     ws.onerror = () => {
-      if (disposed || closingRef.current) return
+      if (disposed || closingRef.current || relayBusy) return
       beginRecovery('远程桌面通道中断，正在尝试恢复连接…')
     }
     ws.onclose = () => {
-      if (disposed || closingRef.current) return
+      if (disposed || closingRef.current || relayBusy) return
       beginRecovery('远程桌面连接已中断，正在尝试恢复连接…')
     }
 

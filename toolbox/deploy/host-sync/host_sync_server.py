@@ -9,6 +9,11 @@
   PUT    /?ns=hosts  body {base_rev,blob} → {ok,user,rev}；base_rev 过期 → 409 {error,rev}
   DELETE /?ns=hosts  → 备份并清空该账号的主机同步快照
   GET/PUT/DELETE /   → 兼容旧版带同步口令的 wrap+blob 桶（独立文件，互不干扰）
+  POST   /?ns=presence → 同账号设备发现（只放内存、不落盘）：
+         body {device_id,name,os,lan_ips,lan_port,pub,sshd?,wait}      上报本机地址并长轮询（最多 20 秒）→ {ok,user,me:{pub_ip},peers,events}
+                                                                        sshd = 系统 sshd {user,port,key,wan}（工具箱退出后原生 ssh 也能内网直连）
+         body {device_id,rev:{to,token,ips,port}}                       请同账号的另一台设备反向连回来（对方长轮询立刻收到 rev 事件）
+         body {device_id,bye:true}                                      下线（退出工具箱/解绑账号）
 环境变量：LISTEN_HOST(127.0.0.1) LISTEN_PORT(8765) DATA_DIR(/var/lib/toolbox-vault) AUTH_ME_URL(https://code.zuicat.cn/api/auth/me)
 """
 import base64
@@ -126,6 +131,158 @@ def write(uid, doc, ns=""):
     os.chmod(p, 0o600)
 
 
+# ------------------------------------------------------------------ 同账号设备发现（presence，只在内存里）
+PRES_TTL = 75                 # 多久没上报就算离线（客户端每 ≤20 秒长轮询一次）
+PRES_WAIT_MAX = 20            # 长轮询最长等待秒数（nginx proxy_read_timeout 30s 之内）
+PRES_MAX_WAITERS = 300        # 同时挂起的长轮询上限（超出就不等，立刻返回），防止线程耗尽
+PRES_EV_TTL = 30
+PCOND = threading.Condition()
+PRES = {}                     # uid -> {device_id: {..., seen}}
+PEVQ = {}                     # (uid, device_id) -> [event]
+_PWAITERS = [0]
+_DEV_RE = re.compile(r"^[A-Za-z0-9]{6,20}$")
+_IP4_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
+_B64_RE = re.compile(r"^[A-Za-z0-9+/=]{16,400}$")
+
+
+def _clean_ips(v, cap=8):
+    out = []
+    for x in (v if isinstance(v, list) else [])[:16]:
+        x = str(x).strip()
+        if _IP4_RE.match(x) and all(0 <= int(p) <= 255 for p in x.split(".")) and x not in out:
+            out.append(x)
+    return out[:cap]
+
+
+def _pres_gc(now):
+    for uid in list(PRES):
+        devs = PRES[uid]
+        for d in [d for d, v in devs.items() if now - v["seen"] > PRES_TTL]:
+            devs.pop(d, None)
+        if not devs:
+            PRES.pop(uid, None)
+    for k in list(PEVQ):
+        q = [e for e in PEVQ[k] if now - e.get("ts", 0) <= PRES_EV_TTL]
+        if q:
+            PEVQ[k] = q
+        else:
+            PEVQ.pop(k, None)
+
+
+def _peers(uid, me, now):
+    out = []
+    for d, v in (PRES.get(uid) or {}).items():
+        if d == me or now - v["seen"] > PRES_TTL:
+            continue
+        out.append({k: v.get(k) for k in ("device_id", "name", "os", "lan_ips", "lan_port", "pub", "pub_ip", "sshd", "seen")})
+    return out
+
+
+def _clean_sshd(v):
+    """系统 sshd 信息：{user, port, key(ed25519 公钥 base64), wan("路由器外侧IP:映射端口"，可空)}；不合法就当没有。"""
+    if not isinstance(v, dict):
+        return None
+    user = str(v.get("user") or "").strip()
+    key = str(v.get("key") or "").strip()
+    try:
+        port = int(v.get("port") or 22)
+    except (TypeError, ValueError):
+        return None
+    if not user or len(user) > 64 or re.search(r"[\s\x00-\x1f\x7f\"'#\\/@:]", user) or not _B64_RE.match(key) or not (1 <= port <= 65535):
+        return None
+    wan = str(v.get("wan") or "").strip()
+    m = re.match(r"^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$", wan)
+    if not (m and _clean_ips([m.group(1)]) and 1 <= int(m.group(2)) <= 65535):
+        wan = ""
+    return {"user": user, "port": port, "key": key, "wan": wan}
+
+
+def _push(uid, dev, ev):
+    q = PEVQ.setdefault((uid, dev), [])
+    q.append(ev)
+    del q[:-20]
+
+
+def presence(uid, body, client_ip):
+    """处理一次 presence 请求，返回响应 dict（可能会在这里长轮询等待）。"""
+    dev = str(body.get("device_id") or "").strip()
+    if not _DEV_RE.match(dev):
+        return 400, {"error": "设备 ID 格式不对。"}
+    now = time.time()
+    if body.get("bye"):
+        with PCOND:
+            if (PRES.get(uid) or {}).pop(dev, None) is not None:
+                for d in (PRES.get(uid) or {}):
+                    _push(uid, d, {"type": "peers", "ts": now})
+                PCOND.notify_all()
+        return 200, {"ok": True}
+    rev = body.get("rev")
+    if isinstance(rev, dict):
+        to = str(rev.get("to") or "").strip()
+        tok = str(rev.get("token") or "").strip()
+        try:
+            port = int(rev.get("port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        ips = _clean_ips(rev.get("ips"))
+        if not _DEV_RE.match(to) or not re.match(r"^[A-Za-z0-9_-]{16,64}$", tok) or not (1 <= port <= 65535) or not ips:
+            return 400, {"error": "反向连接请求格式不对。"}
+        with PCOND:
+            if to not in (PRES.get(uid) or {}):
+                return 200, {"ok": False, "error": "对方设备不在线。"}
+            _push(uid, to, {"type": "rev", "from": dev, "token": tok, "ips": ips, "port": port, "ts": now})
+            PCOND.notify_all()
+        return 200, {"ok": True}
+
+    try:
+        lan_port = int(body.get("lan_port") or 0)
+    except (TypeError, ValueError):
+        lan_port = 0
+    pub = str(body.get("pub") or "").strip()
+    info = {
+        "device_id": dev,
+        "name": re.sub(r"[^\w.\- ]", "", str(body.get("name") or ""))[:48] or dev,
+        "os": re.sub(r"[^a-z]", "", str(body.get("os") or "").lower())[:8],
+        "lan_ips": _clean_ips(body.get("lan_ips")),
+        "lan_port": lan_port if 1 <= lan_port <= 65535 else 0,
+        "pub": pub if _B64_RE.match(pub) else "",
+        "pub_ip": client_ip,
+        "sshd": _clean_sshd(body.get("sshd")),
+    }
+    try:
+        wait = max(0.0, min(float(body.get("wait") or 0), PRES_WAIT_MAX))
+    except (TypeError, ValueError):
+        wait = 0.0
+    with PCOND:
+        _pres_gc(now)
+        devs = PRES.setdefault(uid, {})
+        old = devs.get(dev)
+        changed = old is None or any(old.get(k) != info[k] for k in ("name", "lan_ips", "lan_port", "pub", "pub_ip", "sshd"))
+        devs[dev] = {**info, "seen": now}
+        if changed:                                         # 新上线或地址变了：叫醒同账号的其它设备，马上重新尝试直连
+            for d in devs:
+                if d != dev:
+                    _push(uid, d, {"type": "peers", "ts": now})
+            PCOND.notify_all()
+        key = (uid, dev)
+        if wait > 0 and not PEVQ.get(key) and _PWAITERS[0] < PRES_MAX_WAITERS:
+            _PWAITERS[0] += 1
+            try:
+                end = time.time() + wait
+                while not PEVQ.get(key):
+                    left = end - time.time()
+                    if left <= 0:
+                        break
+                    PCOND.wait(left)
+            finally:
+                _PWAITERS[0] -= 1
+            now = time.time()
+            if dev in (PRES.get(uid) or {}):
+                PRES[uid][dev]["seen"] = now                # 长轮询期间一直算在线
+        events = PEVQ.pop(key, [])
+        return 200, {"ok": True, "user": uid, "me": {"pub_ip": client_ip}, "peers": _peers(uid, dev, now), "events": events}
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "vault-sync"
     protocol_version = "HTTP/1.1"
@@ -139,6 +296,9 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if code >= 400:                                      # 出错时请求体可能没读完：关掉连接，免得剩下的内容被当成下一个请求
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
 
@@ -176,6 +336,36 @@ class H(BaseHTTPRequestHandler):
         if not doc:
             return self.send(200, {"exists": False, "user": uid})
         self.send(200, {"exists": True, "user": uid, "rev": doc["rev"], "wrap": doc["wrap"], "blob": doc["blob"], "updated": doc["updated"]})
+
+    def _client_ip(self):
+        ip = self.client_address[0]
+        if ip in ("127.0.0.1", "::1"):                       # 经 nginx 转发：取 nginx 填的真实来源
+            xr = (self.headers.get("X-Real-IP") or "").strip()
+            if _IP4_RE.match(xr) or ":" in xr:
+                return xr[:45]
+        return ip
+
+    def do_POST(self):
+        if self._ns_raw() != "presence":
+            return self.send(404, {"error": "不支持的接口。"})
+        uid = self.user()
+        if uid is None:
+            return
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > 16 * 1024:
+            self.rfile.read(min(n, 16 * 1024)) if n > 0 else None
+            return self.send(413, {"error": "数据太大或为空。"})
+        try:
+            body = json.loads(self.rfile.read(n).decode("utf-8"))
+            assert isinstance(body, dict)
+        except Exception:                                   # noqa: BLE001
+            return self.send(400, {"error": "请求格式不对。"})
+        code, obj = presence(uid, body, self._client_ip())
+        self.send(code, obj)
+
+    def _ns_raw(self):
+        qs = urlparse.parse_qs(urlparse.urlsplit(self.path).query)
+        return (qs.get("ns") or [""])[0]
 
     def do_PUT(self):
         uid = self.user()

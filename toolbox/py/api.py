@@ -135,6 +135,10 @@ class Api:
 
     def _start_background(self):
         """窗口加载完成后调用：自动更新。（旧的“设备 ID 远程连接”组件不再随工具箱启动，被连功能改为 SSH 管理里的“共享本机 SSH”。）"""
+        try:
+            sshhosts.cleanup_temp_shares(remote=False)   # 清理上次异常退出可能残留的临时共享主机条目
+        except Exception:                                    # noqa: BLE001
+            pass
         self._thread(self._update_loop)
         gpumon.monitor.start(self._emit)             # GPU 采样只在界面要求时做（gpu_sample_now），这里只记下事件推送函数
         try:
@@ -179,6 +183,10 @@ class Api:
             pass
         try:
             self.win_fullscreen(False)
+        except Exception:                                    # noqa: BLE001
+            pass
+        try:
+            sshhosts.cleanup_temp_shares(remote=True)
         except Exception:                                    # noqa: BLE001
             pass
         self._share.stop("工具箱已退出")
@@ -1982,6 +1990,9 @@ class Api:
 
     def ssh_delete(self, alias):
         cur = next((h for h in sshhosts.list_hosts() if h["alias"] == alias), None)
+        if cur and cur.get("temp_share"):
+            sshhosts.disconnect_temp_share(alias, remote=True)
+            return True
         sshhosts.delete_host(alias)
         if cur and cur.get("auto"):                          # 自动发现的同账号设备：按设备 ID 记删除标记，经云同步让所有同账号设备都删掉、不再加回
             from majing.core import devdisco
@@ -2442,10 +2453,12 @@ class Api:
             if not quiet:
                 self._emit("rdesk:progress", {"alias": alias, "pct": 100, "text": "", "done": True})
 
-    def rdesk_close(self, alias, stop_remote=False):
-        """关闭指定主机的内嵌远程桌面通道。"""
+    def rdesk_close(self, alias, stop_remote=False, disconnect_temp=False):
+        """关闭指定主机的内嵌远程桌面通道；若是临时共享会话则一并断开 SSH/终端/文件、撤销远端临时密钥并移除主机。"""
         try:
             rdesk.close_embedded_client(alias)
+            if disconnect_temp or sshhosts.is_temp_share(alias):
+                return sshhosts.disconnect_temp_share(alias, remote=True)
             return {"ok": True}
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": str(e)}
@@ -2461,12 +2474,17 @@ class Api:
             return {"ok": False, "error": "自动安装/更新失败：%s" % e}
 
     def rdesk_connect_share(self, code, alias="", password="", force_relay=False):
-        """共享设备主控页一键连接并直接打开远程桌面。"""
+        """共享设备主控页一键连接（同时启动 SSH 与内嵌远程桌面）。"""
         r = self.ssh_connect_share(code, alias, password)
         if not r.get("ok"):
             return r
         self._emit("ssh:sharestep", {"step": "rdesk"})
         rd = self.rdesk_open(r["alias"], bool(force_relay))
+        if isinstance(rd, dict):
+            if "share_mode" not in rd and r.get("share_mode"):
+                rd["share_mode"] = r["share_mode"]
+            if "temp_share" not in rd:
+                rd["temp_share"] = bool(r.get("temp_share"))
         return {**r, "rdesk": rd}
 
     def ssh_connect_share(self, code, alias="", password=""):
@@ -2476,7 +2494,7 @@ class Api:
         self._busy["sshkey"] = "正在连接共享设备并配置密钥"
         try:
             r = sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}))
-            if r and r.get("ok"):
+            if r and r.get("ok") and not r.get("temp_share"):
                 try:
                     from majing.core import hostsync
                     if r.get("alias"):

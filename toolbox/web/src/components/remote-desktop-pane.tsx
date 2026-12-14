@@ -148,9 +148,11 @@ export default function RemoteDesktopPane({
   const rdWrapRef = useRef<HTMLDivElement>(null)
   const rdCanvasRef = useRef<HTMLCanvasElement>(null)
   const rdWsRef = useRef<WebSocket | null>(null)
-  // 剪贴板双向同步：clipLastRef = 最近一次两边同步过的文本（防止对方发来的又原样发回去）；clipSeqRef = 本机剪贴板变化计数
-  const clipLastRef = useRef<string | null>(null)
+  // 剪贴板双向同步（文本 + 图片）：clipLastSigRef = 最近一次两边同步过的内容签名（防止回环）；clipSeqRef = 本机剪贴板变化计数
+  const clipLastSigRef = useRef<string | null>(null)
   const clipSeqRef = useRef<number | null>(null)
+  const clipBusyRef = useRef(false)
+  const clipWritingRef = useRef(0)
   const keyQRef = useRef<Promise<void>>(Promise.resolve())
   const rdDisplayRef = useRef<DisplayMeta>({ idx: 0, x: 0, y: 0, width: 1920, height: 1080 })
   const srcSizeRef = useRef({ w: 1920, h: 1080 })
@@ -706,14 +708,31 @@ export default function RemoteDesktopPane({
           rdDisplayRef.current = d
           waitingKey = true
           onMetaRef.current?.({ res: `${d.width}×${d.height}` })
-        } else if (msg.type === 'clipboard' && typeof msg.text === 'string') {
-          // 被控端复制了文本 → 写进本机剪贴板（后端直接写，不依赖网页的剪贴板权限和焦点）
-          if (msg.text && msg.text !== clipLastRef.current) {
-            clipLastRef.current = msg.text
+        } else if (msg.type === 'clipboard') {
+          // 被控端复制了文本或图片 → 直接写进本机剪贴板（不依赖网页剪贴板权限和焦点），写入期间屏蔽轮询防止回环
+          const kind = msg.kind || (typeof msg.text === 'string' ? 'text' : '')
+          if ((kind === 'image_png' || kind === 'image_rgba') && typeof msg.data_b64 === 'string' && msg.data_b64) {
+            clipWritingRef.current += 1
+            Promise.resolve(api.clip_set_image?.(kind, msg.data_b64, Number(msg.width) || 0, Number(msg.height) || 0)).then((r: any) => {
+              if (r?.ok) {
+                clipSeqRef.current = r.seq
+                if (r.sig) clipLastSigRef.current = r.sig
+              }
+            }).catch(() => {}).finally(() => {
+              clipWritingRef.current = Math.max(0, clipWritingRef.current - 1)
+            })
+          } else if (typeof msg.text === 'string' && msg.text) {
+            clipWritingRef.current += 1
             Promise.resolve(api.clip_set?.(msg.text)).then((r: any) => {
-              if (r?.ok) clipSeqRef.current = r.seq
-              else navigator.clipboard?.writeText?.(msg.text).catch(() => {})
-            }).catch(() => { navigator.clipboard?.writeText?.(msg.text).catch(() => {}) })
+              if (r?.ok) {
+                clipSeqRef.current = r.seq
+                if (r.sig) clipLastSigRef.current = r.sig
+              } else {
+                navigator.clipboard?.writeText?.(msg.text).catch(() => {})
+              }
+            }).catch(() => { navigator.clipboard?.writeText?.(msg.text).catch(() => {}) }).finally(() => {
+              clipWritingRef.current = Math.max(0, clipWritingRef.current - 1)
+            })
           }
         } else if (msg.type === 'error') {
           if (!closingRef.current) {
@@ -787,25 +806,45 @@ export default function RemoteDesktopPane({
     }
   }
 
-  // 本机剪贴板有新文本就发给被控端（每 0.7 秒问一次后端，后端只比较变化计数，几乎没开销）
-  const pushClip = async () => {
+  // 本机剪贴板有新文本或图片就发给被控端（每 400ms 问一次后端，后端只比较变化计数，几乎零开销）
+  const pushClip = async (): Promise<'text' | 'image' | null> => {
+    if (clipBusyRef.current || clipWritingRef.current > 0) return null
+    clipBusyRef.current = true
     try {
       const r: any = await api.clip_poll?.(clipSeqRef.current)
-      if (!r) return
+      if (!r) return null
       clipSeqRef.current = r.seq
-      const t = r.text
-      if (typeof t === 'string' && t && t !== clipLastRef.current) {
-        clipLastRef.current = t
-        sendRdCmdNow({ type: 'clipboard', text: t })
+      const sig = typeof r.sig === 'string' ? r.sig : ''
+      if (sig && sig === clipLastSigRef.current) return null
+      if (r.kind === 'image_png' && typeof r.data_b64 === 'string' && r.data_b64) {
+        if (sig) clipLastSigRef.current = sig
+        sendRdCmdNow({ type: 'clipboard', kind: 'image_png', data_b64: r.data_b64, width: Number(r.width) || 0, height: Number(r.height) || 0 })
+        return 'image'
       }
-    } catch { /* */ }
+      const t = r.text
+      if (typeof t === 'string' && t) {
+        if (sig) clipLastSigRef.current = sig
+        sendRdCmdNow({ type: 'clipboard', kind: 'text', text: t })
+        return 'text'
+      }
+      return null
+    } catch {
+      return null
+    } finally {
+      clipBusyRef.current = false
+    }
   }
   useEffect(() => {
     if (!active || status !== 'connected') return
-    clipSeqRef.current = null                    // 刚连上：把本机当前剪贴板发过去一次
+    clipSeqRef.current = null                    // 刚连上：把本机当前剪贴板（文本或图片）发过去一次
     void pushClip()
-    const t = window.setInterval(() => { void pushClip() }, 700)
-    return () => window.clearInterval(t)
+    const onWinFocus = () => { void pushClip() }
+    window.addEventListener('focus', onWinFocus)
+    const t = window.setInterval(() => { void pushClip() }, 400)
+    return () => {
+      window.removeEventListener('focus', onWinFocus)
+      window.clearInterval(t)
+    }
   }, [active, status])
 
   const sendRdCmdNow = (obj: any) => {
@@ -864,9 +903,15 @@ export default function RemoteDesktopPane({
     if (e.nativeEvent.isComposing) return
     e.preventDefault()
     e.stopPropagation()
-    // 按键按顺序排队发送：Ctrl+V 前先把本机剪贴板同步过去，免得刚复制就粘贴时远端还是旧内容
+    // 按键按顺序排队发送：Ctrl+V 前先同步最新本机剪贴板，若刚推送了新内容则短暂等待远端写入系统剪贴板再触发粘贴
     const sendRdCmd = (o: any) => { keyQRef.current = keyQRef.current.then(() => sendRdCmdNow(o)) }
-    if (down && (e.ctrlKey || e.metaKey) && e.code === 'KeyV') keyQRef.current = keyQRef.current.then(() => pushClip())
+    if (down && (((e.ctrlKey || e.metaKey) && e.code === 'KeyV') || (e.shiftKey && e.code === 'Insert'))) {
+      keyQRef.current = keyQRef.current.then(async () => {
+        const sent = await pushClip()
+        if (sent === 'image') await new Promise((res) => setTimeout(res, 160))
+        else if (sent === 'text') await new Promise((res) => setTimeout(res, 70))
+      })
+    }
     const mods: number[] = []
     if (e.altKey) mods.push(1)
     if (e.ctrlKey) mods.push(4)
@@ -878,12 +923,19 @@ export default function RemoteDesktopPane({
       sendRdCmd({ type: 'key', down, control_key: ck, modifiers: mods })
       return
     }
-    if (e.key && e.key.length === 1) {
+    if (e.ctrlKey || e.altKey || e.metaKey) {
+      let ch = 0
+      if (e.key && e.key.length === 1) {
+        ch = e.key.toLowerCase().charCodeAt(0)
+      } else if (/^Key[A-Z]$/.test(e.code)) {
+        ch = e.code.slice(3).toLowerCase().charCodeAt(0)
+      } else if (/^Digit[0-9]$/.test(e.code)) {
+        ch = e.code.slice(5).charCodeAt(0)
+      }
+      if (ch > 0) sendRdCmd({ type: 'key', down, chr: ch, modifiers: mods })
+    } else if (e.key && e.key.length === 1) {
       const cp = e.key.codePointAt(0) || 0
-      if (e.ctrlKey || e.altKey || e.metaKey) {
-        const ch = e.key.toLowerCase().charCodeAt(0)
-        sendRdCmd({ type: 'key', down, chr: ch, modifiers: mods })
-      } else if (down && cp > 0) {
+      if (down && cp > 0) {
         // RustDesk 服务端对 KeyEvent::Unicode 无视 down 标志直接输入字符，因此仅在 keydown 发送一次，避免松键再多打一个字符
         sendRdCmd({ type: 'key', down: true, press: true, unicode: cp, modifiers: [] })
       }

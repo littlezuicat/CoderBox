@@ -1,9 +1,11 @@
 ---
+import { Icon } from 'astro-icon/components';
 import Layout from '~/layouts/PageLayout.astro';
 
-import Hero from '~/components/widgets/Hero.astro';
+import Logo from '~/components/Logo.astro';
+import Button from '~/components/ui/Button.astro';
 import Bento from '~/components/widgets/Bento.astro';
-import Content from '~/components/widgets/Content.astro';
+import SshDemo from '~/components/widgets/SshDemo.astro';
 import Steps2 from '~/components/widgets/Steps2.astro';
 import FAQs from '~/components/widgets/FAQs.astro';
 import CallToAction from '~/components/widgets/CallToAction.astro';
@@ -11,47 +13,14 @@ import CallToAction from '~/components/widgets/CallToAction.astro';
 import { getPermalink } from '~/utils/permalinks';
 
 const metadata = {
-  title: '码境工具箱 · 把常用的小工具装进一个程序',
+  title: '码境工具箱 · 深度学习科研实验箱',
   ignoreTitleTemplate: true,
 };
 
 const REPO = 'https://github.com/littlezuicat/CoderBox';
 
-const demoTabs = [
-  { page: 'exp', text: '实验记录' },
-  { page: 'ssh', text: 'SSH 管理' },
-  { page: 'pdf', text: 'PDF 划词修复' },
-  { page: 'ppt', text: 'PPT 定图' },
-  { page: 'convert', text: '格式转换' },
-  { page: 'security', text: '设备安全' },
-];
-
-const demoHtml = `
-<div id="demo-box" class="mx-auto w-full max-w-[1180px]">
-  <div class="mb-4 flex flex-wrap items-center justify-center gap-2" role="tablist" aria-label="演示页面">
-    ${demoTabs
-      .map(
-        (t, i) =>
-          `<button type="button" data-demo-page="${t.page}" class="demo-chip rounded-full border px-3.5 py-1.5 text-sm font-medium transition ${
-            i === 0 ? 'is-on' : ''
-          }">${t.text}</button>`
-      )
-      .join('')}
-  </div>
-  <div class="overflow-hidden rounded-xl border border-slate-300/70 bg-white shadow-[0_30px_80px_-20px_rgba(15,23,42,.35)] dark:border-slate-700 dark:bg-slate-900 dark:shadow-[0_30px_80px_-20px_rgba(0,0,0,.8)]">
-    <div class="flex h-9 items-center gap-2 border-b border-slate-200 bg-slate-100 px-3 dark:border-slate-700 dark:bg-slate-800">
-      <span class="h-3 w-3 rounded-full bg-[#ff5f57]"></span>
-      <span class="h-3 w-3 rounded-full bg-[#febc2e]"></span>
-      <span class="h-3 w-3 rounded-full bg-[#28c840]"></span>
-      <span class="ml-3 text-xs text-slate-500 dark:text-slate-400">码境工具箱 · 演示（模拟数据，可以直接点）</span>
-    </div>
-    <div id="demo-stage" class="relative w-full overflow-hidden" style="aspect-ratio:1180/740">
-      <iframe id="demo-frame" title="码境工具箱在线演示" loading="lazy" class="absolute left-0 top-0 border-0"
-        style="width:1180px;height:740px;transform-origin:0 0"></iframe>
-    </div>
-  </div>
-  <p class="mt-3 text-center text-xs text-slate-500 dark:text-slate-400">以上是真实界面，数据均为演示。下载后连接你自己的服务器和文件。</p>
-</div>`;
+const highlights = ['深度学习实验', '多机 SSH', '文件传输', '训练进度'];
+const phrases = ['SSH', '数据集', 'GPU'];
 
 const faqs = [
   {
@@ -92,115 +61,90 @@ const faqs = [
 ---
 
 <Layout metadata={metadata}>
-  <Hero
-    id="demo"
-    badge="开源 · 免费 · 文件不上传"
-    title="把常用的小工具<br />装进<span class='text-accent dark:text-primary'>一个程序</span>"
-    subtitle="PPT 定图、PDF 划词修复、格式转换、SSH 管理、GPU 实验记录。在你自己的电脑上运行，界面清爽，操作很少。"
-    actions={[
-      { variant: 'primary', text: '免费下载', href: getPermalink('/download'), icon: 'tabler:download' },
-      { text: 'GitHub', href: REPO, target: '_blank', icon: 'tabler:brand-github' },
-    ]}
-    image={demoHtml}
-  >
-    <Fragment slot="content">
-      <p class="mt-5 text-sm text-muted">支持 Windows 10+ · macOS 12+（Apple 芯片 / Intel）</p>
-    </Fragment>
-  </Hero>
+  <section id="research-hero" class="research-hero">
+    <div class="research-hero-layout mx-auto grid">
+      <div class="research-hero-copy min-w-0">
+        <div>
+          <p
+            class="hero-badge inline-flex rounded-full border border-primary/20 bg-primary/5 px-3.5 py-1 text-sm font-semibold text-primary dark:bg-primary/10"
+          >
+            开源 · 免费 · 本机运行
+          </p>
+          <h1 class="font-heading font-bold text-heading">
+            <span class="hero-brand">
+              <Logo class="mx-0 w-[4.15em] rtl:mr-0" />
+              <span>工具箱</span>
+            </span>
+            <span class="hero-action">
+              一站管理<span class="sr-only"> SSH、数据集与 GPU</span><research-typewriter
+                aria-hidden="true"
+                data-phrases={JSON.stringify(phrases)}
+                ><span data-word>{phrases[0]}</span><span class="typewriter-caret"></span></research-typewriter
+              >
+            </span>
+          </h1>
+          <ul class="hero-highlights text-muted">
+            {
+              highlights.map((label) => (
+                <li class="inline-flex items-center gap-1.5 rounded-full border border-primary/15">
+                  <Icon
+                    name="tabler:check"
+                    class="size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                    aria-hidden="true"
+                  />
+                  {label}
+                </li>
+              ))
+            }
+          </ul>
+        </div>
+        <div class="hero-download">
+          <div class="flex flex-wrap gap-3">
+            <Button variant="primary" text="免费下载" href={getPermalink('/download')} icon="tabler:download" />
+            <Button text="GitHub" href={REPO} target="_blank" icon="tabler:brand-github" />
+          </div>
+          <p class="mt-4 text-sm leading-relaxed text-muted">支持 Windows 10+ · macOS 12+（Apple 芯片 / Intel）</p>
+        </div>
+      </div>
+      <SshDemo />
+    </div>
+  </section>
 
   <Bento
     id="features"
-    tagline="功能"
-    title="一个程序，覆盖你每天都要用的事"
-    subtitle="每个功能都只做一件事，做到顺手。"
+    title="从连接训练机到跟踪实验"
     items={[
       {
+        title: '多主机 SSH 管理',
+        description: '在一个工作区切换训练机，为不同主机保留各自的文件树和会话。支持同步 SSH 配置、密钥登录和跳板机。',
+        image: { src: '~/assets/images/features/ssh.webp', alt: '' },
+      },
+      {
+        title: 'SFTP 文件传输',
+        description: '在远程文件树里浏览、预览和管理文件，批量传输数据集、模型权重与实验产物。支持并发传输和断点续传。',
+        image: { src: '~/assets/images/features/sftp.webp', alt: '' },
+      },
+      {
+        title: 'GPU 与训练进度',
+        description: '查看各台主机的 GPU 利用率、显存和温度。识别训练后，可在主机列表查看进度和预计结束时间。',
+        image: { src: '~/assets/images/features/gpu.webp', alt: '' },
+      },
+      {
         title: 'PPT 定图',
-        description:
-          '用你电脑上真正的 PowerPoint / WPS 把每一页渲染成 4K 图片再装回 PPT。换电脑放映不缺字体、不错位，演讲者备注原样保留，可以跳过隐藏页。',
-        icon: 'tabler:presentation',
-        span: 2,
+        description: '通过本机的 PowerPoint 或 WPS 将幻灯片渲染为 4K 图片并装回 PPT，保留演讲者备注。',
+        image: { src: '~/assets/images/features/slides.webp', alt: '' },
       },
       {
         title: 'PDF 划词修复',
-        description: '修好 WPS 里选不中、复制乱序的文字层，结果另存为新文件，不改动原件，WPS 开着原文件也能修。',
-        icon: 'tabler:text-recognition',
+        description: '修复 PDF 中选不中或复制乱序的文字层，另存为新文件。',
+        image: { src: '~/assets/images/features/pdf.webp', alt: '' },
       },
       {
         title: '格式转换',
-        description: '视频、音频、图片互转，本机 ffmpeg 处理。编码合适时直接换封装，画质无损。',
-        icon: 'tabler:transform',
-      },
-      {
-        title: 'SSH 管理',
-        description:
-          '同步 ~/.ssh/config，一键配好密钥；内置终端和 SFTP（并发、断点续传）；一键装好 VS Code Server；内网优先、内网不通自动走公网。',
-        icon: 'tabler:terminal-2',
-        span: 2,
-      },
-      {
-        title: 'GPU 总览与实验记录',
-        description:
-          '自动发现服务器上正在占显存的训练，读日志算出进度和预计结束时间，跑完可以发邮件提醒你。不调用任何模型。',
-        icon: 'tabler:chart-line',
-      },
-      {
-        title: '共享设备与远程桌面',
-        description:
-          '一个固定的 9 位用户 ID，对方输入后你点“允许”即可 SSH 或远程桌面连入，无需内网穿透。内置 RustDesk 引擎。',
-        icon: 'tabler:device-desktop-share',
-      },
-      {
-        title: '设备安全检测',
-        description: '19 项检测帮你确认 Claude 等工具的运行环境是否安全：网络出口、WebRTC 泄露、时区与语言一致性等。',
-        icon: 'tabler:shield-lock',
-      },
-      {
-        title: '本机运行，开源',
-        description:
-          '所有文件处理都在你自己的电脑上完成，不上传。代码以 GPL-3.0 公开，免管理员权限安装，随时可以卸载。',
-        icon: 'tabler:shield-check',
-        span: 2,
-      },
-      {
-        title: '自动增量更新',
-        description: '日常更新只下载约 0.5 MB 的增量包，自动校验、替换并重启，不用你每次回来重新下载。',
-        icon: 'tabler:refresh',
+        description: '用本机 FFmpeg 转换图片、音频和视频。编码兼容时，可直接换封装。',
+        image: { src: '~/assets/images/features/convert.webp', alt: '' },
       },
     ]}
-  />
-
-  <Content
-    id="cli"
-    tagline="命令行"
-    title="给 AI 助手用的 coderland"
-    isReversed
-    items={[
-      {
-        title: '一条命令连服务器',
-        description: '主机、执行、文件、GPU、实验，全部能在终端里完成，结果可以用 --json 输出，方便交给 Claude Code 等助手。',
-      },
-      {
-        title: '传大文件不怕断',
-        description: '上传下载支持并发和断点续传，传到一半断了，再跑一次同样的命令就接着传。',
-      },
-      {
-        title: '装好就能用',
-        description: '安装工具箱时自动装好 coderland，新开终端直接输入命令。',
-      },
-    ]}
-    image=`<div class="overflow-hidden rounded-xl border border-slate-700 bg-[#0b1426] text-left shadow-xl"><div class="flex h-8 items-center gap-1.5 bg-[#142038] px-3"><span class="h-2.5 w-2.5 rounded-full bg-[#ff5f57]"></span><span class="h-2.5 w-2.5 rounded-full bg-[#febc2e]"></span><span class="h-2.5 w-2.5 rounded-full bg-[#28c840]"></span></div><pre class="overflow-x-auto p-5 text-[13px] leading-6 text-slate-200"><code><span class="text-slate-500"># 列出主机并看 GPU</span>
-<span class="text-[#5db7fd]">$</span> coderland hosts list
-<span class="text-[#5db7fd]">$</span> coderland gpu lab-a100
-
-<span class="text-slate-500"># 在服务器上执行命令</span>
-<span class="text-[#5db7fd]">$</span> coderland exec lab-a100 -- nvidia-smi
-
-<span class="text-slate-500"># 上传数据集（并发 + 断点续传）</span>
-<span class="text-[#5db7fd]">$</span> coderland fs upload lab-a100 ./dataset /data --resume
-
-<span class="text-slate-500"># 看正在跑的实验</span>
-<span class="text-[#5db7fd]">$</span> coderland exp list --json</code></pre></div>`
   />
 
   <Steps2
@@ -209,8 +153,16 @@ const faqs = [
     title="三步，不到一分钟"
     items={[
       { title: '下载安装包', description: '从下载页拿到 Windows 或 macOS 版本，一个文件。', icon: 'tabler:download' },
-      { title: '双击安装', description: '免管理员权限，装在你的用户目录里，随时可以卸载。', icon: 'tabler:player-play' },
-      { title: '打开就用', description: '拖入文件、选一个主机，剩下的交给工具箱。', icon: 'tabler:sparkles' },
+      {
+        title: '双击安装',
+        description: '免管理员权限，装在你的用户目录里，随时可以卸载。',
+        icon: 'tabler:player-play',
+      },
+      {
+        title: '打开就用',
+        description: '导入 SSH 配置或添加一台训练机，即可浏览远程文件并查看 GPU。',
+        icon: 'tabler:sparkles',
+      },
     ]}
   />
 
@@ -227,60 +179,206 @@ const faqs = [
   />
 </Layout>
 
-<style is:global>
-  .demo-chip {
-    border-color: rgb(203 213 225);
-    color: rgb(71 85 105);
-    background: transparent;
+<style>
+  .research-hero {
+    background:
+      radial-gradient(ellipse at 83% 42%, rgb(13 110 214 / 0.09), transparent 52%),
+      linear-gradient(to bottom, rgb(13 110 214 / 0.025), transparent);
   }
-  .demo-chip:hover {
-    border-color: rgb(13 110 214);
-    color: rgb(13 110 214);
+
+  :global(.dark) .research-hero {
+    background: radial-gradient(ellipse at 83% 42%, rgb(93 183 253 / 0.11), transparent 54%);
   }
-  .demo-chip.is-on {
-    background: rgb(23 43 76);
-    border-color: rgb(23 43 76);
-    color: #fff;
+
+  .research-hero-layout {
+    width: min(calc(100% - 40px), 880px);
+    gap: clamp(28px, 5vw, 48px);
+    padding-block: clamp(36px, 5vw, 68px);
   }
-  .dark .demo-chip {
-    border-color: rgb(51 65 85);
-    color: rgb(203 213 225);
+
+  .research-hero-copy {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    container-type: inline-size;
+    gap: 26px;
+    text-align: center;
   }
-  .dark .demo-chip:hover {
-    border-color: rgb(93 183 253);
-    color: rgb(93 183 253);
+
+  .hero-badge {
+    margin-bottom: clamp(18px, 2.2vw, 56px);
   }
-  .dark .demo-chip.is-on {
-    background: rgb(93 183 253);
-    border-color: rgb(93 183 253);
-    color: #0b1426;
+
+  .hero-brand {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.13em;
+    font-size: clamp(24px, 13.2cqi, 84px);
+    line-height: 1.08;
+    letter-spacing: -0.045em;
+    white-space: nowrap;
+  }
+
+  .hero-action {
+    display: block;
+    margin-top: 0.48em;
+    font-size: clamp(23px, 8cqi, 49px);
+    line-height: 1.2;
+    letter-spacing: -0.045em;
+    white-space: nowrap;
+  }
+
+  .hero-highlights {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: clamp(6px, 0.48vw, 12px);
+    margin-top: clamp(20px, 1.8vw, 45px);
+    font-size: clamp(13px, 0.8vw, 20px);
+  }
+
+  .hero-highlights li {
+    padding: 0.26em 0.68em;
+    white-space: nowrap;
+  }
+
+  @container (max-width: 430px) {
+    .hero-highlights {
+      display: grid;
+      width: fit-content;
+      grid-template-columns: repeat(2, max-content);
+      margin-inline: auto;
+    }
+  }
+
+  .hero-download > div {
+    justify-content: center;
+  }
+
+  @media (min-width: 1200px) {
+    .research-hero-layout {
+      width: min(92%, 2260px);
+      grid-template-columns: minmax(0, 1fr) minmax(720px, 65%);
+      align-items: center;
+      column-gap: 4.2%;
+      padding-block: clamp(48px, min(5.8vw, 10svh), 150px) clamp(58px, 6vw, 150px);
+      --ssh-demo-max-height: max(430px, calc(100svh - 150px));
+    }
+
+    .research-hero-copy {
+      align-items: flex-start;
+      gap: clamp(36px, 6.5svh, 100px);
+      text-align: start;
+    }
+
+    .hero-highlights {
+      margin-inline: 0;
+    }
+
+    .hero-brand,
+    .hero-highlights,
+    .hero-download > div {
+      justify-content: flex-start;
+    }
+
+    .hero-download :global(.btn-primary),
+    .hero-download :global(.btn-secondary) {
+      min-width: clamp(128px, 10.9vw, 280px);
+      border-radius: 0.65em;
+      font-size: clamp(16px, 1.1vw, 28px);
+    }
+  }
+
+  research-typewriter {
+    display: inline-block;
+    width: 3.05em;
+    margin-inline-start: 0.14em;
+    text-align: start;
+    color: var(--aw-color-accent);
+    white-space: nowrap;
+  }
+
+  :global(.dark) research-typewriter {
+    color: var(--aw-color-primary);
+  }
+
+  .typewriter-caret {
+    display: none;
+    width: 0.055em;
+    height: 0.8em;
+    margin-left: 0.08em;
+    background: currentColor;
+    vertical-align: -0.03em;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    research-typewriter[data-typing] .typewriter-caret {
+      display: inline-block;
+      animation: typewriter-blink 1s steps(1, end) infinite;
+    }
+  }
+
+  @keyframes typewriter-blink {
+    50% {
+      opacity: 0;
+    }
   }
 </style>
 
 <script>
-  // 演示窗口：按容器宽度缩放 1180×740 的真实界面，章节按钮切换页面，主题跟随官网。
-  const frame = document.getElementById('demo-frame') as HTMLIFrameElement | null;
-  const stage = document.getElementById('demo-stage');
-  if (frame && stage) {
-    let page = 'exp';
-    const isDark = () => document.documentElement.classList.contains('dark');
-    const load = () => {
-      frame.src = `/demo/index.html?page=${page}&nosplash=1&layout=ide${isDark() ? '&dark=1' : ''}`;
-    };
-    const fit = () => {
-      const s = stage.clientWidth / 1180;
-      frame.style.transform = `scale(${s})`;
-    };
-    fit();
-    new ResizeObserver(fit).observe(stage);
-    document.querySelectorAll<HTMLButtonElement>('.demo-chip').forEach((b) => {
-      b.addEventListener('click', () => {
-        page = b.dataset.demoPage || 'exp';
-        document.querySelectorAll('.demo-chip').forEach((x) => x.classList.toggle('is-on', x === b));
-        load();
-      });
-    });
-    new MutationObserver(load).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-    load();
+  class ResearchTypewriter extends HTMLElement {
+    #cancel?: () => void;
+
+    connectedCallback() {
+      const target = this.querySelector('[data-word]');
+      if (!target) return;
+
+      const phrases = (JSON.parse(this.dataset.phrases ?? '[]') as string[]).map((phrase) => Array.from(phrase));
+      if (phrases.length < 2) return;
+      const motion = matchMedia('(prefers-reduced-motion: reduce)');
+      let timer: number | undefined;
+      let phrase = 0;
+      let length = phrases[0].length;
+      let deleting = true;
+
+      const tick = () => {
+        if (deleting && length === 1) {
+          phrase = (phrase + 1) % phrases.length;
+          deleting = false;
+        } else {
+          length += deleting ? -1 : 1;
+        }
+
+        const word = phrases[phrase];
+        target.textContent = word.slice(0, length).join('');
+        const complete = length === word.length;
+        if (complete) deleting = true;
+        timer = window.setTimeout(tick, complete ? 2400 : deleting ? 70 : 120);
+      };
+
+      const reset = () => {
+        clearTimeout(timer);
+        phrase = 0;
+        length = phrases[0].length;
+        deleting = true;
+        target.textContent = phrases[0].join('');
+        this.toggleAttribute('data-typing', !motion.matches);
+        if (!motion.matches) timer = window.setTimeout(tick, 2400);
+      };
+
+      motion.addEventListener('change', reset);
+      reset();
+      this.#cancel = () => {
+        clearTimeout(timer);
+        motion.removeEventListener('change', reset);
+      };
+    }
+
+    disconnectedCallback() {
+      this.#cancel?.();
+    }
   }
+
+  customElements.define('research-typewriter', ResearchTypewriter);
 </script>

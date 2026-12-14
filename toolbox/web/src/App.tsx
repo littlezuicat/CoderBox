@@ -12,6 +12,7 @@ import Logo from './components/logo'
 import { api, emitLocal, isReal } from './bridge'
 import { NavIcon } from './components/nav-icons'
 import { initSettings, useEvent } from './hooks'
+import { previewExperiment } from './mock'
 import { ShareApprovalDialog, ShareToast } from './components/share-people'
 import FilesPage from './pages/files'
 import LibraryPage from './pages/library'
@@ -48,6 +49,7 @@ export default function App() {
   const [version, setVersion] = useState('')
   const [platform, setPlatform] = useState('')
   const [appMode, setAppMode] = useState<'app' | 'installer' | 'uninstaller'>('app')
+  const windowsPreview = !isReal() && new URLSearchParams(location.search).get('preview') === 'windows'
   const pageRef = useRef(0); pageRef.current = page
 
   useEffect(() => {
@@ -56,19 +58,19 @@ export default function App() {
       const q = new URLSearchParams(location.search)
       const t = i.settings?.theme
       setPref(q.get('dark') ? 'dark' : t === 'dark' || t === 'system' ? t : 'light')
-      const pq = q.get('page')
+      const pq = windowsPreview ? 'ssh' : q.get('page')
       const pk = pq === 'ppt' || pq === 'convert' || pq === 'pdf' ? 'files' : pq
       const k = NAV.findIndex((n) => n.key === pk); if (k >= 0) setPage(k)
       setReady(true)
     })
-  }, [])
+  }, [windowsPreview])
   // 浏览器里第一次 new RTCPeerConnection 要初始化 WebRTC，实测约 700ms 会卡住主线程；设备安全页要用它测 WebRTC 泄露。
   // 启动后趁空闲先热身一次，避免用户第一次点“设备安全”时卡住切页。
   useEffect(() => {
-    if (!ready) return
+    if (!ready || windowsPreview) return
     const t = setTimeout(() => { try { new RTCPeerConnection({}).close() } catch { /* */ } }, 2500)
     return () => clearTimeout(t)
-  }, [ready])
+  }, [ready, windowsPreview])
   const theme = useMemo(() => buildTheme(mode), [mode])
   // 启动动画（index.html 里的 #splash）：界面就绪后，至少放满 1.1 秒再淡出；先按真实主题校正深浅色。只在启动时出现，从托盘叫回窗口不会重来
   useEffect(() => {
@@ -201,7 +203,7 @@ export default function App() {
   }, [])      // 引用要稳定，页面组件才能 memo
   if (!ready) return null
   if (appMode !== 'app') return <ThemeProvider theme={theme}>{appMode === 'installer' ? <Installer /> : <Uninstaller />}</ThemeProvider>
-  const showWinBtns = isReal() && !cap && platform !== 'darwin'
+  const showWinBtns = windowsPreview || (isReal() && !cap && platform !== 'darwin')
   return (
     <ThemeProvider theme={theme}>
       {releaseDialog}
@@ -224,21 +226,27 @@ export default function App() {
             {upd.text}
           </Box>}
           {showWinBtns && (
-            <Box className="btns" sx={{ display: 'flex', alignSelf: 'stretch', flexShrink: 0 }}>
+            <Box className="btns" aria-hidden={windowsPreview || undefined} sx={{ display: 'flex', alignSelf: 'stretch', flexShrink: 0 }}>
               {[
                 { t: '最小化', f: () => api.win_cmd('min'), i: <HorizontalRuleRounded sx={{ fontSize: 18 }} /> },
                 { t: zoomed ? '还原' : '最大化', f: () => api.win_cmd('toggle'), i: zoomed ? <FilterNoneRounded sx={{ fontSize: 14 }} /> : <CropSquareRounded sx={{ fontSize: 16 }} /> },
                 { t: '关闭', f: () => api.win_cmd('close'), i: <CloseRounded sx={{ fontSize: 17 }} />, close: true },
               ].map((b) => (
-                <Box key={b.t} title={b.t} onClick={b.f}
+                <Box key={b.t} title={windowsPreview ? undefined : b.t} onClick={windowsPreview ? undefined : b.f}
                   sx={{ width: 46, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'default', color: 'text.secondary',
-                    '&:hover': { bgcolor: b.close ? '#e81123' : 'action.hover', color: b.close ? '#fff' : 'text.primary' } }}>{b.i}</Box>
+                    ...(!windowsPreview && { '&:hover': { bgcolor: b.close ? '#e81123' : 'action.hover', color: b.close ? '#fff' : 'text.primary' } }) }}>{b.i}</Box>
               ))}
             </Box>
           )}
         </Box>
         <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
-          {NAV.map((n, i) => <div key={n.key} style={{ display: i === page ? 'block' : 'none', height: '100%' }}><n.Page pref={pref} setPref={changePref} version={version} active={i === page} ide={n.key === 'ssh'} /></div>)}
+          {NAV.map((n, i) => (
+            <div key={n.key} style={{ display: i === page ? 'block' : 'none', height: '100%' }}>
+              {windowsPreview && n.key === 'ssh'
+                ? <SshPage active={i === page} ide initialHost={previewExperiment.host} initialFile={previewExperiment.file} />
+                : <n.Page pref={pref} setPref={changePref} version={version} active={i === page} ide={n.key === 'ssh'} />}
+            </div>
+          ))}
         </Box>
       </Paper>
       <ShareToast />

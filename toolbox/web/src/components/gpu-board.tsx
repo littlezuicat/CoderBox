@@ -272,7 +272,7 @@ export function GpuBars({ sample, fallback, compact, watchAlias }: { sample?: Sa
   )
   return (
     <GpuTooltip sample={sample} watchAlias={watchAlias}>
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: compact ? 0.3 : 0.6, mt: compact ? 0.2 : 0.6 }}>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: compact ? 0.65 : 0.6, mt: compact ? 0 : 0.6 }}>
         <Typography noWrap sx={{ fontSize: compact ? 12 : 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.2 }}>{modelSummary(g)}</Typography>
         {line('负载', util, `${Math.max(...g.map((x) => x.temp))}°C`)}
         {line('显存', mem, `${gb(used)}/${gb(total)} G`)}

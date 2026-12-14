@@ -7,9 +7,9 @@ site:
 # Default SEO metadata
 metadata:
   title:
-    default: 码境工具箱 · 把常用的小工具装进一个程序
+    default: 码境工具箱 · 深度学习科研实验箱
     template: '%s · 码境工具箱'
-  description: 码境工具箱（CoderBox）：PPT 定图、PDF 划词修复、格式转换、SSH 管理与 GPU 实验记录，装在一个程序里。在你自己的电脑上运行，文件不上传，开源免费。
+  description: 码境工具箱（CoderBox）是面向深度学习科研人员的实验箱，集中管理 SSH 训练机，经 SFTP 传输数据集，并查看 GPU 和训练进度。免费开源，支持 Windows 和 macOS。
   robots:
     index: true
     follow: true

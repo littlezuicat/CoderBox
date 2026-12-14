@@ -11,6 +11,7 @@
 //! genuine RustDesk protobuf `Message` frames.
 
 mod agent;
+mod h264sps;
 mod hud;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -1046,7 +1047,9 @@ fn pack_video_frames(codec_id: u8, display: i32, frames: &EncodedVideoFrames) ->
         buf.push(if f.key { 1u8 } else { 0u8 });
         buf.push((display.max(0) & 0xFF) as u8);
         buf.extend_from_slice(&f.pts.to_be_bytes());
-        buf.extend_from_slice(&f.data);
+        // H.264 关键帧：给 SPS 补上“不重排序”，否则浏览器硬解会先攒 4 帧再出画面（约 +130 ms）
+        let patched = if codec_id == 3 && f.key { h264sps::patch_annexb(&f.data) } else { None };
+        buf.extend_from_slice(patched.as_deref().unwrap_or(&f.data));
         out.push(buf);
     }
     out

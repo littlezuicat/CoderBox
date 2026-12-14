@@ -30,9 +30,9 @@ def _flt(s):
 
 
 # ---- 行内模式 ----
-RE_EPOCH_RATIO = re.compile(r"\b(?:epochs?|ep)\b[^\d\n]{0,10}" + N + r"\s*/\s*" + N, re.I)
+RE_EPOCH_RATIO = re.compile(r"(?:\b(?:epochs?|ep)\b[^\d\n]{0,10}|第\s*)" + N + r"\s*/\s*" + N + r"(?:\s*轮)?", re.I)
 RE_EPOCH_MM = re.compile(r"\bepoch\b\W*(?:\(\w+\))?\W*\[\s*(\d+)\s*\]\s*\[\s*(\d+)\s*/\s*(\d+)\s*\]", re.I)        # mmcv：Epoch [3][100/500]
-RE_EPOCH_ONE = re.compile(r"\b(?:epochs?|ep)\b[^\d\n]{0,6}?" + N + r"(?!\s*/)(?![\d.]*\s*/)", re.I)
+RE_EPOCH_ONE = re.compile(r"(?:\b(?:epochs?|ep)\b[^\d\n]{0,6}?|第\s*)" + N + r"(?:\s*轮)?(?!\s*/)(?![\d.]*\s*/)", re.I)
 RE_ITER_RATIO = re.compile(r"\b(iters?|iterations?|steps?|updates?|global[_ ]?steps?|itr|it|batch(?:es)?)\b[^\d\n]{0,8}?(?:\(\w+\)[^\d\n]{0,6})?" + N + r"\s*/\s*" + N, re.I)
 RE_ITER_ONE = re.compile(r"\b(iters?|iterations?|steps?|updates?|global[_ ]?steps?|itr)\b[^\d\n]{0,6}?" + N + r"(?!\s*/)(?![\d.]*\s*/)", re.I)
 RE_TQDM = re.compile(r"(?:(\d{1,3})%\|[^|\n]*\|\s*)?(\d[\d,]*)/(\d[\d,]*)\s*\[\s*((?:\d+:)?\d+:\d+)\s*<\s*((?:\d+:)?\d+:\d+|\?)")
@@ -63,10 +63,13 @@ RE_LOSS = re.compile(r"\b(?:total[_ ])?loss(?:[_ ][A-Za-z]\w*)?\W{0,6}(-?\d+(?:\
 
 # 命令/配置里的总数：键名 → 类型
 TOTAL_KEYS = [
-    ("epoch", r"(?:epoches|niter|num[_-]?train[_-]?epochs?|train[_-]?epochs?|max[_-]?epochs?|total[_-]?epochs?|num[_-]?epochs?|n[_-]?epochs?|nepochs?|epochs?|epoch[_-]?num|max[_-]?epoch|n[_-]?epoch)"),
+    ("epoch", r"(?:epoches|niter|num[_-]?train[_-]?epochs?|train[_-]?epochs?|max[_-]?epochs?|total[_-]?epochs?|num[_-]?epochs?|n[_-]?epochs?|nepochs?|epochs?|epoch[_-]?num|max[_-]?epoch|n[_-]?epoch|schedule[_-]?epochs?)"),
     ("iter", r"(?:total[_-]?iters?|max[_-]?iters?|num[_-]?iters?|n[_-]?iters?|train[_-]?iters?|iterations?|max[_-]?steps?|total[_-]?steps?|num[_-]?steps?|train[_-]?steps?|train[_-]?num[_-]?steps|steps|iters)"),
 ]
 DECAY_KEYS = r"(?:n[_-]?epochs?[_-]?decay|niter[_-]?decay|epochs?[_-]?decay|decay[_-]?epochs?)"
+_BAD_KEY_PREFIX = re.compile(r"(?:warmup|warm|save|val|valid|eval|test|log|print|start|begin|resume|cool|decay|check|freq|every|interval|early|stop|patience|milestones?)[_-]?$", re.I)
+_TRIPLE_STR = re.compile(r'(?:"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\')')
+_LINE_COMMENT = re.compile(r"(?m)#[^\n]*$")
 
 
 def _clean(text):
@@ -104,19 +107,25 @@ def parse_ts(line):
 
 
 def find_totals(*texts):
-    """从命令行、配置文件、日志开头里找“总 epoch / 总 iter”。返回 {'epoch': n, 'iter': n}（找不到的键不给）。"""
+    """从命令行、配置文件、框架产物、环境变量、日志开头里找“总 epoch / 总 iter”。返回 {'epoch': n, 'iter': n}（找不到的键不给）。"""
     found = {}
     for kind, keys in TOTAL_KEYS:
-        rx = re.compile(r"(?<![\w.])--?(?:" + keys + r")(?![\w-])[=\s:]+['\"]?(\d[\d,]*)", re.I)          # 命令行：--epochs 200 / --epochs=200
-        rx2 = re.compile(r"(?<![\w.-])['\"]?(?:" + keys + r")['\"]?\s*[:=]\s*['\"]?(\d[\d,]*)(?![\d.])", re.I)   # 配置/参数打印：total_iter: 300000、epochs=200、'epochs': 200
+        rx = re.compile(r"(?<![\w.])--?(" + keys + r")(?![\w-])[=\s:]+['\"]?(\d[\d,]*)", re.I)          # 命令行：--epochs 200 / --epochs=200
+        rx2 = re.compile(r"(?<![\w.-])['\"]?(" + keys + r")['\"]?\s*[:=]\s*['\"]?(\d[\d,]*)(?![\d.])", re.I)   # 配置/参数打印：total_iter: 300000、epochs=200、'epochs': 200
         for t in texts:
             if not t:
                 continue
             for r in (rx, rx2):
-                ms = [_int(m.group(1)) for m in r.finditer(t)]
-                ms = [x for x in ms if x and x > 0]
-                if ms and kind not in found:
-                    found[kind] = ms[0] if r is rx else ms[0]
+                for m in r.finditer(t):
+                    pre = t[max(0, m.start() - 24):m.start()]
+                    if _BAD_KEY_PREFIX.search(pre):
+                        continue
+                    v = _int(m.group(2))
+                    if v and v > 0 and kind not in found:
+                        found[kind] = v
+                        break
+                if kind in found:
+                    break
             if kind in found:
                 break
     # CycleGAN / pix2pix：总轮数 = n_epochs + n_epochs_decay
@@ -128,6 +137,170 @@ def find_totals(*texts):
                 found["epoch"] += int(m.group(1))
                 break
     return found
+
+
+def _strip_py_comments(code):
+    """去掉 Python 三引号文档串与 # 注释，避免把被注释掉的旧 epoch 当真。"""
+    s = _TRIPLE_STR.sub("", code or "")
+    return _LINE_COMMENT.sub("", s)
+
+
+def _cmd_kv(cmd):
+    """从启动命令行提取 --key val / --key=val 映射（用于匹配代码里简单的 if args.dataset == '...' 分支）。"""
+    out = {}
+    for m in re.finditer(r"(?:^|\s)--?([A-Za-z][\w-]{0,40})(?:=|\s+)([^\s'\"]+|'[^']*'|\"[^\"]*\")", cmd or ""):
+        k = m.group(1).replace("-", "_").lower()
+        v = m.group(2).strip("'\"")
+        if v and not v.startswith("-"):
+            out[k] = v
+    return out
+
+
+def extract_code_totals(code_text, cmd=""):
+    """纯本地零模型兜底：仅当日志/命令行/配置文件/环境变量都拿不到总数时，静态解析入口训练代码（.py）提取总 epoch / 总 iter。
+    支持：
+    1. 简单条件分支（结合 cmd 实参匹配 if args.data == 'ohaze': epochs = 5000）
+    2. argparse.add_argument('--num_epoch', ..., default=5000)（支持跨行与常量引用）
+    3. dataclass / Trainer(max_epochs=...) / TrainingArguments(num_train_epochs=...) / 顶层常量赋值
+    4. for epoch in range(start, N): / range(N)（支持追踪同文件常量）"""
+    if not code_text or not code_text.strip():
+        return {}
+    clean = _strip_py_comments(code_text)
+    found = {}
+
+    # 先收集同文件内的整数常量（用于解析 default=NUM_EPOCHS 或 range(MAX_EPOCHS)）
+    consts = {}
+    for m in re.finditer(r"(?m)^[ \t]*([A-Za-z_]\w*)\s*(?::\s*int\s*)?=\s*(\d[\d_]*)\b", clean):
+        v = _int(m.group(2))
+        if v and v > 0:
+            consts.setdefault(m.group(1), v)
+
+    def _resolve_num(tok):
+        tok = (tok or "").strip().strip("'\"")
+        if not tok:
+            return None
+        if re.fullmatch(r"\d[\d_]*", tok):
+            v = _int(tok)
+            return v if (v and v > 0) else None
+        return consts.get(tok)
+
+    # 1) 若命令行有特定开关值（如 --dataset ohaze），优先检查命中的简单 if 分支
+    kv = _cmd_kv(cmd)
+    if kv:
+        for m in re.finditer(r"(?m)^([ \t]*)(?:el)?if\b[^\n]*?\b([A-Za-z_]\w*)\s*==\s*['\"]([^'\"]+)['\"][^\n]*:\s*\n((?:\1[ \t]+[^\n]*\n?){1,8})", clean):
+            var = m.group(2).lower()
+            val = m.group(3)
+            if kv.get(var) == val or any(v == val for v in kv.values()):
+                body = m.group(4)
+                sub = find_totals(body)
+                for k, v in sub.items():
+                    found.setdefault(k, v)
+
+    # 2) argparse.add_argument(...) 里的 default=
+    for m in re.finditer(r"add_argument\s*\(([^()]{1,420})\)", clean, re.S):
+        args_blob = m.group(1)
+        dm = re.search(r"\bdefault\s*=\s*([A-Za-z_]\w*|\d[\d_]*)", args_blob)
+        if not dm:
+            continue
+        val = _resolve_num(dm.group(1))
+        if not val:
+            continue
+        # 提取所有形参名（如 '--num_epoch', '-e'）
+        flags = re.findall(r"['\"]--?([A-Za-z][\w-]*)['\"]", args_blob)
+        for fl in flags:
+            fl_norm = fl.replace("-", "_").lower()
+            for kind, keys in TOTAL_KEYS:
+                if kind in found:
+                    continue
+                if re.fullmatch(keys, fl_norm, re.I):
+                    found[kind] = val
+                    break
+
+    # 3) Trainer / TrainingArguments / dataclass / 顶层常量赋值（排除 warmup_/save_/val_/eval_/start_/decay_）
+    for kind, keys in TOTAL_KEYS:
+        if kind in found:
+            continue
+        rx_assign = re.compile(
+            r"(?<![\w.])(" + keys + r")(?:\s*:\s*int)?\s*=\s*([A-Za-z_]\w*|\d[\d_]*)\b(?!\s*\.)",
+            re.I,
+        )
+        for m in rx_assign.finditer(clean):
+            pre = clean[max(0, m.start() - 24):m.start()]
+            if _BAD_KEY_PREFIX.search(pre):
+                continue
+            val = _resolve_num(m.group(2))
+            if val and val > 1:
+                found[kind] = val
+                break
+
+    # 4) for epoch in range(start, N) / range(N)
+    if "epoch" not in found:
+        for m in re.finditer(r"\bfor\s+(?:epoch|ep|e)\s+in\s+(?:tqdm\s*\(\s*)?range\s*\(([^()\n]{1,80})\)", clean, re.I):
+            parts = [p.strip() for p in m.group(1).split(",") if p.strip()]
+            cand = parts[1] if len(parts) >= 2 else (parts[0] if parts else "")
+            # 去掉 + 1（常见 range(start, num_epochs + 1)）
+            cand_clean = re.sub(r"\s*\+\s*1\s*$", "", cand)
+            val = _resolve_num(cand_clean)
+            if val and val > 1:
+                found["epoch"] = val
+                break
+
+    # 5) CycleGAN 样式 n_epochs + n_epochs_decay
+    if "epoch" in found:
+        dm = re.search(r"add_argument\s*\([^()]{0,200}['\"]--?" + DECAY_KEYS + r"['\"][^()]{0,200}\bdefault\s*=\s*(\d+)", clean, re.I | re.S)
+        if dm and int(dm.group(1)) > 0:
+            found["epoch"] += int(dm.group(1))
+    return found
+
+
+def extract_ckpt_progress(ckpts, total_epoch=None, total_iter=None, started=None, now=None):
+    """无日志/终端输出时的最后进度兜底：从输出目录里“本次启动后新保存的编号 checkpoint 文件名”估算进度。
+    ckpts: [(filename, mtime), ...]。只在能匹配明确总数（total_epoch 或 total_iter）且 0 < cur <= total 时生效。"""
+    import time as _t
+    now = now or _t.time()
+    best = None
+    for name, mt in ckpts or []:
+        if started and mt and mt < started - 15:
+            continue
+        bn = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+        if not re.search(r"(?:\.(?:pt|pth|ckpt|safetensors|bin)$|^checkpoint-\d+$)", bn, re.I):
+            continue
+        cur, tot, unit = None, None, None
+        if total_epoch:
+            m = re.search(r"(?:^|[_.-])(?:epoch|ep)[_-]?(\d+)(?=[_.-]|$)", bn, re.I)
+            if m:
+                v = int(m.group(1))
+                if 0 < v <= total_epoch:
+                    cur, tot, unit = v, total_epoch, "epoch"
+        if cur is None and total_iter:
+            m = re.search(r"(?:^|[_.-])(?:step|steps|iter|iters|itr|global[_-]?step|checkpoint)[_-]?(\d+)(?=[_.-]|$)", bn, re.I)
+            if not m:
+                m = re.search(r"(?:^|[_-])s(\d+)(?=\.(?:pt|pth|ckpt|safetensors|bin)$)", bn, re.I)
+            if m:
+                v = int(m.group(1))
+                if 0 < v <= total_iter:
+                    cur, tot, unit = v, total_iter, "step"
+        if cur is not None and tot:
+            cand = (cur / tot, cur, tot, unit, mt or now)
+            if best is None or cand[0] > best[0]:
+                best = cand
+    if not best:
+        return None
+    frac, cur, tot, unit, mt = best
+    eta_s = None
+    if started and mt > started + 30 and 0 < frac < 1.0:
+        # 按保存到该 ckpt 的实际耗时外推剩余时间，并扣掉保存至今已经过去的时间
+        total_est = (mt - started) / frac
+        eta_s = max(0, int(started + total_est - now))
+    return {
+        "frac": max(0.0, min(1.0, frac)),
+        "label": "%s %s / %s（ckpt）" % (unit, format(cur, ","), format(tot, ",")),
+        "eta_s": eta_s,
+        "eta_src": "ckpt" if eta_s is not None else None,
+        "unit": unit,
+        "value": cur,
+        "total": tot,
+    }
 
 
 class Rec:
@@ -244,8 +417,9 @@ def _eta_scope(pts):
     return None, ln
 
 
-def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None):
+def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None, code_text="", env_text=""):
     """分析一个实验的日志。head 是日志开头一段，tail 是结尾一大段（可含 \\r 刷新的进度条）。
+    总数优先级：日志自带 cur/total > 命令行 > 配置文件/框架产物 > 进程环境变量 > 日志开头参数 > 首次静态读入口代码（code_text 最后兜底）。
     返回字典：frac(0~1/None)、label(界面显示的进度说明)、eta_s、eta_src、stage、last_line、metrics、error、finished。"""
     import time as _t
     now = now or _t.time()
@@ -259,7 +433,12 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None)
     recs = [parse_line(i, ln) for i, ln in enumerate(lines)]
     prog = [r for r in recs if _has_progress(r)]
     head_recs = [parse_line(i, ln) for i, ln in enumerate([x for x in _clean(head).split("\n") if x.strip()][:400])]
-    totals = find_totals(cmd, cfg_text, _clean(head)[:20000])
+    totals = find_totals(cmd, cfg_text, env_text, _clean(head)[:20000])
+    # 最后兜底：仅当上述所有来源都缺少 epoch 或 iter 总数时，才用纯本地规则从入口训练代码静态补全
+    if code_text and ("epoch" not in totals or "iter" not in totals):
+        code_totals = extract_code_totals(code_text, cmd)
+        for k, v in code_totals.items():
+            totals.setdefault(k, v)
 
     # ---- 指标
     for key, rx in (("psnr", RE_PSNR), ("ssim", RE_SSIM), ("loss", RE_LOSS)):

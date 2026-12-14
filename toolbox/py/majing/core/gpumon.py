@@ -8,7 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from majing.core import sshhosts, wandbprogress
+from majing.core import sshhosts, trainprog, wandbprogress
 
 log = logging.getLogger("majing.gpu")
 
@@ -47,6 +47,7 @@ class Monitor:
         self._lock = threading.RLock()
         self._busy = False
         self._training = {}
+        self._local_prog = {}
         self._training_busy = set()
         self._training_live_pending = set()
         self._training_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="wandb")
@@ -111,28 +112,27 @@ class Monitor:
         sample = {"t": int(time.time()), "state": "ok", "os": sysname, "gpus": gpus}
         with self._lock:
             previous = self.samples.get(alias, {})
-            if sysname == "linux" and sample["t"] - previous.get("training_at", 0) <= 24:
+            if sample["t"] - previous.get("training_at", 0) <= 24:
                 sample["training_at"] = previous["training_at"]
                 sample["training"] = {gpu["uuid"]: previous["training"][gpu["uuid"]]
-                                      for gpu in gpus if gpu["uuid"] in previous["training"]}
+                                      for gpu in gpus if gpu["uuid"] in previous.get("training", {})}
                 sample["training_untracked"] = [gpu["uuid"] for gpu in gpus
                                                 if gpu["uuid"] in previous.get("training_untracked", ())]
             self.samples[alias] = sample
             self.emit("gpu:sample", {"alias": alias, "sample": sample})
-            if sysname == "linux":
-                self._training_pool.submit(self._sample_training, alias, c, gpus)
+            self._training_pool.submit(self._sample_training, alias, c, gpus, sysname)
 
     def sample_training_now(self, alias):
         with self._lock:
             sample = self.samples.get(alias, {})
-            if sample.get("state") != "ok" or sample.get("os") != "linux":
+            if sample.get("state") != "ok":
                 return
             if alias in self._training_live_pending or alias in self._training_busy:
                 return
             self._training_live_pending.add(alias)
-        self._training_live_pool.submit(self._sample_training, alias, None, sample["gpus"], live=True)
+        self._training_live_pool.submit(self._sample_training, alias, None, sample["gpus"], sample.get("os") or "linux", live=True)
 
-    def _sample_training(self, alias, client, gpus, *, live=False):
+    def _sample_training(self, alias, client, gpus, sysname="linux", *, live=False):
         with self._lock:
             if live:
                 self._training_live_pending.discard(alias)
@@ -144,13 +144,39 @@ class Monitor:
         try:
             if client is None:
                 client = sshhosts.exec_client(alias)
-            reader = self._training.setdefault(alias, wandbprogress.Monitor())
-            by_index = reader.sample(client, gpus, sshhosts._run, live=live)
+            by_index = {}
+            untracked_idx = set()
+            local = self._local_prog.setdefault(alias, trainprog.Monitor(alias))
+            if sysname == "linux":
+                reader = self._training.setdefault(alias, wandbprogress.Monitor())
+                try:
+                    by_index = reader.sample(client, gpus, sshhosts._run, live=live)
+                    untracked_idx = set(reader.untracked)
+                except Exception:
+                    log.debug("无法读取 %s 的 W&B 记录", alias, exc_info=True)
+                covered = {idx for idx, item in by_index.items() if item and item.get("fraction") is not None}
+                groups = list(getattr(reader, "last_groups", ()) or ())
+                if groups:
+                    try:
+                        fb = local.sample_linux(client, gpus, groups, covered, sshhosts._run, live=live)
+                        for idx, item in fb.items():
+                            if idx not in covered and item:
+                                by_index[idx] = item
+                                if item.get("fraction") is not None:
+                                    untracked_idx.discard(idx)
+                    except Exception:
+                        log.debug("无-W&B 训练进度补全 %s 失败", alias, exc_info=True)
+            elif sysname == "windows":
+                try:
+                    by_index = local.sample_windows(client, gpus, sshhosts._run, live=live)
+                except Exception:
+                    log.debug("Windows 训练进度采样 %s 失败", alias, exc_info=True)
+
             by_uuid = {gpu["uuid"]: by_index[gpu["index"]] for gpu in gpus if gpu["index"] in by_index}
-            untracked = {gpu["uuid"] for gpu in gpus if gpu["index"] in reader.untracked}
+            untracked = {gpu["uuid"] for gpu in gpus if gpu["index"] in untracked_idx}
             with self._lock:
                 sample = self.samples.get(alias, {})
-                if sample.get("state") == "ok" and sample.get("os") == "linux":
+                if sample.get("state") == "ok":
                     current = {gpu["uuid"] for gpu in sample["gpus"]}
                     updated = {**sample, "training": {uuid: item for uuid, item in by_uuid.items() if uuid in current},
                                "training_untracked": sorted(current & untracked),
@@ -158,7 +184,7 @@ class Monitor:
                     self.samples[alias] = updated
                     self.emit("gpu:sample", {"alias": alias, "sample": updated})
         except Exception:
-            log.debug("无法读取 %s 的 W&B 记录", alias, exc_info=True)
+            log.debug("无法读取 %s 的训练进度", alias, exc_info=True)
         finally:
             with self._lock:
                 self._training_busy.discard(alias)

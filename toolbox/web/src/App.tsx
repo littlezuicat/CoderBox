@@ -5,7 +5,8 @@ import FilterNoneRounded from '@mui/icons-material/FilterNoneRounded'
 import HorizontalRuleRounded from '@mui/icons-material/HorizontalRuleRounded'
 import ErrorOutline from '@mui/icons-material/ErrorOutline'
 import SyncRounded from '@mui/icons-material/SyncRounded'
-import { alpha, Box, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Paper, ThemeProvider } from '@mui/material'
+import SystemUpdateAltRounded from '@mui/icons-material/SystemUpdateAltRounded'
+import { Alert, alpha, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, LinearProgress, Paper, ThemeProvider, Typography } from '@mui/material'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import Logo from './components/logo'
@@ -44,7 +45,10 @@ export default function App() {
   const [sysDark, setSysDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
   const mode: 'light' | 'dark' = pref === 'system' ? (sysDark ? 'dark' : 'light') : pref
   const [page, setPage] = useState(0)
-  const [upd, setUpd] = useState<{ state: string; text: string }>({ state: 'ok', text: '最新' })
+  const [upd, setUpd] = useState<{ state: string; text: string; pct?: number; version?: string; current?: string; notes?: string; mode?: string; size?: number; can_install?: boolean }>({ state: 'ok', text: '最新' })
+  const [updatePrompt, setUpdatePrompt] = useState<{ version: string; current: string; notes: string; mode: string; size: number; can_install: boolean } | null>(null)
+  const [updBusy, setUpdBusy] = useState(false)
+  const [updErr, setUpdErr] = useState('')
   const [macRelease, setMacRelease] = useState<{ text: string; url: string } | null>(null)
   const [version, setVersion] = useState('')
   const [platform, setPlatform] = useState('')
@@ -140,8 +144,111 @@ export default function App() {
     const f = (e: MediaQueryListEvent) => setSysDark(e.matches)
     mq.addEventListener('change', f); return () => mq.removeEventListener('change', f)
   }, [])
-  useEvent('update:state', (d: any) => setUpd(d))
+  useEvent('update:state', (d: any) => {
+    setUpd(d)
+    if (d?.state === 'busy') { setUpdBusy(true); setUpdErr('') }
+    else if (d?.state === 'err') { setUpdBusy(false); setUpdErr(d?.text || '更新失败，请稍后重试') }
+    else if (d?.state === 'ok') { setUpdBusy(false); setUpdErr('') }
+  })
+  useEvent('update:prompt', (d: any) => {
+    if (!d?.version) return
+    setUpdErr('')
+    setUpdatePrompt({
+      version: String(d.version),
+      current: String(d.current || version || ''),
+      notes: String(d.notes || ''),
+      mode: String(d.mode || 'payload'),
+      size: Number(d.size || 0),
+      can_install: d.can_install !== false,
+    })
+  })
   useEvent('update:mac-release', (d: any) => setMacRelease(d))
+  const fmtUpdSize = (b: number) => (b >= 1024 * 1024 ? `${(b / (1024 * 1024)).toFixed(1)} MB` : b >= 1024 ? `${Math.round(b / 1024)} KB` : '')
+  const startUpdate = () => {
+    setUpdErr('')
+    setUpdBusy(true)
+    api.update_install().catch(() => { setUpdBusy(false); setUpdErr('发起更新失败，请稍后重试') })
+  }
+  const updateDialog = (
+    <Dialog
+      open={!!updatePrompt}
+      onClose={() => { if (!updBusy) setUpdatePrompt(null) }}
+      maxWidth="xs"
+      fullWidth
+      PaperProps={{ sx: { borderRadius: 3 } }}
+    >
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, pb: 1, fontWeight: 700 }}>
+        <SystemUpdateAltRounded color="primary" sx={{ fontSize: 22 }} />
+        <span>发现新版本 v{updatePrompt?.version}</span>
+      </DialogTitle>
+      <DialogContent sx={{ pt: 0.5 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, flexWrap: 'wrap', mb: 1.5 }}>
+          {updatePrompt?.current && (
+            <Chip size="small" label={`当前 v${updatePrompt.current}`} variant="outlined" sx={{ height: 22, fontSize: 12 }} />
+          )}
+          {updatePrompt && updatePrompt.size > 0 && (
+            <Chip
+              size="small"
+              color="primary"
+              variant="outlined"
+              label={`${updatePrompt.mode === 'payload' ? '增量更新' : '完整安装包'} · ${fmtUpdSize(updatePrompt.size)}`}
+              sx={{ height: 22, fontSize: 12 }}
+            />
+          )}
+        </Box>
+        <Box sx={{
+          p: 1.4, borderRadius: 2, bgcolor: 'action.hover', border: 1, borderColor: 'divider',
+          maxHeight: 180, overflowY: 'auto',
+        }}>
+          <Typography variant="body2" sx={{ color: 'text.primary', whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>
+            {updatePrompt?.notes || '修复若干已知问题并优化使用体验。'}
+          </Typography>
+        </Box>
+        {updBusy && (
+          <Box sx={{ mt: 2 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                {upd.text || '正在下载更新…'}
+              </Typography>
+              {typeof upd.pct === 'number' && (
+                <Typography variant="caption" color="primary" sx={{ fontFamily: 'Consolas, monospace', fontWeight: 700 }}>
+                  {upd.pct}%
+                </Typography>
+              )}
+            </Box>
+            <LinearProgress
+              variant={typeof upd.pct === 'number' ? 'determinate' : 'indeterminate'}
+              value={typeof upd.pct === 'number' ? upd.pct : undefined}
+              sx={{ height: 6, borderRadius: 999 }}
+            />
+          </Box>
+        )}
+        {updErr && (
+          <Alert severity="error" sx={{ mt: 1.5, borderRadius: 2, py: 0.25 }}>{updErr}</Alert>
+        )}
+        {updatePrompt && !updatePrompt.can_install && (
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.2 }}>
+            当前为源码开发模式，暂不支持自动替换安装。
+          </Typography>
+        )}
+      </DialogContent>
+      <DialogActions sx={{ px: 2.5, pb: 2, pt: 0.5 }}>
+        <Button onClick={() => setUpdatePrompt(null)} sx={{ borderRadius: 2, textTransform: 'none' }}>
+          {updBusy ? '后台更新' : '暂不更新'}
+        </Button>
+        {updatePrompt?.can_install && (
+          <Button
+            variant="contained"
+            disabled={updBusy}
+            onClick={startUpdate}
+            sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 600, px: 2 }}
+          >
+            {updBusy ? '更新中…' : updErr ? '重试更新' : '立即更新'}
+          </Button>
+        )}
+      </DialogActions>
+    </Dialog>
+  )
   const releaseDialog = <Dialog open={!!macRelease} onClose={() => setMacRelease(null)}>
     <DialogTitle>{macRelease?.text}</DialogTitle>
     <DialogContent><DialogContentText>打开发布页，下载 Apple 芯片或 Intel 的安装包，然后替换「应用程序」里的工具箱。</DialogContentText></DialogContent>
@@ -221,6 +328,7 @@ export default function App() {
   const showWinBtns = windowsPreview || (isReal() && !cap && platform !== 'darwin')
   return (
     <ThemeProvider theme={theme}>
+      {updateDialog}
       {releaseDialog}
       <Paper square elevation={0} className="windows layout" sx={({ palette }) => ({ bgcolor: palette.background.paper })}>
         <Box onMouseDown={barDown}
@@ -235,8 +343,33 @@ export default function App() {
             </Box>
           ))}
           <Box ref={blankRef} sx={{ flex: 1, alignSelf: 'stretch', ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
-          {/* 正常（已是最新）时不显示版本号；只在更新中/更新出错时显示一条状态 */}
-          {upd.state !== 'ok' && <Box title={upd.text} sx={{ display: 'flex', alignItems: 'center', gap: 0.7, color: 'text.secondary', fontSize: 12, flexShrink: 0, mr: showWinBtns ? 1.5 : 0, '@media (max-width: 940px)': { display: 'none' }, ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }}>
+          {/* 正常（已是最新）时不显示版本号；有新版时显示可点击的更新提示，更新中/出错时显示状态 */}
+          {upd.state === 'available' && upd.version && (
+            <Box
+              onClick={() => setUpdatePrompt({
+                version: String(upd.version),
+                current: String(upd.current || version || ''),
+                notes: String(upd.notes || ''),
+                mode: String(upd.mode || 'payload'),
+                size: Number(upd.size || 0),
+                can_install: upd.can_install !== false,
+              })}
+              title={`点击查看并更新到 v${upd.version}`}
+              sx={({ palette }) => ({
+                display: 'flex', alignItems: 'center', gap: 0.55, px: 1, height: 24, borderRadius: 999,
+                cursor: 'pointer', flexShrink: 0, mr: showWinBtns ? 1.5 : 0, fontSize: 12, fontWeight: 600,
+                color: palette.primary.main,
+                bgcolor: alpha(palette.primary.main, mode === 'dark' ? 0.18 : 0.1),
+                '&:hover': { bgcolor: alpha(palette.primary.main, mode === 'dark' ? 0.28 : 0.16) },
+                '@media (max-width: 940px)': { display: 'none' },
+                ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
+              })}
+            >
+              <SystemUpdateAltRounded sx={{ fontSize: 14 }} />
+              有新版 v{upd.version}
+            </Box>
+          )}
+          {upd.state !== 'ok' && upd.state !== 'available' && <Box title={upd.text} sx={{ display: 'flex', alignItems: 'center', gap: 0.7, color: 'text.secondary', fontSize: 12, flexShrink: 0, mr: showWinBtns ? 1.5 : 0, '@media (max-width: 940px)': { display: 'none' }, ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }}>
             {upd.state === 'busy' ? <SyncRounded sx={{ fontSize: 16 }} color="primary" /> : upd.state === 'err' ? <ErrorOutline sx={{ fontSize: 16 }} color="error" /> : null}
             {upd.text}
           </Box>}

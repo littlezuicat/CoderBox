@@ -1540,7 +1540,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     }
     if (deskViewRef.current[alias] && selRef.current === alias) {
       setDeskClosing((m) => ({ ...m, [alias]: true }))
-      closeTimersRef.current[alias] = window.setTimeout(finalize, 300)
+      closeTimersRef.current[alias] = window.setTimeout(finalize, 340)
     } else {
       finalize()
     }

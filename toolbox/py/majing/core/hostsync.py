@@ -183,6 +183,23 @@ def mark_host_deleted(alias):
     monitor.schedule()
 
 
+DEV_PREFIX = "@dev:"        # 自动发现的同账号设备：各设备上别名不同，删除标记按设备 ID 记，借墓碑表同步到所有设备（安卓端原样保留）
+
+
+def mark_device_deleted(dev):
+    dev = (dev or "").strip()
+    if dev:
+        mark_host_deleted(DEV_PREFIX + dev)
+
+
+def hidden_devices():
+    """在任意一台同账号设备上删掉过的自动设备 ID（不加锁：元数据文件是整体替换写入的）。"""
+    m = _load_meta()
+    upd = m.get("updated") or {}
+    return {k[len(DEV_PREFIX):] for k, v in (m.get("deleted") or {}).items()
+            if k.startswith(DEV_PREFIX) and int(v or 0) > int(upd.get(k) or 0)}
+
+
 def mark_key_updated():
     with _LOCK:
         meta = _load_meta()

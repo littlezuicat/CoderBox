@@ -2469,6 +2469,13 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
             argv.append("--force-relay")
         kbps, fps, tier = link_tier(mode, peer_ip)
         argv += ["--max-kbps", str(kbps), "--fps", str(fps)]
+        try:   # 中控按这个标识“每人一条公网中转”
+            from . import sshserver as _ss
+            who = str(_ss.get_device_id() or "")
+            if who:
+                argv += ["--who", who]
+        except Exception:
+            pass
         env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI") and k != "_MEIPASS2"}
         env["MAJING_RD_PW"] = rd_pw
         pop_kw = dict(

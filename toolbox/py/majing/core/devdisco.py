@@ -621,6 +621,12 @@ class Monitor:
                 for ev in j.get("events") or []:
                     if ev.get("type") == "rev" and ev.get("from") in peers:
                         threading.Thread(target=_serve_rev, args=(ev,), daemon=True, name="devdisco-rev").start()
+                    elif ev.get("type") == "hosts":            # 别的设备刚上传了主机列表：马上同步，不等定时轮询
+                        try:
+                            from majing.core import hostsync
+                            hostsync.on_remote_rev(ev.get("rev"))
+                        except Exception as e:                # noqa: BLE001
+                            log.info("处理主机同步通知失败：%s", e)
                 try:
                     from majing.core import hostsync
                     gone = sorted(hostsync.hidden_devices())

@@ -55,8 +55,8 @@ const spanClass = (span?: number, rowSpan?: number) =>
                     <Fragment set:html={image} />
                   ) : (
                     <Image
-                      class="absolute inset-0 h-full w-full object-cover object-top transition duration-500 group-hover:scale-[1.03]"
-                      widths={[400, 768]}
+                      class="absolute inset-0 h-full w-full object-cover object-center transition duration-500 group-hover:scale-[1.03]"
+                      widths={[400, 512, 768]}
                       sizes="(max-width: 767px) 100vw, 640px"
                       width={640}
                       height={360}

@@ -3,7 +3,7 @@ import CloseRounded from '@mui/icons-material/CloseRounded'
 import CodeRounded from '@mui/icons-material/CodeRounded'
 import TableChartOutlined from '@mui/icons-material/TableChartOutlined'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
-import { Box, Typography } from '@mui/material'
+import { Box, Button, Popover, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
@@ -28,7 +28,7 @@ export type OpenReq = { path: string; n: number } | null
 
 const base = (p: string) => p.split('/').pop() || p
 
-export default function EditorPanel({ alias, req, visible, dark, info, onStatus }: { alias: string; req: OpenReq; visible: boolean; dark: boolean; info?: SysInfo | null; onStatus?: (s: string) => void }) {
+export default function EditorPanel({ alias, req, visible, dark, info, compact = false, onStatus }: { alias: string; req: OpenReq; visible: boolean; dark: boolean; info?: SysInfo | null; compact?: boolean; onStatus?: (s: string) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const ed = useRef<any>(null)
   const files = useRef<Map<string, F>>(new Map())
@@ -37,6 +37,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, onStatus 
   const [tabs, setTabs] = useState<{ path: string; dirty: boolean }[]>([])
   const [cur, setCur] = useState('')
   const [msg, setMsg] = useState('')
+  const [hostStatusAnchor, setHostStatusAnchor] = useState<HTMLElement | null>(null)
   const [pos, setPos] = useState('')
   const [meta, setMeta] = useState('')
   const [mdSrc, setMdSrc] = useState<Set<string>>(new Set())      // Markdown 默认看渲染结果；进了这个集合的文件显示源码
@@ -91,8 +92,8 @@ export default function EditorPanel({ alias, req, visible, dark, info, onStatus 
 
   useEffect(() => {
     const e = monaco.editor.create(box.current!, {
-      theme: themeOf(dark), automaticLayout: true, fontSize: 15, lineHeight: 24, fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace',
-      minimap: { enabled: false }, scrollBeyondLastLine: false, renderWhitespace: 'selection', smoothScrolling: true, padding: { top: 6 },
+      theme: themeOf(dark), automaticLayout: true, fontSize: compact ? 13 : 15, lineHeight: compact ? 20 : 24, fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace',
+      wordWrap: compact ? 'on' : 'off', minimap: { enabled: false }, scrollBeyondLastLine: false, renderWhitespace: 'selection', smoothScrolling: true, padding: { top: compact ? 12 : 6 },
     })
     ed.current = e
     // Ctrl+S：不能用 e.addCommand——standalone Monaco 里命令是所有编辑器共用的，开过几台主机就有几个编辑器，
@@ -179,11 +180,21 @@ export default function EditorPanel({ alias, req, visible, dark, info, onStatus 
           </Box>
         )}
       </Box>
-      <Box sx={{ flex: '0 0 22px', display: 'flex', alignItems: 'center', gap: 2, px: 1.2, fontSize: 11.5, color: 'text.secondary', borderTop: 1, borderColor: 'divider', whiteSpace: 'nowrap', overflow: 'hidden', '& > span': { flexShrink: 0 } }}>
+      <Box sx={{ flex: '0 0 22px', display: 'flex', alignItems: 'center', gap: compact ? 1.1 : 2, px: 1.2, fontSize: 11.5, color: 'text.secondary', borderTop: 1, borderColor: 'divider', whiteSpace: 'nowrap', overflow: 'hidden', '& > span': { flexShrink: 0 } }}>
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flexShrink: 1 }}>{msg}</span>
         {cur && f?.model && (csvPreview ? <><span>{meta}</span><span>{f.enc}</span></> : <><span>{pos}</span><span>{f.enc}</span><span>{langOf(cur)}</span></>)}
         {cur && f && !f.model && <span>{meta}</span>}
-        <StatStrip info={info ?? null} />
+        {compact ? info?.ok && (
+          <>
+            <Button size="small" color="inherit" aria-expanded={!!hostStatusAnchor} onClick={(event) => setHostStatusAnchor(event.currentTarget)}
+              sx={{ minWidth: 0, flexShrink: 0, py: 0, px: 0.5, lineHeight: 1.4, fontSize: 'inherit' }}>主机状态</Button>
+            <Popover open={visible && !!hostStatusAnchor} anchorEl={hostStatusAnchor} onClose={() => setHostStatusAnchor(null)}
+              anchorOrigin={{ vertical: 'top', horizontal: 'right' }} transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+              slotProps={{ paper: { sx: { px: 1.5, py: 1, fontSize: 12.5 } } }}>
+              <StatStrip info={info} stacked />
+            </Popover>
+          </>
+        ) : <StatStrip info={info ?? null} />}
       </Box>
     </Box>
   )

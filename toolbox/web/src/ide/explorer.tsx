@@ -6,7 +6,6 @@ import CreateNewFolderOutlined from '@mui/icons-material/CreateNewFolderOutlined
 import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded'
 import FolderRounded from '@mui/icons-material/FolderRounded'
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
-import KeyboardArrowLeftRounded from '@mui/icons-material/KeyboardArrowLeftRounded'
 import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded'
 import NoteAddOutlined from '@mui/icons-material/NoteAddOutlined'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
@@ -30,6 +29,16 @@ type Edit = null | { kind: 'file' | 'dir' | 'rename'; dir: string; old?: string;
 type Undo = { label: string; run: () => Promise<any>; refresh: string[] }
 export const CUR_DIR: Record<string, string> = {}      // 每台主机文件树里“当前所在的目录”（选中的文件夹，没选就是打开的根目录），给“在系统终端打开”用
 let CLIP: null | { alias: string; items: Item[]; cut: boolean } = null      // 树里的剪切/复制板（跨主机不通用）
+
+export function SidebarToggleIcon({ open }: { open: boolean }) {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
+      <rect x="3" y="4" width="18" height="16" rx="2.2" />
+      <line x1="9" y1="4" x2="9" y2="20" />
+      {open ? <path d="M16 9.5 13.5 12 16 14.5" /> : <path d="M13.5 9.5 16 12 13.5 14.5" />}
+    </svg>
+  )
+}
 
 export default function Explorer({ alias, active, compact = false, cloudPath, startFolder, onOpen, onTerm, onResult, onCollapse }: { alias: string; active?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void; onCollapse?: () => void }) {
   const dark = useTheme().palette.mode === 'dark'
@@ -453,7 +462,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
         {onCollapse && (
           <Tooltip title="收起文件栏">
             <IconButton size="small" aria-label="收起文件栏" onClick={onCollapse}>
-              <KeyboardArrowLeftRounded sx={{ fontSize: 18 }} />
+              <SidebarToggleIcon open />
             </IconButton>
           </Tooltip>
         )}

@@ -935,8 +935,12 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
     last = None
     ask_elapsed = 0.0
     max_tries = 4 if not retry_slow else 3
+    cancel_ev = p.get("_cancel_ev")
+    cancel_socks = p.get("_cancel_socks")
     for via, kp in attempts:
         for tries in range(max_tries):
+            if cancel_ev is not None and cancel_ev.is_set():
+                raise ConnectionError("已取消连接")
             c = paramiko.SSHClient()
             kh = _known_hosts()
             if os.path.exists(kh):
@@ -959,6 +963,13 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                     kw["sock"] = chan
                 elif wan_limit:
                     chan = devdisco.wan_socket(host, port, timeout)
+                    kw["sock"] = chan
+                elif cancel_ev is not None and via == "share_ask":
+                    chan = socket.create_connection((host, port), timeout=timeout)
+                    if cancel_socks is not None:
+                        cancel_socks.append(chan)
+                    if cancel_ev.is_set():
+                        raise ConnectionError("已取消连接")
                     kw["sock"] = chan
                 if via == "key":
                     kw["pkey"] = _load_key(kp)
@@ -1009,6 +1020,8 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                         pass
                 if isinstance(e, JumpError):
                     raise
+                if cancel_ev is not None and cancel_ev.is_set():
+                    raise ConnectionError("已取消连接")
                 if relay_banner and ("限流" in relay_banner or "秒后再试" in relay_banner):
                     raise AuthError(relay_banner)
                 last = e
@@ -1697,6 +1710,35 @@ def cleanup_temp_shares(remote=False):
             unmark_temp_share(al)
 
 
+_SHARE_WAIT_LOCK = threading.Lock()
+_SHARE_WAITS = []  # [{"code": low, "ev": Event, "socks": []}]
+_SHARE_FINISH_LOCK = threading.Lock()
+
+
+def cancel_share_connect(code="", except_ev=None):
+    """取消等待对方授权的共享连接请求，立即关闭挂起的 TCP 套接字让被控端同步关闭授权弹窗。"""
+    low = (code or "").strip().lower()
+    socks_to_close = []
+    with _SHARE_WAIT_LOCK:
+        kept = []
+        for w in _SHARE_WAITS:
+            if w["ev"] is except_ev:
+                kept.append(w)
+                continue
+            if low and w["code"] != low:
+                kept.append(w)
+                continue
+            w["ev"].set()
+            socks_to_close.extend(w["socks"])
+        _SHARE_WAITS[:] = kept
+    for s in socks_to_close:
+        try:
+            s.close()
+        except Exception:                                    # noqa: BLE001
+            pass
+    return True
+
+
 def connect_share(code, alias="", password="", on_step=None):
     """主控连接一台共享设备（coderland -ssh <用户ID或用户名> 与工具箱界面共用）：
     校验码境登录 → 连接并等待对方点击「允许」授权（已授权或带密码直接通过）→ 识别临时/长期模式 → 保存主机备注 → 绑定公钥并自动配置免密密钥。"""
@@ -1726,63 +1768,91 @@ def connect_share(code, alias="", password="", on_step=None):
         if h["alias"] == alias and not (is_share_relay(h.get("host"), h.get("port")) and (h.get("user") or "").partition("+")[0].lower() == code.lower()):
             return {"ok": False, "error": "备注“%s”已被另一台主机占用，请换一个备注。" % alias}
 
-    # 2) 连接（带密码时优先核验密码；无密码时先试已有密钥再弹窗等待对方点击「允许」）并探测本次是临时会话还是长期密码会话
+    # 2) 连接（带密码时优先核验密码且与等待授权可并行；无密码时先试已有密钥再弹窗等待对方点击「允许」）
+    cancel_ev = threading.Event()
+    cancel_socks = []
+    wait_rec = {"code": code.lower(), "ev": cancel_ev, "socks": cancel_socks}
+    with _SHARE_WAIT_LOCK:
+        _SHARE_WAITS.append(wait_rec)
     if on_step:
         on_step("approve")
     test_p = {
         "alias": alias, "host": host, "port": port, "user": code, "password": "",
         "unattended_pw": (password or "").strip(),
         "identity": (existing or {}).get("identity", ""), "allow_ask": True,
+        "_cancel_ev": cancel_ev, "_cancel_socks": cancel_socks,
     }
     try:
         r, _rows = probe_all(test_p, timeout=8)
     except ValueError as e:
+        with _SHARE_WAIT_LOCK:
+            if wait_rec in _SHARE_WAITS:
+                _SHARE_WAITS.remove(wait_rec)
         return {"ok": False, "error": str(e)}
     c_probe = r.pop("_client", None)
-    if not r.get("ok"):
-        return {"ok": False, "need_login": bool(r.get("need_login")), "error": r.get("error") or "连接失败。"}
-    share_mode = ""
-    if c_probe is not None:
-        try:
-            share_mode = _query_share_mode(c_probe)
-        finally:
+    if cancel_ev.is_set():
+        if c_probe is not None:
             _close_quiet(c_probe)
-    if share_mode not in ("temp", "permanent"):
-        share_mode = "permanent" if existing_permanent else "temp"
-    is_temp = (share_mode == "temp")
+        return {"ok": False, "cancelled": True, "error": "已取消连接"}
+    if not r.get("ok"):
+        with _SHARE_WAIT_LOCK:
+            if wait_rec in _SHARE_WAITS:
+                _SHARE_WAITS.remove(wait_rec)
+        return {"ok": False, "need_login": bool(r.get("need_login")), "error": r.get("error") or "连接失败。"}
 
-    # 3) 保存主机配置并应用备注（别名）
-    if on_step:
-        on_step("save")
-    old_alias = existing["alias"] if existing else None
-    try:
-        saved = save_host({"alias": alias, "host": host, "port": port, "user": code, "password": "",
-                           "identity": (existing or {}).get("identity", "")}, old_alias)
-        clear_password(alias)
-    except Exception as e:                                   # noqa: BLE001
-        return {"ok": False, "error": "保存主机配置失败：%s" % e}
+    # 授权通过：串行完成收尾，并立刻取消同一目标的其它并发等待（例如密码直连打断了弹窗等待）
+    with _SHARE_FINISH_LOCK:
+        if cancel_ev.is_set():
+            if c_probe is not None:
+                _close_quiet(c_probe)
+            return {"ok": False, "cancelled": True, "error": "已取消连接"}
+        cancel_share_connect(code, except_ev=cancel_ev)
+        with _SHARE_WAIT_LOCK:
+            if wait_rec in _SHARE_WAITS:
+                _SHARE_WAITS.remove(wait_rec)
 
-    # 4) 自动配置免密密钥（绑定公钥到主控码境账号 + 写入被控端 authorized_keys + 写 IdentityFile）
-    if on_step:
-        on_step("key")
-    kr = setup_key_for(alias, on_step=on_step)
-    if is_temp:
-        if old_alias and old_alias != alias:
-            unmark_temp_share(old_alias)
-        mark_temp_share(alias, {"code": code, "key_added": bool(kr.get("key_added")), "existed_before": existing_permanent})
-    else:
-        unmark_temp_share(alias)
-        if old_alias and old_alias != alias:
-            unmark_temp_share(old_alias)
-    saved = next((x for x in list_hosts() if x["alias"] == alias), saved)
-    saved["temp_share"] = is_temp
-    note = ("已建立临时连接（断开连接后自动清理）" if is_temp else ("已连接并配好免密密钥，可直接 ssh %s" % alias)) if kr.get("ok") else ("已连接，但密钥配置未完成：%s" % kr.get("error", ""))
-    return {
-        "ok": True, "host": saved, "alias": alias, "code": code,
-        "share_mode": share_mode, "temp_share": is_temp,
-        "account": st.get("username") or st.get("name") or "",
-        "key_ok": bool(kr.get("ok")), "key_error": kr.get("error", ""), "note": note,
-    }
+        share_mode = ""
+        if c_probe is not None:
+            try:
+                share_mode = _query_share_mode(c_probe)
+            finally:
+                _close_quiet(c_probe)
+        if share_mode not in ("temp", "permanent"):
+            share_mode = "permanent" if existing_permanent else "temp"
+        is_temp = (share_mode == "temp")
+
+        # 3) 保存主机配置并应用备注（别名）
+        if on_step:
+            on_step("save")
+        old_alias = existing["alias"] if existing else None
+        try:
+            saved = save_host({"alias": alias, "host": host, "port": port, "user": code, "password": "",
+                               "identity": (existing or {}).get("identity", "")}, old_alias)
+            clear_password(alias)
+        except Exception as e:                                   # noqa: BLE001
+            return {"ok": False, "error": "保存主机配置失败：%s" % e}
+
+        # 4) 自动配置免密密钥（绑定公钥到主控码境账号 + 写入被控端 authorized_keys + 写 IdentityFile）
+        if on_step:
+            on_step("key")
+        kr = setup_key_for(alias, on_step=on_step)
+        if is_temp:
+            if old_alias and old_alias != alias:
+                unmark_temp_share(old_alias)
+            mark_temp_share(alias, {"code": code, "key_added": bool(kr.get("key_added")), "existed_before": existing_permanent})
+        else:
+            unmark_temp_share(alias)
+            if old_alias and old_alias != alias:
+                unmark_temp_share(old_alias)
+        saved = next((x for x in list_hosts() if x["alias"] == alias), saved)
+        saved["temp_share"] = is_temp
+        note = ("已建立临时连接（断开连接后自动清理）" if is_temp else ("已连接并配好免密密钥，可直接 ssh %s" % alias)) if kr.get("ok") else ("已连接，但密钥配置未完成：%s" % kr.get("error", ""))
+        return {
+            "ok": True, "host": saved, "alias": alias, "code": code,
+            "share_mode": share_mode, "temp_share": is_temp,
+            "account": st.get("username") or st.get("name") or "",
+            "key_ok": bool(kr.get("ok")), "key_error": kr.get("error", ""), "note": note,
+        }
 
 
 _LINUX_REV_PY = (

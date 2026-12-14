@@ -634,7 +634,7 @@ class _Iface(paramiko.ServerInterface):
         return paramiko.AUTH_SUCCESSFUL if self.srv._auth_pubkey(self.ip, username, key, self.sid) else paramiko.AUTH_FAILED
 
     def check_auth_password(self, username, password):
-        return paramiko.AUTH_SUCCESSFUL if self.srv._auth(self.ip, username, password, self.sid) else paramiko.AUTH_FAILED
+        return paramiko.AUTH_SUCCESSFUL if self.srv._auth(self.ip, username, password, self.sid, self.t) else paramiko.AUTH_FAILED
 
     def check_channel_request(self, kind, chanid):
         return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
@@ -1133,7 +1133,7 @@ class ShareServer:
             return False
         return bool(uid) and bool(me) and uid == me
 
-    def _auth_relay_ask(self, body, ask, sid):
+    def _auth_relay_ask(self, body, ask, sid, transport=None):
         try:
             meta = json.loads(body)
         except Exception:                                   # noqa: BLE001
@@ -1193,6 +1193,12 @@ class ShareServer:
                 else:
                     self._note("拒绝码境用户 %s：密码不正确" % (name or uname))
                     return False
+                # 密码直连通过：自动关闭该用户仍在等待的弹窗授权请求
+                for rid in [k for k, r_old in list(self._pending.items()) if r_old.get("uid") == uid]:
+                    r_old = self._pending.pop(rid, None)
+                    if r_old is not None:
+                        r_old["decision"] = False
+                        r_old["ev"].set()
             elif not ask:
                 return False
             else:
@@ -1218,14 +1224,21 @@ class ShareServer:
             except Exception:                               # noqa: BLE001
                 pass
             self._changed()
-        req["ev"].wait(self.ASK_TIMEOUT)
+        deadline = time.time() + self.ASK_TIMEOUT
+        peer_cancelled = False
+        while not req["ev"].wait(0.3):
+            if time.time() >= deadline:
+                break
+            if transport is not None and not transport.is_active():
+                peer_cancelled = True
+                break
         timed_out_changed = False
         with self._lock:
             if req["decision"] is None:
                 if self._pending.pop(req["id"], None) is not None:
                     req["decision"] = False
                     req["ev"].set()
-                    self._note("等待码境用户 %s 授权超时" % (name or uname))
+                    self._note("码境用户 %s 已取消连接申请" % (name or uname) if peer_cancelled else "等待码境用户 %s 授权超时" % (name or uname))
                     timed_out_changed = True
                 ok = False
             else:
@@ -1294,7 +1307,7 @@ class ShareServer:
             }
             return True
 
-    def _auth(self, ip, username, password, sid):
+    def _auth(self, ip, username, password, sid, transport=None):
         if ip != "127.0.0.1":
             return False
         with self._lock:
@@ -1305,7 +1318,7 @@ class ShareServer:
         if not sep or not hmac.compare_digest(sec.encode(), secret.encode()):
             return False
         if username in ("relay-ask", "relay-chk"):
-            return self._auth_relay_ask(body, ask=(username == "relay-ask"), sid=sid)
+            return self._auth_relay_ask(body, ask=(username == "relay-ask"), sid=sid, transport=transport)
         if username.startswith("relay-key+"):
             return self._auth_relay_key(username, body, sid=sid)
         return False

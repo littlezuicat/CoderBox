@@ -122,6 +122,9 @@ cd web; npx tsc --noEmit -p .                                           # 类型
 - 命令行的调用也写进工具箱日志（密码参数打码）；意外异常 → `E_INTERNAL`，提示 `coderland feedback`。
 - **验证过**（2026-12-05）：源码版对真主机 worker 的 hosts/exec（超时、cwd、env、stdin、退出码）/fs 全部子命令/sysinfo/gpu；exp list、convert（图片）、security check、doctor、log、settings、update check、account status、各组 --help；打包版 `coderland.exe` 控制台输出、管道、退出码、启动约 1.1 秒；PATH 增删可完全还原。**没验证**：真实安装包→安装→自动装 coderland→新终端里直接敲命令的整条链路、ppt fix、hosts add/edit/rm 对真 ~/.ssh/config 的写入、`fs extract`、`account login` 的真授权、`feedback` 真上传。
 
+## 主机密码明文保存（2026-12-14，2.0.202，用户明确要求）
+- 主机密码存 `%APPDATA%\MajingToolbox\hosts_pw.json`（**明文**，用户要求编辑主机时点小眼睛能反复看到）；旧版 DPAPI 加密的 `hosts.bin` 第一次读时自动迁过来并删掉（`sshhosts._load_pw`）。编辑框打开时 `api.ssh_password(alias)` 读出已存密码填进密码框；清空密码框保存 = 删掉密码（`clear_password`）。编辑框里「私钥文件（可选）」栏已去掉（用户要求；已有的 IdentityFile 保存时原样保留）。
+
 ## 一键装 VS Code Server（2026-11-24，未发布）
 SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `code --version` 的提交号 → 本机下载 `update.code.visualstudio.com/commit:<提交>/server-linux-<架构>/stable`（缓存在 %APPDATA%\MajingToolbox\vscode-server）→ SFTP 上传 → 服务器解压到 `~/.vscode-server/bin/<提交>/` 并清掉卡住的安装锁。只支持 Linux 主机。事件 `vsc:progress` / `vsc:done`。测试用 `MAJING_VSC_URL` 指到本地 http 服务 + WSL。真微软下载、真服务器未验证。本机 VS Code 更新后提交号会变，要再点一次。
 

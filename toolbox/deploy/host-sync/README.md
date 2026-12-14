@@ -29,3 +29,4 @@ curl -s https://www.zuicat.cn/toolbox/api/vault   # 应返回 {"error": "没有�
 ## 重新部署（改了脚本以后）
 `scp host_sync_server.py` 到服务器 → `sudo install -m 644 … /opt/vaultsync/vault_sync_server.py`（先 `cp -a` 留 `.bak-<说明>-<时间>`）→ `sudo systemctl restart vaultsync`。
 - 2026-12-14：加了同账号设备在线表（`?ns=presence`，长轮询，带系统 sshd 上报），`TasksMax` 64→512；备份 `vault_sync_server.py.bak-presence-20261214171033`、`vaultsync.service.bak-presence-20261214171033`。
+- 2026-12-14 20:03：有设备 PUT `ns=hosts` 后经在线表长轮询推 `{type:"hosts",rev}` 事件（对端秒级同步）；备份 `vault_sync_server.py.bak-hostspush-20261214200314`。

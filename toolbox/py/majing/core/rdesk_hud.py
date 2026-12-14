@@ -5,9 +5,14 @@
 · 点击「收回 ›」贴紧屏幕右边缘收缩为紧凑小耳朵（显示 ‹ + 迷你头像 + 在线绿点），点击小耳朵可随时展开；支持上下拖动调整停靠高度。
 · 纯 Win32 GDI + PIL.Image（复用运行时已有依赖，不增加任何新第三方模块，runtime.txt 不变）。
 """
+import base64
 import ctypes
 import io
+import json
 import os
+import signal
+import struct
+import subprocess
 import sys
 import threading
 import time
@@ -715,9 +720,521 @@ class _HudWindow:
         self.hwnd = None
 
 
-def show_hud(username, avatar_url="", on_disconnect=None, avatar_rgb=None, avatar_size=0):
-    """在被控 Windows 右下角显示/更新码境工具箱远程控制悬浮栏。"""
+def rgb_to_bmp_bytes(rgb_bytes, size):
+    """将 top-down RGB24 字节打包为标准 24-bit BMP（纯 struct，供 macOS NSImage 零依赖离线加载圆形头像）。"""
+    if not rgb_bytes or not size or len(rgb_bytes) < size * size * 3:
+        return b""
+    row_raw = size * 3
+    pad = (4 - (row_raw % 4)) % 4
+    stride = row_raw + pad
+    img_size = stride * size
+    out = bytearray(54 + img_size)
+    # BITMAPFILEHEADER (14 bytes) + BITMAPINFOHEADER (40 bytes, negative height = top-down)
+    struct.pack_into("<2sIHHI", out, 0, b"BM", 54 + img_size, 0, 0, 54)
+    struct.pack_into("<IiiHHIIiiII", out, 14, 40, size, -size, 1, 24, 0, img_size, 2835, 2835, 0, 0)
+    pos = 54
+    for y in range(size):
+        src_off = y * row_raw
+        for x in range(size):
+            i = src_off + x * 3
+            out[pos] = rgb_bytes[i + 2]
+            out[pos + 1] = rgb_bytes[i + 1]
+            out[pos + 2] = rgb_bytes[i]
+            pos += 3
+        pos += pad
+    return bytes(out)
+
+
+MAC_HUD_VER = "1"
+
+# 自包含 macOS 原生 Cocoa/AppKit 悬浮控制栏（osascript -l JavaScript / JXA）：
+# 1) 零编译、零 PyObjC、零额外依赖，原生兼容 Apple Silicon (arm64) 与 Intel (x86_64)；
+# 2) 通过 NSRunningApplication.hide() 实时隐藏 RustDesk 原生 --cm 弹窗（无需辅助功能权限）；
+# 3) 在主屏右下角绘制与 Windows/Linux 1:1 一致的深色圆角 NSPanel 控制条（主控圆形头像、绿点、用户名、实时计时、断开、贴边小耳朵收回与拖动）。
+MAC_HUD_SCRIPT = r'''// MAJING_MAC_HUD_VER=1
+ObjC.import('Cocoa');
+ObjC.import('Foundation');
+
+(function () {
+  var fm = $.NSFileManager.defaultManager;
+  var home = ObjC.unwrap($.NSHomeDirectory());
+  var cacheDir = home + '/.cache';
+  var pidFile = cacheDir + '/majing_rdesk_hud.pid';
+  var infoFile = cacheDir + '/majing_rdesk_hud.json';
+  var bmpFile = cacheDir + '/majing_rdesk_hud.bmp';
+  fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(cacheDir), true, null, null);
+
+  function runCmd(bin, args) {
+    try {
+      var task = $.NSTask.alloc.init;
+      task.setLaunchPath($(bin));
+      var arr = $.NSMutableArray.array;
+      for (var i = 0; i < args.length; i++) arr.addObject($(String(args[i])));
+      task.setArguments(arr);
+      var pipe = $.NSPipe.pipe;
+      task.setStandardOutput(pipe);
+      task.setStandardError($.NSPipe.pipe);
+      task.launch;
+      var data = pipe.fileHandleForReading.readDataToEndOfFile;
+      task.waitUntilExit;
+      var str = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
+      return str && !str.isNil() ? ObjC.unwrap(str) : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  // 单实例：停掉旧进程后写入当前 PID
+  var myPid = $.NSProcessInfo.processInfo.processIdentifier;
+  try {
+    var oldStr = $.NSString.stringWithContentsOfFileEncodingError($(pidFile), $.NSUTF8StringEncoding, null);
+    if (oldStr && !oldStr.isNil()) {
+      var oldPid = parseInt(ObjC.unwrap(oldStr).trim(), 10);
+      if (oldPid > 0 && oldPid !== myPid) {
+        runCmd('/bin/kill', ['-TERM', String(oldPid)]);
+        $.NSThread.sleepForTimeInterval(0.15);
+      }
+    }
+  } catch (e) {}
+  $(String(myPid)).writeToFileAtomicallyEncodingError($(pidFile), true, $.NSUTF8StringEncoding, null);
+
+  function nsColor(r, g, b, a) {
+    return $.NSColor.colorWithSRGBRedGreenBlueAlpha(r / 255.0, g / 255.0, b / 255.0, a);
+  }
+
+  function makeAttrTitle(text, fontSize, bold, r, g, b) {
+    var dict = $.NSMutableDictionary.dictionary;
+    var font = bold ? $.NSFont.boldSystemFontOfSize(fontSize) : $.NSFont.systemFontOfSize(fontSize);
+    var para = $.NSMutableParagraphStyle.alloc.init;
+    para.setAlignment($.NSTextAlignmentCenter);
+    dict.setObjectForKey(font, $.NSFontAttributeName);
+    dict.setObjectForKey(nsColor(r, g, b, 1.0), $.NSForegroundColorAttributeName);
+    dict.setObjectForKey(para, $.NSParagraphStyleAttributeName);
+    return $.NSAttributedString.alloc.initWithStringAttributes($(text), dict);
+  }
+
+  function findRustDeskPids(flag) {
+    var out = runCmd('/bin/ps', ['-axo', 'pid=,command=']);
+    var res = [];
+    if (!out) return res;
+    var lines = out.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i].trim();
+      if (!ln) continue;
+      var sp = ln.indexOf(' ');
+      if (sp <= 0) continue;
+      var pid = parseInt(ln.slice(0, sp), 10);
+      var cmd = ln.slice(sp + 1).toLowerCase();
+      if (!pid || cmd.indexOf('rustdesk') < 0) continue;
+      if (cmd.indexOf(flag) < 0) continue;
+      if (flag === '--cm' && cmd.indexOf('--tray') >= 0) continue;
+      res.push(pid);
+    }
+    return res;
+  }
+
+  function hideCmPids(pids) {
+    for (var i = 0; i < pids.length; i++) {
+      try {
+        var ra = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pids[i]);
+        if (ra && !ra.isNil()) {
+          if (!ra.isHidden) ra.hide;
+        }
+      } catch (e) {}
+    }
+  }
+
+  var app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+
+  var W_EXP = 308, H_EXP = 56, W_COL = 52, H_COL = 48;
+  var state = {
+    username: '码境用户',
+    rpcPort: 0,
+    rpcToken: '',
+    infoMtime: 0,
+    collapsed: false,
+    shown: false,
+    startTs: Date.now(),
+    lastActiveTs: Date.now(),
+    yPos: null
+  };
+
+  var style = $.NSWindowStyleMaskBorderless | $.NSWindowStyleMaskNonactivatingPanel;
+  var panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
+    $.NSMakeRect(0, 0, W_EXP, H_EXP),
+    style,
+    $.NSBackingStoreBuffered,
+    false
+  );
+  panel.setLevel($.NSStatusWindowLevel);
+  panel.setCollectionBehavior(
+    $.NSWindowCollectionBehaviorCanJoinAllSpaces |
+    $.NSWindowCollectionBehaviorStationary |
+    $.NSWindowCollectionBehaviorFullScreenAuxiliary
+  );
+  panel.setOpaque(false);
+  panel.setBackgroundColor($.NSColor.clearColor);
+  panel.setHasShadow(true);
+  panel.setHidesOnDeactivate(false);
+  panel.setMovableByWindowBackground(true);
+
+  var root = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, W_EXP, H_EXP));
+  root.setWantsLayer(true);
+  root.layer.setBackgroundColor(nsColor(0x1E, 0x22, 0x30, 0.96).CGColor);
+  root.layer.setBorderColor(nsColor(0x34, 0x3A, 0x4F, 1.0).CGColor);
+  root.layer.setBorderWidth(1.0);
+  root.layer.setCornerRadius(14.0);
+  root.layer.setMasksToBounds(true);
+  panel.setContentView(root);
+
+  // 展开态子视图
+  var expView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, W_EXP, H_EXP));
+  root.addSubview(expView);
+
+  var avBg = $.NSView.alloc.initWithFrame($.NSMakeRect(11, 11, 34, 34));
+  avBg.setWantsLayer(true);
+  avBg.layer.setBackgroundColor(nsColor(0x00, 0x7A, 0xFF, 1.0).CGColor);
+  avBg.layer.setCornerRadius(17.0);
+  avBg.layer.setMasksToBounds(true);
+  expView.addSubview(avBg);
+
+  var avInit = $.NSTextField.labelWithString($('M'));
+  avInit.setFrame($.NSMakeRect(0, 7, 34, 20));
+  avInit.setAlignment($.NSTextAlignmentCenter);
+  avInit.setFont($.NSFont.boldSystemFontOfSize(15.0));
+  avInit.setTextColor(nsColor(255, 255, 255, 1.0));
+  avBg.addSubview(avInit);
+
+  var avImg = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 0, 34, 34));
+  avImg.setImageScaling($.NSImageScaleProportionallyUpOrDown);
+  avImg.setHidden(true);
+  avBg.addSubview(avImg);
+
+  var dotExp = $.NSView.alloc.initWithFrame($.NSMakeRect(37, 10, 10, 10));
+  dotExp.setWantsLayer(true);
+  dotExp.layer.setBackgroundColor(nsColor(0x22, 0xC5, 0x5E, 1.0).CGColor);
+  dotExp.layer.setBorderColor(nsColor(0x1E, 0x22, 0x30, 1.0).CGColor);
+  dotExp.layer.setBorderWidth(1.5);
+  dotExp.layer.setCornerRadius(5.0);
+  expView.addSubview(dotExp);
+
+  var nameLbl = $.NSTextField.labelWithString($(state.username));
+  nameLbl.setFrame($.NSMakeRect(55, 28, 156, 19));
+  nameLbl.setFont($.NSFont.boldSystemFontOfSize(13.5));
+  nameLbl.setTextColor(nsColor(255, 255, 255, 1.0));
+  nameLbl.setLineBreakMode($.NSLineBreakByTruncatingTail);
+  expView.addSubview(nameLbl);
+
+  var subLbl = $.NSTextField.labelWithString($('码境远控 · 00:00'));
+  subLbl.setFrame($.NSMakeRect(55, 10, 156, 15));
+  subLbl.setFont($.NSFont.monospacedDigitSystemFontOfSizeWeight(11.0, $.NSFontWeightRegular));
+  subLbl.setTextColor(nsColor(0x94, 0xA3, 0xB8, 1.0));
+  expView.addSubview(subLbl);
+
+  var discBtn = $.NSButton.alloc.initWithFrame($.NSMakeRect(218, 14, 50, 28));
+  discBtn.setBordered(false);
+  discBtn.setWantsLayer(true);
+  discBtn.layer.setBackgroundColor(nsColor(0xEF, 0x44, 0x44, 1.0).CGColor);
+  discBtn.layer.setCornerRadius(8.0);
+  discBtn.setAttributedTitle(makeAttrTitle('断开', 12.0, true, 255, 255, 255));
+  expView.addSubview(discBtn);
+
+  var foldBtn = $.NSButton.alloc.initWithFrame($.NSMakeRect(274, 14, 24, 28));
+  foldBtn.setBordered(false);
+  foldBtn.setWantsLayer(true);
+  foldBtn.layer.setBackgroundColor(nsColor(0x33, 0x41, 0x55, 1.0).CGColor);
+  foldBtn.layer.setCornerRadius(8.0);
+  foldBtn.setAttributedTitle(makeAttrTitle('›', 15.0, true, 255, 255, 255));
+  expView.addSubview(foldBtn);
+
+  // 贴边收回小耳朵子视图
+  var colView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, W_COL, H_COL));
+  colView.setHidden(true);
+  root.addSubview(colView);
+
+  var earArrow = $.NSTextField.labelWithString($('‹'));
+  earArrow.setFrame($.NSMakeRect(4, 13, 14, 22));
+  earArrow.setAlignment($.NSTextAlignmentCenter);
+  earArrow.setFont($.NSFont.boldSystemFontOfSize(16.0));
+  earArrow.setTextColor(nsColor(0x94, 0xA3, 0xB8, 1.0));
+  colView.addSubview(earArrow);
+
+  var colAvBg = $.NSView.alloc.initWithFrame($.NSMakeRect(19, 12, 24, 24));
+  colAvBg.setWantsLayer(true);
+  colAvBg.layer.setBackgroundColor(nsColor(0x00, 0x7A, 0xFF, 1.0).CGColor);
+  colAvBg.layer.setCornerRadius(12.0);
+  colAvBg.layer.setMasksToBounds(true);
+  colView.addSubview(colAvBg);
+
+  var colAvInit = $.NSTextField.labelWithString($('M'));
+  colAvInit.setFrame($.NSMakeRect(0, 4, 24, 16));
+  colAvInit.setAlignment($.NSTextAlignmentCenter);
+  colAvInit.setFont($.NSFont.boldSystemFontOfSize(11.5));
+  colAvInit.setTextColor(nsColor(255, 255, 255, 1.0));
+  colAvBg.addSubview(colAvInit);
+
+  var colAvImg = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 0, 24, 24));
+  colAvImg.setImageScaling($.NSImageScaleProportionallyUpOrDown);
+  colAvImg.setHidden(true);
+  colAvBg.addSubview(colAvImg);
+
+  var dotCol = $.NSView.alloc.initWithFrame($.NSMakeRect(36, 11, 8, 8));
+  dotCol.setWantsLayer(true);
+  dotCol.layer.setBackgroundColor(nsColor(0x22, 0xC5, 0x5E, 1.0).CGColor);
+  dotCol.layer.setBorderColor(nsColor(0x1E, 0x22, 0x30, 1.0).CGColor);
+  dotCol.layer.setBorderWidth(1.2);
+  dotCol.layer.setCornerRadius(4.0);
+  colView.addSubview(dotCol);
+
+  var earBtn = $.NSButton.alloc.initWithFrame($.NSMakeRect(0, 0, W_COL, H_COL));
+  earBtn.setBordered(false);
+  earBtn.setTransparent(true);
+  colView.addSubview(earBtn);
+
+  function applyLayout() {
+    var scr = $.NSScreen.mainScreen;
+    var vf = scr ? scr.visibleFrame : $.NSMakeRect(0, 0, 1440, 900);
+    var w = state.collapsed ? W_COL : W_EXP;
+    var h = state.collapsed ? H_COL : H_EXP;
+    if (state.yPos === null) {
+      state.yPos = vf.origin.y + 24;
+    } else {
+      var curF = panel.frame;
+      if (state.shown) state.yPos = curF.origin.y;
+    }
+    var minY = vf.origin.y + 12;
+    var maxY = vf.origin.y + vf.size.height - h - 12;
+    if (state.yPos < minY) state.yPos = minY;
+    if (state.yPos > maxY) state.yPos = maxY;
+    var x = state.collapsed ? (vf.origin.x + vf.size.width - w) : (vf.origin.x + vf.size.width - w - 16);
+    panel.setFrameDisplay($.NSMakeRect(x, state.yPos, w, h), true);
+    root.setFrame($.NSMakeRect(0, 0, w, h));
+    root.layer.setCornerRadius(state.collapsed ? 24.0 : 14.0);
+    expView.setHidden(state.collapsed);
+    colView.setHidden(!state.collapsed);
+  }
+
+  function reloadInfo() {
+    try {
+      var attrs = fm.attributesOfItemAtPathError($(infoFile), null);
+      if (!attrs || attrs.isNil()) return;
+      var modDate = attrs.objectForKey($.NSFileModificationDate);
+      var mt = modDate ? modDate.timeIntervalSince1970 : 0;
+      if (mt === state.infoMtime) return;
+      state.infoMtime = mt;
+      var txt = $.NSString.stringWithContentsOfFileEncodingError($(infoFile), $.NSUTF8StringEncoding, null);
+      if (!txt || txt.isNil()) return;
+      var d = JSON.parse(ObjC.unwrap(txt));
+      if (d.name) state.username = String(d.name);
+      state.rpcPort = Number(d.rpc_port || 0);
+      state.rpcToken = String(d.rpc_token || '');
+      nameLbl.setStringValue($(state.username));
+      var ch = (state.username.slice(0, 1) || 'M').toUpperCase();
+      avInit.setStringValue($(ch));
+      colAvInit.setStringValue($(ch));
+      if (fm.fileExistsAtPath($(bmpFile))) {
+        var img = $.NSImage.alloc.initWithContentsOfFile($(bmpFile));
+        if (img && !img.isNil()) {
+          avImg.setImage(img);
+          avImg.setHidden(false);
+          avInit.setHidden(true);
+          colAvImg.setImage(img);
+          colAvImg.setHidden(false);
+          colAvInit.setHidden(true);
+        }
+      }
+    } catch (e) {}
+  }
+
+  function updateTimerLabel() {
+    var el = Math.max(0, Math.floor((Date.now() - state.startTs) / 1000));
+    var mm = Math.floor(el / 60);
+    var ss = el % 60;
+    var hh = Math.floor(mm / 60);
+    mm = mm % 60;
+    var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+    var ts = hh > 0 ? (hh + ':' + pad(mm) + ':' + pad(ss)) : (pad(mm) + ':' + pad(ss));
+    subLbl.setStringValue($('码境远控 · ' + ts));
+  }
+
+  var tickCount = 0;
+  ObjC.registerSubclass({
+    name: 'MajingMacHudCtrl',
+    methods: {
+      'onTick:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          tickCount++;
+          reloadInfo();
+          var cmPids = findRustDeskPids('--cm');
+          if (cmPids.length > 0) {
+            hideCmPids(cmPids);
+            state.lastActiveTs = Date.now();
+            if (!state.shown) {
+              state.shown = true;
+              state.collapsed = false;
+              state.startTs = Date.now();
+              updateTimerLabel();
+              applyLayout();
+              panel.orderFrontRegardless;
+            } else if (tickCount % 4 === 0 && !state.collapsed) {
+              updateTimerLabel();
+            }
+          } else {
+            if (state.shown) {
+              state.shown = false;
+              panel.orderOut(null);
+            }
+            if (Date.now() - state.lastActiveTs > 120000) {
+              app.terminate(null);
+            }
+          }
+        }
+      },
+      'onDisconnect:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          if (state.rpcPort > 0 && state.rpcToken) {
+            runCmd('/usr/bin/curl', [
+              '-fsS', '--max-time', '2', '-X', 'POST',
+              '-H', 'X-Majing-Token: ' + state.rpcToken,
+              'http://127.0.0.1:' + state.rpcPort + '/stop'
+            ]);
+          }
+          var pids = findRustDeskPids('--cm');
+          for (var i = 0; i < pids.length; i++) {
+            runCmd('/bin/kill', ['-TERM', String(pids[i])]);
+          }
+          state.shown = false;
+          panel.orderOut(null);
+        }
+      },
+      'onFold:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          state.collapsed = true;
+          applyLayout();
+        }
+      },
+      'onExpand:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          state.collapsed = false;
+          updateTimerLabel();
+          applyLayout();
+        }
+      }
+    }
+  });
+
+  var ctrl = $.MajingMacHudCtrl.alloc.init;
+  discBtn.setTarget(ctrl);
+  discBtn.setAction('onDisconnect:');
+  foldBtn.setTarget(ctrl);
+  foldBtn.setAction('onFold:');
+  earBtn.setTarget(ctrl);
+  earBtn.setAction('onExpand:');
+
+  reloadInfo();
+  applyLayout();
+  $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(0.25, ctrl, 'onTick:', null, true);
+  app.run;
+})();
+'''
+
+
+_MAC_HUD_PROC = None
+
+
+def _show_mac_hud(username, avatar_url="", avatar_rgb=None, avatar_size=0, rpc_port=0, rpc_token=""):
+    global _MAC_HUD_PROC
+    cache_dir = os.path.join(os.path.expanduser("~"), ".cache")
+    os.makedirs(cache_dir, exist_ok=True)
+    info_path = os.path.join(cache_dir, "majing_rdesk_hud.json")
+    bmp_path = os.path.join(cache_dir, "majing_rdesk_hud.bmp")
+    script_path = os.path.join(cache_dir, "majing_rdesk_hud.js")
+    if not avatar_rgb and avatar_url:
+        raw = _fetch_avatar_bytes(avatar_url)
+        if raw:
+            avatar_rgb = build_circle_rgb(raw, size=48)
+            avatar_size = 48 if avatar_rgb else 0
+    if avatar_rgb and avatar_size > 0:
+        bmp = rgb_to_bmp_bytes(avatar_rgb, int(avatar_size))
+        if bmp:
+            try:
+                tmp_b = bmp_path + ".tmp"
+                with open(tmp_b, "wb") as f:
+                    f.write(bmp)
+                os.replace(tmp_b, bmp_path)
+            except OSError:
+                pass
+    try:
+        tmp_i = info_path + ".tmp"
+        with open(tmp_i, "w", encoding="utf-8") as f:
+            json.dump({
+                "name": str(username or "码境用户").strip() or "码境用户",
+                "rpc_port": int(rpc_port or 0),
+                "rpc_token": str(rpc_token or ""),
+                "ts": time.time(),
+            }, f, ensure_ascii=False)
+        os.replace(tmp_i, info_path)
+    except OSError:
+        pass
+    tag = "// MAJING_MAC_HUD_VER=" + MAC_HUD_VER
+    need_write = True
+    try:
+        if os.path.isfile(script_path) and tag in open(script_path, encoding="utf-8", errors="ignore").read(128):
+            need_write = False
+    except OSError:
+        pass
+    if need_write:
+        try:
+            with open(script_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(MAC_HUD_SCRIPT)
+        except OSError:
+            return
+    with _LOCK:
+        if _MAC_HUD_PROC is not None and _MAC_HUD_PROC.poll() is None and not need_write:
+            return
+        try:
+            _MAC_HUD_PROC = subprocess.Popen(
+                ["/usr/bin/osascript", "-l", "JavaScript", script_path],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            _MAC_HUD_PROC = None
+
+
+def _hide_mac_hud():
+    global _MAC_HUD_PROC
+    with _LOCK:
+        p = _MAC_HUD_PROC
+        _MAC_HUD_PROC = None
+    if p is not None and p.poll() is None:
+        try:
+            p.terminate()
+        except OSError:
+            pass
+    pid_path = os.path.join(os.path.expanduser("~"), ".cache", "majing_rdesk_hud.pid")
+    if os.path.isfile(pid_path):
+        try:
+            pid = int(open(pid_path).read().strip())
+            if pid > 0:
+                os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+
+
+def show_hud(username, avatar_url="", on_disconnect=None, avatar_rgb=None, avatar_size=0, rpc_port=0, rpc_token=""):
+    """在被控 Windows / macOS 右下角显示/更新码境工具箱远程控制悬浮栏。"""
     global _HUD
+    if sys.platform == "darwin":
+        _show_mac_hud(username, avatar_url=avatar_url, avatar_rgb=avatar_rgb, avatar_size=avatar_size, rpc_port=rpc_port, rpc_token=rpc_token)
+        return
     if sys.platform != "win32":
         return
     with _LOCK:
@@ -732,6 +1249,9 @@ def show_hud(username, avatar_url="", on_disconnect=None, avatar_rgb=None, avata
 def hide_hud():
     """关闭右下角悬浮控制栏。"""
     global _HUD
+    if sys.platform == "darwin":
+        _hide_mac_hud()
+        return
     with _LOCK:
         hud = _HUD
         _HUD = None

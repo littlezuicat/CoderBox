@@ -99,17 +99,26 @@ export default function App() {
   // 弹窗（MUI 遮罩）打开时，顶栏里原生的那一块也要压暗：监听遮罩出现/消失，告诉后端。（菜单的遮罩是透明的，不算）
   useEffect(() => {
     if (!ready || appMode !== 'app' || !isReal()) return
-    let dim = false
-    // 按遮罩当前的真实不透明度判断（关闭时 MUI 会让遮罩留在 DOM 里一小会儿，只是 opacity 变 0），所以 style/class 变化也要看；下一帧合并一次
+    let dim = 1
+    // 按遮罩当前的真实不透明度判断（关闭时 MUI 会让遮罩留在 DOM 里一小会儿，只是 opacity 变 0），所以 style/class 变化也要看；下一帧合并一次。
+    // 传给后端的是网页被压暗后剩下的亮度：弹窗里再弹确认框时两层遮罩叠加（50% × 50% = 25%），原生那块也要跟着压到同样暗，不然右上角发白
     const check = () => {
-      const on = [...document.querySelectorAll('.MuiBackdrop-root:not(.MuiBackdrop-invisible)')].some((b) => parseFloat(getComputedStyle(b).opacity) > 0.5)
-      if (on !== dim) { dim = on; api.win_dim(on) }
+      let keep = 1
+      for (const b of document.querySelectorAll('.MuiBackdrop-root:not(.MuiBackdrop-invisible)')) {
+        const cs = getComputedStyle(b)
+        if (parseFloat(cs.opacity) <= 0.5) continue
+        const m = cs.backgroundColor.match(/rgba?\(([^)]+)\)/)
+        const a = m ? parseFloat(m[1].split(',')[3] ?? '1') : 0
+        if (a > 0) keep *= 1 - Math.min(1, a)
+      }
+      keep = Math.round(keep * 100) / 100
+      if (keep !== dim) { dim = keep; api.win_dim(keep < 1 ? keep : false) }
     }
     let raf = 0
     const sched = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; check() }) }
     const mo = new MutationObserver(sched)
     mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
-    return () => { mo.disconnect(); cancelAnimationFrame(raf); if (dim) api.win_dim(false) }
+    return () => { mo.disconnect(); cancelAnimationFrame(raf); if (dim < 1) api.win_dim(false) }
   }, [ready, appMode])
   // 允许把文件拖进窗口。这里必须是页面自己的轻量监听：pywebview 的 DOM dragover 处理器每次都要把整个事件序列化发给 Python，
   // 拖动时会把页面主线程占满（定时器停摆、框不变色、入队要等几秒），所以 main.py 只登记 drop，dragover 由这里放行。

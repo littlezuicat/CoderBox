@@ -265,6 +265,8 @@ def _canonical_hash(snap):
                 "extra_addrs": list(h.get("extra_addrs") or []),
                 "proxy_jump": h.get("proxy_jump") or "",
                 "note": h.get("note") or "",
+                "pinned": bool(h.get("pinned")),
+                "shared_key_pem": (h.get("shared_key_pem") or "").strip(),
                 "is_share": bool(h.get("is_share")),
                 "share_code": h.get("share_code") or "",
                 "use_common_key": bool(h.get("use_common_key")),
@@ -336,6 +338,16 @@ def _export_local_snapshot():
             if ah:
                 extra.append(ah if ap == 22 else "%s:%d" % (ah, ap))
         is_share = (h.get("host") == "code.zuicat.cn" and int(h.get("port") or 22) == 41764)
+        shared_pem = ""
+        ident = (h.get("identity") or "").strip()
+        if ident and not h.get("common_key"):
+            try:
+                sk_dir = os.path.normcase(os.path.normpath(sshhosts.shared_keys_dir()))
+                id_norm = os.path.normcase(os.path.normpath(os.path.expanduser(ident)))
+                if id_norm.startswith(sk_dir + os.sep) and os.path.isfile(id_norm):
+                    shared_pem = open(id_norm, "r", encoding="utf-8").read().strip()
+            except OSError:
+                pass
         hosts_out.append({
             "alias": alias,
             "host": h.get("host") or "",
@@ -344,7 +356,10 @@ def _export_local_snapshot():
             "password": pw_map.get(alias) or "",
             "extra_addrs": extra,
             "proxy_jump": h.get("jump") or jump_hint.get(alias, ""),
-            "note": "",
+            "note": h.get("remark") or "",
+            "pinned": bool(h.get("pinned")),
+            "pinned_at": int(h.get("pinned_at") or 0),
+            "shared_key_pem": shared_pem,
             "is_share": is_share,
             "share_code": h.get("user") if is_share else "",
             "use_common_key": bool(h.get("common_key")),
@@ -496,6 +511,12 @@ def _merge_remote(remote):
             if rh.get("is_share") or (not rh.get("password") and not (existing and existing.get("identity"))):
                 use_common = True
         ident = kp if (use_common and has_local_key) else (existing.get("identity", "") if existing else "")
+        r_shared_pem = (rh.get("shared_key_pem") or "").strip()
+        if r_shared_pem and not use_common:
+            try:
+                ident = sshhosts.save_shared_key_pem(r_shared_pem)
+            except OSError:
+                pass
         payload = {
             "alias": alias,
             "host": rh.get("host") or "",
@@ -504,6 +525,9 @@ def _merge_remote(remote):
             "jump": (rh.get("proxy_jump") or "") if keep_jump else "",
             "addrs": addrs,
             "identity": ident,
+            "remark": str(rh.get("note") or ""),
+            "pinned": bool(rh.get("pinned")),
+            "pinned_at": int(rh.get("pinned_at") or 0),
         }
         r_pw = rh.get("password") or ""
         if r_pw:

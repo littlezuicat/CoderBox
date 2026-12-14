@@ -149,7 +149,13 @@ class Api:
         self._thread(self._share.start, 0)           # 共享默认常开（弹窗授权 / 可选无人值守密码，不支持关闭）
         try:
             from majing.core import devdisco
-            devdisco.monitor.start(self._emit, self._share)   # 同账号设备自动发现：上报内网地址、自动加主机、内网/反向直连
+
+            def _emit_devdisco(typ, data=None):
+                self._emit(typ, data)
+                if typ == "hostshare:offer":
+                    self._thread(self._wake_window)
+
+            devdisco.monitor.start(_emit_devdisco, self._share)   # 同账号设备自动发现 + 跨账号主机分享推送
         except Exception:                                    # noqa: BLE001
             pass
         self._thread(rdesk.start_local_rpc)          # 本机 Session-1 回环桥（支持经 Windows OpenSSH 直接拉起远程桌面）
@@ -2009,6 +2015,95 @@ class Api:
         except Exception:
             pass
         return True
+
+    def ssh_delete_batch(self, aliases):
+        """批量删除多台主机，并触发多端云同步。"""
+        done = []
+        for al in (aliases or []):
+            s = str(al or "").strip()
+            if not s:
+                continue
+            try:
+                self.ssh_delete(s)
+                done.append(s)
+            except Exception:                                # noqa: BLE001
+                pass
+        return {"ok": True, "deleted": done}
+
+    def ssh_set_remark(self, alias, remark=""):
+        """设置或清空主机的显示备注，并同步到同账号其他设备。"""
+        try:
+            saved = sshhosts.set_remark(alias, remark)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        try:
+            from majing.core import hostsync
+            if not saved.get("auto"):
+                hostsync.mark_host_updated(saved["alias"])
+        except Exception:                                    # noqa: BLE001
+            pass
+        return {"ok": True, "host": saved}
+
+    def ssh_set_pinned(self, alias, pinned=True):
+        """置顶或取消置顶主机，并同步到同账号其他设备。"""
+        try:
+            saved = sshhosts.set_pinned(alias, bool(pinned))
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        try:
+            from majing.core import hostsync
+            if not saved.get("auto"):
+                hostsync.mark_host_updated(saved["alias"])
+        except Exception:                                    # noqa: BLE001
+            pass
+        return {"ok": True, "host": saved}
+
+    def ssh_share_send(self, aliases, target):
+        """把选中的主机完整连接配置分享给目标用户名或设备 ID 的所有登录设备。"""
+        from majing.core import devdisco
+        target = str(target or "").strip()
+        if not target:
+            return {"ok": False, "error": "请输入对方的 ID 或用户名。"}
+        try:
+            exported = sshhosts.export_share_hosts(aliases)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        except Exception as e:                               # noqa: BLE001
+            return {"ok": False, "error": "读取主机配置失败：%s" % e}
+        r = devdisco.hostshare_req({"action": "send", "target": target, "hosts": exported}, timeout=20)
+        return r
+
+    def ssh_share_pending(self):
+        """拉取发给当前账号且尚未处理的跨账号主机分享邀请。"""
+        from majing.core import devdisco
+        if not account.token():
+            return {"ok": True, "offers": []}
+        return devdisco.hostshare_req({"action": "list"}, timeout=10)
+
+    def ssh_share_respond(self, offer_id, accept=True):
+        """接受或拒绝他人发来的主机分享邀请：接受后执行同主机过滤 + IP 池合并，并立即同步到本账号所有设备。"""
+        from majing.core import devdisco
+        decision = "accept" if accept else "reject"
+        r = devdisco.hostshare_req({"action": "respond", "id": str(offer_id or ""), "decision": decision}, timeout=15)
+        if not r.get("ok"):
+            return r
+        if not accept:
+            return {"ok": True, "decision": "reject"}
+        offer = r.get("offer") or {}
+        shared_hosts = offer.get("hosts") or []
+        from_user = str(offer.get("from_user") or "")
+        res = sshhosts.import_shared_hosts(shared_hosts, from_user=from_user)
+        touched = res.get("aliases") or []
+        if touched:
+            try:
+                from majing.core import hostsync
+                for al in touched:
+                    hostsync.mark_host_updated(al)
+                hostsync.monitor.trigger_now()
+            except Exception:                                # noqa: BLE001
+                pass
+            self._emit("hosts:synced", {"count": len(touched), "from_share": True})
+        return {"ok": True, "decision": "accept", **res}
 
     def ssh_key_all(self):
         """生成通用密钥（没有的话），并配给所有已配置的主机。"""

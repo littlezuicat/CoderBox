@@ -248,6 +248,12 @@ export const mock: any = {
     return { ok: true, host: n, note: S.autoKey ? '已自动配置密钥。' : '' }
   },
   ssh_delete: (a: string) => { S.hosts = S.hosts.filter((x: any) => x.alias !== a); return true },
+  ssh_delete_batch: (aliases: string[]) => { const s = new Set(aliases || []); S.hosts = S.hosts.filter((x: any) => !s.has(x.alias)); return { ok: true, deleted: [...s] } },
+  ssh_set_remark: (a: string, remark: string) => { const h = S.hosts.find((x: any) => x.alias === a); if (h) (h as any).remark = (remark || '').trim(); return { ok: true, host: h } },
+  ssh_set_pinned: (a: string, pinned: boolean) => { const h = S.hosts.find((x: any) => x.alias === a); if (h) { (h as any).pinned = !!pinned; (h as any).pinned_at = pinned ? Math.floor(Date.now() / 1000) : 0 } return { ok: true, host: h } },
+  ssh_share_send: (aliases: string[], target: string) => ({ ok: true, to_user: target, to_name: target, online_devices: 1, count: (aliases || []).length }),
+  ssh_share_pending: () => ({ ok: true, offers: [] }),
+  ssh_share_respond: (_id: string, accept: boolean) => ({ ok: true, decision: accept ? 'accept' : 'reject', added: [], merged: [], skipped: [] }),
   ssh_key_all: async () => {
     for (let i = 0; i < S.hosts.length; i++) { emitLocal('ssh:keyprogress', { i, n: S.hosts.length, alias: S.hosts[i].alias }); await sleep(400) }
     S.key = { exists: true, path: 'C:\\Users\\demo\\.ssh\\claude_toolbox_ed25519', fingerprint: 'SHA256:q3fQ0m8mT2yX1nB7cJz9L4v5R6s8wKpA2dEh0uYtGgI' }

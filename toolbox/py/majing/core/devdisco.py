@@ -47,6 +47,34 @@ def presence_url():
     return u + ("&" if "?" in u else "?") + "ns=presence"
 
 
+def hostshare_url():
+    from majing.core import hostsync
+    u = os.environ.get("MAJING_HOSTSHARE_URL") or hostsync.base_url()
+    u = re.sub(r"([?&])ns=[^&]*&?", r"\1", u).rstrip("?&")
+    return u + ("&" if "?" in u else "?") + "ns=hostshare"
+
+
+def hostshare_req(body, timeout=15):
+    tok = account.token()
+    if not tok:
+        return {"ok": False, "need_login": True, "error": "请先登录码境账号。"}
+    try:
+        r = requests.post(hostshare_url(), json=body, timeout=timeout, headers=_headers(tok))
+    except requests.RequestException:
+        return {"ok": False, "error": "连不上服务器，请检查网络。"}
+    try:
+        j = r.json()
+    except ValueError:
+        j = None
+    if r.status_code == 401:
+        return {"ok": False, "need_login": True, "error": "码境账号登录已失效，请重新登录。"}
+    if not isinstance(j, dict):
+        return {"ok": False, "error": "服务器返回异常（%d）。" % r.status_code}
+    if r.status_code >= 400 or not j.get("ok"):
+        return {"ok": False, "error": j.get("error") or ("操作失败（%d）。" % r.status_code)}
+    return j
+
+
 def _data_dir():
     base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
     d = os.path.join(base, "MajingToolbox")
@@ -640,6 +668,7 @@ class Monitor:
         self._wake = threading.Event()
         self._last_sig = None
         self._native_t = 0.0
+        self._share_checked_uid = ""
 
     def start(self, emit, share):
         self._emit, self._share = emit, share
@@ -730,6 +759,27 @@ class Monitor:
                             hostsync.on_remote_rev(ev.get("rev"))
                         except Exception as e:                # noqa: BLE001
                             log.info("处理主机同步通知失败：%s", e)
+                    elif ev.get("type") == "hostshare" and isinstance(ev.get("offer"), dict):
+                        try:
+                            self._emit("hostshare:offer", ev["offer"])
+                        except Exception:                    # noqa: BLE001
+                            pass
+                    elif ev.get("type") == "hostshare_done":
+                        try:
+                            self._emit("hostshare:done", {"id": ev.get("id"), "decision": ev.get("decision")})
+                        except Exception:                    # noqa: BLE001
+                            pass
+                # 首次上线或切换账号时拉一次待处理的离线主机分享邀请
+                cur_uid = str(j.get("user") or "")
+                if cur_uid and cur_uid != self._share_checked_uid:
+                    self._share_checked_uid = cur_uid
+                    try:
+                        sr = hostshare_req({"action": "list"}, timeout=8)
+                        for offer in (sr.get("offers") or []):
+                            if isinstance(offer, dict) and offer.get("id"):
+                                self._emit("hostshare:offer", offer)
+                    except Exception:                        # noqa: BLE001
+                        pass
                 try:
                     from majing.core import hostsync
                     gone = sorted(hostsync.hidden_devices())

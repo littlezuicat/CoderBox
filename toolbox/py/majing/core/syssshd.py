@@ -286,14 +286,38 @@ try {
   }
   $res.ok = $true
 } catch { $res.error = $_.Exception.Message }
-[IO.File]::WriteAllText($c.result, ($res | ConvertTo-Json -Compress), $utf8)
+try { [IO.File]::WriteAllText($c.result, ($res | ConvertTo-Json -Compress), $utf8) } catch {}
+if ($res.ok) { exit 0 } elseif ($res.error -eq 'NO_CAPABILITY') { exit 3 } else { exit 2 }
 """
+
+
+def _work_dir():
+    """提权脚本的临时目录：放在本用户自己的数据目录里。不能用系统临时目录——工具箱有时是在 TEMP=C:\\Windows\\TEMP 的环境里
+    启动的（2026-12-14 用户机器上就是），管理员进程在那里写的文件归 Administrators 所有，普通权限的工具箱读不到结果。"""
+    cands = []
+    try:
+        cands.append(os.path.join(_data_dir(), "tmp"))
+    except OSError:
+        pass
+    cands.append(os.path.join(os.path.expanduser("~"), "AppData", "Local", "MajingToolbox", "tmp"))
+    for d in cands:
+        try:
+            os.makedirs(d, exist_ok=True)
+            return tempfile.mkdtemp(prefix="mjsshd_", dir=d)
+        except OSError:
+            continue
+    return tempfile.mkdtemp(prefix="mjsshd_")
+
+
+def _powershell_exe():
+    p = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    return p if os.path.isfile(p) else "powershell.exe"
 
 
 def _win_elevated(cfg, timeout_ms=20 * 60 * 1000):
     import ctypes
     from ctypes import wintypes as wt
-    tmp = tempfile.mkdtemp(prefix="mjsshd_")
+    tmp = _work_dir()
     ps1, cj, rj = (os.path.join(tmp, n) for n in ("setup.ps1", "cfg.json", "result.json"))
     with open(ps1, "w", encoding="utf-8-sig") as f:              # 5.1 读无 BOM 的脚本按系统编码
         f.write(_PS)
@@ -307,23 +331,52 @@ def _win_elevated(cfg, timeout_ms=20 * 60 * 1000):
     sh, k = ctypes.WinDLL("shell32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
     sh.ShellExecuteExW.argtypes = [ctypes.POINTER(SEI)]
     k.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+    k.WaitForSingleObject.restype = wt.DWORD
+    k.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
     k.CloseHandle.argtypes = [wt.HANDLE]
     e = SEI()
     e.cbSize = ctypes.sizeof(SEI)
     e.fMask = 0x00000040                                         # SEE_MASK_NOCLOSEPROCESS
-    e.lpVerb, e.lpFile, e.nShow = "runas", "powershell.exe", 0
+    e.lpVerb, e.lpFile, e.nShow = "runas", _powershell_exe(), 0
     e.lpParameters = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "%s" -Cfg "%s"' % (ps1, cj)
+    t0 = time.time()
     try:
         if not sh.ShellExecuteExW(ctypes.byref(e)):
             err = ctypes.get_last_error()
+            log.info("系统 sshd 提权没拉起来：错误码 %s", err)
             return {"ok": False, "cancelled": True} if err == 1223 else {"ok": False, "error": "没能拉起管理员权限（错误码 %s）" % err}
-        k.WaitForSingleObject(e.hProcess, timeout_ms)
-        k.CloseHandle(e.hProcess)
-        try:
-            with open(rj, encoding="utf-8-sig") as f:
-                return json.load(f)
-        except Exception:                                        # noqa: BLE001
-            return {"ok": False, "error": "管理员脚本没有返回结果（可能超时）"}
+        code = wt.DWORD(259)
+        if e.hProcess:
+            w = k.WaitForSingleObject(e.hProcess, timeout_ms)
+            k.GetExitCodeProcess(e.hProcess, ctypes.byref(code))
+            k.CloseHandle(e.hProcess)
+        else:
+            w = None
+        if code.value == 259:                                    # 没拿到进程句柄 / 还在跑：再等等结果文件
+            for _ in range(60):
+                if os.path.exists(rj):
+                    break
+                time.sleep(0.5)
+        r, why = None, ""
+        for _ in range(6):                                       # 结果文件可能刚写完还被占着
+            try:
+                with open(rj, encoding="utf-8-sig") as f:
+                    r = json.load(f)
+                break
+            except Exception as ex:                              # noqa: BLE001
+                why = "%s: %s" % (type(ex).__name__, ex)
+                time.sleep(0.2)
+        log.info("系统 sshd 提权脚本（%s）：等待=%s 退出码=%s 用时 %.1fs 结果=%s%s", cfg.get("mode"), w, code.value, time.time() - t0,
+                 r if r is not None else "读不到", "" if r is not None else "（%s）" % why)
+        if r is not None:
+            return r
+        if code.value == 0:                                      # 结果文件读不到，但脚本是走完了正常退出的
+            return {"ok": True}
+        if code.value == 3:
+            return {"ok": False, "error": "NO_CAPABILITY"}
+        if code.value == 259:
+            return {"ok": False, "error": "管理员脚本超时没有结束"}
+        return {"ok": False, "error": "管理员脚本没有成功（退出码 %s）" % code.value}
     finally:
         for n in (ps1, cj, rj):
             try:

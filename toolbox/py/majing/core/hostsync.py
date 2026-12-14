@@ -33,7 +33,7 @@ SCHEMA = "majing-hosts-v1"
 WRAP_AAD = b"majing-sync-wrap-v1"
 BLOB_AAD = b"majing-sync-blob-v1"
 POLL_INTERVAL = 45
-DEBOUNCE_SECS = 1.5
+DEBOUNCE_SECS = 0.6
 TOMBSTONE_TTL = 90 * 86400
 MAX_TOMBSTONES = 500
 _LOCK = threading.RLock()
@@ -421,7 +421,16 @@ def _merge_remote(remote):
     kp = sshhosts.key_path()
     has_local_key = os.path.isfile(kp)
     l_kts = int(meta.get("key_updated_at") or (int(os.path.getmtime(kp)) if has_local_key else 0))
-    if r_priv and (not has_local_key or r_kts > l_kts):
+    l_pub = ""
+    if has_local_key and r_priv and r_kts == l_kts:
+        try:
+            with open(kp + ".pub", "r", encoding="utf-8") as f:
+                l_pub = f.read().strip()
+        except OSError:
+            pass
+    # 时间戳相同但密钥不同（两台同一秒各自生成）：按公钥文本大小定一个，两边结果一致，否则永远对不上、反复上传
+    tie = bool(r_kts == l_kts and r_pub and l_pub and r_pub.split()[:2] != l_pub.split()[:2] and r_pub > l_pub)
+    if r_priv and (not has_local_key or r_kts > l_kts or tie):
         try:
             d = sshhosts.ssh_dir()
             os.makedirs(d, exist_ok=True)
@@ -474,7 +483,7 @@ def _merge_remote(remote):
                 addrs.append({"host": ex, "port": 22})
         existing = local_by_alias.get(alias)
         use_common = bool(rh.get("use_common_key"))
-        if not use_common and has_local_key:
+        if "use_common_key" not in rh and has_local_key:
             # 兼容尚未写入 use_common_key 的旧快照：共享设备或无密码主机在无自定义私钥时自动绑定通用密钥
             if rh.get("is_share") or (not rh.get("password") and not (existing and existing.get("identity"))):
                 use_common = True
@@ -641,6 +650,20 @@ class Monitor:
     def trigger_now(self):
         self._wake.set()
 
+    def on_push_event(self):
+        """服务端推来的“有新版本”：马上同步。万一两台设备的快照总对不上（每次同步都会再上传、再触发对方），
+        1 分钟内超过 8 次就先不理推送、退回定时轮询，别让两台设备无限来回。"""
+        now = time.time()
+        with self._lock:
+            self._evt_t = [t for t in getattr(self, "_evt_t", []) if now - t < 60] + [now]
+            if len(self._evt_t) > 8:
+                if not getattr(self, "_evt_warned", False):
+                    log.warning("主机同步推送 1 分钟内超过 8 次，暂时只按定时轮询同步")
+                    self._evt_warned = True
+                return
+            self._evt_warned = False
+        self._wake.set()
+
     def on_account_unbind(self):
         with _LOCK:
             for p in (_state_path(), _legacy_state_path()):
@@ -707,6 +730,18 @@ class Monitor:
 
 
 monitor = Monitor()
+
+
+def on_remote_rev(rev):
+    """服务端经设备发现的长轮询推来“主机列表有新版本 rev”：比本机已同步的新就马上同步（自己刚上传的那版会被跳过）。"""
+    try:
+        r = int(rev or 0)
+    except (TypeError, ValueError):
+        r = 0
+    if r and r <= int(_load_state().get("rev") or 0):
+        return
+    log.info("收到主机列表更新通知（版本 %s），马上同步", r or "?")
+    monitor.on_push_event()
 
 
 # ------------------------------------------------------------------ 兼容旧调用接口

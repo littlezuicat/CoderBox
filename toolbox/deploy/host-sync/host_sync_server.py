@@ -13,6 +13,7 @@
          body {device_id,name,os,lan_ips,lan_port,pub,sshd?,wait}      上报本机地址并长轮询（最多 20 秒）→ {ok,user,me:{pub_ip},peers,events}
                                                                         sshd = 系统 sshd {user,port,key,wan}（工具箱退出后原生 ssh 也能内网直连）
          body {device_id,rev:{to,token,ips,port}}                       请同账号的另一台设备反向连回来（对方长轮询立刻收到 rev 事件）
+         有设备 PUT 了 ns=hosts：同账号在线设备的长轮询立刻收到 {type:"hosts",rev} 事件，马上去拉新的主机列表
          body {device_id,bye:true}                                      下线（退出工具箱/解绑账号）
 环境变量：LISTEN_HOST(127.0.0.1) LISTEN_PORT(8765) DATA_DIR(/var/lib/toolbox-vault) AUTH_ME_URL(https://code.zuicat.cn/api/auth/me)
 """
@@ -201,6 +202,20 @@ def _push(uid, dev, ev):
     q = PEVQ.setdefault((uid, dev), [])
     q.append(ev)
     del q[:-20]
+
+
+def notify_hosts(uid, rev):
+    """主机列表有新版本：叫醒同账号所有在线设备的长轮询，让它们马上拉（不用等 45 秒的定时轮询）。"""
+    now = time.time()
+    with PCOND:
+        devs = PRES.get(uid) or {}
+        for d in devs:
+            q = PEVQ.setdefault((uid, d), [])
+            q[:] = [e for e in q if e.get("type") != "hosts"]      # 只留最新的一条
+            q.append({"type": "hosts", "rev": int(rev), "ts": now})
+            del q[:-20]
+        if devs:
+            PCOND.notify_all()
 
 
 def presence(uid, body, client_ip):
@@ -396,6 +411,8 @@ class H(BaseHTTPRequestHandler):
             if wrap is not None:
                 doc["wrap"] = wrap
             write(uid, doc, ns)
+        if ns == "hosts":
+            notify_hosts(uid, rev + 1)
         self.send(200, {"ok": True, "user": uid, "rev": rev + 1})
 
     def do_DELETE(self):

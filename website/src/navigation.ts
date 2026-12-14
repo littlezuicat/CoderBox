@@ -43,6 +43,13 @@ export const footerData = {
   secondaryLinks: [],
   socialLinks: [{ ariaLabel: 'GitHub', icon: 'tabler:brand-github', href: REPO }],
   footNote: `
-    码境工具箱 CoderBox · 以 <a class="underline" href="${REPO}/blob/main/LICENSE">GPL-3.0</a> 开源 · © 2026 zuicat.cn
+    <span class="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+      <span>码境工具箱 CoderBox · 以 <a class="underline" href="${REPO}/blob/main/LICENSE">GPL-3.0</a> 开源 · © 2026 zuicat.cn</span>
+      <span class="text-slate-300 dark:text-slate-600">·</span>
+      <a class="inline-flex items-center gap-1.5 hover:underline" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">
+        <img src="/gongan.webp" alt="" width="18" height="18" class="inline-block h-[18px] w-[18px] shrink-0" />
+        <span>辽ICP备2021011065号-1</span>
+      </a>
+    </span>
   `,
 };

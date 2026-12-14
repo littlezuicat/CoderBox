@@ -96,6 +96,7 @@ class Api:
         self._agent = RemoteAgent()
         self._agent.on_event = lambda ev: self._emit("remote:event", ev)
         self._update_pending = None
+        self._update_available = None
         self._mac_update_notified = None
         self._web_index = None            # main.py 填：界面入口文件（划词弹窗要另开一个窗口）
         self._vsc_opening = set()          # 正在“准备环境并打开 VS Code”的主机
@@ -2671,30 +2672,34 @@ class Api:
         return account.email_verify(APP_VERSION, code)
 
     def update_check(self):
-        self._thread(self._update_once)
+        self._thread(self._update_check_once, True)
+        return True
+
+    def update_install(self):
+        """用户点击更新弹窗中的「立即更新」后开始下载并重启应用。"""
+        self._thread(self._update_install_once)
         return True
 
     def _update_loop(self):
-        time.sleep(4)
-        while True:
-            if not self._update_pending:
-                self._update_once()
-            time.sleep(6 * 3600)
+        # 每次启动仅检查更新并弹出更新确认弹窗，不再静默自动下载/重启
+        time.sleep(2.5)
+        if not self._update_pending:
+            self._update_check_once(False)
 
-    def _update_once(self):
-        """检查并更新。自动检查和手动检查可能同时触发：已经有一轮在跑（检查/下载/等重启）就不再开第二轮，免得同时下载两份。"""
+    def _update_check_once(self, manual=False):
+        """仅检查是否有新版本并弹窗提示，不自动下载。"""
         if not self._upd_lock.acquire(blocking=False):
             ulog.info("已经有一轮更新在进行，这次检查忽略")
             return
-        if self._update_pending:                          # 新版已经下载好、只等重启：不用再下一遍
+        if self._update_pending:
             self._upd_lock.release()
             return
         try:
-            self._update_run()
+            self._update_check_run(manual=manual)
         finally:
             self._upd_lock.release()
 
-    def _update_run(self):
+    def _update_check_run(self, manual=False):
         cur = os.environ.get("MAJING_FAKE_VERSION") or APP_VERSION
         try:
             info = updater.check(cur)
@@ -2708,35 +2713,79 @@ class Api:
                 release = updater.mac_release(cur)
             except Exception:
                 ulog.exception("获取 macOS 整包版本失败")
-                self._emit("update:state", {"state": "err", "text": "检查 macOS 整包更新失败"})
+                if manual:
+                    self._emit("update:state", {"state": "err", "text": "检查 macOS 整包更新失败"})
                 return
             if release:
                 text = "macOS 新版 v%s 可下载" % release["version"]
                 self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"]})
-                if self._mac_update_notified != release["version"]:
-                    self._mac_update_notified = release["version"]
-                    self._emit("update:mac-release", {"text": text, "url": release["release_url"]})
+                self._mac_update_notified = release["version"]
+                self._emit("update:mac-release", {"text": text, "url": release["release_url"]})
                 return
             if info or feed_error:
-                self._emit("update:state", {"state": "ok", "text": "暂无可下载的 macOS 新版"})
+                if manual:
+                    self._emit("update:state", {"state": "ok", "text": "暂无可下载的 macOS 新版"})
                 return
         if feed_error:
-            self._emit("update:state", {"state": "err", "text": "检查更新失败"})
+            if manual:
+                self._emit("update:state", {"state": "err", "text": "检查更新失败"})
             return
         if not info:
+            self._update_available = None
             self._emit("update:state", {"state": "ok", "text": "最新"})
             return
+        can_install = bool(updater.exe_path())
+        if can_install and mode is None:
+            self._update_available = None
+            self._emit("update:state", {"state": "ok", "text": "最新"})
+            return
+        ulog.info("发现新版本 %s（当前 %s），更新方式：%s，等待用户确认", info.version, cur, mode)
+        self._update_available = (info, mode)
+        size = int(info.payload["size"]) if (mode == "payload" and info.payload) else int(info.size or 0)
+        payload = {
+            "state": "available",
+            "version": info.version,
+            "current": cur,
+            "notes": info.notes or "",
+            "mode": mode or "payload",
+            "size": size,
+            "can_install": can_install,
+            "text": "有新版 v%s" % info.version,
+        }
+        self._emit("update:state", payload)
+        self._emit("update:prompt", payload)
+
+    def _update_install_once(self):
+        if not self._upd_lock.acquire(blocking=False):
+            ulog.info("已经有一轮更新在进行，忽略重复安装请求")
+            return
+        if self._update_pending:
+            self._upd_lock.release()
+            return
+        try:
+            self._update_install_run()
+        finally:
+            self._upd_lock.release()
+
+    def _update_install_run(self):
+        cur = os.environ.get("MAJING_FAKE_VERSION") or APP_VERSION
         if not updater.exe_path():
-            self._emit("update:state", {"state": "ok", "text": "有新版 v%s" % info.version})
+            self._emit("update:state", {"state": "err", "text": "源码开发模式不支持自动安装"})
             return
-        ulog.info("发现新版本 %s（当前 %s），更新方式：%s", info.version, cur, mode)
-        if mode is None:
+        avail = self._update_available
+        info, mode = avail if avail else (None, None)
+        if info is None or mode is None:
+            try:
+                info = updater.check(cur)
+                mode = updater.plan(info, cur) if info else None
+            except Exception:
+                self._emit("update:state", {"state": "err", "text": "获取更新信息失败，请稍后重试"})
+                return
+        if not info or mode is None:
             self._emit("update:state", {"state": "ok", "text": "最新"})
             return
-        tries = settings.get("upd_try", {})
-        if tries.get("ver") == info.version and tries.get("n", 0) >= 3:       # 同一个版本连续试了几次都没换成功：别没完没了地下载
-            self._emit("update:state", {"state": "err", "text": "更新没成功，稍后再试"})
-            return
+        ulog.info("用户确认更新至 %s（当前 %s），方式：%s", info.version, cur, mode)
+        self._emit("update:state", {"state": "busy", "pct": 0, "text": "正在下载更新 0%"})
         try:
             last = [-1]
 
@@ -2744,7 +2793,7 @@ class Api:
                 pct = g * 100 // max(1, t)
                 if pct != last[0]:
                     last[0] = pct
-                    self._emit("update:state", {"state": "busy", "text": "更新中 %d%%" % pct})
+                    self._emit("update:state", {"state": "busy", "pct": pct, "text": "更新中 %d%%" % pct})
             if mode == "payload":
                 updater.download_payload(info, prog)
             else:
@@ -2752,21 +2801,20 @@ class Api:
                 updater.replace(f, updater.exe_path())
         except Exception:
             ulog.exception("更新失败")
-            self._emit("update:state", {"state": "err", "text": "更新失败，稍后重试"})
+            self._emit("update:state", {"state": "err", "text": "更新失败，请稍后重试"})
             return
-        settings.set("upd_try", {"ver": info.version, "n": (tries.get("n", 0) + 1) if tries.get("ver") == info.version else 1})      # 下载换好了才记一次：换了却没生效（比如运行时对不上）连续几次就停手
         self._update_pending = info
         while True:                                   # 没有任务在跑就重启，有就等做完
             busy = self.busy_text()
             if not busy:
                 break
-            self._emit("update:state", {"state": "busy", "text": "已更新，任务结束后重启"})
+            self._emit("update:state", {"state": "busy", "pct": 100, "text": "已更新，任务结束后重启"})
             time.sleep(2)
-        self._emit("update:state", {"state": "busy", "text": "已更新，正在重启"})
+        self._emit("update:state", {"state": "busy", "pct": 100, "text": "已更新，正在重启"})
         try:
             updater.relaunch(sys.argv[1:])
         except Exception:
-            self._emit("update:state", {"state": "err", "text": "新版已就位，下次生效"})
+            self._emit("update:state", {"state": "err", "text": "新版已就位，下次启动生效"})
             return
         self._shutdown()
         from majing import tray

@@ -871,14 +871,11 @@ export default function RemoteDesktopPane({
         display: active ? 'flex' : 'none',
         flexDirection: 'column',
         bgcolor: canvasBg,
+        overflow: 'hidden',
         zIndex: fsActive ? 13000 : 5,
         opacity: closing ? 0 : 1,
-        transform: closing ? 'scale(0.965) translateY(6px)' : 'scale(1) translateY(0)',
-        filter: closing ? 'blur(4px)' : 'none',
         pointerEvents: closing ? 'none' : 'auto',
-        transformOrigin: 'center center',
-        transition: 'opacity 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 280ms cubic-bezier(0.22, 1, 0.36, 1), filter 280ms ease',
-        willChange: 'opacity, transform',
+        transition: closing ? 'opacity 160ms ease 170ms' : 'none',
       }}
     >
       {/* 全屏状态：顶部边缘触发区 + 滑出悬浮工具栏 */}
@@ -958,6 +955,11 @@ export default function RemoteDesktopPane({
             position: 'absolute', inset: 0, width: '100%', height: '100%',
             outline: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center',
             overflow: 'hidden',
+            transformOrigin: 'center center',
+            transform: closing ? 'scale(0.94, 0.88)' : 'scale(1, 1)',
+            opacity: closing ? 0 : 1,
+            transition: closing ? 'transform 180ms cubic-bezier(0.4, 0, 0.2, 1), opacity 170ms ease' : 'none',
+            willChange: closing ? 'transform, opacity' : undefined,
           }}
         >
           <canvas
@@ -970,35 +972,6 @@ export default function RemoteDesktopPane({
             style={{ width: '100%', height: '100%', display: 'block', cursor: rdCursorCss }}
           />
         </div>
-        {closing && (
-          <Box sx={{
-            position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
-            bgcolor: alpha(theme.palette.mode === 'dark' ? '#0b1120' : '#0f172a', 0.28),
-            backdropFilter: 'blur(6px)',
-            zIndex: 4,
-            pointerEvents: 'none',
-          }}>
-            <Box sx={{
-              display: 'inline-flex', alignItems: 'center', gap: 1,
-              px: 2.2, py: 1.1, borderRadius: 999,
-              bgcolor: alpha(theme.palette.mode === 'dark' ? '#1e293b' : '#0f172a', 0.88),
-              color: '#f8fafc',
-              border: '1px solid rgba(255,255,255,0.14)',
-              boxShadow: '0 12px 32px rgba(0,0,0,0.32)',
-              '@keyframes rdeskCloseBadge': {
-                '0%': { opacity: 0, transform: 'scale(0.92)' },
-                '45%': { opacity: 1, transform: 'scale(1)' },
-                '100%': { opacity: 0.9, transform: 'scale(0.98)' },
-              },
-              animation: 'rdeskCloseBadge 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards',
-            }}>
-              <PowerSettingsNewRounded sx={{ fontSize: 18, color: '#fca5a5' }} />
-              <Typography sx={{ fontSize: 13.5, fontWeight: 600, letterSpacing: 0.2 }}>
-                已关闭远程连接
-              </Typography>
-            </Box>
-          </Box>
-        )}
         {!closing && status === 'reconnecting' && (
           <Box sx={{
             position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',

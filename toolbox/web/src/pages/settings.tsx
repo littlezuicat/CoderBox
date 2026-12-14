@@ -283,14 +283,15 @@ export default function SettingsPage({ pref, setPref, version }: { pref: 'light'
     if (r?.ok) setAutoSt({ enabled: !!r.enabled, supported: !!r.supported })
     else setAutoErr(r?.error || '设置开机自启失败')
   }
-  // 点“检查更新”后，在这里直接给结果：最新就说最新；有新版就说发现新版并自动更新（后台下载、换好后自己重启）
+  // 点“检查更新”后，最新就提示已是最新；有新版会弹出更新确认弹窗，由用户决定是否立即更新
   useEvent('update:state', (d: any) => {
     setUpdateUrl(d.state === 'download' ? d.url : '')
     if (!waiting.current) return
     if (d.state === 'download') { waiting.current = false; setUpd(d.text) }
-    else if (d.state === 'ok') { waiting.current = false; setUpd(String(d.text).startsWith('有新版') ? `发现${String(d.text).slice(2)}（源码版不自动更新）` : d.text === '最新' ? '已是最新版本。' : d.text) }
-    else if (d.state === 'busy') setUpd(`发现新版本，正在自动更新…${d.text.includes('%') ? ' ' + d.text.replace('更新中 ', '') : ''}`)
-    else { waiting.current = false; setUpd('检查更新失败，稍后再试。') }
+    else if (d.state === 'available') { waiting.current = false; setUpd(`发现新版本 v${d.version}`) }
+    else if (d.state === 'ok') { waiting.current = false; setUpd(d.text === '最新' ? '已是最新版本。' : d.text) }
+    else if (d.state === 'busy') setUpd(d.text || '正在更新…')
+    else { waiting.current = false; setUpd(d.text || '检查更新失败，稍后再试。') }
   })
   return (
     <BasePage title="设置">

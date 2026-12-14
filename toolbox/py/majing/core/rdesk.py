@@ -702,6 +702,9 @@ def link_tier(mode, peer_ip):
     - 同一个路由器下（对端和本机同一 /24，且是 192.168/172.16 家用网段）：50 Mbps / 60 帧
     - 其它内网直连（跨网段内网、跨路由器的反向内网桥）：30 Mbps / 60 帧
     - 公网（P2P / 中转）：带宽 1.5 Mbps，留两成余量给突发帧和协议开销 → 1.2 Mbps / 30 帧"""
+    dbg = os.environ.get("MAJING_RD_KBPS", "").strip()   # 调试用：强制码率上限（kbps）
+    if dbg.isdigit() and int(dbg) > 0:
+        return int(dbg), (30 if mode != "lan" else 60), "调试"
     if mode != "lan":
         return 1200, 30, "公网"
     try:

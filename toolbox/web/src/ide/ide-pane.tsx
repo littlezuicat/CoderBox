@@ -1,12 +1,11 @@
 // 一台主机的“VS Code 式”工作区：左边资源管理器，右上编辑器（标签页），下面是终端，中间的分隔线都能拖。
 import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded'
-import KeyboardArrowRightRounded from '@mui/icons-material/KeyboardArrowRightRounded'
 import KeyboardArrowUpRounded from '@mui/icons-material/KeyboardArrowUpRounded'
 import { Box, CircularProgress, IconButton, Tooltip } from '@mui/material'
 import { lazy, Suspense, useRef, useState } from 'react'
 
 import type { SysInfo } from '../components/sysinfo-bar'
-import Explorer from './explorer'
+import Explorer, { SidebarToggleIcon } from './explorer'
 import type { OpenReq } from './editor-panel'
 
 const EditorPanel = lazy(() => import('./editor-panel'))           // Monaco 比较大，用到时才加载
@@ -52,7 +51,7 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
           <Box sx={{ height: 34, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <Tooltip title="展开文件栏">
               <IconButton size="small" aria-label="展开文件栏" onClick={() => setExOpen(true)}>
-                <KeyboardArrowRightRounded sx={{ fontSize: 18 }} />
+                <SidebarToggleIcon open={false} />
               </IconButton>
             </Tooltip>
           </Box>

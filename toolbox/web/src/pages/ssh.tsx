@@ -50,7 +50,7 @@ import { Switch } from '../components/base-switch'
 import { HostDialogLayout, InfoTip, rounded, Row, Segment } from '../components/common'
 import { EnhancedCard } from '../components/enhanced-card'
 import { GpuBars, GpuBoard, GpuMini, TrainingSetup, useGpu } from '../components/gpu-board'
-import RemoteDesktopPane, { ActiveRdeskIcon, FastBoltIcon, StreamStatsBar, type EmbeddedDesktopSession, type StreamStats } from '../components/remote-desktop-pane'
+import RemoteDesktopPane, { ActiveRdeskIcon, FastBoltIcon, LiveStreamStatsBar, publishDeskStats, type EmbeddedDesktopSession } from '../components/remote-desktop-pane'
 import SysInfoBar, { SysInfoBadge, type SysInfo } from '../components/sysinfo-bar'
 import { CUR_DIR } from '../ide/explorer'
 import IdePane from '../ide/ide-pane'
@@ -1643,7 +1643,6 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const [deskView, setDeskView] = useState<Record<string, boolean>>({})                          // 当前主机右侧红框是否显示远程桌面
   const [deskClosing, setDeskClosing] = useState<Record<string, boolean>>({})                    // 主动关闭远控时的过渡退场动画态
   const [deskReconn, setDeskReconn] = useState<Record<string, { active: boolean; remainingSec: number; attempt: number }>>({})
-  const [deskStats, setDeskStats] = useState<Record<string, StreamStats>>({})
   const [deskFs, setDeskFs] = useState<string>('')                                               // 当前处于全屏远控的主机别名
   const [rdToast, setRdToast] = useState('')                                                     // 右上角轻提示（如未检测到远程桌面）
   const closeTimersRef = useRef<Record<string, number>>({})
@@ -1867,7 +1866,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     const isTemp = Boolean(deskSessions[alias]?.tempShare || hostsRef.current.find((h) => h.alias === alias)?.temp_share)
     setDeskFs((f) => (f === alias ? '' : f))
     setDeskReconn((m) => { if (!m[alias]) return m; const n = { ...m }; delete n[alias]; return n })
-    setDeskStats((m) => { if (!m[alias]) return m; const n = { ...m }; delete n[alias]; return n })
+    publishDeskStats(`host:${alias}`, null)
     if (toastMsg) setRdToast(toastMsg)
     // 立即通知后端释放远控进程（临时会话同时断开 SSH/终端/文件、撤销远端临时密钥并移除主机），不阻塞前台退场动画
     const closePromise = api.rdesk_close(alias, stopRemote, isTemp).catch(() => {})
@@ -2442,7 +2441,6 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                     ds.codec,
                     ds.res,
                   ].filter(Boolean).join(' · ')
-                  const st = isLan ? deskStats[cur.alias] : null
                   return (
                     <>
                       <Tooltip title={isRelay ? `${label}${detail ? `（${detail}）` : ''}` : detail || label}>
@@ -2460,7 +2458,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                           </Typography>
                         </Box>
                       </Tooltip>
-                      {st && <StreamStatsBar stats={st} darkSurface={dark} />}
+                      {isLan && <LiveStreamStatsBar statsKey={`host:${cur.alias}`} darkSurface={dark} />}
                     </>
                   )
                 })()}
@@ -2534,7 +2532,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                     onReconnectingChange={(info) => setDeskReconn((m) => (info.active ? { ...m, [a]: info } : (() => { if (!m[a]) return m; const n = { ...m }; delete n[a]; return n })()))}
                     onClose={(stopRemote) => closeDesktop(a, stopRemote)}
                     onMeta={(meta) => setDeskSessions((m) => (m[a] ? { ...m, [a]: { ...m[a], ...meta } } : m))}
-                    onStats={(st) => setDeskStats((m) => (st ? { ...m, [a]: st } : (() => { if (!m[a]) return m; const n = { ...m }; delete n[a]; return n })()))}
+                    onStats={(st) => publishDeskStats(`host:${a}`, st)}
                   />
                 ))}
               </Box>

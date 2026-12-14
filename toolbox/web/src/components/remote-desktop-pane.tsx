@@ -5,7 +5,7 @@ import FullscreenExitRounded from '@mui/icons-material/FullscreenExitRounded'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import { alpha, Box, Button, CircularProgress, Divider, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
@@ -103,6 +103,23 @@ function formatDurationHms(sec: number): string {
 }
 
 // 内网直连实时串流数据条（仅在内网直连模式下展示：分辨率/编码 | 帧率 & 1%低帧 | 串流延迟/丢帧数/码率 | 连接时长）
+// 实时串流数据单独放一个小仓库：每 0.5 秒刷新一次，只让订阅它的统计条重绘。
+// 以前放在主机页 / 远控面板的 state 里，每次刷新整页重渲染 50～90 ms，期间解码好的画面出不来（延迟尖峰）。
+const deskStatsMap = new Map<string, StreamStats>()
+const deskStatsSubs = new Set<() => void>()
+export function publishDeskStats(key: string, st: StreamStats | null) {
+  if (st) deskStatsMap.set(key, st)
+  else if (deskStatsMap.has(key)) deskStatsMap.delete(key)
+  else return
+  deskStatsSubs.forEach((f) => f())
+}
+const subscribeDeskStats = (f: () => void) => { deskStatsSubs.add(f); return () => { deskStatsSubs.delete(f) } }
+
+export function LiveStreamStatsBar({ statsKey, darkSurface = false, compact = false }: { statsKey: string; darkSurface?: boolean; compact?: boolean }) {
+  const st = useSyncExternalStore(subscribeDeskStats, () => deskStatsMap.get(statsKey) ?? null)
+  return st ? <StreamStatsBar stats={st} darkSurface={darkSurface} compact={compact} /> : null
+}
+
 export function StreamStatsBar({ stats, darkSurface = false, compact = false }: { stats: StreamStats; darkSurface?: boolean; compact?: boolean }) {
   const mono = {
     fontFamily: 'Consolas, "JetBrains Mono", ui-monospace, monospace',
@@ -327,7 +344,8 @@ export default function RemoteDesktopPane({
   const onStatsRef = useRef(onStats)
   onStatsRef.current = onStats
   const connectedAtRef = useRef(0)
-  const [lanStats, setLanStats] = useState<StreamStats | null>(null)
+  const paneStatsKey = useRef(`pane:${Math.random().toString(36).slice(2)}`).current
+  useEffect(() => () => publishDeskStats(paneStatsKey, null), [paneStatsKey])
   const [rdCursorCss, setRdCursorCss] = useState('default')
 
   // 局域网走方案 4（源头 Best 码率 + 4:4:4 无损色度 + 物理像素锐利采样），公网走方案 2（WebGL2 AMD FSR 1.0 EASU + RCAS 实时超分锐化）
@@ -668,7 +686,7 @@ export default function RemoteDesktopPane({
     const pushStats = () => {
       if (disposed) return
       if (!isConnected || renderModeRef.current !== 'lan') {
-        setLanStats(null)
+        publishDeskStats(paneStatsKey, null)
         onStatsRef.current?.(null)
         return
       }
@@ -718,7 +736,7 @@ export default function RemoteDesktopPane({
         bitrateMbps: smoothBitrateMbps,
         elapsedSec,
       }
-      setLanStats(next)
+      publishDeskStats(paneStatsKey, next)
       onStatsRef.current?.(next)
     }
     const statsTimer = window.setInterval(pushStats, 500)
@@ -734,6 +752,12 @@ export default function RemoteDesktopPane({
       if (glRef.current) return glRef.current
       const cv = rdCanvasRef.current
       if (!cv) return null
+      if (!(cv as any).__glLossHooked) {
+        // GPU 上下文丢失（驱动重置、显卡切换等）：先阻止默认行为让浏览器能恢复，恢复后下一帧重建渲染器
+        (cv as any).__glLossHooked = true
+        cv.addEventListener('webglcontextlost', (e) => { e.preventDefault() })
+        cv.addEventListener('webglcontextrestored', () => { glRef.current = null })
+      }
       glRef.current = new RdeskGlRenderer(cv, canvasBgRef.current, canvasDivRef.current)
       return glRef.current
     }
@@ -793,7 +817,8 @@ export default function RemoteDesktopPane({
             }
             const gl = ensureGl()
             if (gl) {
-              gl.uploadAndDraw(frame, fw, fh, renderModeRef.current)
+              // 上传失败（如 GPU 上下文刚丢失）也要继续往下走、把帧释放掉，否则解码器帧池被占满会卡住
+              try { gl.uploadAndDraw(frame, fw, fh, renderModeRef.current) } catch { /* */ }
             }
             const resTag = `${fw}×${fh}`
             if (resTag !== lastRes) {
@@ -1042,7 +1067,7 @@ export default function RemoteDesktopPane({
       clearSettleTimer()
       rdWsRef.current = null
       closeDecoder()
-      setLanStats(null)
+      publishDeskStats(paneStatsKey, null)
       onStatsRef.current?.(null)
       try { ws.close() } catch { /* */ }
     }
@@ -1297,7 +1322,7 @@ export default function RemoteDesktopPane({
                 {isRelay ? <ErrorOutline sx={{ fontSize: 16, flexShrink: 0 }} /> : <FastBoltIcon size={17} />}
               </Box>
             </Tooltip>
-            {isLan && lanStats && <StreamStatsBar stats={lanStats} darkSurface compact />}
+            {isLan && <LiveStreamStatsBar statsKey={paneStatsKey} darkSurface compact />}
             <Divider orientation="vertical" flexItem sx={{ borderColor: 'rgba(255,255,255,0.16)', my: 0.4 }} />
             <Button
               size="small"

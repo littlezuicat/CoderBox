@@ -696,6 +696,31 @@ def _dns_a_direct(domain, server="223.5.5.5", timeout=1.5):
     return ""
 
 
+def link_tier(mode, peer_ip):
+    """远程桌面码率/帧率上限，延迟优先：码率封顶在链路带宽以下，数据就不会在路上排队。
+    返回 (kbps, 帧率, 档位名)。
+    - 同一个路由器下（对端和本机同一 /24，且是 192.168/172.16 家用网段）：50 Mbps / 60 帧
+    - 其它内网直连（跨网段内网、跨路由器的反向内网桥）：30 Mbps / 60 帧
+    - 公网（P2P / 中转）：带宽 1.5 Mbps，留两成余量给突发帧和协议开销 → 1.2 Mbps / 30 帧"""
+    if mode != "lan":
+        return 1200, 30, "公网"
+    try:
+        import ipaddress
+        from . import sshserver
+        pip = ipaddress.ip_address((peer_ip or "").strip())
+        home = any(pip in ipaddress.ip_network(n) for n in ("192.168.0.0/16", "172.16.0.0/12"))
+        if home:
+            for ip in sshserver.local_ips():
+                try:
+                    if pip in ipaddress.ip_network(ip + "/24", strict=False):
+                        return 50000, 60, "路由器内网"
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    return 30000, 60, "跨网段内网"
+
+
 def resolve_server_ip(force=False):
     """获取中控服务器真实公网 IP（优先 AliDNS 直解，过滤 Fake-IP，兜底 82.157.113.47）。"""
     now = time.time()
@@ -2439,6 +2464,8 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
         ]
         if force_relay:
             argv.append("--force-relay")
+        kbps, fps, tier = link_tier(mode, peer_ip)
+        argv += ["--max-kbps", str(kbps), "--fps", str(fps)]
         env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI") and k != "_MEIPASS2"}
         env["MAJING_RD_PW"] = rd_pw
         pop_kw = dict(
@@ -2451,7 +2478,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
             pop_kw["creationflags"] = NOWIN | NEW_PGROUP
         else:
             pop_kw["start_new_session"] = True
-        log.info("拉起自编译内置远程桌面核心：target=%s mode=%s peer_ip=%s tun_bypassed=%s", target, mode, peer_ip, bypassed)
+        log.info("拉起自编译内置远程桌面核心：target=%s mode=%s peer_ip=%s tun_bypassed=%s 档位=%s %dkbps %d帧", target, mode, peer_ip, bypassed, tier, kbps, fps)
         proc = subprocess.Popen(argv, **pop_kw)
         line = ""
         try:

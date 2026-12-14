@@ -496,7 +496,14 @@ fn build_login_request(cfg: &Config, hash: &Hash, is_lan: bool) -> Message {
         password: pw_bytes.into(),
         my_id: "majing-toolbox".to_string(),
         my_name: "MajingToolbox".to_string(),
-        my_platform: "Windows".to_string(),
+        my_platform: if cfg!(target_os = "macos") {
+            "macOS"
+        } else if cfg!(target_os = "linux") {
+            "Linux"
+        } else {
+            "Windows"
+        }
+        .to_string(),
         version: "1.5.5".to_string(),
         video_ack_required: false,
         session_id: rand::thread_rng().gen::<u64>(),

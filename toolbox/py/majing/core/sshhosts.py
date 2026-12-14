@@ -209,14 +209,22 @@ def _norm_addrs(addrs):
         except Exception:
             raise ValueError("地址“%s”的端口应是 1–65535 的数字。" % host)
         if not any(x["host"] == host and x["port"] == port for x in out):
-            out.append({"host": host, "port": port})
+            u = str(a.get("user") or "").strip()                 # 这个地址单独的登录用户（同账号设备：系统 sshd 用系统账号，中转用设备 ID）
+            out.append({"host": host, "port": port, **({"user": u} if u and not re.search(r"[\s'\"#@:/\\]", u) else {})})
     return out
+
+
+def _at(p, a):
+    """连接参数换成地址 a（地址自带用户名时用它的）。"""
+    return {**p, "host": a["host"], "port": a["port"], **({"user": a["user"]} if a.get("user") else {})}
 
 
 def _addrs_for(alias, host, port):
     """这个主机的完整地址顺序：以 ssh config 里的为第一个（config 被外部改过就以 config 为准），其余按存下来的顺序跟在后面。"""
-    primary = {"host": host, "port": port}
-    rest = [a for a in _load_pool().get(alias, []) if not (a["host"] == host and a["port"] == port)]
+    pool = _load_pool().get(alias, [])
+    same = next((a for a in pool if a["host"] == host and a["port"] == port), None)
+    primary = {"host": host, "port": port, **({"user": same["user"]} if same and same.get("user") else {})}
+    rest = [a for a in pool if not (a["host"] == host and a["port"] == port)]
     return [primary] + rest
 
 
@@ -241,6 +249,7 @@ def list_hosts():
             "addrs": [{**a, "internal": is_internal(a["host"])} for a in addrs],
             "identity": ident, "has_password": alias in pw, "common_key": common,
             "managed": s > 0 and lines[s - 1].strip() == MARK,
+            "auto": any(a["host"].lower().endswith(".rev.majing") for a in addrs),     # 自动发现的同账号设备（devdisco）
         })
     return hosts
 
@@ -512,10 +521,20 @@ def _tag(c, a, via, prio):
         c.tb_ip, c.tb_internal = a["host"], bool(is_internal(a["host"]))
 
 
+def _is_rev(host):
+    try:
+        from majing.core import devdisco
+        return bool(devdisco.rev_device(host))
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
 def ordered_addrs(p):
-    """连接用的地址顺序：内网 IP（10.x/172.16–31.x/192.168.x）排前面，其余保持地址池里的顺序。"""
+    """连接用的地址顺序：内网 IP（10.x/172.16–31.x/192.168.x）排前面，然后是同账号设备的“反向直连”，其余保持地址池里的顺序。"""
     addrs = _norm_addrs(p["addrs"]) if p.get("addrs") else _norm_addrs([{"host": p.get("host"), "port": p.get("port")}])
-    return [a for a in addrs if is_internal(a["host"]) is True] + [a for a in addrs if is_internal(a["host"]) is not True]
+    inner = [a for a in addrs if is_internal(a["host"]) is True]
+    rev = [a for a in addrs if _is_rev(a["host"])]
+    return inner + rev + [a for a in addrs if is_internal(a["host"]) is not True and not _is_rev(a["host"])]
 
 
 def connect(p, timeout=10, use_password=True, use_key=True, on_better=None):
@@ -541,7 +560,7 @@ def connect(p, timeout=10, use_password=True, use_key=True, on_better=None):
             t_banner = min(timeout, 4) if jump else min(timeout, 2.0)
             t_auth = min(timeout, 6)
             try:
-                c, via = _connect_one({**p, "host": a["host"], "port": a["port"]}, t_conn, use_password, use_key,
+                c, via = _connect_one(_at(p, a), t_conn, use_password, use_key,
                                       retry_slow=False, banner_timeout=t_banner, auth_timeout=t_auth)
             except Exception as e:                                   # noqa: BLE001
                 log.info("内网 %s:%s 没连上（%.1fs），改走公网：%s", a["host"], a["port"], time.time() - t0, e)
@@ -571,7 +590,7 @@ def _race(p, addrs, idx, timeout, use_password, use_key, on_better):
         t = timeout if i == idx[-1] else min(timeout, 4)        # 前面的地址连不上要快点放弃
         t0 = time.time()
         try:
-            c, via = _connect_one({**p, "host": a["host"], "port": a["port"]}, t, use_password, use_key)
+            c, via = _connect_one(_at(p, a), t, use_password, use_key)
         except AuthError as e:
             log.warning("连接 %s:%s 认证失败（%.1fs）：%s", a["host"], a["port"], time.time() - t0, e)
             q.put((i, None, None, e))
@@ -810,6 +829,9 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
     relay = is_share_relay(host, port)
     relay_tok = _relay_token() if relay else ""
     allow_ask = bool(p.get("allow_ask"))
+    from majing.core import devdisco
+    rev_dev = devdisco.rev_device(host)                   # 同账号设备的“反向直连”：请对方连回本机，拿到的 TCP 直接跑 SSH
+    wan_limit = relay and devdisco.is_auto_host(p)        # 同账号设备走公网中转：限速 1 Mbps，别挤占中转带宽
     user = (p.get("user") or getpass.getuser()).partition("+")[0] if relay else (p.get("user") or getpass.getuser())
     attempts = []
     if use_key:
@@ -845,6 +867,12 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                           allow_agent=False, look_for_keys=False)
                 if jump:
                     chan = _jump_channel(p, host, port, timeout)       # 每次登录尝试要一条新通道（通道只能用一次）
+                    kw["sock"] = chan
+                elif rev_dev:
+                    chan = devdisco.open_rev(rev_dev, timeout=min(float(timeout), 4.0))
+                    kw["sock"] = chan
+                elif wan_limit:
+                    chan = devdisco.wan_socket(host, port, timeout)
                     kw["sock"] = chan
                 if via == "key":
                     kw["pkey"] = _load_key(kp)
@@ -1155,10 +1183,10 @@ def probe_all(p, timeout=6):
         t0 = time.time()
         try:
             if len(addrs) > 1 and not jump and is_internal(a["host"]) is True:
-                c, via = _connect_one({**p, "host": a["host"], "port": a["port"]}, min(timeout, 2.0),
+                c, via = _connect_one(_at(p, a), min(timeout, 2.0),
                                       retry_slow=False, banner_timeout=min(timeout, 2.0), auth_timeout=timeout)
             else:
-                c, via = _connect_one({**p, "host": a["host"], "port": a["port"]}, timeout)
+                c, via = _connect_one(_at(p, a), timeout)
         except AuthError as e:
             rows[i] = {**a, "ok": False, "reachable": True, "error": str(e), "need_login": isinstance(e, NeedLoginError)}
             return
@@ -1186,6 +1214,8 @@ def probe_all(p, timeout=6):
     for t in ths:
         t.join()
     order = sorted(range(len(addrs)), key=lambda i: is_internal(addrs[i]["host"]) is not True)      # 和 connect 一样内网优先
+    # 实际对端是内网的优先（同账号设备的反向直连地址字面上不是 IP，但连上的对端是内网）
+    order = sorted(order, key=lambda i: not (rows[i] and rows[i].get("ok") and rows[i].get("internal")))
     first = next((i for i in order if rows[i] and rows[i]["ok"]), None)
     if first is None:
         errs = [r["error"] for r in rows if r]

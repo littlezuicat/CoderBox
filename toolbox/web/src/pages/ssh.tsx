@@ -53,7 +53,7 @@ import { groupSessions } from '../components/share-people'
 import { human, useEvent } from '../hooks'
 
 type Addr = { host: string; port: number; internal?: boolean | null }
-type Host = { jump?: string; common_key?: boolean; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
+type Host = { jump?: string; common_key?: boolean; auto?: boolean; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
 const isPrivate = (h: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h.trim())
 const field = { size: 'small' as const, fullWidth: true, sx: { mb: 1.2, '& .MuiOutlinedInput-root': { borderRadius: 2 } } }
 const fmtDate = (t: number) => (t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false, year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '')
@@ -893,6 +893,68 @@ function PeopleBadge({ n, children }: { n: number; children: React.ReactNode }) 
   return <Badge badgeContent={n} color="success" invisible={!n} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} sx={{ '& .MuiBadge-badge': { minWidth: 15, height: 15, fontSize: 10, padding: '0 3px', right: -3, bottom: -3 } }}>{children}</Badge>
 }
 
+// 被控端：系统自带 sshd（工具箱退出后，同账号设备仍能用原生 ssh / VS Code 在内网直连）
+function SysSshdBlock({ open }: { open: boolean }) {
+  const [s, setS] = useState<any>(null)
+  const [busy, setBusy] = useState(false)
+  const [ask, setAsk] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null)
+  const load = () => api.syssshd_status?.().then((r: any) => r?.ok && setS(r)).catch(() => {})
+  useEffect(() => { if (open) { load(); setMsg(null) } }, [open])
+  useEvent('syssshd:progress', (d: any) => d?.text && setMsg({ ok: true, t: d.text }))
+  useEvent('syssshd:done', (d: any) => {
+    setBusy(false)
+    if (d?.status) setS({ ok: true, ...d.status })
+    setMsg(d?.ok ? null : d?.cancelled ? { ok: false, t: '已取消' } : { ok: false, t: d?.error || '没成功' })
+  })
+  if (!s?.supported) return null
+  const on = !!s.enabled
+  const toggle = () => {
+    if (busy) return
+    if (on) { setBusy(true); setMsg({ ok: true, t: '正在关闭…' }); api.syssshd_disable() }
+    else setAsk(true)
+  }
+  const go = () => { setAsk(false); setBusy(true); setMsg({ ok: true, t: '等待管理员确认…' }); api.syssshd_enable() }
+  let line = ''
+  if (on) {
+    line = s.running ? `${s.user}@本机:${s.port} · 只允许密钥登录` : '系统 sshd 没在运行'
+    if (s.wan) line += ` · 路由器映射 ${s.wan}`
+  }
+  return (
+    <Box sx={{ mb: 1.2 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Typography sx={{ fontSize: 13.5, fontWeight: 700 }}>系统 SSH</Typography>
+          <Typography variant="caption" color="text.secondary" component="div">工具箱退出后，同账号设备仍能在内网直连</Typography>
+        </Box>
+        {busy ? <CircularProgress size={18} sx={{ mr: 1.2 }} /> : <Switch checked={on} onChange={toggle} />}
+      </Box>
+      {line && <Typography variant="caption" color={s.running ? 'text.secondary' : 'warning.main'} component="div" sx={{ mt: 0.3 }}>{line}</Typography>}
+      {on && s.upnp_error && !s.wan && <Typography variant="caption" color="text.disabled" component="div">{s.upnp_error}</Typography>}
+      {on && s.keys_pending > 0 && (
+        <Typography variant="caption" color="warning.main" component="div">
+          有 {s.keys_pending} 台新设备还没授权 <Button size="small" sx={{ py: 0, minWidth: 0 }} onClick={go}>授权</Button>
+        </Typography>
+      )}
+      {msg && <Typography variant="caption" color={msg.ok ? 'text.secondary' : 'error.main'} component="div" sx={{ mt: 0.3 }}>{msg.t}</Typography>}
+      <Dialog open={ask} onClose={() => setAsk(false)} PaperProps={{ sx: { borderRadius: 3, width: 400 } }}>
+        <DialogTitle sx={{ fontWeight: 700 }}>开启系统 SSH？</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" component="div" sx={{ lineHeight: 1.9 }}>
+            · 需要管理员确认一次{s.installed ? '' : '（会安装系统自带的 OpenSSH 服务端）'}<br />
+            · 只允许同账号设备的密钥登录，不能用密码登录<br />
+            · 路由器支持 UPnP 时，自动映射一个端口给外层内网
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setAsk(false)}>取消</Button>
+          <Button variant="contained" onClick={go}>开启</Button>
+        </DialogActions>
+      </Dialog>
+    </Box>
+  )
+}
+
 function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean; st: any; hosts: Host[]; onClose: () => void; onConnected: (h: Host, note: string, rdesk?: any) => void }) {
   const [role, setRole] = useState<0 | 1>(0)           // 0 = 我是被控，1 = 我是主控
   // 被控端：可选长期密码（本机可查看）
@@ -1133,6 +1195,8 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
             </Box>
 
             <Divider sx={{ my: 1.2 }} />
+            <SysSshdBlock open={open} />
+            <Divider sx={{ my: 1.2 }} />
             <Typography variant="subtitle2" sx={{ mb: 0.6 }}>已授权用户</Typography>
             {(approvedList.length > 0 || extraSessions.length > 0) ? (
               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.6 }}>
@@ -1225,14 +1289,15 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
 }
 
 // ----------------------------------------------------------------------------------- 页面
-export default function SshPage({ active, ide }: { active?: boolean; ide?: boolean }) {
+export default function SshPage({ active, ide, initialHost = '', initialFile }: { active?: boolean; ide?: boolean; initialHost?: string; initialFile?: string }) {
   const dark = useTheme().palette.mode === 'dark'
+  const preview = Boolean(initialFile)
   const [ideHosts, setIdeHosts] = useState<string[]>([])         // 新布局：打开过的主机（各自保留文件树、编辑器、终端）
   const [hosts, setHosts] = useState<Host[]>([])
   const [keyOn, setKeyOn] = useState<string | null>(null)      // 正在配置通用密钥的主机
   const [cfg, setCfg] = useState('')
   const [err, setErr] = useState('')
-  const [sel, setSel] = useState('')
+  const [sel, setSel] = useState(initialHost)
   const [tab, setTab] = useState(0)             // 0 文件 · 1 命令行 · 2 GPU 总览
   const { samples: gpuSamples } = useGpu(!!active && (ide || tab === 2))
   const [sysInfo, setSysInfo] = useState<SysInfo | null>(null)     // 当前主机的系统信息（头部名称 + 下面一行的 CPU/内存/硬盘）
@@ -1478,7 +1543,8 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                           '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return sel === h.alias ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#33364a' : '#eeeeee' } },
                         }
                       : { py: 0.9, px: 0.8, borderRadius: 1.5, cursor: 'pointer', bgcolor: sel === h.alias ? 'action.selected' : 'transparent', '&:hover': { bgcolor: sel === h.alias ? 'action.selected' : 'action.hover' } }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5,
+                      ...(preview && { '& .MuiIconButton-root': { p: 0.375 } }) }}>
                     <Tooltip title={!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}>
                       <Box sx={{ width: 9, height: 9, borderRadius: '50%', flexShrink: 0, mr: 0.8, bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled', opacity: c?.st === 'bad' ? 0.55 : 1, animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } } }} />
                     </Tooltip>
@@ -1496,6 +1562,13 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                           <Tooltip title="内网直连，速度更快">
                             <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.2, px: 0.7, borderRadius: 1, fontSize: 11, fontWeight: 700, color: 'primary.main', bgcolor: 'action.hover', lineHeight: 1.6, flexShrink: 0, cursor: 'default' }}>
                               <BoltRounded sx={{ fontSize: 13 }} />
+                            </Box>
+                          </Tooltip>
+                        )}
+                        {c?.st === 'ok' && !c.internal && h.auto && (
+                          <Tooltip title="当前连接质量差，请让设备保持在同一局域网（公网中转已限速 1 Mbps）">
+                            <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', px: 0.7, borderRadius: 1, color: 'warning.main', bgcolor: 'action.hover', lineHeight: 1.6, flexShrink: 0, cursor: 'default' }}>
+                              <ErrorOutline sx={{ fontSize: 13 }} />
                             </Box>
                           </Tooltip>
                         )}
@@ -1517,7 +1590,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                     {!ide && <Tooltip title="打开命令行"><IconButton size="small" onClick={(e) => { e.stopPropagation(); openTerm(h.alias) }}><TerminalOutlined fontSize="small" /></IconButton></Tooltip>}
                     <Tooltip title="编辑"><IconButton size="small" onClick={(e) => { e.stopPropagation(); setDlg({ host: h }) }}><EditOutlined fontSize="small" /></IconButton></Tooltip>
                     </Box>
-                    {ide && c?.st === 'ok' && <Box sx={{ pl: 2.2, pr: 0.3 }}><GpuBars sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} fallback="等待采样…" /></Box>}
+                    {ide && c?.st === 'ok' && <Box sx={{ pl: 2.2, pr: 0.3, mt: preview ? 0.7 : 0 }}><GpuBars sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} fallback="等待采样…" compact={preview} /></Box>}
                   </Box>
                 )
               })}
@@ -1581,10 +1654,18 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
     </>
   )
   if (ide) {
+    const previewToolbar = preview ? {
+      '@media (max-width: 880px)': {
+        minWidth: 32,
+        px: 0.6,
+        '& .MuiButton-startIcon': { m: 0 },
+        '& .host-action-label': { display: 'none' },
+      },
+    } : {}
     const addrOf = (h: Host) => target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
     return (
       <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
-        <Box sx={{ width: 244, flexShrink: 0, minHeight: 0, p: 0.8, display: 'flex', flexDirection: 'column', bgcolor: 'background.default' }}>{hostCard}</Box>
+        <Box sx={{ width: preview ? 204 : 244, flexShrink: 0, minHeight: 0, p: 0.8, display: 'flex', flexDirection: 'column', bgcolor: 'background.default' }}>{hostCard}</Box>
         <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', borderLeft: 1, borderColor: 'divider' }}>
           {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
           {!cur ? <Typography color="text.secondary" sx={{ textAlign: 'center', pt: 10 }}>{hosts.length ? '从左边选一台主机开始' : '添加一个主机开始'}</Typography> : (
@@ -1631,20 +1712,20 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                 <Box sx={{ flex: 1, minWidth: 8 }} />
                 <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
                 <Tooltip title={deskView[cur.alias] ? '切回文件管理器与终端（保持桌面在线）' : deskSessions[cur.alias] ? '切回已打开的内嵌远程桌面' : '在右侧区域内嵌打开远程桌面'}><span>
-                  <Button size="small" variant={deskView[cur.alias] ? 'contained' : 'text'} color={deskView[cur.alias] ? 'primary' : 'inherit'} startIcon={rdBusy[cur.alias] ? <CircularProgress size={14} /> : deskView[cur.alias] ? <FolderOpenOutlined sx={{ fontSize: 16 }} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}>{rdBusy[cur.alias] ? '准备桌面…' : deskView[cur.alias] ? '返回文件' : deskSessions[cur.alias] ? '切回桌面' : '远程桌面'}</Button>
+                  <Button size="small" variant={deskView[cur.alias] ? 'contained' : 'text'} color={deskView[cur.alias] ? 'primary' : 'inherit'} aria-label="远程桌面" startIcon={rdBusy[cur.alias] ? <CircularProgress size={14} /> : deskView[cur.alias] ? <FolderOpenOutlined sx={{ fontSize: 16 }} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}><span className="host-action-label">{rdBusy[cur.alias] ? '准备桌面…' : deskView[cur.alias] ? '返回文件' : deskSessions[cur.alias] ? '切回桌面' : '远程桌面'}</span></Button>
                 </span></Tooltip>
                 {deskView[cur.alias] && deskSessions[cur.alias] ? (
                   <>
                     <Tooltip title="全屏显示远程桌面（鼠标滑到屏幕顶部可调出退出工具栏）"><span>
-                      <Button size="small" color="inherit" startIcon={<FullscreenRounded sx={{ fontSize: 17 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} onClick={() => setDeskFs(cur.alias)}>全屏</Button>
+                      <Button size="small" color="inherit" startIcon={<FullscreenRounded sx={{ fontSize: 17 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => setDeskFs(cur.alias)}><span className="host-action-label">全屏</span></Button>
                     </span></Tooltip>
                     <Tooltip title="关闭并断开当前远程桌面连接"><span>
-                      <Button size="small" color="error" startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} onClick={() => closeDesktop(cur.alias, false)}>关闭远控</Button>
+                      <Button size="small" color="error" startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">关闭远控</span></Button>
                     </span></Tooltip>
                   </>
                 ) : (
                   <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
-                    <Button size="small" color="inherit" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}>{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</Button>
+                    <Button size="small" color="inherit" aria-label="在 VSCode 打开" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}><span className="host-action-label">{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</span></Button>
                   </span></Tooltip>
                 )}
               </Box>
@@ -1664,6 +1745,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
               <Box sx={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
                 {ideHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => (
                   <IdePane key={a} alias={a} active={!!active && a === sel && !deskView[a]} dark={dark} info={a === sel ? sysInfo : null}
+                    preview={preview} initialFile={a === initialHost ? initialFile : undefined}
                     renderTerm={(v, collapse, tabsSlot, req) => <TermPane alias={a} active={v} onResult={paneResult} onEmpty={collapse} tabsSlot={tabsSlot} req={req} />}
                     onResult={(al, ok, conn, e) => paneResult(al, ok, conn, e)} />
                 ))}

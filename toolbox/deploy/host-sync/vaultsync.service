@@ -11,12 +11,12 @@ DynamicUser=yes
 StateDirectory=vaultsync
 StateDirectoryMode=0700
 Environment=PYTHONUNBUFFERED=1 LISTEN_HOST=127.0.0.1 LISTEN_PORT=8795 DATA_DIR=/var/lib/vaultsync AUTH_ME_URL=http://127.0.0.1:8787/api/auth/me
-ExecStart=/usr/bin/python3 /opt/vaultsync/host_sync_server.py
+ExecStart=/usr/bin/python3 /opt/vaultsync/vault_sync_server.py
 Restart=always
 RestartSec=3
 Nice=5
 MemoryMax=256M
-TasksMax=64
+TasksMax=512
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

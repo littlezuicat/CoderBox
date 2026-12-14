@@ -1544,6 +1544,7 @@ class ShareServer:
             arg_str = stripped[len("__MAJING_RDESK_PREP__"):].strip()
             caller_ip, caller_lans, rev_port, rev_tok = "", [], 0, ""
             caller_name, caller_avatar = "", ""
+            caller_mid, caller_chain, caller_rd_id, caller_hn = "", [], "", ""
             if arg_str.startswith("{"):
                 try:
                     ao = json.loads(arg_str)
@@ -1554,6 +1555,10 @@ class ShareServer:
                         rev_tok = str(ao.get("rev_token") or "").strip()
                         caller_name = str(ao.get("caller_name") or "").strip()
                         caller_avatar = str(ao.get("caller_avatar") or "").strip()
+                        caller_mid = str(ao.get("caller_machine_id") or "").strip()
+                        caller_chain = ao.get("caller_chain") or []
+                        caller_rd_id = str(ao.get("caller_rd_id") or "").strip()
+                        caller_hn = str(ao.get("caller_hostname") or "").strip()
                 except Exception:                            # noqa: BLE001
                     pass
             elif arg_str:
@@ -1567,6 +1572,10 @@ class ShareServer:
                     rev_token=rev_tok,
                     caller_name=caller_name,
                     caller_avatar=caller_avatar,
+                    caller_machine_id=caller_mid,
+                    caller_chain=caller_chain,
+                    caller_rd_id=caller_rd_id,
+                    caller_hostname=caller_hn,
                 )
                 if isinstance(res, dict) and res.get("ok"):
                     res["auth_mode"] = auth_mode

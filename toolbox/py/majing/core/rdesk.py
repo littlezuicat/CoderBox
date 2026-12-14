@@ -194,8 +194,11 @@ def available():
 
 def close_embedded_client(session_key):
     """关闭指定主机的自编译无头 RustDesk 协议进程。"""
+    skey = str(session_key or "")
     with _LOCK:
-        p = _EMBED_PROCS.pop(str(session_key or ""), None)
+        p = _EMBED_PROCS.pop(skey, None)
+        _ACTIVE_OUTBOUND.pop(skey, None)
+    _sync_outbound_file()
     if p is not None and p.poll() is None:
         try:
             p.terminate()
@@ -206,6 +209,317 @@ def close_embedded_client(session_key):
             except Exception:                                # noqa: BLE001
                 pass
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ 远程桌面防回环控制（仅限制远程桌面，不影响 SSH）
+_ACTIVE_OUTBOUND = {}         # session_key -> {machine_id, rd_id, lan_ips, public_ip, hostname, alias, ts}
+_INCOMING_CTRL = {"chain": [], "lan_ips": [], "rd_ids": [], "hostnames": [], "ts": 0.0}
+_LOCAL_MACHINE_ID = ""
+
+
+def _rdesk_state_dir():
+    if sys.platform == "darwin":
+        d = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "MajingToolbox")
+    else:
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
+        d = os.path.join(base, "MajingToolbox")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _outbound_file_path():
+    return os.path.join(_rdesk_state_dir(), "rdesk_outbound.json")
+
+
+def _incoming_file_path():
+    return os.path.join(_rdesk_state_dir(), "rdesk_incoming.json")
+
+
+def local_machine_id():
+    """本机稳定机器标识（优先取本机设备 ID，否则落盘随机 16 位 hex）。"""
+    global _LOCAL_MACHINE_ID
+    if _LOCAL_MACHINE_ID:
+        return _LOCAL_MACHINE_ID
+    try:
+        from majing.core import devdisco
+        did = str(devdisco.monitor.device_id() or "").strip()
+        if did:
+            _LOCAL_MACHINE_ID = did
+            return did
+    except Exception:                                        # noqa: BLE001
+        pass
+    p = os.path.join(_rdesk_state_dir(), "rdesk_machine.id")
+    try:
+        if os.path.isfile(p):
+            v = open(p, "r", encoding="ascii").read().strip()
+            if v:
+                _LOCAL_MACHINE_ID = v
+                return v
+    except OSError:
+        pass
+    v = secrets.token_hex(8)
+    try:
+        with open(p, "w", encoding="ascii") as f:
+            f.write(v)
+    except OSError:
+        pass
+    _LOCAL_MACHINE_ID = v
+    return v
+
+
+def _clean_lan_list(ips):
+    out = []
+    for ip in (ips or []):
+        s = str(ip or "").strip().lower()
+        if s and not s.startswith(("127.", "169.254.", "198.18.", "198.19.", "::1", "fe80:")):
+            if s not in out:
+                out.append(s)
+    return out
+
+
+def local_identity():
+    """返回本机用于回环判定的身份快照（machine_id / rd_id / lan_ips / hostname）。"""
+    lan_ips = []
+    try:
+        from majing.core import sshserver
+        lan_ips = _clean_lan_list(sshserver.local_ips())
+    except Exception:                                        # noqa: BLE001
+        pass
+    rd_id = ""
+    try:
+        rd_id = str(get_rd_id() or "").strip()
+    except Exception:                                        # noqa: BLE001
+        pass
+    return {
+        "machine_id": local_machine_id(),
+        "rd_id": rd_id,
+        "lan_ips": lan_ips,
+        "hostname": (socket.gethostname() or "").strip().lower(),
+    }
+
+
+def _prune_dead_outbound():
+    """清理已结束的远控子进程，避免已断开的会话误拦截后续连接。"""
+    changed = False
+    with _LOCK:
+        for k in list(_ACTIVE_OUTBOUND.keys()):
+            p = _EMBED_PROCS.get(k)
+            if p is None or p.poll() is not None:
+                _ACTIVE_OUTBOUND.pop(k, None)
+                if p is not None and p.poll() is not None:
+                    _EMBED_PROCS.pop(k, None)
+                changed = True
+        snap = list(_ACTIVE_OUTBOUND.values())
+    if changed:
+        _sync_outbound_file()
+    return snap
+
+
+def _sync_outbound_file():
+    p = _outbound_file_path()
+    try:
+        with _LOCK:
+            sessions = list(_ACTIVE_OUTBOUND.values())
+        if not sessions:
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
+            return
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "ts": time.time(), "sessions": sessions}, f, ensure_ascii=False)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def register_outbound(session_key, meta):
+    """登记当前正在主动远控的目标主机（供防回环检测使用）。"""
+    skey = str(session_key or "")
+    if not skey or not isinstance(meta, dict):
+        return
+    entry = {
+        "alias": str(meta.get("alias") or skey),
+        "machine_id": str(meta.get("machine_id") or "").strip(),
+        "rd_id": str(meta.get("rd_id") or "").strip(),
+        "lan_ips": _clean_lan_list(meta.get("lan_ips") or []),
+        "public_ip": str(meta.get("public_ip") or "").strip(),
+        "hostname": str(meta.get("hostname") or "").strip().lower(),
+        "ts": time.time(),
+    }
+    with _LOCK:
+        _ACTIVE_OUTBOUND[skey] = entry
+    _sync_outbound_file()
+
+
+def _clear_incoming_state():
+    with _LOCK:
+        _INCOMING_CTRL.update({"chain": [], "lan_ips": [], "rd_ids": [], "hostnames": [], "ts": 0.0})
+    try:
+        os.remove(_incoming_file_path())
+    except OSError:
+        pass
+
+
+def _record_incoming_state(caller_machine_id="", caller_chain=None, caller_lan_ips=None, caller_rd_id="", caller_hostname=""):
+    chain = []
+    for x in list(caller_chain or []) + ([caller_machine_id] if caller_machine_id else []):
+        s = str(x or "").strip()
+        if s and s not in chain:
+            chain.append(s)
+    lans = _clean_lan_list(caller_lan_ips or [])
+    rds = [str(caller_rd_id).strip()] if str(caller_rd_id or "").strip() else []
+    hns = [str(caller_hostname).strip().lower()] if str(caller_hostname or "").strip() else []
+    now = time.time()
+    with _LOCK:
+        _INCOMING_CTRL.update({"chain": chain, "lan_ips": lans, "rd_ids": rds, "hostnames": hns, "ts": now})
+    try:
+        p = _incoming_file_path()
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "chain": chain, "lan_ips": lans, "rd_ids": rds, "hostnames": hns, "ts": now}, f, ensure_ascii=False)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def active_incoming_info():
+    """若本机当前正被远程桌面控制，返回当前控制链信息；否则返回空 dict。"""
+    now = time.time()
+    if _host_alive():
+        with _LOCK:
+            st = dict(_INCOMING_CTRL)
+        # Windows 有 --cm 窗口进程实时监测（未建连前给 18 秒建连宽限期）；macOS 以宿主存活为准
+        if sys.platform != "win32" or _CM_PIDS or (now - float(st.get("ts") or 0) < 18.0):
+            if st.get("chain") or st.get("lan_ips") or st.get("rd_ids"):
+                return st
+    # 若本机通过独立轻量组件 MajingRdeskAgent 被控，核对 agent /health 的 active_cm 与 rdesk_incoming.json
+    try:
+        p = _incoming_file_path()
+        if os.path.isfile(p):
+            d = json.loads(open(p, "r", encoding="utf-8").read())
+            if isinstance(d, dict) and (now - float(d.get("ts") or 0) < 3600.0):
+                if sys.platform == "win32":
+                    aj = os.path.join(os.environ.get("LOCALAPPDATA") or "", "MajingRdeskAgent", "agent.json")
+                    if os.path.isfile(aj):
+                        ag = json.loads(open(aj, "r", encoding="utf-8").read())
+                        port, tok = int(ag.get("port") or 0), str(ag.get("token") or "")
+                        if port > 0 and tok:
+                            s = socket.create_connection(("127.0.0.1", port), timeout=0.4)
+                            try:
+                                s.settimeout(0.6)
+                                s.sendall(("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Majing-Token: %s\r\nConnection: close\r\n\r\n" % tok).encode("ascii"))
+                                resp = b""
+                                while len(resp) < 8192:
+                                    ch = s.recv(2048)
+                                    if not ch:
+                                        break
+                                    resp += ch
+                            finally:
+                                s.close()
+                            body = resp.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in resp else b""
+                            hj = json.loads(body.decode("utf-8", "replace")) if body else {}
+                            if hj.get("active_cm") or (hj.get("host_running") and now - float(d.get("ts") or 0) < 18.0):
+                                return d
+    except Exception:                                        # noqa: BLE001
+        pass
+    return {}
+
+
+def outgoing_control_chain():
+    """本机向外发起远控时携带的控制链：把当前正在控制本机的上游链 + 本机 ID 一起透传，防止 A→B→C→A 多跳回环。"""
+    inc = active_incoming_info()
+    chain = []
+    for x in list(inc.get("chain") or []) + [local_machine_id()]:
+        s = str(x or "").strip()
+        if s and s not in chain:
+            chain.append(s)
+    return chain
+
+
+def _entities_match(a_mid, a_rd, a_lans, b_mid, b_rd, b_lans):
+    if a_mid and b_mid and a_mid == b_mid:
+        return True
+    if a_rd and b_rd and a_rd == b_rd:
+        return True
+    sa, sb = set(_clean_lan_list(a_lans)), set(_clean_lan_list(b_lans))
+    if sa and sb and (sa & sb):
+        return True
+    return False
+
+
+def check_inbound_loopback(caller_machine_id="", caller_chain=None, caller_lan_ips=None, caller_rd_id=""):
+    """被控端（A）收到主控（B）发来的 /prep 时校验是否构成回环控制。构成回环返回错误 dict，否则返回 None。"""
+    my_id = local_machine_id()
+    c_mid = str(caller_machine_id or "").strip()
+    c_rd = str(caller_rd_id or "").strip()
+    c_lans = _clean_lan_list(caller_lan_ips or [])
+    c_chain = [str(x or "").strip() for x in (caller_chain or []) if str(x or "").strip()]
+
+    if c_mid and c_mid == my_id:
+        return {"ok": False, "loopback": True, "error": "不允许远程桌面控制本机自己（SSH 仍可正常使用）"}
+    if my_id in c_chain:
+        return {"ok": False, "loopback": True, "error": "不允许回环控制：当前存在循环远程桌面控制链（SSH 仍可正常使用）"}
+
+    # 检查本机是否正主动控制着对方（A→B 正在进行中，B 不能反过来控制 A）
+    for out in _prune_dead_outbound():
+        if _entities_match(c_mid, c_rd, c_lans, out.get("machine_id"), out.get("rd_id"), out.get("lan_ips")):
+            return {"ok": False, "loopback": True, "error": "不允许回环控制：对方当前正在远程控制本机桌面，请先断开原远控会话（SSH 仍可正常使用）"}
+    return None
+
+
+def check_outbound_loopback(target_addrs=None, target_meta=None):
+    """主控端发起远控前/拿到目标元数据后校验是否控制自己或反控正在控制自己的上游主机。"""
+    me = local_identity()
+    t_ips = []
+    for a in (target_addrs or []):
+        h = str(a.get("host") if isinstance(a, dict) else a or "").strip().lower()
+        if h:
+            t_ips.append(h)
+    meta = target_meta if isinstance(target_meta, dict) else {}
+    t_mid = str(meta.get("machine_id") or "").strip()
+    t_rd = str(meta.get("rd_id") or "").strip()
+    t_lans = _clean_lan_list(list(meta.get("lan_ips") or []) + t_ips)
+
+    # 1) 禁止控制本机自己
+    if any(ip in ("127.0.0.1", "localhost", "::1") for ip in t_ips):
+        return {"ok": False, "loopback": True, "error": "不允许远程桌面控制本机自己（SSH 仍可正常使用）"}
+    if _entities_match(me["machine_id"], me["rd_id"], me["lan_ips"], t_mid, t_rd, t_lans):
+        return {"ok": False, "loopback": True, "error": "不允许远程桌面控制本机自己（SSH 仍可正常使用）"}
+
+    # 2) 若本机当前正被远程控制，禁止反控控制链上的任意上游主机（如 A→B 时禁止 B→A，或 A→B→C 时禁止 C→A）
+    inc = active_incoming_info()
+    if inc:
+        inc_chain = set(str(x).strip() for x in (inc.get("chain") or []) if str(x).strip())
+        inc_rds = set(str(x).strip() for x in (inc.get("rd_ids") or []) if str(x).strip())
+        inc_lans = set(_clean_lan_list(inc.get("lan_ips") or []))
+        if (t_mid and t_mid in inc_chain) or (t_rd and t_rd in inc_rds) or (inc_lans and set(t_lans) & inc_lans):
+            return {"ok": False, "loopback": True, "error": "不允许回环控制：目标主机当前正在远程控制本机桌面（SSH 仍可正常使用）"}
+    return None
+
+
+def check_remote_outbound_doc(doc, my_ident=None):
+    """检查目标主机落盘的 rdesk_outbound.json，判断目标主机是否当前正在远控本机。"""
+    if not isinstance(doc, dict):
+        return None
+    sessions = doc.get("sessions") or []
+    if not isinstance(sessions, list) or not sessions:
+        return None
+    ts = float(doc.get("ts") or 0)
+    if ts > 0 and abs(time.time() - ts) > 3600 * 12:
+        return None
+    me = my_ident or local_identity()
+    my_chain = set(outgoing_control_chain())
+    for s in sessions:
+        if not isinstance(s, dict):
+            continue
+        if _entities_match(me["machine_id"], me["rd_id"], me["lan_ips"], s.get("machine_id"), s.get("rd_id"), s.get("lan_ips")):
+            return {"ok": False, "loopback": True, "error": "不允许回环控制：目标主机当前正在远程控制本机桌面（SSH 仍可正常使用）"}
+        smid = str(s.get("machine_id") or "").strip()
+        if smid and smid in my_chain:
+            return {"ok": False, "loopback": True, "error": "不允许回环控制：当前存在循环远程桌面控制链（SSH 仍可正常使用）"}
+    return None
 
 
 def close_all_embedded():
@@ -1570,6 +1884,7 @@ def _start_cm_watcher():
                         )
                 elif hud_shown:
                     hud_shown = False
+                    _clear_incoming_state()
                     rdesk_hud.hide_hud()
                     try:
                         ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
@@ -1578,6 +1893,7 @@ def _start_cm_watcher():
 
                 time.sleep(0.04 if time.time() < _CM_FAST_UNTIL else 0.14)
         finally:
+            _clear_incoming_state()
             rdesk_hud.hide_hud()
             try:
                 ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
@@ -1589,11 +1905,27 @@ def _start_cm_watcher():
     threading.Thread(target=_loop, daemon=True, name="rdesk-cm-watch").start()
 
 
-def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_port=0, rev_token="", caller_name="", caller_avatar="", caller_avatar_rgb=None, caller_avatar_size=0):
+def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_port=0, rev_token="", caller_name="", caller_avatar="", caller_avatar_rgb=None, caller_avatar_size=0, caller_machine_id="", caller_chain=None, caller_rd_id="", caller_hostname=""):
     """被控端收到已授权主控的桌面连接请求时调用：确保便携宿主运行、写入本次随机密码并返回连接参数。"""
     global _HOST_PROC, _HOST_PW, _CM_FAST_UNTIL
     if sys.platform not in ("win32", "darwin"):
         return {"ok": False, "error": "被控端内置远程桌面目前仅支持 Windows 与 macOS"}
+    lb_err = check_inbound_loopback(
+        caller_machine_id=caller_machine_id,
+        caller_chain=caller_chain,
+        caller_lan_ips=caller_lan_ips,
+        caller_rd_id=caller_rd_id,
+    )
+    if lb_err is not None:
+        log.warning("拦截回环远程桌面请求：caller_mid=%s caller_lans=%s", caller_machine_id, caller_lan_ips)
+        return lb_err
+    _record_incoming_state(
+        caller_machine_id=caller_machine_id,
+        caller_chain=caller_chain,
+        caller_lan_ips=caller_lan_ips,
+        caller_rd_id=caller_rd_id,
+        caller_hostname=caller_hostname,
+    )
     if caller_name:
         _LAST_CALLER["name"] = str(caller_name).strip()
     if caller_avatar_rgb and int(caller_avatar_size or 0) > 0:
@@ -1693,6 +2025,8 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
             "ok": True,
             "hud": True,
             "agent_ver": AGENT_VERSION,
+            "machine_id": local_machine_id(),
+            "hostname": (socket.gethostname() or "").strip().lower(),
             "rd_id": rd_id,
             "rd_pw": _HOST_PW,
             "lan_ips": lan_ips,
@@ -1712,6 +2046,7 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
 def stop_host(keep_pw=False):
     """停止便携远程桌面宿主并清空临时密码（关闭共享 / 撤销授权 / 退出工具箱时调用）。"""
     global _HOST_PROC, _HOST_PW
+    _clear_incoming_state()
     if sys.platform in ("win32", "darwin"):
         try:
             from majing.core import rdesk_hud
@@ -1834,6 +2169,10 @@ def _rpc_handle(conn, tok):
                 caller_avatar=str(req_obj.get("caller_avatar") or "").strip(),
                 caller_avatar_rgb=av_rgb,
                 caller_avatar_size=av_sz,
+                caller_machine_id=str(req_obj.get("caller_machine_id") or "").strip(),
+                caller_chain=req_obj.get("caller_chain") or [],
+                caller_rd_id=str(req_obj.get("caller_rd_id") or "").strip(),
+                caller_hostname=str(req_obj.get("caller_hostname") or "").strip(),
             )
         except Exception as e:                               # noqa: BLE001
             res = {"ok": False, "error": "准备远程桌面失败：%s" % e}
@@ -1909,6 +2248,11 @@ def stop_local_rpc():
         os.remove(_local_rpc_info_path())
     except OSError:
         pass
+    try:
+        os.remove(_outbound_file_path())
+    except OSError:
+        pass
+    _clear_incoming_state()
 
 
 def host_status():
@@ -1976,7 +2320,7 @@ def _probe_lan_direct(lan_ips, port, tun_ifs, timeout=0.25):
     return found[0]
 
 
-def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PORT, force_relay=False, auto_bypass=True, rev_target="", rev_peer_ip="", on_progress=None, session_key=""):
+def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PORT, force_relay=False, auto_bypass=True, rev_target="", rev_peer_ip="", on_progress=None, session_key="", target_meta=None):
     """主控端一键连接目标远程桌面：
     优先使用自编译无头 RustDesk 1.5.5 协议核心（majing_rdesk_core）直出 WebView2 内嵌画布，零外部弹窗；
     通道优先级：局域网/校园网双向直连（正向或反向内网桥） → 绕 TUN 公网 P2P 打洞 → 兜底 jing 中转。
@@ -2093,6 +2437,13 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
             return {"ok": False, "error": "启动内置远程桌面核心失败：%s" % (err_detail or line or "未知错误")}
         with _LOCK:
             _EMBED_PROCS[skey] = proc
+        meta_rec = dict(target_meta) if isinstance(target_meta, dict) else {}
+        meta_rec.setdefault("alias", skey)
+        meta_rec.setdefault("rd_id", rd_id or "")
+        meta_rec["lan_ips"] = list(dict.fromkeys(list(meta_rec.get("lan_ips") or []) + list(lan_ips or []) + ([peer_ip] if peer_ip else [])))
+        if public_ip and not meta_rec.get("public_ip"):
+            meta_rec["public_ip"] = public_ip
+        register_outbound(skey, meta_rec)
         return {
             "ok": True,
             "embed": True,

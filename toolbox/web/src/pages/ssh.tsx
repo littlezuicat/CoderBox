@@ -1362,20 +1362,17 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
       ...m,
       [alias]: {
         alias,
-        proto: (r.proto === 'rustdesk' ? 'rustdesk' : 'vnc'),
+        proto: 'rustdesk',
         kind: r.kind,
         mode: r.mode,
         ws_url: r.ws_url,
-        password: r.password || '',
-        display: r.display || '',
-        wm: r.wm || '',
         peer_ip: r.peer_ip || '',
       },
     }))
     setDeskView((m) => ({ ...m, [alias]: true }))
     return true
   }
-  // 一键打开/切换这台主机的内嵌远程桌面（无桌面 Linux 自动拉起轻量真图形桌面，RustDesk 走自编译无头核心直出红框）
+  // 一键打开/切换这台主机的内嵌远程桌面（自编译 RustDesk 无头核心直出红框）
   const openDesktop = async (alias: string, forceReconnect = false) => {
     if (!forceReconnect && deskSessions[alias]) {
       setDeskView((m) => ({ ...m, [alias]: !m[alias] }))
@@ -1387,9 +1384,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
       const r = await api.rdesk_open(alias)
       if (r?.ok) {
         if (activateEmbeddedDesktop(alias, r)) {
-          const modeLabel = r.proto === 'vnc'
-            ? (r.display ? `DISPLAY=${r.display}` : 'Linux 图形桌面')
-            : (r.mode === 'lan' ? (r.peer_ip ? `内网直连 · ${r.peer_ip}` : '内网直连') : r.mode === 'relay' ? '中转' : 'P2P 直连')
+          const modeLabel = r.mode === 'lan' ? (r.peer_ip ? `内网直连 · ${r.peer_ip}` : '内网直连') : r.mode === 'relay' ? '中转' : 'P2P 直连'
           setNote(`已在当前窗口打开 ${alias} 远程桌面（${modeLabel}）`)
         } else {
           const modeLabel = r.mode === 'lan' ? (r.peer_ip ? `内网直连 · ${r.peer_ip}` : '内网直连') : r.mode === 'relay' ? '中转' : (r.tun_active && r.tun_bypassed ? 'P2P 直连 · 已绕过 TUN' : 'P2P 直连')
@@ -1568,6 +1563,15 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
   )
   if (ide) {
     const addrOf = (h: Host) => target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
+    const curSys = sysInfo && (!sysInfo.alias || sysInfo.alias === cur?.alias) ? sysInfo : null
+    const canDesktop = Boolean(
+      cur && (
+        deskSessions[cur.alias] ||
+        deskView[cur.alias] ||
+        rdBusy[cur.alias] ||
+        (curSys?.ok && (curSys.hasDesktop === true || curSys.family === 'windows' || curSys.family === 'macos'))
+      )
+    )
     return (
       <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
         <Box sx={{ width: 244, flexShrink: 0, minHeight: 0, p: 0.8, display: 'flex', flexDirection: 'column', bgcolor: 'background.default' }}>{hostCard}</Box>
@@ -1582,9 +1586,11 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                 {vscNote[cur.alias] && <Typography variant="caption" color="text.disabled" noWrap sx={{ minWidth: 0 }}>· {vscNote[cur.alias]}</Typography>}
                 <Box sx={{ flex: 1, minWidth: 8 }} />
                 <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
-                <Tooltip title={deskView[cur.alias] ? '切回文件管理器与终端（保持桌面在线）' : deskSessions[cur.alias] ? '切回已打开的内嵌远程桌面' : '在右侧区域内嵌打开远程桌面（无桌面 Linux 自动拉起图形桌面）'}><span>
-                  <Button size="small" variant={deskView[cur.alias] ? 'contained' : 'text'} color={deskView[cur.alias] ? 'primary' : 'inherit'} startIcon={rdBusy[cur.alias] ? <CircularProgress size={14} /> : deskView[cur.alias] ? <FolderOpenOutlined sx={{ fontSize: 16 }} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}>{rdBusy[cur.alias] ? '准备桌面…' : deskView[cur.alias] ? '返回文件' : deskSessions[cur.alias] ? '切回桌面' : '远程桌面'}</Button>
-                </span></Tooltip>
+                {canDesktop && (
+                  <Tooltip title={deskView[cur.alias] ? '切回文件管理器与终端（保持桌面在线）' : deskSessions[cur.alias] ? '切回已打开的内嵌远程桌面' : '在右侧区域内嵌打开远程桌面'}><span>
+                    <Button size="small" variant={deskView[cur.alias] ? 'contained' : 'text'} color={deskView[cur.alias] ? 'primary' : 'inherit'} startIcon={rdBusy[cur.alias] ? <CircularProgress size={14} /> : deskView[cur.alias] ? <FolderOpenOutlined sx={{ fontSize: 16 }} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}>{rdBusy[cur.alias] ? '准备桌面…' : deskView[cur.alias] ? '返回文件' : deskSessions[cur.alias] ? '切回桌面' : '远程桌面'}</Button>
+                  </span></Tooltip>
+                )}
                 <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
                   <Button size="small" color="inherit" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}>{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</Button>
                 </span></Tooltip>
@@ -1653,7 +1659,9 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                 </Tabs>
                 {tab !== 2 && <>
                   <Tooltip title={`全部地址（优先内网，内网不通再走公网）：${(cur.addrs?.length ? cur.addrs : [{ host: cur.host, port: cur.port }]).map((a) => a.host + (a.port !== 22 ? ':' + a.port : '')).join('  →  ')}`}><Typography variant="caption" color="text.secondary" sx={{ ml: 'auto', mr: 1 }}>{cur.alias} · {target(chk[cur.alias]?.st === 'ok' && chk[cur.alias].addr ? { ...cur, host: chk[cur.alias].addr!.host, port: chk[cur.alias].addr!.port } : cur)}</Typography></Tooltip>
-                  <Tooltip title="打开内置远程桌面"><span><IconButton size="small" disabled={!!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}>{rdBusy[cur.alias] ? <CircularProgress size={16} /> : <DesktopWindowsOutlined fontSize="small" />}</IconButton></span></Tooltip>
+                  {Boolean(deskSessions[cur.alias] || rdBusy[cur.alias] || (sysInfo?.ok && (!sysInfo.alias || sysInfo.alias === cur.alias) && (sysInfo.hasDesktop === true || sysInfo.family === 'windows' || sysInfo.family === 'macos'))) && (
+                    <Tooltip title="打开内置远程桌面"><span><IconButton size="small" disabled={!!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}>{rdBusy[cur.alias] ? <CircularProgress size={16} /> : <DesktopWindowsOutlined fontSize="small" />}</IconButton></span></Tooltip>
+                  )}
                   <Tooltip title="在系统终端里打开"><IconButton size="small" onClick={() => api.open_terminal(cur.alias, CUR_DIR[cur.alias] || '')}><TerminalOutlined fontSize="small" /></IconButton></Tooltip>
                 </>}
               </Box>

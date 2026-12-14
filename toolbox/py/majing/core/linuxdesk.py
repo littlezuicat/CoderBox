@@ -280,7 +280,201 @@ class VncWsBridge:
                 pass
 
 
+# ------------------------------------------------------------------ 断网借用本机网络：SSH 反向 HTTP/CONNECT 代理
+def _pipe_pair(a, b):
+    def _pump(src, dst):
+        try:
+            while True:
+                data = src.recv(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except Exception:                                    # noqa: BLE001
+            pass
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except Exception:                                # noqa: BLE001
+                pass
+
+    t1 = threading.Thread(target=_pump, args=(a, b), daemon=True)
+    t2 = threading.Thread(target=_pump, args=(b, a), daemon=True)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+
+class _ReverseHttpProxyLoan:
+    """当远端无桌面 Linux 10 秒内无法联网时，通过现有 SSH 连接建立临时反向 HTTP/HTTPS 代理，
+    把本机网络暂时借给远端装包，安装完成立刻撤销端口转发。"""
+
+    def __init__(self, client):
+        self.client = client
+        self.transport = client.get_transport()
+        self.remote_port = 0
+        self.closed = False
+        self._socks = set()
+        self._lock = threading.Lock()
+
+    def start(self):
+        if self.transport is None or not self.transport.is_active():
+            raise RuntimeError("SSH 传输通道未就绪")
+        port = self.transport.request_port_forward("127.0.0.1", 0, handler=self._on_channel)
+        self.remote_port = int(port or 0)
+        if self.remote_port <= 0:
+            raise RuntimeError("远端 sshd 拒绝了反向端口转发")
+        log.info("已建立临时借网反向代理：remote 127.0.0.1:%d -> local", self.remote_port)
+        return self.remote_port
+
+    def _on_channel(self, chan, _origin, _server):
+        if self.closed:
+            try:
+                chan.close()
+            except Exception:                                # noqa: BLE001
+                pass
+            return
+        threading.Thread(target=self._handle, args=(chan,), daemon=True).start()
+
+    def _handle(self, chan):
+        upstream = None
+        with self._lock:
+            self._socks.add(chan)
+        try:
+            chan.settimeout(15.0)
+            buf = b""
+            while b"\r\n\r\n" not in buf and len(buf) < 32768:
+                chunk = chan.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            if b"\r\n\r\n" not in buf:
+                return
+            head_raw, rest = buf.split(b"\r\n\r\n", 1)
+            lines = head_raw.decode("iso-8859-1", "replace").split("\r\n")
+            parts = lines[0].split()
+            if len(parts) < 3:
+                return
+            method, target, version = parts[0].upper(), parts[1], parts[2]
+            if method == "CONNECT":
+                hp = target.rsplit(":", 1)
+                host = hp[0].strip("[]")
+                port = int(hp[1]) if len(hp) == 2 and hp[1].isdigit() else 443
+                upstream = socket.create_connection((host, port), timeout=15)
+                with self._lock:
+                    self._socks.add(upstream)
+                chan.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                chan.settimeout(None)
+                upstream.settimeout(None)
+                if rest:
+                    upstream.sendall(rest)
+                _pipe_pair(chan, upstream)
+            else:
+                m = re.match(r"^http://([^/]+)(/.*)?$", target, re.I)
+                if m:
+                    hostport = m.group(1)
+                    path = m.group(2) or "/"
+                else:
+                    hostport = ""
+                    path = target
+                    for ln in lines[1:]:
+                        if ln.lower().startswith("host:"):
+                            hostport = ln.split(":", 1)[1].strip()
+                            break
+                if not hostport:
+                    return
+                hp = hostport.rsplit(":", 1)
+                host = hp[0].strip("[]")
+                port = int(hp[1]) if len(hp) == 2 and hp[1].isdigit() else 80
+                upstream = socket.create_connection((host, port), timeout=15)
+                with self._lock:
+                    self._socks.add(upstream)
+                out_hdrs = ["%s %s %s" % (method, path, version)]
+                has_host = False
+                for ln in lines[1:]:
+                    low = ln.lower()
+                    if low.startswith("proxy-connection:") or low.startswith("connection:"):
+                        continue
+                    if low.startswith("host:"):
+                        has_host = True
+                    out_hdrs.append(ln)
+                if not has_host:
+                    out_hdrs.append("Host: " + hostport)
+                out_hdrs.append("Connection: close")
+                req_bytes = ("\r\n".join(out_hdrs) + "\r\n\r\n").encode("iso-8859-1") + rest
+                upstream.sendall(req_bytes)
+                chan.settimeout(None)
+                upstream.settimeout(None)
+                _pipe_pair(chan, upstream)
+        except Exception:                                    # noqa: BLE001
+            try:
+                chan.sendall(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            except Exception:                                # noqa: BLE001
+                pass
+        finally:
+            with self._lock:
+                self._socks.discard(chan)
+                if upstream is not None:
+                    self._socks.discard(upstream)
+            for s in (upstream, chan):
+                if s is not None:
+                    try:
+                        s.close()
+                    except Exception:                        # noqa: BLE001
+                        pass
+
+    def close(self):
+        self.closed = True
+        if self.remote_port > 0 and self.transport is not None:
+            try:
+                self.transport.cancel_port_forward("127.0.0.1", self.remote_port)
+            except Exception:                                # noqa: BLE001
+                pass
+            self.remote_port = 0
+        with self._lock:
+            socks = list(self._socks)
+            self._socks.clear()
+        for s in socks:
+            try:
+                s.close()
+            except Exception:                                # noqa: BLE001
+                pass
+
+
 # ------------------------------------------------------------------ 远端 Linux 虚拟图形桌面管理脚本
+# 10 秒联网探测：检查远端已配置的软件源能否直接连上
+_CHECK_NET_SH = r"""
+python3 -c '
+import glob, re, socket, sys
+hosts = []
+for p in ["/etc/apt/sources.list"] + glob.glob("/etc/apt/sources.list.d/*.list") + glob.glob("/etc/apt/sources.list.d/*.sources"):
+    try:
+        txt = open(p, errors="ignore").read()
+        for ln in txt.splitlines():
+            ln = ln.strip()
+            if not ln or ln.startswith("#"):
+                continue
+            for m in re.finditer(r"https?://([A-Za-z0-9._-]+)(?::(\d+))?", ln):
+                h = m.group(1)
+                port = int(m.group(2) or (443 if m.group(0).startswith("https") else 80))
+                if (h, port) not in hosts:
+                    hosts.append((h, port))
+    except Exception:
+        pass
+if not hosts:
+    hosts = [("mirrors.aliyun.com", 80), ("archive.ubuntu.com", 80), ("deb.debian.org", 80)]
+for h, port in hosts[:2]:
+    try:
+        s = socket.create_connection((h, port), timeout=1.5)
+        s.close()
+        print("NET_OK=1")
+        sys.exit(0)
+    except Exception:
+        pass
+print("NET_OK=0")
+' 2>/dev/null || echo "NET_OK=0"
+"""
+
 # 探测是否已有活跃物理/系统图形桌面（用于决定走 RustDesk 还是走虚拟 X11/VNC 桌面）
 _CHECK_ACTIVE_DESKTOP_SH = r"""
 DIR="$HOME/.cache/majing-desk"
@@ -344,29 +538,36 @@ elif sudo -n true 2>/dev/null; then CAN_SUDO=1; fi
 echo "ALIVE=$ALIVE PORT=$SESS_PORT DISP=$SESS_DISP PW=$SESS_PW WM=$SESS_WM VNC=$VNC_BIN XVFB=$HAS_XVFB WMBIN=$WM_BIN PKG=$PKG SUDO=$CAN_SUDO"
 """
 
-# 自动安装最轻量真 Linux 图形桌面栈（root 或免密 sudo）
+# 自动安装最轻量真 Linux 图形桌面栈（root 或免密 sudo；支持通过 MJ_PROXY 临时借用本机网络）
 _INSTALL_VNC_SH = r"""
 set -e
 SUDO=""
 if [ "$(id -u)" != "0" ]; then SUDO="sudo -n"; fi
+PROXY_ENV=""
+APT_PROXY_OPTS=""
+if [ -n "${MJ_PROXY:-}" ]; then
+  export http_proxy="$MJ_PROXY" https_proxy="$MJ_PROXY" HTTP_PROXY="$MJ_PROXY" HTTPS_PROXY="$MJ_PROXY"
+  PROXY_ENV="env http_proxy=$MJ_PROXY https_proxy=$MJ_PROXY HTTP_PROXY=$MJ_PROXY HTTPS_PROXY=$MJ_PROXY"
+  APT_PROXY_OPTS="-o Acquire::http::Proxy=$MJ_PROXY -o Acquire::https::Proxy=$MJ_PROXY"
+fi
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
-  $SUDO apt-get update -qq
+  $SUDO $PROXY_ENV apt-get $APT_PROXY_OPTS update -qq
   # 优先装 TigerVNC + Openbox + tint2 任务栏 + pcmanfm 文件管理器 + xterm + dbus-x11
-  $SUDO apt-get install -y --no-install-recommends \
+  $SUDO $PROXY_ENV apt-get $APT_PROXY_OPTS install -y --no-install-recommends \
     tigervnc-standalone-server openbox tint2 xterm pcmanfm dbus-x11 x11-xserver-utils xfonts-base \
-    || $SUDO apt-get install -y --no-install-recommends xvfb x11vnc openbox xterm dbus-x11 x11-xserver-utils
+    || $SUDO $PROXY_ENV apt-get $APT_PROXY_OPTS install -y --no-install-recommends xvfb x11vnc openbox xterm dbus-x11 x11-xserver-utils
   # 顺手补中文字体（可选，失败不影响启动）
-  $SUDO apt-get install -y --no-install-recommends fonts-wqy-zenhei >/dev/null 2>&1 || \
-    $SUDO apt-get install -y --no-install-recommends fonts-noto-cjk >/dev/null 2>&1 || true
+  $SUDO $PROXY_ENV apt-get $APT_PROXY_OPTS install -y --no-install-recommends fonts-wqy-zenhei >/dev/null 2>&1 || \
+    $SUDO $PROXY_ENV apt-get $APT_PROXY_OPTS install -y --no-install-recommends fonts-noto-cjk >/dev/null 2>&1 || true
 elif command -v dnf >/dev/null 2>&1; then
-  $SUDO dnf install -y tigervnc-server-minimal openbox xterm dbus-x11 xorg-x11-server-utils || \
-    $SUDO dnf install -y xorg-x11-server-Xvfb x11vnc openbox xterm dbus-x11
+  $SUDO $PROXY_ENV dnf install -y tigervnc-server-minimal openbox xterm dbus-x11 xorg-x11-server-utils || \
+    $SUDO $PROXY_ENV dnf install -y xorg-x11-server-Xvfb x11vnc openbox xterm dbus-x11
 elif command -v yum >/dev/null 2>&1; then
-  $SUDO yum install -y tigervnc-server-minimal openbox xterm dbus-x11 || \
-    $SUDO yum install -y xorg-x11-server-Xvfb x11vnc openbox xterm dbus-x11
+  $SUDO $PROXY_ENV yum install -y tigervnc-server-minimal openbox xterm dbus-x11 || \
+    $SUDO $PROXY_ENV yum install -y xorg-x11-server-Xvfb x11vnc openbox xterm dbus-x11
 elif command -v pacman >/dev/null 2>&1; then
-  $SUDO pacman -Sy --noconfirm --needed tigervnc openbox tint2 xterm pcmanfm
+  $SUDO $PROXY_ENV pacman -Sy --noconfirm --needed tigervnc openbox tint2 xterm pcmanfm
 else
   echo "UNSUPPORTED_PKG"
   exit 1
@@ -448,15 +649,15 @@ BACKEND=""
 if command -v Xtigervnc >/dev/null 2>&1; then
   BACKEND="Xtigervnc"
   if [ "$AUTH_OK" = "1" ]; then
-    nohup Xtigervnc "$DISP" -geometry "${W}x${H}" -depth 24 -localhost yes -rfbport "$PORT" -rfbauth "$PWF" -AlwaysShared -AcceptSetDesktopSize=1 -desktop "MajingLinux" </dev/null >"$DIR/vnc.log" 2>&1 &
+    nohup Xtigervnc "$DISP" -geometry "${W}x${H}" -depth 24 -localhost -rfbport "$PORT" -SecurityTypes VncAuth -rfbauth "$PWF" -AlwaysShared -AcceptSetDesktopSize=1 -desktop "MajingLinux" </dev/null >"$DIR/vnc.log" 2>&1 &
   else
-    nohup Xtigervnc "$DISP" -geometry "${W}x${H}" -depth 24 -localhost yes -rfbport "$PORT" -SecurityTypes None -AlwaysShared -AcceptSetDesktopSize=1 -desktop "MajingLinux" </dev/null >"$DIR/vnc.log" 2>&1 &
+    nohup Xtigervnc "$DISP" -geometry "${W}x${H}" -depth 24 -localhost -rfbport "$PORT" -SecurityTypes None -AlwaysShared -AcceptSetDesktopSize=1 -desktop "MajingLinux" </dev/null >"$DIR/vnc.log" 2>&1 &
   fi
   VNC_PID=$!
 elif command -v Xvnc >/dev/null 2>&1; then
   BACKEND="Xvnc"
   if [ "$AUTH_OK" = "1" ]; then
-    nohup Xvnc "$DISP" -geometry "${W}x${H}" -depth 24 -localhost -rfbport "$PORT" -rfbauth "$PWF" -AlwaysShared </dev/null >"$DIR/vnc.log" 2>&1 &
+    nohup Xvnc "$DISP" -geometry "${W}x${H}" -depth 24 -localhost -rfbport "$PORT" -SecurityTypes VncAuth -rfbauth "$PWF" -AlwaysShared </dev/null >"$DIR/vnc.log" 2>&1 &
   else
     nohup Xvnc "$DISP" -geometry "${W}x${H}" -depth 24 -localhost -rfbport "$PORT" -SecurityTypes None -AlwaysShared </dev/null >"$DIR/vnc.log" 2>&1 &
   fi
@@ -647,8 +848,39 @@ def open_linux_desktop(alias, c, run_fn, on_progress=None, width=1440, height=90
                         "sudo apt-get update && sudo apt-get install -y tigervnc-standalone-server openbox tint2 xterm pcmanfm"
                     ) % alias,
                 }
-            _prog(46, "首次为 %s 自动安装轻量 Linux 图形桌面（TigerVNC + Openbox），约 30~90 秒…" % alias)
-            rc_i, out_i, err_i = run_fn(c, _INSTALL_VNC_SH, timeout=240)
+            _prog(42, "正在快速探测 %s 联网状态（无网自动借用本机网络）…" % alias)
+            net_ok = False
+            try:
+                _rc_n, out_n, _ = run_fn(c, _CHECK_NET_SH, timeout=4)
+                net_ok = _parse_kv(out_n).get("NET_OK") == "1"
+            except Exception:                                # noqa: BLE001
+                net_ok = False
+
+            def _install_with_borrowed_net():
+                loan = _ReverseHttpProxyLoan(c)
+                try:
+                    rport = loan.start()
+                    _prog(50, "%s 无法直连外网，正在临时借用本机网络安装轻量图形桌面…" % alias)
+                    cmd = "MJ_PROXY=%s\nexport MJ_PROXY\n%s" % (shlex.quote("http://127.0.0.1:%d" % rport), _INSTALL_VNC_SH)
+                    return run_fn(c, cmd, timeout=300)
+                finally:
+                    loan.close()
+
+            if net_ok:
+                _prog(48, "首次为 %s 自动安装轻量 Linux 图形桌面（TigerVNC + Openbox），约 30~90 秒…" % alias)
+                rc_i, out_i, err_i = run_fn(c, _INSTALL_VNC_SH, timeout=240)
+                if rc_i != 0 or "INSTALL_OK" not in (out_i or ""):
+                    # 直连软件源中途失败时，再借用本机网络兜底重试一次
+                    try:
+                        rc_i, out_i, err_i = _install_with_borrowed_net()
+                    except Exception as e:                   # noqa: BLE001
+                        err_i = "%s；借网重试也失败：%s" % (err_i or "", e)
+            else:
+                try:
+                    rc_i, out_i, err_i = _install_with_borrowed_net()
+                except Exception as e:                       # noqa: BLE001
+                    return {"ok": False, "error": "%s 无法联网且建立临时借网隧道失败：%s" % (alias, e)}
+
             if rc_i != 0 or "INSTALL_OK" not in (out_i or ""):
                 tail = ((err_i or out_i or "").strip().splitlines() or [""])[-1][:180]
                 return {"ok": False, "error": "自动安装 Linux 图形桌面组件失败：%s" % (tail or "请检查网络或软件源")}

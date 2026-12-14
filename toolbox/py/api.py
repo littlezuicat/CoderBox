@@ -165,6 +165,7 @@ class Api:
         self._share.stop("工具箱已退出")
         rdesk.stop_local_rpc()
         rdesk.stop_all_bridges()
+        rdesk.close_all_embedded()
         try:
             from majing.core import linuxdesk
             linuxdesk.close_all()
@@ -2068,8 +2069,9 @@ class Api:
             self._emit("rdesk:progress", {"alias": alias, "pct": 100, "text": "", "done": True})
 
     def rdesk_close(self, alias, stop_remote=False):
-        """关闭指定主机的内嵌远程桌面通道（可选停止远端虚拟 Linux 桌面以释放内存）。"""
+        """关闭指定主机的内嵌远程桌面通道（含自编译 RustDesk 核心与无桌面 Linux VNC 桥）。"""
         try:
+            rdesk.close_embedded_client(alias)
             from majing.core import linuxdesk
             return linuxdesk.close_desktop(alias, stop_remote=bool(stop_remote))
         except Exception as e:                               # noqa: BLE001

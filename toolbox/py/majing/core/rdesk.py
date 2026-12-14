@@ -1346,6 +1346,7 @@ def _start_cm_watcher():
         u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         u.IsWindowVisible.argtypes = [wintypes.HWND]
         u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
         u.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
         u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
@@ -1354,6 +1355,7 @@ def _start_cm_watcher():
         home_low = os.path.abspath(home_dir()).lower().replace("/", "\\")
         pid_cache = {}
         hud_shown = False
+        cls_buf = ctypes.create_unicode_buffer(128)
 
         try:
             while _host_alive():
@@ -1366,13 +1368,19 @@ def _start_cm_watcher():
                     pid = int(dp.value)
                     if not pid or pid == host_pid:
                         return True
-                    is_cm = pid_cache.get(pid)
-                    if is_cm is None:
-                        is_cm = _pid_is_our_rustdesk(pid, home_low)
-                        pid_cache[pid] = is_cm
-                    if is_cm:
+                    is_rd = pid_cache.get(pid)
+                    if is_rd is None:
+                        is_rd = _pid_is_our_rustdesk(pid, home_low)
+                        pid_cache[pid] = is_rd
+                    if not is_rd:
+                        return True
+                    vis = bool(u.IsWindowVisible(hwnd))
+                    n = u.GetClassNameW(hwnd, cls_buf, 128)
+                    cls = cls_buf.value[:n] if n > 0 else ""
+                    # 排除长期常驻后台的 --tray 隐藏消息窗；仅识别 --cm 弹出的连接管理窗（Flutter/可见顶层窗）
+                    if vis or cls == "FLUTTER_RUNNER_WIN32_WINDOW" or pid in _CM_PIDS:
                         found_cm.add(pid)
-                        if u.IsWindowVisible(hwnd):
+                        if vis:
                             ex = u.GetWindowLongPtrW(hwnd, -20)       # GWL_EXSTYLE
                             new_ex = (ex & ~0x00040000) | 0x00000080  # ~WS_EX_APPWINDOW | WS_EX_TOOLWINDOW
                             if new_ex != ex:

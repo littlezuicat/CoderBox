@@ -804,9 +804,11 @@ class Api:
             hov = rgb(63, 65, 77) if dark else rgb(230, 230, 230)
             prs = rgb(80, 82, 94) if dark else rgb(217, 217, 217)
             fg = rgb(255, 255, 255) if dark else rgb(0x1F, 0x1F, 0x1F)
-            if getattr(self, "_cap_dim", False):             # 弹窗压暗时：悬停/按下底色和图标也压暗一半，和被遮罩盖住的网页一致
-                def half(c):
-                    return (c & 0xFF) // 2 | (((c >> 8) & 0xFF) // 2) << 8 | (((c >> 16) & 0xFF) // 2) << 16
+            keep = self._cap_keep()
+
+            def half(c):                                     # 弹窗压暗时：悬停/按下底色和图标按网页遮罩同样的比例压暗
+                return int((c & 0xFF) * keep) | int(((c >> 8) & 0xFF) * keep) << 8 | int(((c >> 16) & 0xFF) * keep) << 16
+            if keep < 1:
                 hov, prs, fg = half(hov), half(prs), half(fg)
             hover, press = getattr(self, "_cap_hover", 0), getattr(self, "_cap_press", 0)
             zoomed = bool(u.IsZoomed(hwnd))
@@ -826,7 +828,7 @@ class Api:
                 elif hover == code and not press:
                     col, color_fg = (rgb(0xE8, 0x11, 0x23), rgb(255, 255, 255)) if code == 20 else (hov, fg)
                 if code == 20 and col != bg and getattr(self, "_cap_dim", False):
-                    col, color_fg = (col & 0xFF) // 2 | (((col >> 8) & 0xFF) // 2) << 8 | (((col >> 16) & 0xFF) // 2) << 16, rgb(127, 127, 127)
+                    col, color_fg = half(col), half(rgb(255, 255, 255))
                 br = g.CreateSolidBrush(col)
                 u.FillRect(hdc, ctypes.byref(rc), br)
                 g.DeleteObject(br)
@@ -937,7 +939,14 @@ class Api:
     def _cap_bg(self):
         """顶栏底色（RGB）：跟随深浅主题；网页弹出对话框时压暗一半，和网页的遮罩（黑色 50%）一致。"""
         base = (0x28, 0x2A, 0x36) if getattr(self, "_cap_dark", False) else (0xF5, 0xF5, 0xF5)      # = 主题里 background.paper（顶栏的网页底色）
-        return tuple(v // 2 for v in base) if getattr(self, "_cap_dim", False) else base
+        keep = self._cap_keep()
+        return tuple(int(v * keep) for v in base) if keep < 1 else base
+
+    def _cap_keep(self):
+        """网页被遮罩压暗后剩下的亮度（1 = 没压暗；一层 MUI 遮罩 0.5，弹窗里再弹确认框两层叠加 0.25）。"""
+        if not getattr(self, "_cap_dim", False):
+            return 1.0
+        return getattr(self, "_cap_level", 0.5)
 
     def _set_form_back(self):
         """窗体底色 = 顶栏底色：按钮区下面露出的就是它（网页的 WebView 被挖掉了这一块）。"""
@@ -951,10 +960,17 @@ class Api:
             pass
 
     def win_dim(self, on):
-        """网页弹出对话框（遮罩打开）时，顶栏里不是网页画的那一块（原生区域）和右上角按钮也压暗，不然会是一块亮的、对不上的颜色。"""
+        """网页弹出对话框（遮罩打开）时，顶栏里不是网页画的那一块（原生区域）和右上角按钮也压暗，不然会是一块亮的、对不上的颜色。
+        on：False = 不压暗；True = 压暗一半（旧前端）；0~1 的数 = 网页被压暗后剩下的亮度（几层遮罩叠加时更暗）。"""
         if sys.platform != "win32":
             return False
-        self._cap_dim = bool(on)
+        level = 0.5 if on is True else (on if isinstance(on, (int, float)) and not isinstance(on, bool) else (0.5 if on else 1.0))
+        try:
+            level = min(1.0, max(0.0, float(level)))
+        except (TypeError, ValueError):
+            level = 0.5
+        self._cap_dim = level < 0.995
+        self._cap_level = level
         hwnd = self._hwnd()
         if hwnd and getattr(self, "_nc_on", False):
             self._set_form_back()

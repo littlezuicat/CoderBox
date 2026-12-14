@@ -17,14 +17,14 @@ use anyhow::{anyhow, bail, Context, Result};
 use base::protos::message::{
     message, misc, option_message, supported_decoding, video_frame, Chroma, Clipboard,
     ClipboardFormat, CodecAbility, ControlKey, EncodedVideoFrames, Hash, ImageQuality, KeyEvent,
-    KeyboardMode, LoginRequest, Message, Misc, MouseEvent, OptionMessage, PublicKey,
-    SupportedDecoding, SwitchDisplay, TestDelay,
+    KeyboardMode, LoginRequest, Message, Misc, MouseEvent, MultiClipboards, OptionMessage,
+    PublicKey, SupportedDecoding, SwitchDisplay, TestDelay,
 };
 use base64::Engine as _;
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use hbb_common::{
-    compress::decompress,
+    compress::{compress, decompress},
     protobuf::{Enum, EnumOrUnknown, Message as ProtoMessage, MessageField},
     protos::rendezvous::{
         punch_hole_response, rendezvous_message, ConnType, IdPk, NatType, PunchHoleRequest,
@@ -552,7 +552,18 @@ enum ClientCmd {
         modifiers: Vec<i32>,
     },
     #[serde(rename = "clipboard")]
-    Clipboard { text: String },
+    Clipboard {
+        #[serde(default)]
+        kind: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        data_b64: String,
+        #[serde(default)]
+        width: i32,
+        #[serde(default)]
+        height: i32,
+    },
     #[serde(rename = "switch_display")]
     SwitchDisplay { display: i32 },
     #[serde(rename = "refresh_video")]
@@ -565,7 +576,116 @@ enum ClientCmd {
     Chroma { chroma: String },
 }
 
-fn cmd_to_rd_message(cmd: ClientCmd) -> Message {
+fn peer_supports_multi_clip(version: &str, platform: &str) -> bool {
+    let v = version.trim();
+    if v.is_empty() {
+        return true;
+    }
+    let parts: Vec<u32> = v
+        .split('.')
+        .take(3)
+        .map(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0))
+        .collect();
+    let maj = parts.first().copied().unwrap_or(0);
+    let min = parts.get(1).copied().unwrap_or(0);
+    let pat = parts.get(2).copied().unwrap_or(0);
+    if (maj, min, pat) < (1, 3, 0) {
+        return false;
+    }
+    if platform.eq_ignore_ascii_case("iOS") {
+        return false;
+    }
+    if platform.eq_ignore_ascii_case("Android") && (maj, min, pat) < (1, 3, 3) {
+        return false;
+    }
+    true
+}
+
+fn decode_png_to_rgba(png_bytes: &[u8]) -> Option<(Vec<u8>, i32, i32)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    let w = info.width as usize;
+    let h = info.height as usize;
+    if w == 0 || h == 0 || w.checked_mul(h)? > 16_000_000 {
+        return None;
+    }
+    let buf_size = reader.output_buffer_size();
+    if buf_size == 0 || buf_size > 64 * 1024 * 1024 {
+        return None;
+    }
+    let mut buf = vec![0u8; buf_size];
+    let frame = reader.next_frame(&mut buf).ok()?;
+    let src = &buf[..frame.buffer_size()];
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => src.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity(w * h * 4);
+            for px in src.chunks_exact(3) {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            out
+        }
+        png::ColorType::Grayscale => {
+            let mut out = Vec::with_capacity(w * h * 4);
+            for &g in src {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+            out
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut out = Vec::with_capacity(w * h * 4);
+            for px in src.chunks_exact(2) {
+                out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            }
+            out
+        }
+        _ => return None,
+    };
+    if rgba.len() != w * h * 4 {
+        return None;
+    }
+    Some((rgba, w as i32, h as i32))
+}
+
+fn encode_rgba_to_png(rgba: &[u8], width: i32, height: i32) -> Option<Vec<u8>> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let expected = w.checked_mul(h)?.checked_mul(4)?;
+    if rgba.len() < expected || expected > 64 * 1024 * 1024 {
+        return None;
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, width as u32, height as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let mut writer = enc.write_header().ok()?;
+        writer.write_image_data(&rgba[..expected]).ok()?;
+    }
+    if out.is_empty() || out.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    Some(out)
+}
+
+fn png_dims_from_ihdr(png_bytes: &[u8]) -> (i32, i32) {
+    if png_bytes.len() >= 24 && &png_bytes[0..8] == b"\x89PNG\r\n\x1a\n" && &png_bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([png_bytes[16], png_bytes[17], png_bytes[18], png_bytes[19]]) as i32;
+        let h = u32::from_be_bytes([png_bytes[20], png_bytes[21], png_bytes[22], png_bytes[23]]) as i32;
+        if w > 0 && h > 0 {
+            return (w, h);
+        }
+    }
+    (0, 0)
+}
+
+fn cmd_to_rd_message(cmd: ClientCmd, peer_platform: &str, peer_multi_clip: bool) -> Message {
     let mut msg = Message::new();
     match cmd {
         ClientCmd::Mouse {
@@ -626,13 +746,91 @@ fn cmd_to_rd_message(cmd: ClientCmd) -> Message {
             }
             msg.set_key_event(ke);
         }
-        ClientCmd::Clipboard { text } => {
-            msg.set_clipboard(Clipboard {
-                compress: false,
-                content: text.into_bytes().into(),
-                format: ClipboardFormat::Text.into(),
-                ..Default::default()
-            });
+        ClientCmd::Clipboard {
+            kind,
+            text,
+            data_b64,
+            width,
+            height,
+        } => {
+            if kind == "image_png" && !data_b64.is_empty() {
+                if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(data_b64.trim()) {
+                    if !raw.is_empty() && raw.len() <= 16 * 1024 * 1024 {
+                        let mut mc = MultiClipboards::new();
+                        // 将 PNG 解码为 RGBA（zstd 压缩）发送 ImageRgba：
+                        // Windows arboard 从 ImageRgba 写 CF_DIBV5（兼容画图/Word/WPS/微信/QQ 等所有应用），
+                        // macOS 写 public.tiff，Linux 写单份 image/png（避免双粘贴问题）。
+                        let decoded = decode_png_to_rgba(&raw);
+                        if let Some((rgba, dw, dh)) = decoded {
+                            let c = compress(&rgba);
+                            let (content, is_comp) = if !c.is_empty() && c.len() < rgba.len() {
+                                (c, true)
+                            } else {
+                                (rgba, false)
+                            };
+                            mc.clipboards.push(Clipboard {
+                                compress: is_comp,
+                                content: content.into(),
+                                width: dw,
+                                height: dh,
+                                format: ClipboardFormat::ImageRgba.into(),
+                                ..Default::default()
+                            });
+                            // Windows 端同时附带原始 PNG（保留精确 PNG 字节），macOS/Linux 仅发 ImageRgba 防重复粘贴
+                            if peer_platform.eq_ignore_ascii_case("Windows") || peer_platform.is_empty() {
+                                mc.clipboards.push(Clipboard {
+                                    compress: false,
+                                    content: raw.into(),
+                                    width: dw,
+                                    height: dh,
+                                    format: ClipboardFormat::ImagePng.into(),
+                                    ..Default::default()
+                                });
+                            }
+                        } else {
+                            let (dw, dh) = if width > 0 && height > 0 {
+                                (width, height)
+                            } else {
+                                png_dims_from_ihdr(&raw)
+                            };
+                            mc.clipboards.push(Clipboard {
+                                compress: false,
+                                content: raw.into(),
+                                width: dw,
+                                height: dh,
+                                format: ClipboardFormat::ImagePng.into(),
+                                ..Default::default()
+                            });
+                        }
+                        msg.set_multi_clipboards(mc);
+                    }
+                }
+            } else {
+                let raw = text.into_bytes();
+                let (content, is_comp) = if raw.len() > 1024 {
+                    let c = compress(&raw);
+                    if !c.is_empty() && c.len() < raw.len() {
+                        (c, true)
+                    } else {
+                        (raw, false)
+                    }
+                } else {
+                    (raw, false)
+                };
+                let cb = Clipboard {
+                    compress: is_comp,
+                    content: content.into(),
+                    format: ClipboardFormat::Text.into(),
+                    ..Default::default()
+                };
+                if peer_multi_clip {
+                    let mut mc = MultiClipboards::new();
+                    mc.clipboards.push(cb);
+                    msg.set_multi_clipboards(mc);
+                } else {
+                    msg.set_clipboard(cb);
+                }
+            }
         }
         ClientCmd::SwitchDisplay { display } => {
             let mut m = Misc::new();
@@ -702,6 +900,79 @@ fn cmd_to_rd_message(cmd: ClientCmd) -> Message {
         }
     }
     msg
+}
+
+fn clipboard_to_ws_json(cbs: &[Clipboard]) -> Option<String> {
+    let mut best_text: Option<String> = None;
+    let mut best_png: Option<(Vec<u8>, i32, i32)> = None;
+    let mut best_rgba: Option<(Vec<u8>, i32, i32)> = None;
+    for cb in cbs {
+        let Ok(fmt) = cb.format.enum_value() else { continue; };
+        let raw = if cb.compress {
+            decompress(&cb.content)
+        } else {
+            cb.content.to_vec()
+        };
+        if raw.is_empty() {
+            continue;
+        }
+        match fmt {
+            ClipboardFormat::Text => {
+                if let Ok(t) = String::from_utf8(raw) {
+                    if !t.is_empty() && best_text.is_none() {
+                        best_text = Some(t);
+                    }
+                }
+            }
+            ClipboardFormat::ImagePng => {
+                if raw.len() <= 16 * 1024 * 1024 && best_png.is_none() {
+                    best_png = Some((raw, cb.width, cb.height));
+                }
+            }
+            ClipboardFormat::ImageRgba => {
+                if cb.width > 0 && cb.height > 0 && raw.len() <= 64 * 1024 * 1024 && best_rgba.is_none() {
+                    best_rgba = Some((raw, cb.width, cb.height));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(text) = best_text {
+        return Some(json!({"type": "clipboard", "kind": "text", "text": text}).to_string());
+    }
+    if let Some((png, width, height)) = best_png {
+        let (w, h) = if width > 0 && height > 0 { (width, height) } else { png_dims_from_ihdr(&png) };
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        return Some(json!({
+            "type": "clipboard",
+            "kind": "image_png",
+            "width": w,
+            "height": h,
+            "data_b64": b64,
+        }).to_string());
+    }
+    if let Some((rgba, width, height)) = best_rgba {
+        // 远端仅发 ImageRgba（如 Windows 截图）时先在 Rust 侧高速压成 PNG，避免十几 MB 原始 RGBA 经过 WebView2 IPC
+        if let Some(png) = encode_rgba_to_png(&rgba, width, height) {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+            return Some(json!({
+                "type": "clipboard",
+                "kind": "image_png",
+                "width": width,
+                "height": height,
+                "data_b64": b64,
+            }).to_string());
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&rgba);
+        return Some(json!({
+            "type": "clipboard",
+            "kind": "image_rgba",
+            "width": width,
+            "height": height,
+            "data_b64": b64,
+        }).to_string());
+    }
+    None
 }
 
 fn pack_video_frames(codec_id: u8, display: i32, frames: &EncodedVideoFrames) -> Vec<Vec<u8>> {
@@ -794,6 +1065,8 @@ async fn handle_ws_session(
     let mut hb_tick = tokio::time::interval(Duration::from_secs(3));
     hb_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut hb_seq: i64 = 1;
+    let mut peer_platform = String::new();
+    let mut peer_multi_clip = true;
     loop {
         let bytes = if !pending.is_empty() {
             last_rd_rx = std::time::Instant::now();
@@ -820,7 +1093,7 @@ async fn handle_ws_session(
                     match ws_item {
                         Some(Ok(WsMsg::Text(txt))) => {
                             if let Ok(cmd) = serde_json::from_str::<ClientCmd>(&txt) {
-                                let msg = cmd_to_rd_message(cmd);
+                                let msg = cmd_to_rd_message(cmd, &peer_platform, peer_multi_clip);
                                 if rd.send(&msg).await.is_err() {
                                     let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端连接已中断"}).to_string().into())).await;
                                     break;
@@ -872,6 +1145,8 @@ async fn handle_ws_session(
                         break;
                     }
                     Some(base::protos::message::login_response::Union::PeerInfo(pi)) => {
+                        peer_platform = pi.platform.clone();
+                        peer_multi_clip = peer_supports_multi_clip(&pi.version, &pi.platform);
                         let displays: Vec<_> = pi.displays.iter().enumerate().map(|(idx, d)| {
                             json!({
                                 "idx": idx,
@@ -933,15 +1208,13 @@ async fn handle_ws_session(
                 }
             }
             Some(message::Union::Clipboard(cb)) => {
-                if cb.format.enum_value() == Ok(ClipboardFormat::Text) {
-                    let raw = if cb.compress {
-                        decompress(&cb.content)
-                    } else {
-                        cb.content.to_vec()
-                    };
-                    if let Ok(text) = String::from_utf8(raw) {
-                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"clipboard","text":text}).to_string().into())).await;
-                    }
+                if let Some(payload) = clipboard_to_ws_json(&[cb]) {
+                    let _ = ws_tx.send(WsMsg::Text(payload.into())).await;
+                }
+            }
+            Some(message::Union::MultiClipboards(mc)) => {
+                if let Some(payload) = clipboard_to_ws_json(&mc.clipboards) {
+                    let _ = ws_tx.send(WsMsg::Text(payload.into())).await;
                 }
             }
             Some(message::Union::CursorData(cd)) => {

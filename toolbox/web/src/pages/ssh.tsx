@@ -18,6 +18,7 @@ import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import TerminalOutlined from '@mui/icons-material/TerminalOutlined'
 import UploadFileOutlined from '@mui/icons-material/UploadFileOutlined'
 import VpnKeyOutlined from '@mui/icons-material/VpnKeyOutlined'
+import PersonRounded from '@mui/icons-material/PersonRounded'
 import DnsOutlined from '@mui/icons-material/DnsOutlined'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
@@ -53,7 +54,7 @@ import { groupSessions } from '../components/share-people'
 import { human, useEvent } from '../hooks'
 
 type Addr = { host: string; port: number; internal?: boolean | null }
-type Host = { jump?: string; common_key?: boolean; auto?: boolean; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
+type Host = { jump?: string; common_key?: boolean; auto?: boolean; self_host?: boolean; same_account?: boolean; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
 const isPrivate = (h: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h.trim())
 const field = { size: 'small' as const, fullWidth: true, sx: { mb: 1.2, '& .MuiOutlinedInput-root': { borderRadius: 2 } } }
 const fmtDate = (t: number) => (t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false, year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '')
@@ -1384,7 +1385,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const load = async (keep?: string) => {
     const r = await api.ssh_hosts()
     if (!r.ok) return setErr(r.error)
-    setErr(''); setHosts(r.hosts); setCfg(r.config)
+    setErr(''); setHosts((r.hosts as Host[]).filter((h) => !h.self_host)); setCfg(r.config)      // 本机自己（如 622 上同步下来的“622”）不显示
     // 上次测试的结果是存在文件里的：打开就显示，不用再测；正在测的保持“测试中”
     setChk((cur) => {
       const x: Record<string, Chk> = {}
@@ -1588,7 +1589,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   // 只有测通了的排上面，没测/测不通的都在下面；各自按字母
   // 新布局：连得通的在上面，其中按总显存从大到小（没显卡/还没采到的算 0，排最后），再按字母
   const vram = (al: string) => { const s = gpuSamples[al]; return s?.state === 'ok' ? s.gpus.reduce((t, g) => t + g.mem_total, 0) : 0 }
-  const sorted = [...hosts].sort((a, b) => frozen.current ? frozen.current.indexOf(a.alias) - frozen.current.indexOf(b.alias) : ((chk[a.alias]?.st === 'ok' ? 0 : 1) - (chk[b.alias]?.st === 'ok' ? 0 : 1)) || (ide ? vram(b.alias) - vram(a.alias) : 0) || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' }))
+  const sorted = [...hosts].sort((a, b) => frozen.current ? frozen.current.indexOf(a.alias) - frozen.current.indexOf(b.alias) : ((b.same_account ? 1 : 0) - (a.same_account ? 1 : 0)) || ((chk[a.alias]?.st === 'ok' ? 0 : 1) - (chk[b.alias]?.st === 'ok' ? 0 : 1)) || (ide ? vram(b.alias) - vram(a.alias) : 0) || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' }))
   sortedRef.current = sorted
   const cur = hosts.find((h) => h.alias === sel)
 
@@ -1617,6 +1618,13 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                     <Box sx={{ flex: 1, minWidth: 0 }}>
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
                         <Typography noWrap sx={{ fontWeight: 700, fontSize: ide ? 15 : 14 }}>{h.alias}</Typography>
+                        {h.same_account && (
+                          <Tooltip title="同账号登录">
+                            <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', px: 0.5, borderRadius: 1, color: 'primary.main', bgcolor: 'action.hover', lineHeight: 1.6, flexShrink: 0, cursor: 'default' }}>
+                              <PersonRounded sx={{ fontSize: 13 }} />
+                            </Box>
+                          </Tooltip>
+                        )}
                         {c?.st === 'ok' && c.via === 'key' && h.common_key && (
                           <Tooltip title="已配置密钥免密登录">
                             <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', px: 0.7, borderRadius: 1, color: 'success.main', bgcolor: 'action.hover', lineHeight: 1.6, flexShrink: 0, cursor: 'default' }}>

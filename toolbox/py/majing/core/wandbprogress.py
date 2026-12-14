@@ -413,6 +413,7 @@ class Monitor:
         self.runs = {}
         self.paths = {}
         self.untracked = set()
+        self.last_groups = []
         self.scan_started = float("-inf")
         self.devices = ()
 
@@ -449,6 +450,7 @@ class Monitor:
                     cards = matches[0]
             if cards:
                 training.append({**group, "gpus": cards})
+        self.last_groups = training
         paths, tracked_pids = self._discover(client, training, run_command)
         active_cards = {gpu["index"] for gpu in gpus if gpu["mem_used"] >= expmon.MEM_MIN}
         untracked_cards = {card for group in training

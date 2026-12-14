@@ -3,9 +3,10 @@
 
 开启（用户在「共享设备 → 我是被控」里点一次，弹一次管理员确认）：
 · Windows：没有 OpenSSH 服务端就装（Add-WindowsCapability）→ 设为自动启动并启动；**是我们新装的**才“加固”：
-  只允许密钥登录（sshd_config 在第一个 Match 前写 PasswordAuthentication no）、防火墙规则只放行内网网段。
+  防火墙规则只放行内网网段。**不关密码登录**（2026-12-14 用户要求：密码登录一律保持开着，以后也不要关）；
+  旧版写进 sshd_config 的“# Majing Toolbox: key-only login / PasswordAuthentication no”两行，每次开启时自动删掉。
   用户本来就有的 sshd，配置和防火墙一律不动。管理员账号的公钥写 C:\\ProgramData\\ssh\\administrators_authorized_keys（按 SID 设权限）。
-· macOS：osascript 弹系统的管理员密码框（工具箱拿不到密码）→ launchctl 开启远程登录；新开的写 sshd_config.d/100-majing.conf 只允许密钥。
+· macOS：osascript 弹系统的管理员密码框（工具箱拿不到密码）→ launchctl 开启远程登录；旧版写的只允许密钥的 sshd_config.d/100-majing.conf 会删掉。
 · 授权的公钥 = 本机通用密钥（三端同步的同一把）+ 同账号在线设备上报的公钥，每行带注释 majing-devdisco，关闭时只删这些行。
 上报（devdisco 的在线表）：{user 系统账号, port, key 主机公钥(ed25519), wan 路由器 UPnP 映射出来的“外侧IP:端口”}。
 主控拿到后连一下、核对主机公钥，对得上才把这个地址写进 ~/.ssh/config（syssshd 只负责被控这一侧）。
@@ -248,27 +249,27 @@ try {
     }
     Set-Service sshd -StartupType Automatic
     if ((Get-Service sshd).Status -ne 'Running') { Start-Service sshd }
-    if ($res.fresh) {
-      for ($i = 0; $i -lt 20 -and -not (Test-Path $conf); $i++) { Start-Sleep -Milliseconds 300 }
-      if (Test-Path $conf) {
-        $lines = [System.Collections.Generic.List[string]]([IO.File]::ReadAllLines($conf))
-        if (-not ($lines | Where-Object { $_ -match '^\s*PasswordAuthentication\s+no' })) {
-          if (-not (Test-Path "$conf.majing-bak")) { Copy-Item $conf "$conf.majing-bak" }
-          $at = -1
-          for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^\s*Match\s') { $at = $i; break } }
-          $ins = @('# Majing Toolbox: key-only login', 'PasswordAuthentication no')
-          if ($at -ge 0) { $lines.InsertRange($at, [string[]]$ins) } else { $lines.AddRange([string[]]$ins) }
-          [IO.File]::WriteAllLines($conf, [string[]]$lines, $utf8)
-          Restart-Service sshd
-        }
+    if ($res.fresh) { for ($i = 0; $i -lt 20 -and -not (Test-Path $conf); $i++) { Start-Sleep -Milliseconds 300 } }
+  }
+  if (($c.mode -eq 'enable' -or $c.mode -eq 'pwopen') -and (Test-Path $conf)) {
+      # 密码登录保持开着：只删旧版工具箱自己加的那两行（标记行 + 紧跟的 PasswordAuthentication no），用户自己写的不动
+      $lines = [string[]][IO.File]::ReadAllLines($conf)
+      $out = New-Object System.Collections.Generic.List[string]
+      $drop = $false; $changed = $false
+      foreach ($l in $lines) {
+        if ($l.Trim() -eq '# Majing Toolbox: key-only login') { $drop = $true; $changed = $true; continue }
+        if ($drop -and $l -match '^\s*PasswordAuthentication\s+no\s*$') { $drop = $false; continue }
+        $drop = $false; $out.Add($l)
       }
+      if ($changed) { [IO.File]::WriteAllLines($conf, [string[]]$out, $utf8); Restart-Service sshd -ErrorAction SilentlyContinue; $res.pw_restored = $true }
+  }
+  if ($c.mode -eq 'enable' -and $res.fresh) {
       $ranges = @('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')
       if (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue) {
         Set-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -RemoteAddress $ranges -Profile Any -Enabled True
       } else {
         New-NetFirewallRule -Name 'Majing-sshd' -DisplayName 'Majing sshd (LAN only)' -Direction Inbound -Protocol TCP -LocalPort ([int]$c.port) -RemoteAddress $ranges -Profile Any -Action Allow | Out-Null
       }
-    }
   }
   if ($c.admin) {
     $f = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
@@ -394,10 +395,10 @@ def _mac_elevated(mode, fresh):
     if mode == "enable":
         cmd = ("launchctl enable system/com.openssh.sshd; "
                "launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null; ")
-        if fresh:
-            cmd += ("mkdir -p /etc/ssh/sshd_config.d && printf '# Majing Toolbox: key-only login\\nPasswordAuthentication no\\n"
-                    "KbdInteractiveAuthentication no\\n' > %s; launchctl kickstart -k system/com.openssh.sshd; " % conf)
-        cmd += "true"
+        # 密码登录保持开着（用户要求）：旧版写的只允许密钥的配置删掉并重启 sshd
+        cmd += "if [ -f %s ]; then rm -f %s; launchctl kickstart -k system/com.openssh.sshd; fi; true" % (conf, conf)
+    elif mode == "pwopen":
+        cmd = "rm -f %s; launchctl kickstart -k system/com.openssh.sshd 2>/dev/null; true" % conf
     else:
         cmd = ("rm -f %s; launchctl bootout system/com.openssh.sshd 2>/dev/null; launchctl disable system/com.openssh.sshd; true" % conf
                if fresh else "true")
@@ -407,6 +408,48 @@ def _mac_elevated(mode, fresh):
         err = r.stderr.decode("utf-8", "replace")
         return {"ok": False, "cancelled": "-128" in err, "error": err.strip()}
     return {"ok": True, "fresh": fresh}
+
+
+# ------------------------------------------------------------------ 密码登录保持开着（2026-12-14 用户要求，以后也不要关）
+_MARK = "# Majing Toolbox: key-only login"
+_MAC_CONF = "/etc/ssh/sshd_config.d/100-majing.conf"
+
+
+def pw_locked():
+    """旧版工具箱有没有在本机 sshd 配置里关掉密码登录（读配置文件，不需要管理员）。"""
+    if sys.platform == "darwin":
+        return os.path.exists(_MAC_CONF)
+    for p in _config_paths():
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                if any(ln.strip() == _MARK for ln in f):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def open_password():
+    """把旧版写的“只允许密钥登录”删掉（弹一次管理员确认）。返回 {ok, error?, cancelled?}。"""
+    if not pw_locked():
+        return {"ok": True}
+    if sys.platform == "win32":
+        r = _win_elevated({"mode": "pwopen", "fresh": False, "admin": False, "keys": [], "port": sshd_port()})
+    else:
+        r = _mac_elevated("pwopen", False)
+    log.info("恢复系统 sshd 的密码登录：%s", r)
+    return r
+
+
+def auto_open_password():
+    """启动后调：本机 sshd 被旧版关了密码登录就自动恢复；只自动试一次（拒绝了不再弹）。"""
+    try:
+        if not supported() or not pw_locked() or _settings().get("sshd_pw_reopen_tried"):
+            return
+        _settings().set("sshd_pw_reopen_tried", True)
+        open_password()
+    except Exception as e:  # noqa: BLE001
+        log.warning("恢复密码登录失败：%s", e)
 
 
 # ------------------------------------------------------------------ 开启 / 关闭
@@ -528,6 +571,9 @@ class Keeper:
                 return
             self._started = True
         threading.Thread(target=self._loop, daemon=True, name="syssshd").start()
+        t = threading.Timer(10, auto_open_password)
+        t.daemon = True
+        t.start()
 
     def wake(self):
         self._wake.set()

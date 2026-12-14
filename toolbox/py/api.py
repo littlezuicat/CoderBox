@@ -467,8 +467,10 @@ class Api:
 
     def busy_text(self):
         t = [v for v in self._busy.values() if v]
-        if self._share.sessions:
-            t.append("有 %d 个人正通过 SSH 连着这台电脑" % len(self._share.sessions))
+        # 同账号自己的设备（别的电脑上的工具箱后台取 GPU/系统信息、内网直连）常驻连着，不算“有人在用”，否则更新永远等不到重启
+        n = sum(1 for v in list(self._share.sessions.values()) if not self._share._is_self(v))
+        if n:
+            t.append("有 %d 个人正通过 SSH 连着这台电脑" % n)
         return t
 
     # ------------------------------------------------------------------ 无标题栏窗口（顶部功能栏当标题栏用）

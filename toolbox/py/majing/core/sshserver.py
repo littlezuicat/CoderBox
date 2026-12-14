@@ -758,7 +758,7 @@ class ShareServer:
                 "approved": [{
                     "uid": v["uid"], "username": v["username"],
                     "name": v["name"], "avatar": v["avatar"], "ts": v["ts"],
-                } for v in self._approved.values()],
+                } for v in self._approved.values() if not self._same_account(v.get("uid", ""))],   # 自己账号的设备不用授权，不列出来
                 "pending": [self._public_req(r) for r in self._pending.values()],
                 "log": list(self.log[-8:]),
             }

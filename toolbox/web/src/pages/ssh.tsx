@@ -906,18 +906,24 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   const [unBusy, setUnBusy] = useState(false)
   const [unErr, setUnErr] = useState('')
   const [macPerms, setMacPerms] = useState<{ supported: boolean; screen: boolean; accessibility: boolean } | null>(null)
-  // 下半区（远程控制设备）：主控连接表单（不再区分 SSH 与桌面，连接后两者同时启动）
+  // 下半区（远程控制设备）：主控连接表单（不再区分 SSH 与桌面，连接后两者同时启动；密码放在等待授权弹窗里）
   const [inputId, setInputId] = useState('')
+  const [waitTarget, setWaitTarget] = useState('')
+  const [waitPhase, setWaitPhase] = useState<'idle' | 'waiting' | 'connecting'>('idle')
+  const [waitEndedMsg, setWaitEndedMsg] = useState('')
   const [ctlPw, setCtlPw] = useState('')
   const [ctlPwShow, setCtlPwShow] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [step, setStep] = useState('')
+  const [pwBusy, setPwBusy] = useState(false)
+  const [pwErr, setPwErr] = useState('')
   const [ctlProg, setCtlProg] = useState<{ pct: number; text: string } | null>(null)
   const [ctlErr, setCtlErr] = useState('')
   const [needLogin, setNeedLogin] = useState(false)
   const [loginBusy, setLoginBusy] = useState(false)
-  const busyRef = useRef(false); busyRef.current = busy
-  const ctlPwRef = useRef(''); ctlPwRef.current = ctlPw
+  const waitPhaseRef = useRef<'idle' | 'waiting' | 'connecting'>('idle'); waitPhaseRef.current = waitPhase
+  const waitTargetRef = useRef(''); waitTargetRef.current = waitTarget
+  const waitGenRef = useRef(0)
+  const handledRef = useRef(false)
+  const busy = waitPhase !== 'idle'
 
   const savedUnPw = String(st?.unattended_pw || '')
   const hasUnPw = !!st?.has_unattended_pw
@@ -934,10 +940,16 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
     if (open) {
       api.rdesk_mac_perms?.().then((p: any) => { if (p && typeof p.supported === 'boolean') setMacPerms(p) }).catch(() => {})
     } else {
+      if (waitPhaseRef.current === 'waiting' && waitTargetRef.current) {
+        api.share_connect_cancel?.(waitTargetRef.current)?.catch?.(() => {})
+      }
+      waitGenRef.current += 1
+      handledRef.current = false
       setPwAnchor(null); setUnDlgOpen(false); setUnPw1(''); setUnPw2(''); setUnShow1(false); setUnShow2(false); setUnErr('')
       setCopiedKey(''); setShowHostPw(true)
-      setInputId(''); setCtlPw(''); setCtlPwShow(false)
-      setBusy(false); setStep(''); setCtlProg(null); setCtlErr(''); setNeedLogin(false); setLoginBusy(false)
+      setInputId(''); setWaitTarget(''); setWaitPhase('idle'); setWaitEndedMsg('')
+      setCtlPw(''); setCtlPwShow(false); setPwBusy(false); setPwErr('')
+      setCtlProg(null); setCtlErr(''); setNeedLogin(false); setLoginBusy(false)
     }
   }, [open])
 
@@ -957,6 +969,19 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
     }, 1000)
     return () => window.clearTimeout(id)
   }, [open, ctlErr])
+
+  useEffect(() => {
+    if (!open || !pwErr) return
+    const m = pwErr.match(/(\d+)\s*秒后再试/)
+    if (!m) return
+    const sec = parseInt(m[1], 10)
+    if (!(sec > 0)) return
+    const id = window.setTimeout(() => {
+      if (sec <= 1) setPwErr('')
+      else setPwErr(pwErr.replace(/(\d+)(\s*秒后再试)/, `${sec - 1}$2`))
+    }, 1000)
+    return () => window.clearTimeout(id)
+  }, [open, pwErr])
 
   const openUnDialog = () => {
     setPwAnchor(null)
@@ -1004,12 +1029,11 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   }
 
   useEvent('ssh:sharestep', (d: any) => {
-    if (!open || !busyRef.current || !d?.step) return
+    if (!open || waitPhaseRef.current === 'idle' || !d?.step) return
     const s = String(d.step)
-    setStep(s)
-    const hasPw = !!ctlPwRef.current.trim()
+    if (s !== 'approve') setWaitPhase('connecting')
     const map: Record<string, { pct: number; text: string }> = {
-      approve: { pct: 12, text: hasPw ? '正在验证密码并连接对方…' : '正在等待对方点击「允许」…' },
+      approve: { pct: 12, text: '正在等待对方点击「允许」…' },
       save: { pct: 28, text: '正在保存主机配置…' },
       key: { pct: 36, text: '正在配置 SSH 免密登录…' },
       key_login: { pct: 40, text: '正在登录对方并检测系统环境…' },
@@ -1021,25 +1045,18 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
     if (next) setCtlProg(next)
   })
   useEvent('rdesk:progress', (d: any) => {
-    if (!open || !busyRef.current) return
+    if (!open || waitPhaseRef.current === 'idle') return
     if (d && !d.done && typeof d.pct === 'number') {
       const mapped = Math.min(99, 58 + Math.round(d.pct * 0.41))
       setCtlProg({ pct: mapped, text: d.text || '正在启动远程桌面…' })
     }
   })
-  const doConnect = async () => {
-    const targetCode = parseShareTarget(inputId)
-    if (!targetCode) { setCtlErr('请输入对方的用户 ID 或码境用户名。'); return }
-    setBusy(true); setStep('approve'); setCtlErr(''); setNeedLogin(false)
-    setCtlProg({ pct: 8, text: ctlPw.trim() ? '正在验证密码并连接对方…' : '正在等待对方点击「允许」…' })
-    const existingHost = hosts.find((h) => h.host === 'code.zuicat.cn' && h.port === 41764 && h.user.split('+')[0].toLowerCase() === targetCode.toLowerCase())
-    const r = await api.rdesk_connect_share(targetCode, existingHost?.alias || '', ctlPw.trim())
-    setBusy(false); setStep(''); setCtlProg(null)
-    if (!r?.ok) {
-      if (r?.need_login) { setNeedLogin(true); setCtlErr(r.error || '连接共享设备需要先登录码境账号。'); return }
-      setCtlErr(r?.error || '连接失败')
-      return
-    }
+
+  const finishConnected = (r: any) => {
+    if (handledRef.current) return
+    handledRef.current = true
+    setWaitPhase('idle'); setWaitTarget(''); setWaitEndedMsg('')
+    setPwBusy(false); setPwErr(''); setCtlPw(''); setCtlProg(null)
     let finalNote = r.note || ''
     const rd = r.rdesk ? { ...r.rdesk, temp_share: !!(r.rdesk.temp_share ?? r.temp_share), share_mode: r.rdesk.share_mode || r.share_mode } : undefined
     if (rd) {
@@ -1049,6 +1066,85 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
     }
     onConnected(r.host, finalNote, rd)
     onClose()
+  }
+
+  const cancelWait = () => {
+    if (waitPhaseRef.current === 'connecting') return
+    const target = waitTargetRef.current
+    waitGenRef.current += 1
+    handledRef.current = false
+    setWaitPhase('idle'); setWaitTarget(''); setWaitEndedMsg('')
+    setPwBusy(false); setPwErr(''); setCtlPw(''); setCtlProg(null)
+    if (target) api.share_connect_cancel?.(target)?.catch?.(() => {})
+  }
+
+  const startApprovalWait = async (targetCode: string, gen: number) => {
+    const existingHost = hosts.find((h) => h.host === 'code.zuicat.cn' && h.port === 41764 && h.user.split('+')[0].toLowerCase() === targetCode.toLowerCase())
+    const r = await api.rdesk_connect_share(targetCode, existingHost?.alias || '', '')
+    if (gen !== waitGenRef.current || handledRef.current) return
+    if (r?.cancelled) return
+    if (!r?.ok) {
+      if (r?.need_login) {
+        setWaitPhase('idle'); setWaitTarget(''); setCtlProg(null)
+        setNeedLogin(true); setCtlErr(r.error || '连接共享设备需要先登录码境账号。')
+        return
+      }
+      const errMsg = String(r?.error || '对方未同意或暂未响应')
+      if (errMsg.includes('限流') || errMsg.includes('秒后再试') || errMsg.includes('登录') || errMsg.includes('格式不对')) {
+        setWaitPhase('idle'); setWaitTarget(''); setCtlProg(null)
+        setCtlErr(errMsg)
+        return
+      }
+      // 弹窗超时/被拒绝时保留等待弹窗，方便用户继续输入密码直连或重新发送申请
+      setWaitEndedMsg(errMsg)
+      return
+    }
+    finishConnected(r)
+  }
+
+  const doConnect = async () => {
+    const targetCode = parseShareTarget(inputId)
+    if (!targetCode) { setCtlErr('请输入对方的用户 ID 或码境用户名。'); return }
+    const gen = ++waitGenRef.current
+    handledRef.current = false
+    setCtlErr(''); setNeedLogin(false); setPwErr(''); setWaitEndedMsg('')
+    setCtlPw(''); setCtlPwShow(false); setPwBusy(false)
+    setWaitTarget(targetCode)
+    setWaitPhase('waiting')
+    setCtlProg({ pct: 10, text: '正在等待对方点击「允许」…' })
+    void startApprovalWait(targetCode, gen)
+  }
+
+  const retryApproval = () => {
+    const targetCode = waitTargetRef.current
+    if (!targetCode || waitPhaseRef.current !== 'waiting') return
+    const gen = ++waitGenRef.current
+    handledRef.current = false
+    setWaitEndedMsg(''); setPwErr('')
+    void startApprovalWait(targetCode, gen)
+  }
+
+  const submitConnectPassword = async () => {
+    const targetCode = waitTargetRef.current
+    const pw = ctlPw.trim()
+    if (!targetCode || !pw || pwBusy || waitPhaseRef.current !== 'waiting') return
+    const gen = waitGenRef.current
+    setPwBusy(true); setPwErr('')
+    const existingHost = hosts.find((h) => h.host === 'code.zuicat.cn' && h.port === 41764 && h.user.split('+')[0].toLowerCase() === targetCode.toLowerCase())
+    const r = await api.rdesk_connect_share(targetCode, existingHost?.alias || '', pw)
+    if (gen !== waitGenRef.current || handledRef.current) return
+    setPwBusy(false)
+    if (r?.cancelled) return
+    if (!r?.ok) {
+      if (r?.need_login) {
+        setWaitPhase('idle'); setWaitTarget(''); setCtlProg(null)
+        setNeedLogin(true); setCtlErr(r.error || '连接共享设备需要先登录码境账号。')
+        return
+      }
+      setPwErr(r?.error || '密码不正确，请重试。')
+      return
+    }
+    finishConnected(r)
   }
   const doConnectRef = useRef(doConnect); doConnectRef.current = doConnect
   const loginBusyRef = useRef(loginBusy); loginBusyRef.current = loginBusy
@@ -1248,10 +1344,10 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
             </Alert>
           )}
 
-          {/* 下半区：远程控制设备（统一发起，自动同时启动 SSH 与远程桌面） */}
+          {/* 下半区：远程控制设备（单行输入 ID 点击连接，在等待授权弹窗中可输密码直连） */}
           <Box sx={{ mt: 2.2 }}>
             <Typography sx={{ fontSize: 14, fontWeight: 700, mb: 1 }}>远程控制设备</Typography>
-            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 1.1 }}>
+            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
               <TextField
                 size="small"
                 fullWidth
@@ -1269,42 +1365,9 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
                 onClick={doConnect}
                 sx={{ ...rounded, height: 40, px: 2.8, whiteSpace: 'nowrap', flexShrink: 0, fontWeight: 700, textTransform: 'none' }}
               >
-                {busy ? (step === 'rdesk' ? '启动桌面…' : step.startsWith('key') ? '配密钥…' : '连接中…') : '连接'}
+                连接
               </Button>
             </Box>
-            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-              <TextField
-                size="small"
-                fullWidth
-                placeholder="密码（选填，留空弹窗授权）"
-                type={ctlPwShow ? 'text' : 'password'}
-                autoComplete="new-password"
-                value={ctlPw}
-                onChange={(e) => { setCtlPw(e.target.value); setCtlErr('') }}
-                disabled={busy || loginBusy}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect() }}
-                sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
-                InputProps={{
-                  endAdornment: (
-                    <InputAdornment position="end">
-                      <IconButton size="small" tabIndex={-1} title={ctlPwShow ? '隐藏密码' : '显示密码'} onClick={() => setCtlPwShow((s) => !s)} edge="end">
-                        {ctlPwShow ? <VisibilityRounded sx={{ fontSize: 17 }} /> : <VisibilityOffRounded sx={{ fontSize: 17 }} />}
-                      </IconButton>
-                    </InputAdornment>
-                  ),
-                }}
-              />
-            </Box>
-
-            {busy && ctlProg && (
-              <Box sx={{ mt: 1.2, px: 1.5, py: 1, borderRadius: 2, bgcolor: 'action.hover' }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.5 }}>
-                  <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.primary' }}>{ctlProg.text}</Typography>
-                  <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'Consolas, monospace', ml: 1, flexShrink: 0 }}>{ctlProg.pct}%</Typography>
-                </Box>
-                <LinearProgress variant="determinate" value={ctlProg.pct} sx={{ borderRadius: 1, height: 5 }} />
-              </Box>
-            )}
             {needLogin && (
               <Alert severity="warning" sx={{ borderRadius: 2, mt: 1.1 }} action={
                 <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
@@ -1316,6 +1379,105 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
             )}
             {!needLogin && ctlErr && <Alert severity="error" sx={{ borderRadius: 2, mt: 1.1 }}>{ctlErr}</Alert>}
           </Box>
+        </DialogContent>
+      </Dialog>
+
+      {/* 等待对方授权 / 输入密码直连弹窗 */}
+      <Dialog
+        open={waitPhase !== 'idle'}
+        onClose={() => { if (waitPhase === 'waiting') cancelWait() }}
+        PaperProps={{ sx: { borderRadius: 3, width: 410, maxWidth: 'calc(100vw - 32px)' } }}
+      >
+        <DialogTitle sx={{ fontWeight: 700, pb: 0.8, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Typography noWrap sx={{ fontWeight: 700, fontSize: 17 }}>
+            连接 {waitTarget}
+          </Typography>
+          <IconButton size="small" disabled={waitPhase === 'connecting'} onClick={cancelWait} sx={{ color: 'text.secondary' }}>
+            <CloseRounded fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent sx={{ pt: '6px !important', pb: 2.4 }}>
+          {waitPhase === 'waiting' ? (
+            <>
+              <Box sx={(th) => ({
+                display: 'flex', alignItems: 'center', gap: 1.3,
+                px: 1.8, py: 1.5, borderRadius: 2,
+                bgcolor: alpha(th.palette.primary.main, dark ? 0.1 : 0.06),
+              })}>
+                {!waitEndedMsg && <CircularProgress size={18} thickness={4.5} />}
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography sx={{ fontSize: 13.5, fontWeight: 600, color: waitEndedMsg ? 'warning.main' : 'text.primary' }}>
+                    {waitEndedMsg ? waitEndedMsg : '已发送连接申请，等待对方点击「允许」…'}
+                  </Typography>
+                </Box>
+                {waitEndedMsg && (
+                  <Button size="small" onClick={retryApproval} sx={{ ...rounded, flexShrink: 0, fontWeight: 600, textTransform: 'none' }}>
+                    重新申请
+                  </Button>
+                )}
+              </Box>
+
+              <Divider sx={{ my: 2 }}>
+                <Typography variant="caption" color="text.secondary">或输入密码直接连接</Typography>
+              </Divider>
+
+              <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                <TextField
+                  size="small"
+                  fullWidth
+                  autoFocus
+                  placeholder="输入临时密码或长期密码"
+                  type={ctlPwShow ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={ctlPw}
+                  onChange={(e) => { setCtlPw(e.target.value); setPwErr('') }}
+                  disabled={pwBusy}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !pwBusy && ctlPw.trim()) submitConnectPassword() }}
+                  sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
+                  InputProps={{
+                    endAdornment: (
+                      <InputAdornment position="end">
+                        <IconButton size="small" tabIndex={-1} title={ctlPwShow ? '隐藏密码' : '显示密码'} onClick={() => setCtlPwShow((s) => !s)} edge="end">
+                          {ctlPwShow ? <VisibilityRounded sx={{ fontSize: 17 }} /> : <VisibilityOffRounded sx={{ fontSize: 17 }} />}
+                        </IconButton>
+                      </InputAdornment>
+                    ),
+                  }}
+                />
+                <Button
+                  variant="contained"
+                  disabled={pwBusy || !ctlPw.trim()}
+                  onClick={submitConnectPassword}
+                  sx={{ ...rounded, height: 40, px: 2, whiteSpace: 'nowrap', flexShrink: 0, fontWeight: 700, textTransform: 'none' }}
+                >
+                  {pwBusy ? '验证中…' : '密码直连'}
+                </Button>
+              </Box>
+              {pwErr && <Alert severity="error" sx={{ borderRadius: 2, mt: 1.2, py: 0.25 }}>{pwErr}</Alert>}
+
+              <Button
+                fullWidth
+                color="inherit"
+                disabled={pwBusy}
+                onClick={cancelWait}
+                sx={{ borderRadius: 2, mt: 1.8, color: 'text.secondary', textTransform: 'none' }}
+              >
+                取消
+              </Button>
+            </>
+          ) : (
+            <Box sx={{ py: 1 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.8 }}>
+                <Typography variant="body2" sx={{ fontWeight: 600, color: 'text.primary' }}>
+                  {ctlProg?.text || '正在建立连接…'}
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'Consolas, monospace', ml: 1, flexShrink: 0 }}>
+                  {ctlProg?.pct ?? 20}%
+                </Typography>
+              </Box>
+              <LinearProgress variant="determinate" value={ctlProg?.pct ?? 20} sx={{ borderRadius: 1, height: 6 }} />
+            </Box>
+          )}
         </DialogContent>
       </Dialog>
 

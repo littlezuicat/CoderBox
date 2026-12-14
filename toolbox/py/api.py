@@ -2473,6 +2473,10 @@ class Api:
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": "自动安装/更新失败：%s" % e}
 
+    def share_connect_cancel(self, code=""):
+        """取消正在等待对方授权的共享连接申请。"""
+        return sshhosts.cancel_share_connect(code)
+
     def rdesk_connect_share(self, code, alias="", password="", force_relay=False):
         """共享设备主控页一键连接（同时启动 SSH 与内嵌远程桌面）。"""
         r = self.ssh_connect_share(code, alias, password)
@@ -2488,10 +2492,7 @@ class Api:
         return {**r, "rdesk": rd}
 
     def ssh_connect_share(self, code, alias="", password=""):
-        """主控连接共享设备（coderland -ssh <ID或用户名>）：校验码境登录 → 请求对方点击允许 → 保存备注 → 自动配置密钥。"""
-        if "sshkey" in self._busy:
-            return {"ok": False, "error": "正在配置密钥中，请稍候。"}
-        self._busy["sshkey"] = "正在连接共享设备并配置密钥"
+        """主控连接共享设备（coderland -ssh <ID或用户名>）：校验码境登录 → 请求对方点击允许（或并行密码直连）→ 保存备注 → 自动配置密钥。"""
         try:
             r = sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}))
             if r and r.get("ok") and not r.get("temp_share"):
@@ -2504,8 +2505,6 @@ class Api:
             return r
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": "连接失败：%s" % e}
-        finally:
-            self._busy.pop("sshkey", None)
 
     def ssh_cancel(self):
         self._ssh_stop = True

@@ -45,6 +45,11 @@ _CFG_ARGS = re.compile(
     r"[=\s]+(?:'([^']+\.(?:ya?ml|json|py|cfg|toml))'|\"([^\"]+\.(?:ya?ml|json|py|cfg|toml))\"|(\S+\.(?:ya?ml|json|py|cfg|toml)))",
     re.I,
 )
+_LOG_FILE_ARGS = re.compile(
+    r"--?(?:log[_-]?txt|log[_-]?file|log[_-]?path|train[_-]?log|out[_-]?log|logfile)"
+    r"[=\s]+(?:'([^']+\.(?:log|txt|out))'|\"([^\"]+\.(?:log|txt|out))\"|(\S+\.(?:log|txt|out)))",
+    re.I,
+)
 _ENV_TOTAL_RE = re.compile(
     r"^(?:EPOCHS?|NUM_EPOCHS?|MAX_EPOCHS?|TOTAL_EPOCHS?|TRAIN_EPOCHS?|N_EPOCHS?|"
     r"TOTAL_STEPS?|MAX_STEPS?|NUM_STEPS?|TOTAL_ITERS?|MAX_ITERS?|NUM_ITERS?)=\d+$",
@@ -288,133 +293,85 @@ def _parse_linux_collect(out):
     return stamp, res
 
 
-# ----------------------------------------------------------------------------------- Windows 只读 PowerShell 采样脚本
-_WIN_PROBE_PS = r"""
-$ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$now = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-$apps = @{}
-$rawApps = & nvidia-smi --query-compute-apps=pid,gpu_uuid --format=csv,noheader 2>$null
-foreach ($ln in $rawApps) {
-  $p = ($ln -split ',') | ForEach-Object { $_.Trim() }
-  if ($p.Count -ge 2 -and $p[0] -match '^\d+$') {
-    $apps[[int]$p[0]] = $p[1]
-  }
-}
-$procs = @()
-if ($apps.Count -gt 0) {
-  $all = Get-CimInstance Win32_Process -Filter "Name like '%python%'"
-  foreach ($pr in $all) {
-    $pid0 = [int]$pr.ProcessId
-    if (-not $apps.ContainsKey($pid0)) { continue }
-    $cmd = [string]$pr.CommandLine
-    if (-not $cmd) { continue }
-    $st = 0
-    if ($pr.CreationDate) {
-      $st = [int64][DateTimeOffset]::new($pr.CreationDate.ToUniversalTime()).ToUnixTimeSeconds()
-    }
-    $procs += [pscustomobject]@{
-      pid = $pid0
-      uuid = $apps[$pid0]
-      name = [string]$pr.Name
-      cmd = $cmd
-      start = $st
-    }
-  }
-}
-[pscustomobject]@{ now = $now; procs = $procs } | ConvertTo-Json -Compress -Depth 4
-"""
+# ----------------------------------------------------------------------------------- Windows 只读 PowerShell 采样脚本（紧凑版，UTF-16LE base64 < 3500 字符，严防 cmd.exe 8191 字符上限）
+_WIN_PROBE_PS = r"""$ErrorActionPreference='SilentlyContinue';$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8
+Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;using System.Text;public class MjCwd{[StructLayout(LayoutKind.Sequential)]struct P{public IntPtr a,b,c,d,e,f;}[DllImport("ntdll.dll")]static extern int NtQueryInformationProcess(IntPtr h,int c,ref P p,int l,out int r);[DllImport("kernel32.dll")]static extern IntPtr OpenProcess(uint a,bool i,int p);[DllImport("kernel32.dll")]static extern bool ReadProcessMemory(IntPtr h,IntPtr a,byte[] b,int s,out IntPtr r);[DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr h);public static string G(int pid){var h=OpenProcess(0x410,false,pid);if(h==IntPtr.Zero)return "";try{P p=new P();int r;if(NtQueryInformationProcess(h,0,ref p,Marshal.SizeOf(p),out r)!=0||p.b==IntPtr.Zero)return "";var b=new byte[8];IntPtr rd;if(!ReadProcessMemory(h,IntPtr.Add(p.b,0x20),b,8,out rd))return "";var pp=new IntPtr(BitConverter.ToInt64(b,0));if(pp==IntPtr.Zero)return "";var u=new byte[16];if(!ReadProcessMemory(h,IntPtr.Add(pp,0x38),u,16,out rd))return "";int ln=BitConverter.ToUInt16(u,0);var bp=new IntPtr(BitConverter.ToInt64(u,8));if(ln==0||ln>2048||bp==IntPtr.Zero)return "";var s=new byte[ln];if(!ReadProcessMemory(h,bp,s,ln,out rd))return "";return Encoding.Unicode.GetString(s).TrimEnd((char)92);}finally{CloseHandle(h);}}}'
+$now=[int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds();$apps=@{}
+foreach($ln in (& nvidia-smi --query-compute-apps=pid,gpu_uuid --format=csv,noheader 2>$null)){$p=$ln-split',';if($p.Count-ge 2 -and $p[0].Trim()-match'^\d+$'){$apps[[int]$p[0].Trim()]=$p[1].Trim()}}
+$procs=@();foreach($pr in (Get-CimInstance Win32_Process -Filter "Name like '%python%'")){$pid0=[int]$pr.ProcessId;$cmd=[string]$pr.CommandLine;if(-not $cmd){continue};$og=$apps.ContainsKey($pid0);$st=if($pr.CreationDate){[int64][DateTimeOffset]::new($pr.CreationDate.ToUniversalTime()).ToUnixTimeSeconds()}else{0};$cwd=if($og -or $pr.Name-ieq'python.exe'){try{[MjCwd]::G($pid0)}catch{""}}else{""};$procs+=[pscustomobject]@{pid=$pid0;uuid=$(if($og){$apps[$pid0]}else{""});on_gpu=$og;name=[string]$pr.Name;cmd=$cmd;cwd=$cwd;start=$st}}
+[pscustomobject]@{now=$now;procs=$procs}|ConvertTo-Json -Compress -Depth 4"""
 
-_WIN_READ_PS_TMPL = r"""
-$ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$spec = @'
+_WIN_READ_PS_TMPL = r"""$ErrorActionPreference='SilentlyContinue';$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8
+$spec=@'
 __SPEC_JSON__
-'@ | ConvertFrom-Json
-$out = @{}
-foreach ($item in $spec) {
-  $k = [string]$item.key
-  $startTs = [int64]$item.start
-  $logs = @()
-  $cfg = ""
-  $code = ""
-  $ckpts = @()
-  $seenFiles = @{}
-  foreach ($d in $item.dirs) {
-    if (-not $d -or -not (Test-Path -LiteralPath $d)) { continue }
-    foreach ($mf in @('trainer_state.json','hparams.yaml','args.yaml','config.yaml','.hydra\config.yaml')) {
-      $mp = Join-Path $d $mf
-      if ((Test-Path -LiteralPath $mp) -and -not $seenFiles.ContainsKey($mp)) {
-        $seenFiles[$mp] = $true
-        $txt = (Get-Content -LiteralPath $mp -Raw -ErrorAction SilentlyContinue)
-        if ($txt) { $cfg += $txt.Substring(0, [Math]::Min($txt.Length, 32000)) + "`n" }
-      }
-    }
-    $candLogs = Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -File -ErrorAction SilentlyContinue |
-      Where-Object { $_.Extension -in '.log','.out','.txt' -and $_.Length -gt 0 -and ([int64][DateTimeOffset]::new($_.LastWriteTimeUtc).ToUnixTimeSeconds() -ge ($startTs - 30)) } |
-      Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 2
-    foreach ($lf in $candLogs) {
-      if ($seenFiles.ContainsKey($lf.FullName)) { continue }
-      $seenFiles[$lf.FullName] = $true
-      $mt = [int64][DateTimeOffset]::new($lf.LastWriteTimeUtc).ToUnixTimeSeconds()
-      $tail = (Get-Content -LiteralPath $lf.FullName -Tail 250 -ErrorAction SilentlyContinue) -join "`n"
-      $head = ""
-      if ($item.need_head) {
-        $head = (Get-Content -LiteralPath $lf.FullName -TotalCount 80 -ErrorAction SilentlyContinue) -join "`n"
-      }
-      $logs += [pscustomobject]@{ path = $lf.FullName; mtime = $mt; head = $head; tail = $tail }
-    }
-    $candCkpts = Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -File -ErrorAction SilentlyContinue |
-      Where-Object { $_.Extension -in '.pt','.pth','.ckpt','.safetensors' -and ([int64][DateTimeOffset]::new($_.LastWriteTimeUtc).ToUnixTimeSeconds() -ge ($startTs - 30)) } |
-      Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 12
-    foreach ($cf in $candCkpts) {
-      $mt = [int64][DateTimeOffset]::new($cf.LastWriteTimeUtc).ToUnixTimeSeconds()
-      $ckpts += [pscustomobject]@{ path = $cf.Name; mtime = $mt }
-    }
-  }
-  foreach ($cp in $item.cfgs) {
-    if ($cp -and (Test-Path -LiteralPath $cp)) {
-      $txt = (Get-Content -LiteralPath $cp -Raw -ErrorAction SilentlyContinue)
-      if ($txt) { $cfg += $txt.Substring(0, [Math]::Min($txt.Length, 32000)) + "`n" }
-    }
-  }
-  if ($item.need_code -and $item.script -and (Test-Path -LiteralPath $item.script)) {
-    $txt = (Get-Content -LiteralPath $item.script -Raw -ErrorAction SilentlyContinue)
-    if ($txt) { $code = $txt.Substring(0, [Math]::Min($txt.Length, 65536)) }
-  }
-  $out[$k] = [pscustomobject]@{ logs = $logs; cfg = $cfg; code = $code; ckpts = $ckpts }
-}
-$out | ConvertTo-Json -Compress -Depth 6
-"""
+'@|ConvertFrom-Json;$out=@{}
+foreach($it in $spec){$st=[int64]$it.start;$logs=@();$cfg="";$code="";$ckpts=@();$seen=@{}
+foreach($lp in $it.log_files){if($lp -and (Test-Path -LiteralPath $lp) -and -not $seen[$lp]){$seen[$lp]=1;$fi=Get-Item -LiteralPath $lp;if($fi -and $fi.Length-gt 0){$mt=[int64][DateTimeOffset]::new($fi.LastWriteTimeUtc).ToUnixTimeSeconds();$tl=(Get-Content -LiteralPath $lp -Tail 250)-join"`n";$hd=if($it.need_head){(Get-Content -LiteralPath $lp -TotalCount 80)-join"`n"}else{""};$logs+=[pscustomobject]@{path=$lp;mtime=$mt;head=$hd;tail=$tl}}}}
+foreach($d in $it.dirs){if(-not $d -or -not (Test-Path -LiteralPath $d)){continue}
+foreach($mf in 'trainer_state.json','hparams.yaml','args.yaml','config.yaml','.hydra\config.yaml'){$mp=Join-Path $d $mf;if((Test-Path -LiteralPath $mp)-and -not $seen[$mp]){$seen[$mp]=1;$t=Get-Content -LiteralPath $mp -Raw;if($t){$cfg+=$t.Substring(0,[Math]::Min($t.Length,32000))+"`n"}}}
+foreach($lf in (Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -File|?{$_.Extension-in'.log','.out','.txt' -and $_.Length-gt 0 -and ([int64][DateTimeOffset]::new($_.LastWriteTimeUtc).ToUnixTimeSeconds()-ge($st-30))}|sort LastWriteTimeUtc -Desc|select -First 2)){if($seen[$lf.FullName]){continue};$seen[$lf.FullName]=1;$mt=[int64][DateTimeOffset]::new($lf.LastWriteTimeUtc).ToUnixTimeSeconds();$tl=(Get-Content -LiteralPath $lf.FullName -Tail 250)-join"`n";$hd=if($it.need_head){(Get-Content -LiteralPath $lf.FullName -TotalCount 80)-join"`n"}else{""};$logs+=[pscustomobject]@{path=$lf.FullName;mtime=$mt;head=$hd;tail=$tl}}
+foreach($cf in (Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -File|?{$_.Extension-in'.pt','.pth','.ckpt','.safetensors' -and ([int64][DateTimeOffset]::new($_.LastWriteTimeUtc).ToUnixTimeSeconds()-ge($st-30))}|sort LastWriteTimeUtc -Desc|select -First 12)){$ckpts+=[pscustomobject]@{path=$cf.Name;mtime=[int64][DateTimeOffset]::new($cf.LastWriteTimeUtc).ToUnixTimeSeconds()}}}
+foreach($cp in $it.cfgs){if($cp -and (Test-Path -LiteralPath $cp)){$t=Get-Content -LiteralPath $cp -Raw;if($t){$cfg+=$t.Substring(0,[Math]::Min($t.Length,32000))+"`n"}}}
+if($it.need_code -and $it.script -and (Test-Path -LiteralPath $it.script)){$t=Get-Content -LiteralPath $it.script -Raw;if($t){$code=$t.Substring(0,[Math]::Min($t.Length,65536))}}
+$out[[string]$it.key]=[pscustomobject]@{logs=$logs;cfg=$cfg;code=$code;ckpts=$ckpts}}
+$out|ConvertTo-Json -Compress -Depth 6"""
 
 
-def _win_script_path(cmd):
-    m = re.search(r"(?:'([^']+\.py)'|\"([^\"]+\.py)\"|([A-Za-z]:\\[^\s'\"]+\.py|\S+\.py))", cmd or "")
+def _abs_win(p, cwd):
+    p = (p or "").strip("'\"").replace("/", "\\")
+    if not p or p.startswith("-"):
+        return ""
+    if re.match(r"^[A-Za-z]:\\", p) or p.startswith("\\\\"):
+        return os.path.normpath(p)
+    if cwd:
+        return os.path.normpath(os.path.join(cwd.replace("/", "\\"), p))
+    return ""
+
+
+def _win_script_path(cmd, cwd=""):
+    m = re.search(r"(?:^|\s)(?:'([^']+\.py)'|\"([^\"]+\.py)\"|([A-Za-z]:\\[^\s'\"]+\.py|\S+\.py))(?:\s|$)", cmd or "")
     if not m:
         return ""
-    return (m.group(1) or m.group(2) or m.group(3) or "").strip("'\"")
+    raw = (m.group(1) or m.group(2) or m.group(3) or "").strip("'\"")
+    return _abs_win(raw, cwd)
 
 
-def _win_dirs(cmd):
+def _win_log_files(cmd, cwd=""):
+    out = []
+    for m in _LOG_FILE_ARGS.finditer(cmd or ""):
+        raw = (m.group(1) or m.group(2) or m.group(3) or "").strip("'\"")
+        p = _abs_win(raw, cwd)
+        if p and p not in out:
+            out.append(p)
+    return out[:3]
+
+
+def _win_dirs(cmd, cwd=""):
     out = []
     for m in _DIR_ARGS.finditer(cmd or ""):
         raw = (m.group(1) or m.group(2) or m.group(3) or "").strip("'\"")
-        if raw and raw not in out:
-            out.append(raw)
-    sp = _win_script_path(cmd)
+        p = _abs_win(raw, cwd)
+        if p and p not in out:
+            out.append(p)
+    if cwd:
+        nc = os.path.normpath(cwd.replace("/", "\\"))
+        if nc and nc not in out:
+            out.append(nc)
+    sp = _win_script_path(cmd, cwd)
     if sp:
-        sd = os.path.dirname(sp.replace("/", "\\"))
+        sd = os.path.dirname(sp)
         if sd and sd not in out:
             out.append(sd)
     return out[:4]
 
 
-def _win_cfgs(cmd):
+def _win_cfgs(cmd, cwd=""):
     out = []
     for m in _CFG_ARGS.finditer(cmd or ""):
         raw = (m.group(1) or m.group(2) or m.group(3) or "").strip("'\"")
-        if raw and raw not in out:
-            out.append(raw)
+        p = _abs_win(raw, cwd)
+        if p and p not in out:
+            out.append(p)
     return out[:2]
 
 
@@ -725,6 +682,7 @@ class Monitor:
         remote_now = int(j.get("now") or time.time())
         clock_offset = int(time.time()) - remote_now
         uuid2idx = {g["uuid"]: g["index"] for g in gpus}
+        active_gpus = [g["index"] for g in gpus if g.get("mem_used", 0) >= 300]
         procs = j.get("procs") or []
         if isinstance(procs, dict):
             procs = [procs]
@@ -739,27 +697,35 @@ class Monitor:
             name_low = str(pr.get("name") or "").lower()
             if name_low == "pythonw.exe" and not _TRAIN_HINT.search(cmd):
                 continue
+            on_gpu = bool(pr.get("on_gpu"))
             gpu_idx = uuid2idx.get(pr.get("uuid"))
             if gpu_idx is None:
-                continue
+                # Windows WDDM 下部分老驱动/多卡场景 nvidia-smi compute-apps 偶尔漏报，单活跃卡且命令明确为训练时兜底绑定
+                if len(active_gpus) == 1 and _TRAIN_HINT.search(cmd):
+                    gpu_idx = active_gpus[0]
+                else:
+                    continue
+            cwd = str(pr.get("cwd") or "").strip()
             key = "win:%d" % int(pr.get("pid") or 0)
             live_keys.add(key)
             ent = self._cache.setdefault(key, {
                 "heads": {}, "cfg": "", "env": "", "code": "",
                 "code_fetched": False, "observed": deque(maxlen=120),
             })
-            sp = _win_script_path(cmd)
-            dirs = _win_dirs(cmd)
-            cfgs = _win_cfgs(cmd)
+            sp = _win_script_path(cmd, cwd)
+            dirs = _win_dirs(cmd, cwd)
+            cfgs = _win_cfgs(cmd, cwd)
+            log_files = _win_log_files(cmd, cwd)
             has_cmd_tot = bool(logprog.find_totals(cmd))
             need_code = (not has_cmd_tot) and (not ent["code_fetched"])
             if need_code:
                 ent["code_fetched"] = True
-            proc_map[key] = (pr, gpu_idx, sp)
+            proc_map[key] = (pr, gpu_idx, sp, cwd)
             specs.append({
                 "key": key,
                 "start": int(pr.get("start") or 0),
                 "dirs": dirs,
+                "log_files": log_files,
                 "cfgs": cfgs,
                 "script": sp,
                 "need_head": not bool(ent["heads"]),
@@ -775,20 +741,25 @@ class Monitor:
             self._last_t = now_m
             return {}
 
-        ps2 = _WIN_READ_PS_TMPL.replace("__SPEC_JSON__", json.dumps(specs, ensure_ascii=False))
-        enc2 = base64.b64encode(ps2.encode("utf-16-le")).decode("ascii")
-        code2, out2, _ = run_command(client, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc2, 16)
-        if code2 != 0 or not (out2 or "").strip():
-            self._last_t = now_m
-            return dict(self._last_res)
-        try:
-            data = json.loads(out2.strip().splitlines()[-1])
-        except ValueError:
+        data = {}
+        # 分批执行，确保 UTF-16LE base64 始终远低于 Windows cmd.exe 的 8191 字符命令行上限
+        for sp_item in specs[:4]:
+            ps2 = _WIN_READ_PS_TMPL.replace("__SPEC_JSON__", json.dumps([sp_item], ensure_ascii=False))
+            enc2 = base64.b64encode(ps2.encode("utf-16-le")).decode("ascii")
+            code2, out2, _ = run_command(client, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc2, 16)
+            if code2 == 0 and (out2 or "").strip():
+                try:
+                    part = json.loads(out2.strip().splitlines()[-1])
+                    if isinstance(part, dict):
+                        data.update(part)
+                except ValueError:
+                    pass
+        if not data:
             self._last_t = now_m
             return dict(self._last_res)
 
         result = {}
-        for key, (pr, gpu_idx, sp) in proc_map.items():
+        for key, (pr, gpu_idx, sp, cwd) in proc_map.items():
             ent = self._cache[key]
             d = data.get(key) or {}
             if d.get("cfg"):
@@ -803,7 +774,7 @@ class Monitor:
                 ckpts_raw = [ckpts_raw]
             ckpts = [(str(x.get("path") or ""), int(x.get("mtime") or 0)) for x in ckpts_raw if x]
             cmd = str(pr.get("cmd") or "")
-            cwd = os.path.dirname(sp.replace("/", "\\")) if sp else ""
+            eff_cwd = cwd or (os.path.dirname(sp.replace("/", "\\")) if sp else "")
             started = int(pr.get("start") or 0) or None
 
             best_a = None
@@ -820,7 +791,7 @@ class Monitor:
                     best_a = a
 
             item = self._build_entry_result(
-                ent, cmd, cwd, best_a, ckpts, started, remote_now, clock_offset,
+                ent, cmd, eff_cwd, best_a, ckpts, started, remote_now, clock_offset,
                 ent["code"], "", ent["cfg"],
             )
             if item:

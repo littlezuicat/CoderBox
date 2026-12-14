@@ -120,7 +120,7 @@ a = Analysis(
         },
     },
     runtime_hooks=[],
-    excludes=['tkinter', 'setuptools', 'pkg_resources', 'distutils', 'pydoc_data', 'PyInstaller', 'pefile'],
+    excludes=['tkinter', 'pydoc_data', 'PyInstaller', 'pefile'],
     noarchive=False,
     optimize=0,
 )

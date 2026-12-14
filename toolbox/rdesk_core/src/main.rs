@@ -783,8 +783,13 @@ async fn handle_ws_session(
         .await;
 
     // Main bidirectional select loop between RustDesk stream and WebView2 WebSocket
+    let mut last_rd_rx = std::time::Instant::now();
+    let mut hb_tick = tokio::time::interval(Duration::from_secs(3));
+    hb_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut hb_seq: i64 = 1;
     loop {
         let bytes = if !pending.is_empty() {
+            last_rd_rx = std::time::Instant::now();
             pending.remove(0)
         } else {
             tokio::select! {
@@ -794,7 +799,10 @@ async fn handle_ws_session(
                         break;
                     };
                     match res {
-                        Ok(b) => Bytes::from(b),
+                        Ok(b) => {
+                            last_rd_rx = std::time::Instant::now();
+                            Bytes::from(b)
+                        }
                         Err(e) => {
                             let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":format!("网络中断：{e}")}).to_string().into())).await;
                             break;
@@ -807,6 +815,7 @@ async fn handle_ws_session(
                             if let Ok(cmd) = serde_json::from_str::<ClientCmd>(&txt) {
                                 let msg = cmd_to_rd_message(cmd);
                                 if rd.send(&msg).await.is_err() {
+                                    let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端连接已中断"}).to_string().into())).await;
                                     break;
                                 }
                             }
@@ -816,6 +825,27 @@ async fn handle_ws_session(
                         Some(Err(_)) => break,
                         _ => continue,
                     }
+                }
+                _ = hb_tick.tick() => {
+                    let idle = last_rd_rx.elapsed();
+                    if idle >= Duration::from_secs(12) {
+                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端无响应，连接已中断"}).to_string().into())).await;
+                        break;
+                    }
+                    if idle >= Duration::from_secs(4) {
+                        hb_seq = hb_seq.wrapping_add(1);
+                        let mut ping = Message::new();
+                        ping.set_test_delay(TestDelay {
+                            time: hb_seq,
+                            from_client: true,
+                            ..Default::default()
+                        });
+                        if rd.send(&ping).await.is_err() {
+                            let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端连接已中断"}).to_string().into())).await;
+                            break;
+                        }
+                    }
+                    continue;
                 }
             }
         };

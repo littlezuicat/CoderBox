@@ -2176,7 +2176,7 @@ if ($ready) { Write-Output 'AGENT_OK' } else { Write-Output 'AGENT_TIMEOUT' }
     return {"ok": True}
 
 
-def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_wake=True):
+def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_wake=True, reconnect=False):
     """通过已连接/已授权的 SSH 主机一键拉起内置远程桌面：
     · 自动尝试双向内网直连（含跨路由器反向内网桥，60+ Mbps / 2-3ms，0 消耗 jing 带宽），不通时无缝回退公网 P2P / jing 中转。
     · 若对端是运行码境工具箱共享通道的电脑：直接触发 __MAJING_RDESK_PREP__ 拿到隔离 ID + 临时会话密码 + 内网/公网 IP，零二次密码直连。
@@ -2237,6 +2237,20 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
         for attempt in range(2):
             try:
                 _prog(16, "正在通过 SSH 连接 %s…" % alias)
+                if reconnect and attempt == 0:
+                    # 掉线重连时先探测复用连接是否仍存活，避免半开死连接卡死重连周期
+                    with _LOCK:
+                        _cur_c = (_POOL.get(alias) or (None,))[0] or _EXEC.get(alias)
+                    if _cur_c is not None:
+                        try:
+                            _tr = _cur_c.get_transport()
+                            if not _tr or not _tr.is_active():
+                                raise EOFError("ssh transport inactive")
+                            _tr.send_ignore()
+                        except Exception:                    # noqa: BLE001
+                            drop_exec(alias)
+                            _drop(alias)
+                            _WIN_AGENT_CACHE.pop(alias, None)
                 c = exec_client(alias)
                 tr = c.get_transport()
                 rver = str(getattr(tr, "remote_version", "") or "").lower() if tr else ""
@@ -2253,7 +2267,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     }, separators=(",", ":"))
                     cmd = "__MAJING_RDESK_PREP__ " + prep_arg
                     code, out, err = _run_ticked(
-                        lambda: _run(c, cmd, timeout=55),
+                        lambda: _run(c, cmd, timeout=(18 if reconnect else 55)),
                         24, 64,
                         "正在通知 %s 启动远程桌面…" % alias,
                         "正在 %s 上初始化远程桌面（首次连接需解压组件，请稍候）" % alias,
@@ -2366,7 +2380,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 ) % want_ver
                 enc = base64.b64encode(ps_rpc.encode("utf-16-le")).decode("ascii")
                 _cr, out_r, _er = _run_ticked(
-                    lambda: _run_stdin(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, body_bytes, timeout=62),
+                    lambda: _run_stdin(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, body_bytes, timeout=(18 if reconnect else 62)),
                     36, 64,
                     "正在 %s 上检查并启动远程桌面…" % alias,
                     "正在 %s 上初始化远程桌面（首次连接需解压组件，请稍候）" % alias,
@@ -2621,6 +2635,11 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 _prog(100, "远程桌面已启动")
                 return {**r, "alias": alias, "kind": "linux"}
         return {"ok": False, "error": "未能读取对端 RustDesk ID，请确认 RustDesk 服务正在运行"}
+    except Exception as e:                                   # noqa: BLE001
+        drop_exec(alias)
+        _drop(alias)
+        _WIN_AGENT_CACHE.pop(alias, None)
+        return {"ok": False, "error": "连接主机“%s”失败：%s" % (alias, e)}
     finally:
         if bridge is not None and not used_bridge:
             bridge.close()

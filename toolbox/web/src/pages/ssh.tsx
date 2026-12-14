@@ -242,7 +242,10 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
     onSaved(r.host, r.note || '')
     onClose()
   }
-  const del = async () => { await api.ssh_delete(host!.alias); onSaved({ ...host!, alias: '' }, '已删除。'); onClose() }
+  const del = async () => { setDelAsk(false); await api.ssh_delete(host!.alias); onSaved({ ...host!, alias: '' }, '已删除。'); onClose() }
+  const [delAsk, setDelAsk] = useState(false)
+  const [delSync, setDelSync] = useState(true)                // 登录了码境账号 = 删除会经云同步传到所有同账号设备
+  const askDel = () => { setDelSync(true); setDelAsk(true); api.account_status().then((s: any) => setDelSync(!!s?.bound)).catch(() => {}) }
   const pickKey = async () => { const r = await api.pick_files('any'); if (r?.length) { setF({ ...f, identity: r[0] }); setRes(null) } }
 
   return (
@@ -253,7 +256,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
           </Box>
       )}
       actions={<>
-        {edit && <Button color="error" onClick={del} sx={{ ...rounded, mr: 'auto' }}>删除</Button>}
+        {edit && <Button color="error" onClick={askDel} sx={{ ...rounded, mr: 'auto' }}>删除</Button>}
         <Box sx={{ flex: 1 }} />
         <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
         {!edit && !shareCode && res && !res.ok && <Button onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
@@ -361,6 +364,11 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
           </>
           )}
         </Box>
+        <Dialog open={delAsk} onClose={() => setDelAsk(false)} PaperProps={{ sx: { borderRadius: 3, minWidth: 360 } }}>
+          <DialogTitle sx={{ fontWeight: 700 }}>删除主机“{host?.alias}”？</DialogTitle>
+          <DialogContent><Typography sx={{ lineHeight: 1.8 }}>{delSync ? '将在所有同账号设备上同步删除。' : '只删除本机的这条主机记录。'}</Typography></DialogContent>
+          <DialogActions sx={{ px: 3, pb: 2 }}><Button onClick={() => setDelAsk(false)} sx={rounded}>取消</Button><Button color="error" variant="contained" sx={rounded} onClick={del}>删除</Button></DialogActions>
+        </Dialog>
     </HostDialogLayout>
   )
 }

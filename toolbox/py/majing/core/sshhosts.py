@@ -991,6 +991,9 @@ echo "CONT=$CONT"
 echo "GPUS=$(nvidia-smi -L 2>/dev/null | grep -c '^GPU')"
 echo "RO=$(awk '$4 ~ /^ro(,|$)/ {print $2}' /proc/mounts 2>/dev/null | paste -sd, -)"
 echo "VOLS=$(df -PB1 -T 2>/dev/null | awk 'NR>1 && $2 ~ /^(ext[234]|xfs|btrfs|zfs|ceph|nfs|nfs4|cifs|smbfs|fuse)/ && $7 !~ /^\/(etc|usr|proc|sys|dev|run|boot|snap)(\/|$)/ {print $1, $7, $3, $4, $2}' | while read src mnt tot used typ; do printf '%s|%s|%s|%s|%s;' "$mnt" "$tot" "$used" "$typ" "$src"; done)"
+DESK=0
+if [ -S /tmp/.X11-unix/X0 ] || [ -S /tmp/.X11-unix/X1 ] || ls /run/user/*/wayland-* >/dev/null 2>&1 || pgrep -x 'Xorg|Xwayland|gnome-shell|plasmashell|xfce4-session|cinnamon|mate-session|lxqt-session|lxsession|sway|hyprland|gdm3|gdm|sddm|lightdm' >/dev/null 2>&1; then DESK=1; fi
+echo "DESK=$DESK"
 """
 
 _SYS_WIN = r"""
@@ -1066,7 +1069,7 @@ def sysinfo(alias):
             if not disks:
                 disks = [{"kind": "system", "mount": sysd, "total": dt, "used": max(0, dt - df_)}]
             disks.sort(key=lambda x: (x["kind"] != "system", x["mount"]))
-            return {"ok": True, "family": "windows", "name": j.get("os") or "Windows", "container": False, "gpus": 0,
+            return {"ok": True, "family": "windows", "name": j.get("os") or "Windows", "container": False, "gpus": 0, "hasDesktop": True,
                     "cpu": {"model": j.get("cpu") or "", "cores": int(j.get("cores") or 0), "usage": int(j.get("cpuUse") or 0)},
                     "mem": {"total": mt, "used": max(0, mt - mf)},
                     "disks": disks}
@@ -1086,7 +1089,7 @@ def sysinfo(alias):
                 if len(p) >= 3 and p[0] and _num_or(p[1]) > 0:
                     tot, used = _num_or(p[1]), _num_or(p[2])
                     disks.append({"kind": "system" if p[0] == "/" else "mount", "mount": p[0], "total": tot, "used": min(used, tot)})
-            return {"ok": True, "family": "macos", "name": kv.get("NAME") or "macOS", "arch": kv.get("ARCH", ""), "container": False, "gpus": 0,
+            return {"ok": True, "family": "macos", "name": kv.get("NAME") or "macOS", "arch": kv.get("ARCH", ""), "container": False, "gpus": 0, "hasDesktop": True,
                     "cpu": {"model": kv.get("CPU", ""), "cores": _num_or(kv.get("CORES")), "usage": _fnum(kv.get("CPUUSE"))},
                     "mem": {"total": _num_or(mem_t), "used": min(_num_or(mem_u), _num_or(mem_t))},
                     "disks": disks, "cloudPath": ""}
@@ -1129,7 +1132,7 @@ def sysinfo(alias):
         order = {"system": 0, "mount": 1, "cloud": 2}
         disks.sort(key=lambda d: (order[d["kind"]], d["mount"]))
         cloud = next((d["mount"] for d in disks if d["kind"] == "cloud"), "")
-        return {"ok": True, "family": "linux", "name": kv.get("NAME") or "Linux", "arch": kv.get("ARCH", ""), "container": in_container, "gpus": gpus,
+        return {"ok": True, "family": "linux", "name": kv.get("NAME") or "Linux", "arch": kv.get("ARCH", ""), "container": in_container, "gpus": gpus, "hasDesktop": kv.get("DESK") == "1",
                 "cpu": {"model": kv.get("CPU", ""), "cores": _num_or(kv.get("CORES")), "usage": _fnum(kv.get("CPUUSE"))},
                 "mem": {"total": _num_or(mem_t), "used": _num_or(mem_u)},
                 "disks": disks, "cloudPath": cloud}
@@ -1655,7 +1658,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
     · 若对端是经 Windows OpenSSH 连入的局域网 Windows 主机（如 622）：通过运行在桌面会话（Session 1）的码境工具箱本地回环桥拉起便携宿主。
     · 若对端是装有 RustDesk 的 Linux 主机（如 worker）：自动读取其 RustDesk ID + 局域网/公网 IP 并经 SSH 注入一次性随机密码拉起内置客户端。
     """
-    from majing.core import linuxdesk, rdesk, sshserver
+    from majing.core import rdesk, sshserver
 
     def _prog(pct, text):
         if on_progress:
@@ -1983,71 +1986,81 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
             _, installed, _ = _run(c, _MAC_APP_FIND, timeout=6)
             return {"ok": False, "need_setup": True, "installed": bool(installed.strip()), "platform": "darwin"}
 
-        # 3) 对端是 Linux SSH 主机：
-        #    · 若检测到活跃物理/系统桌面且装有 RustDesk（如工作站）→ 走 RustDesk 通道；
-        #    · 若未检测到桌面（无桌面算力机/容器）或未装 RustDesk → 自动拉起轻量真 Linux 图形桌面（TigerVNC/Xvfb + Openbox/XFCE），经 SSH 隧道内嵌到工具箱红框。
+        # 3) 对端是 Linux SSH 主机：仅当检测到真实图形桌面环境且装有 RustDesk 时走内置 RustDesk 通道
         _prog(32, "正在检测 %s 的图形桌面环境…" % alias)
-        ld_info = linuxdesk.check_linux_desktop(c, _run)
-        if ld_info["has_rustdesk"] and ld_info["has_desktop"] and not ld_info["mj_alive"] and rdesk.available():
-            _prog(38, "检测到 %s 已有桌面环境与 RustDesk，正在建立连接…" % alias)
-            import secrets
-            srv_ip = rdesk.resolve_server_ip()
-            sess_pw = secrets.token_urlsafe(14).replace("-", "a").replace("_", "b")
-            rev_snippet = ""
-            if bridge and my_lan_ips:
-                py_b64 = base64.b64encode(_LINUX_REV_PY.encode("utf-8")).decode("ascii")
-                rev_snippet = (
-                    "if command -v python3 >/dev/null 2>&1; then "
-                    "nohup python3 -c \"import base64;exec(base64.b64decode('%s'))\" %s %d %s %d </dev/null >/dev/null 2>&1 & "
-                    "fi; "
-                ) % (py_b64, shlex.quote(",".join(my_lan_ips)), bridge.lan_port, shlex.quote(bridge.token), rdesk.DIRECT_PORT)
-            probe_cmd = (
-                "if command -v rustdesk >/dev/null 2>&1; then "
-                "RDID=$(rustdesk --get-id 2>/dev/null | tr -dc '0-9'); "
-                "PUB=$(curl -fsS --max-time 2 http://%s:%d/myip 2>/dev/null || true); "
-                "LANS=$(hostname -I 2>/dev/null || true); "
-                "PWOK=0; "
-                "if [ \"$(id -u)\" = \"0\" ]; then rustdesk --password %s >/dev/null 2>&1 && PWOK=1; "
-                "elif sudo -n rustdesk --password %s >/dev/null 2>&1; then PWOK=1; "
-                "elif rustdesk --password %s >/dev/null 2>&1; then PWOK=1; fi; "
-                "%s"
-                "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\"; "
-                "else echo 'NO_RUSTDESK'; fi"
-            ) % (srv_ip, rdesk.RELAY_PORT, sess_pw, sess_pw, sess_pw, rev_snippet)
-            _c2, out2, _e2 = _run(c, probe_cmd, timeout=14)
-            s2 = (out2 or "").strip()
-            if "RDID=" in s2:
-                m_id = re.search(r"RDID=(\d{6,})", s2)
-                m_pub = re.search(r"PUB=(\d+\.\d+\.\d+\.\d+)", s2)
-                m_pwok = re.search(r"PWOK=(\d)", s2)
-                m_lans = re.search(r"LANS=(.*)$", s2)
-                if m_id:
-                    rd_id = m_id.group(1)
-                    pub_ip = m_pub.group(1) if m_pub else ""
-                    rd_pw = sess_pw if (m_pwok and m_pwok.group(1) == "1") else ""
-                    lan_ips = []
-                    if m_lans:
-                        for tok in m_lans.group(1).split():
-                            if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", tok) and not tok.startswith(("127.", "169.254.", "198.18.", "172.17.")):
-                                lan_ips.append(tok)
-                    rev_target, rev_peer = "", ""
-                    if bridge:
-                        _prog(70, "正在探测内网直连 / P2P 通道…")
-                        if bridge.wait_ready(1.5):
-                            rev_target, rev_peer = bridge.target, bridge.peer_ip
-                    r = rdesk.connect_peer(
-                        rd_id, rd_pw, lan_ips=lan_ips, public_ip=pub_ip,
-                        force_relay=bool(force_relay), rev_target=rev_target, rev_peer_ip=rev_peer,
-                        on_progress=_prog, session_key=alias,
-                    )
-                    if r.get("ok") and rev_target and r.get("target") == rev_target:
-                        used_bridge = True
-                    if not r.get("ok"):
-                        return r
-                    _prog(100, "远程桌面已启动")
-                    return {**r, "alias": alias, "kind": "linux"}
-
-        return linuxdesk.open_linux_desktop(alias, c, _run, on_progress=_prog)
+        _, dout, _ = _run(
+            c,
+            "DESK=0; if [ -S /tmp/.X11-unix/X0 ] || [ -S /tmp/.X11-unix/X1 ] || ls /run/user/*/wayland-* >/dev/null 2>&1 "
+            "|| pgrep -x 'Xorg|Xwayland|gnome-shell|plasmashell|xfce4-session|cinnamon|mate-session|lxqt-session|lxsession|sway|hyprland|gdm3|gdm|sddm|lightdm' >/dev/null 2>&1; then DESK=1; fi; "
+            "RD=0; command -v rustdesk >/dev/null 2>&1 && RD=1; echo DESK=$DESK RD=$RD",
+            timeout=8,
+        )
+        has_desk = "DESK=1" in (dout or "")
+        has_rd = "RD=1" in (dout or "")
+        if not has_desk:
+            return {"ok": False, "error": "未检测到该 Linux 主机的图形桌面环境"}
+        if not has_rd:
+            return {"ok": False, "error": "检测到图形桌面环境，但对方尚未安装 RustDesk"}
+        if not rdesk.available():
+            return {"ok": False, "error": "本机未找到内置远程桌面组件"}
+        _prog(38, "检测到 %s 已有桌面环境与 RustDesk，正在建立连接…" % alias)
+        import secrets
+        srv_ip = rdesk.resolve_server_ip()
+        sess_pw = secrets.token_urlsafe(14).replace("-", "a").replace("_", "b")
+        rev_snippet = ""
+        if bridge and my_lan_ips:
+            py_b64 = base64.b64encode(_LINUX_REV_PY.encode("utf-8")).decode("ascii")
+            rev_snippet = (
+                "if command -v python3 >/dev/null 2>&1; then "
+                "nohup python3 -c \"import base64;exec(base64.b64decode('%s'))\" %s %d %s %d </dev/null >/dev/null 2>&1 & "
+                "fi; "
+            ) % (py_b64, shlex.quote(",".join(my_lan_ips)), bridge.lan_port, shlex.quote(bridge.token), rdesk.DIRECT_PORT)
+        probe_cmd = (
+            "if command -v rustdesk >/dev/null 2>&1; then "
+            "RDID=$(rustdesk --get-id 2>/dev/null | tr -dc '0-9'); "
+            "PUB=$(curl -fsS --max-time 2 http://%s:%d/myip 2>/dev/null || true); "
+            "LANS=$(hostname -I 2>/dev/null || true); "
+            "PWOK=0; "
+            "if [ \"$(id -u)\" = \"0\" ]; then rustdesk --password %s >/dev/null 2>&1 && PWOK=1; "
+            "elif sudo -n rustdesk --password %s >/dev/null 2>&1; then PWOK=1; "
+            "elif rustdesk --password %s >/dev/null 2>&1; then PWOK=1; fi; "
+            "%s"
+            "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\"; "
+            "else echo 'NO_RUSTDESK'; fi"
+        ) % (srv_ip, rdesk.RELAY_PORT, sess_pw, sess_pw, sess_pw, rev_snippet)
+        _c2, out2, _e2 = _run(c, probe_cmd, timeout=14)
+        s2 = (out2 or "").strip()
+        if "RDID=" in s2:
+            m_id = re.search(r"RDID=(\d{6,})", s2)
+            m_pub = re.search(r"PUB=(\d+\.\d+\.\d+\.\d+)", s2)
+            m_pwok = re.search(r"PWOK=(\d)", s2)
+            m_lans = re.search(r"LANS=(.*)$", s2)
+            if m_id:
+                rd_id = m_id.group(1)
+                pub_ip = m_pub.group(1) if m_pub else ""
+                rd_pw = sess_pw if (m_pwok and m_pwok.group(1) == "1") else ""
+                lan_ips = []
+                if m_lans:
+                    for tok in m_lans.group(1).split():
+                        if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", tok) and not tok.startswith(("127.", "169.254.", "198.18.", "172.17.")):
+                            lan_ips.append(tok)
+                rev_target, rev_peer = "", ""
+                if bridge:
+                    _prog(70, "正在探测内网直连 / P2P 通道…")
+                    if bridge.wait_ready(1.5):
+                        rev_target, rev_peer = bridge.target, bridge.peer_ip
+                r = rdesk.connect_peer(
+                    rd_id, rd_pw, lan_ips=lan_ips, public_ip=pub_ip,
+                    force_relay=bool(force_relay), rev_target=rev_target, rev_peer_ip=rev_peer,
+                    on_progress=_prog, session_key=alias,
+                )
+                if r.get("ok") and rev_target and r.get("target") == rev_target:
+                    used_bridge = True
+                if not r.get("ok"):
+                    return r
+                _prog(100, "远程桌面已启动")
+                return {**r, "alias": alias, "kind": "linux"}
+        return {"ok": False, "error": "未能读取对端 RustDesk ID，请确认 RustDesk 服务正在运行"}
     finally:
         if bridge is not None and not used_bridge:
             bridge.close()

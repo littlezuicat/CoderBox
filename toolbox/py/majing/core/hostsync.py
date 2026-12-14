@@ -150,6 +150,8 @@ def _ensure_local_baseline(meta):
         base_ts = 1
     dirty = False
     for h in sshhosts.list_hosts():
+        if h.get("auto") or h.get("temp_share"):
+            continue
         alias = h["alias"]
         if alias not in upd_map:
             # 若该主机存在但曾留有删除记录，保持不高于删除记录除非用户显式重新保存
@@ -323,8 +325,8 @@ def _export_local_snapshot():
     pw_map = sshhosts._load_pw()
     hosts_out = []
     for h in sorted(sshhosts.list_hosts(), key=lambda x: x["alias"].lower()):
-        if h.get("auto"):
-            continue                                         # 自动发现的同账号设备不上云：每台设备自己发现对端，否则会把“自己”同步给自己
+        if h.get("auto") or h.get("temp_share"):
+            continue                                         # 自动发现的同账号设备及临时共享会话不上云
         alias = h["alias"]
         addrs = h.get("addrs") or []
         extra = []

@@ -34,7 +34,7 @@ import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import FullscreenRounded from '@mui/icons-material/FullscreenRounded'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
 import ShareOutlined from '@mui/icons-material/ShareOutlined'
-import { alpha, Alert, Avatar, Badge, Box, Button, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Snackbar, Tab, Tabs, TextField, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Alert, Badge, Box, Button, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Snackbar, Tab, Tabs, TextField, Tooltip, Typography, useTheme } from '@mui/material'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
@@ -56,7 +56,7 @@ import { groupSessions } from '../components/share-people'
 import { human, useEvent } from '../hooks'
 
 type Addr = { host: string; port: number; internal?: boolean | null }
-type Host = { jump?: string; common_key?: boolean; auto?: boolean; self_host?: boolean; same_account?: boolean; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
+type Host = { jump?: string; common_key?: boolean; auto?: boolean; temp_share?: boolean; self_host?: boolean; same_account?: boolean; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
 const isPrivate = (h: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h.trim())
 const field = { size: 'small' as const, fullWidth: true, sx: { mb: 1.2, '& .MuiOutlinedInput-root': { borderRadius: 2 } } }
 const fmtDate = (t: number) => (t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false, year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '')
@@ -876,9 +876,7 @@ function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req }: { a
   )
 }
 
-// ----------------------------------------------------------------------------------- 共享设备（我是被控 / 我是主控）
-const copy = (t: string) => navigator.clipboard?.writeText(t)
-
+// ----------------------------------------------------------------------------------- 共享设备
 // 解析主控页输入：支持 `coderland -ssh 482910374`、`coderland -ssh 用户名`、纯用户 ID 或码境用户名
 function parseShareTarget(text: string): string | null {
   const first = (text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0] || '').replace(/^(?:远控)?命令[:：\s]*/, '')
@@ -886,83 +884,9 @@ function parseShareTarget(text: string): string | null {
   return parseCoderlandShare(first) || (/^[A-Za-z0-9][A-Za-z0-9._-]{1,31}$/.test(first) ? first : null)
 }
 
-function CopyRow({ label, value, mono = true, big = false, extra }: { label: string; value: string; mono?: boolean; big?: boolean; extra?: React.ReactNode }) {
-  const [ok, setOk] = useState(false)
-  return (
-    <Box sx={{ display: 'flex', alignItems: 'center', py: 0.5 }}>
-      <Typography variant="body2" color="text.secondary" sx={{ width: 72, flexShrink: 0 }}>{label}</Typography>
-      <Typography sx={{ flex: 1, fontFamily: mono ? 'Menlo, Monaco, Consolas, monospace' : undefined, fontWeight: 700, fontSize: big ? 16.5 : 14.5, userSelect: 'text', wordBreak: 'break-all' }}>{value}</Typography>
-      {extra}
-      <Tooltip title={ok ? '已复制' : '复制'}><IconButton size="small" onClick={() => { copy(value); setOk(true); setTimeout(() => setOk(false), 1200) }}>{ok ? <CheckCircleOutline fontSize="small" color="success" /> : <ContentCopyOutlined fontSize="small" />}</IconButton></Tooltip>
-    </Box>
-  )
-}
-
 // 共享图标右下角的人数角标：有人连着才显示
 function PeopleBadge({ n, children }: { n: number; children: React.ReactNode }) {
   return <Badge badgeContent={n} color="success" invisible={!n} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} sx={{ '& .MuiBadge-badge': { minWidth: 15, height: 15, fontSize: 10, padding: '0 3px', right: -3, bottom: -3 } }}>{children}</Badge>
-}
-
-// 被控端：系统自带 sshd（工具箱退出后，同账号设备仍能用原生 ssh / VS Code 在内网直连）
-function SysSshdBlock({ open }: { open: boolean }) {
-  const [s, setS] = useState<any>(null)
-  const [busy, setBusy] = useState(false)
-  const [ask, setAsk] = useState(false)
-  const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null)
-  const load = () => api.syssshd_status?.().then((r: any) => r?.ok && setS(r)).catch(() => {})
-  useEffect(() => { if (open) { load(); setMsg(null) } }, [open])
-  useEvent('syssshd:progress', (d: any) => d?.text && setMsg({ ok: true, t: d.text }))
-  useEvent('syssshd:done', (d: any) => {
-    setBusy(false)
-    if (d?.status) setS({ ok: true, ...d.status })
-    setMsg(d?.ok ? null : d?.cancelled ? { ok: false, t: '已取消' } : { ok: false, t: d?.error || '没成功' })
-  })
-  if (!s?.supported) return null
-  const on = !!s.enabled
-  const toggle = () => {
-    if (busy) return
-    if (on) { setBusy(true); setMsg({ ok: true, t: '正在关闭…' }); api.syssshd_disable() }
-    else setAsk(true)
-  }
-  const go = () => { setAsk(false); setBusy(true); setMsg({ ok: true, t: '等待管理员确认…' }); api.syssshd_enable() }
-  let line = ''
-  if (on) {
-    line = s.running ? `${s.user}@本机:${s.port} · 只允许密钥登录` : '系统 sshd 没在运行'
-    if (s.wan) line += ` · 路由器映射 ${s.wan}`
-  }
-  return (
-    <Box sx={{ mb: 1.2 }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <Box sx={{ flex: 1, minWidth: 0 }}>
-          <Typography sx={{ fontSize: 13.5, fontWeight: 700 }}>系统 SSH</Typography>
-          <Typography variant="caption" color="text.secondary" component="div">工具箱退出后，同账号设备仍能在内网直连</Typography>
-        </Box>
-        {busy ? <CircularProgress size={18} sx={{ mr: 1.2 }} /> : <Switch checked={on} onChange={toggle} />}
-      </Box>
-      {line && <Typography variant="caption" color={s.running ? 'text.secondary' : 'warning.main'} component="div" sx={{ mt: 0.3 }}>{line}</Typography>}
-      {on && s.upnp_error && !s.wan && <Typography variant="caption" color="text.disabled" component="div">{s.upnp_error}</Typography>}
-      {on && s.keys_pending > 0 && (
-        <Typography variant="caption" color="warning.main" component="div">
-          有 {s.keys_pending} 台新设备还没授权 <Button size="small" sx={{ py: 0, minWidth: 0 }} onClick={go}>授权</Button>
-        </Typography>
-      )}
-      {msg && <Typography variant="caption" color={msg.ok ? 'text.secondary' : 'error.main'} component="div" sx={{ mt: 0.3 }}>{msg.t}</Typography>}
-      <Dialog open={ask} onClose={() => setAsk(false)} PaperProps={{ sx: { borderRadius: 3, width: 400 } }}>
-        <DialogTitle sx={{ fontWeight: 700 }}>开启系统 SSH？</DialogTitle>
-        <DialogContent>
-          <Typography variant="body2" component="div" sx={{ lineHeight: 1.9 }}>
-            · 需要管理员确认一次{s.installed ? '' : '（会安装系统自带的 OpenSSH 服务端）'}<br />
-            · 只允许同账号设备的密钥登录，不能用密码登录<br />
-            · 路由器支持 UPnP 时，自动映射一个端口给外层内网
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setAsk(false)}>取消</Button>
-          <Button variant="contained" onClick={go}>开启</Button>
-        </DialogActions>
-      </Dialog>
-    </Box>
-  )
 }
 
 function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean; st: any; hosts: Host[]; onClose: () => void; onConnected: (h: Host, note: string, rdesk?: any) => void }) {
@@ -982,8 +906,7 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   const [unBusy, setUnBusy] = useState(false)
   const [unErr, setUnErr] = useState('')
   const [macPerms, setMacPerms] = useState<{ supported: boolean; screen: boolean; accessibility: boolean } | null>(null)
-  // 下半区（远程控制设备）：主控连接表单
-  const [alias, setAlias] = useState('')
+  // 下半区（远程控制设备）：主控连接表单（不再区分 SSH 与桌面，连接后两者同时启动）
   const [inputId, setInputId] = useState('')
   const [ctlPw, setCtlPw] = useState('')
   const [ctlPwShow, setCtlPwShow] = useState(false)
@@ -993,7 +916,6 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   const [ctlErr, setCtlErr] = useState('')
   const [needLogin, setNeedLogin] = useState(false)
   const [loginBusy, setLoginBusy] = useState(false)
-  const wantDesktopRef = useRef(false)
   const busyRef = useRef(false); busyRef.current = busy
   const ctlPwRef = useRef(''); ctlPwRef.current = ctlPw
 
@@ -1014,9 +936,8 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
     } else {
       setPwAnchor(null); setUnDlgOpen(false); setUnPw1(''); setUnPw2(''); setUnShow1(false); setUnShow2(false); setUnErr('')
       setCopiedKey(''); setShowHostPw(true)
-      setAlias(''); setInputId(''); setCtlPw(''); setCtlPwShow(false)
+      setInputId(''); setCtlPw(''); setCtlPwShow(false)
       setBusy(false); setStep(''); setCtlProg(null); setCtlErr(''); setNeedLogin(false); setLoginBusy(false)
-      wantDesktopRef.current = false
     }
   }, [open])
 
@@ -1080,55 +1001,39 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
     const v = e.target.value
     setCtlErr(''); setNeedLogin(false)
     setInputId(v)
-    const targetCode = parseShareTarget(v)
-    if (targetCode) {
-      const old = hosts.find((h) => h.host === 'code.zuicat.cn' && h.port === 41764 && h.user.split('+')[0].toLowerCase() === targetCode.toLowerCase())
-      if (old && !alias) setAlias(old.alias)
-    }
   }
 
   useEvent('ssh:sharestep', (d: any) => {
     if (!open || !busyRef.current || !d?.step) return
     const s = String(d.step)
     setStep(s)
-    const desktop = wantDesktopRef.current
     const hasPw = !!ctlPwRef.current.trim()
-    const mapDesktop: Record<string, { pct: number; text: string }> = {
+    const map: Record<string, { pct: number; text: string }> = {
       approve: { pct: 12, text: hasPw ? '正在验证密码并连接对方…' : '正在等待对方点击「允许」…' },
       save: { pct: 28, text: '正在保存主机配置…' },
       key: { pct: 36, text: '正在配置 SSH 免密登录…' },
       key_login: { pct: 40, text: '正在登录对方并检测系统环境…' },
       key_write: { pct: 48, text: '正在写入免密公钥…' },
       key_verify: { pct: 54, text: '正在验证免密密钥…' },
-      rdesk: { pct: 58, text: 'SSH 已就绪，正在准备远程桌面…' },
+      rdesk: { pct: 58, text: 'SSH 已就绪，正在启动远程桌面…' },
     }
-    const mapSsh: Record<string, { pct: number; text: string }> = {
-      approve: { pct: 20, text: hasPw ? '正在验证密码并连接对方…' : '正在等待对方点击「允许」…' },
-      save: { pct: 48, text: '正在保存主机配置…' },
-      key: { pct: 62, text: '正在配置 SSH 免密登录…' },
-      key_login: { pct: 68, text: '正在登录对方并检测系统环境…' },
-      key_write: { pct: 80, text: '正在写入免密公钥…' },
-      key_verify: { pct: 92, text: '正在验证免密密钥…' },
-    }
-    const next = (desktop ? mapDesktop : mapSsh)[s]
+    const next = map[s]
     if (next) setCtlProg(next)
   })
   useEvent('rdesk:progress', (d: any) => {
-    if (!open || !busyRef.current || !wantDesktopRef.current) return
+    if (!open || !busyRef.current) return
     if (d && !d.done && typeof d.pct === 'number') {
       const mapped = Math.min(99, 58 + Math.round(d.pct * 0.41))
-      setCtlProg({ pct: mapped, text: d.text || '正在准备远程桌面…' })
+      setCtlProg({ pct: mapped, text: d.text || '正在启动远程桌面…' })
     }
   })
-  const doConnect = async (openDesktop = false) => {
+  const doConnect = async () => {
     const targetCode = parseShareTarget(inputId)
     if (!targetCode) { setCtlErr('请输入对方的用户 ID 或码境用户名。'); return }
-    wantDesktopRef.current = openDesktop
     setBusy(true); setStep('approve'); setCtlErr(''); setNeedLogin(false)
-    setCtlProg({ pct: openDesktop ? 8 : 12, text: ctlPw.trim() ? '正在验证密码并连接对方…' : '正在等待对方点击「允许」…' })
-    const r = openDesktop
-      ? await api.rdesk_connect_share(targetCode, alias.trim(), ctlPw.trim())
-      : await api.ssh_connect_share(targetCode, alias.trim(), ctlPw.trim())
+    setCtlProg({ pct: 8, text: ctlPw.trim() ? '正在验证密码并连接对方…' : '正在等待对方点击「允许」…' })
+    const existingHost = hosts.find((h) => h.host === 'code.zuicat.cn' && h.port === 41764 && h.user.split('+')[0].toLowerCase() === targetCode.toLowerCase())
+    const r = await api.rdesk_connect_share(targetCode, existingHost?.alias || '', ctlPw.trim())
     setBusy(false); setStep(''); setCtlProg(null)
     if (!r?.ok) {
       if (r?.need_login) { setNeedLogin(true); setCtlErr(r.error || '连接共享设备需要先登录码境账号。'); return }
@@ -1136,12 +1041,13 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
       return
     }
     let finalNote = r.note || ''
-    if (openDesktop && r.rdesk) {
-      finalNote = r.rdesk.ok
-        ? `已打开远程桌面（${r.rdesk.mode === 'lan' ? (r.rdesk.peer_ip ? `内网直连 · ${r.rdesk.peer_ip}` : '内网直连') : r.rdesk.mode === 'relay' ? '中转' : 'P2P 直连'}）`
-        : `${finalNote ? finalNote + '；' : ''}远程桌面未打开：${r.rdesk.error || '未知错误'}`
+    const rd = r.rdesk ? { ...r.rdesk, temp_share: !!(r.rdesk.temp_share ?? r.temp_share), share_mode: r.rdesk.share_mode || r.share_mode } : undefined
+    if (rd) {
+      finalNote = rd.ok
+        ? `已打开远程桌面（${rd.mode === 'lan' ? (rd.peer_ip ? `内网直连 · ${rd.peer_ip}` : '内网直连') : rd.mode === 'relay' ? '中转' : 'P2P 直连'}）`
+        : `${finalNote ? finalNote + '；' : ''}远程桌面未打开：${rd.error || '未知错误'}`
     }
-    onConnected(r.host, finalNote, openDesktop ? r.rdesk : undefined)
+    onConnected(r.host, finalNote, rd)
     onClose()
   }
   const doConnectRef = useRef(doConnect); doConnectRef.current = doConnect
@@ -1149,7 +1055,7 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   useEvent('account:event', (r: any) => {
     if (!open || !loginBusyRef.current) return
     setLoginBusy(false)
-    if (r?.state === 'ok') { setNeedLogin(false); setCtlErr(''); doConnectRef.current(wantDesktopRef.current) }
+    if (r?.state === 'ok') { setNeedLogin(false); setCtlErr(''); doConnectRef.current() }
     else if (r?.state && r.state !== 'pending') setCtlErr(r.error || '码境账号授权未完成，请重试。')
   })
   const startLogin = async () => {
@@ -1165,11 +1071,6 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
   const displayPw = pwView === 'perm' && hasUnPw
     ? (showHostPw ? (savedUnPw || '已设置') : '••••••')
     : (showHostPw ? (tempPw || '------') : '••••••')
-  const sessGroups = groupSessions(st.sessions || [])
-  const onlineUids = new Set(sessGroups.map((g) => g.uid).filter(Boolean))
-  const approvedList: any[] = Array.isArray(st.approved) ? st.approved : []
-  const approvedUids = new Set(approvedList.map((u) => u.uid))
-  const extraSessions = sessGroups.filter((g) => !g.uid || !approvedUids.has(g.uid))
 
   return (
     <>
@@ -1183,7 +1084,7 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
             <CloseRounded fontSize="small" />
           </IconButton>
         </DialogTitle>
-        <DialogContent sx={{ pt: '4px !important', px: 2.5, pb: 2.2 }}>
+        <DialogContent sx={{ pt: '4px !important', px: 2.5, pb: 2.6 }}>
           {/* 上半区：本机设备 ID 与临时/长期密码（类 ToDesk 合并双列卡片） */}
           <Box sx={(th) => ({
             display: 'grid',
@@ -1347,7 +1248,7 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
             </Alert>
           )}
 
-          {/* 中间区：远程控制设备（主控连接框） */}
+          {/* 下半区：远程控制设备（统一发起，自动同时启动 SSH 与远程桌面） */}
           <Box sx={{ mt: 2.2 }}>
             <Typography sx={{ fontSize: 14, fontWeight: 700, mb: 1 }}>远程控制设备</Typography>
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 1.1 }}>
@@ -1358,18 +1259,17 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
                 value={inputId}
                 onChange={onIdChange}
                 disabled={busy || loginBusy}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(true) }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect() }}
                 inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13.5 } }}
                 sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
               />
               <Button
                 variant="contained"
-                startIcon={<DesktopWindowsOutlined sx={{ fontSize: 17 }} />}
                 disabled={busy || loginBusy || !parsedTarget}
-                onClick={() => doConnect(true)}
-                sx={{ ...rounded, height: 40, px: 2, whiteSpace: 'nowrap', flexShrink: 0, fontWeight: 700, textTransform: 'none' }}
+                onClick={doConnect}
+                sx={{ ...rounded, height: 40, px: 2.8, whiteSpace: 'nowrap', flexShrink: 0, fontWeight: 700, textTransform: 'none' }}
               >
-                {busy && wantDesktopRef.current ? (step === 'rdesk' ? '准备桌面…' : step.startsWith('key') ? '配密钥…' : '连接中…') : '连接桌面'}
+                {busy ? (step === 'rdesk' ? '启动桌面…' : step.startsWith('key') ? '配密钥…' : '连接中…') : '连接'}
               </Button>
             </Box>
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
@@ -1382,8 +1282,8 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
                 value={ctlPw}
                 onChange={(e) => { setCtlPw(e.target.value); setCtlErr('') }}
                 disabled={busy || loginBusy}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(true) }}
-                sx={{ flex: 1.35, '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect() }}
+                sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
                 InputProps={{
                   endAdornment: (
                     <InputAdornment position="end">
@@ -1394,25 +1294,6 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
                   ),
                 }}
               />
-              <TextField
-                size="small"
-                fullWidth
-                placeholder="备注（选填）"
-                value={alias}
-                onChange={(e) => { setAlias(e.target.value); setCtlErr('') }}
-                disabled={busy || loginBusy}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect(true) }}
-                sx={{ flex: 0.85, '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-              />
-              <Button
-                variant="outlined"
-                startIcon={<TerminalOutlined sx={{ fontSize: 16 }} />}
-                disabled={busy || loginBusy || !parsedTarget}
-                onClick={() => doConnect(false)}
-                sx={{ ...rounded, height: 40, px: 1.5, whiteSpace: 'nowrap', flexShrink: 0, fontWeight: 600, textTransform: 'none' }}
-              >
-                {busy && !wantDesktopRef.current ? (step.startsWith('key') ? '配密钥…' : '连接中…') : '仅连 SSH'}
-              </Button>
             </Box>
 
             {busy && ctlProg && (
@@ -1434,48 +1315,6 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
               </Alert>
             )}
             {!needLogin && ctlErr && <Alert severity="error" sx={{ borderRadius: 2, mt: 1.1 }}>{ctlErr}</Alert>}
-          </Box>
-
-          <Divider sx={{ my: 1.8 }} />
-          <SysSshdBlock open={open} />
-          <Divider sx={{ my: 1.2 }} />
-
-          {/* 底部：已授权用户 */}
-          <Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: (approvedList.length > 0 || extraSessions.length > 0) ? 0.6 : 0 }}>
-              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>已授权用户</Typography>
-              {approvedList.length === 0 && extraSessions.length === 0 && (
-                <Typography variant="caption" color="text.secondary">暂无</Typography>
-              )}
-            </Box>
-            {(approvedList.length > 0 || extraSessions.length > 0) && (
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.6 }}>
-                {approvedList.map((u: any) => {
-                  const online = onlineUids.has(u.uid)
-                  return (
-                    <Box key={u.uid} sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.3 }}>
-                      <Avatar src={u.avatar || undefined} sx={{ width: 28, height: 28, fontSize: 13, bgcolor: 'primary.main', fontWeight: 700 }}>
-                        {(u.name || u.username || '?')[0]?.toUpperCase()}
-                      </Avatar>
-                      <Box sx={{ flex: 1, minWidth: 0 }}>
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
-                          <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600 }}>{u.name || u.username}</Typography>
-                          {u.username && u.name !== u.username && <Typography noWrap variant="caption" color="text.secondary">@{u.username}</Typography>}
-                          {online && <Box component="span" sx={{ px: 0.7, borderRadius: 1, fontSize: 11, fontWeight: 700, color: 'success.main', bgcolor: 'action.hover', lineHeight: 1.6 }}>在线</Box>}
-                        </Box>
-                      </Box>
-                      <Button size="small" variant="outlined" color="error" sx={{ ...rounded, py: 0, minWidth: 68 }} onClick={() => api.share_revoke(u.uid)}>取消授权</Button>
-                    </Box>
-                  )
-                })}
-                {extraSessions.map((g) => (
-                  <Box key={g.key} sx={{ display: 'flex', alignItems: 'center', py: 0.3 }}>
-                    <Typography sx={{ flex: 1, fontSize: 13.5 }}>{g.label} <Typography component="span" variant="caption" color="text.secondary">· {fmtDate(g.since)}</Typography></Typography>
-                    <Button size="small" variant="outlined" color="error" sx={{ ...rounded, py: 0, minWidth: 56 }} onClick={() => g.sids.forEach((id: any) => api.share_kick(id))}>踢掉</Button>
-                  </Box>
-                ))}
-              </Box>
-            )}
           </Box>
         </DialogContent>
       </Dialog>
@@ -1711,12 +1550,15 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     const r = await api.open_vscode(alias, CUR_DIR[alias] || '')       // 先在后台修复/确认服务器环境，没问题才启动 VS Code；结束时收到 vsc:open
     if (!r?.ok) { setVscBusy((m) => ({ ...m, [alias]: false })); setNote(`${alias}：${r?.error || '没能打开 VS Code'}`) }
   }
-  const activateEmbeddedDesktop = (alias: string, r: any): boolean => {
+  const activateEmbeddedDesktop = (alias: string, r: any, tempShareOverride?: boolean): boolean => {
     if (!r?.ok || !r.embed || !r.ws_url) return false
     if (closeTimersRef.current[alias]) {
       window.clearTimeout(closeTimersRef.current[alias])
       delete closeTimersRef.current[alias]
     }
+    const isTemp = tempShareOverride !== undefined
+      ? tempShareOverride
+      : Boolean(r.temp_share || r.share_mode === 'temp' || hostsRef.current.find((h) => h.alias === alias)?.temp_share)
     setDeskClosing((m) => (m[alias] ? { ...m, [alias]: false } : m))
     setDeskSessions((m) => ({
       ...m,
@@ -1727,6 +1569,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
         mode: r.mode,
         ws_url: r.ws_url,
         peer_ip: r.peer_ip || '',
+        tempShare: isTemp,
       },
     }))
     setDeskView((m) => ({ ...m, [alias]: true }))
@@ -1799,16 +1642,27 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   }
   const closeDesktop = (alias: string, stopRemote = false, toastMsg?: string) => {
     if (deskClosingRef.current[alias]) return
+    const isTemp = Boolean(deskSessions[alias]?.tempShare || hostsRef.current.find((h) => h.alias === alias)?.temp_share)
     setDeskFs((f) => (f === alias ? '' : f))
     setDeskReconn((m) => { if (!m[alias]) return m; const n = { ...m }; delete n[alias]; return n })
     if (toastMsg) setRdToast(toastMsg)
-    // 立即通知后端释放远控进程，不阻塞前台退场动画
-    api.rdesk_close(alias, stopRemote).catch(() => {})
+    // 立即通知后端释放远控进程（临时会话同时断开 SSH/终端/文件、撤销远端临时密钥并移除主机），不阻塞前台退场动画
+    const closePromise = api.rdesk_close(alias, stopRemote, isTemp).catch(() => {})
     const finalize = () => {
       delete closeTimersRef.current[alias]
-      setDeskView((m) => ({ ...m, [alias]: false }))
+      setDeskView((m) => { const n = { ...m }; delete n[alias]; return n })
       setDeskSessions((m) => { const n = { ...m }; delete n[alias]; return n })
       setDeskClosing((m) => { if (!m[alias]) return m; const n = { ...m }; delete n[alias]; return n })
+      if (isTemp) {
+        setIdeHosts((l) => l.filter((x) => x !== alias))
+        setFileHosts((l) => l.filter((x) => x !== alias))
+        setTermHosts((l) => l.filter((x) => x !== alias))
+        setHosts((l) => l.filter((h) => h.alias !== alias))
+        setChk((c) => { const n = { ...c }; delete n[alias]; return n })
+        setSel((curSel) => (curSel === alias ? '' : curSel))
+        setNote('')
+        void closePromise.then(() => load())
+      }
     }
     if (deskViewRef.current[alias] && selRef.current === alias) {
       setDeskClosing((m) => ({ ...m, [alias]: true }))
@@ -1958,7 +1812,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const dialogs = (
     <>
       <HostDialog open={!!dlg} host={dlg?.host || null} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} />
-      <ShareDialog open={shareOpen} st={share} hosts={hosts} onClose={() => setShareOpen(false)} onConnected={(h, n, rd) => { onSaved(h, n); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
+      <ShareDialog open={shareOpen} st={share} hosts={hosts} onClose={() => setShareOpen(false)} onConnected={(h, n, rd) => { onSaved(h, n); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd, Boolean(rd.temp_share || rd.share_mode === 'temp' || h.temp_share)) }} />
       <Dialog open={!!rdSetup} onClose={() => !rdSetupBusy && setRdSetup(null)} PaperProps={{ sx: { borderRadius: 3, width: 440 } }}>
         <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>
           {rdSetup?.setup_kind === 'agent'
@@ -2095,14 +1949,26 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                     <Tooltip title="全屏显示远程桌面（鼠标滑到屏幕顶部可调出退出工具栏）"><span>
                       <Button size="small" color="inherit" disabled={!!deskClosing[cur.alias]} startIcon={<FullscreenRounded sx={{ fontSize: 17 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => setDeskFs(cur.alias)}><span className="host-action-label">全屏</span></Button>
                     </span></Tooltip>
-                    <Tooltip title="关闭并断开当前远程桌面连接"><span>
-                      <Button size="small" color="error" disabled={!!deskClosing[cur.alias]} startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">关闭远控</span></Button>
-                    </span></Tooltip>
+                    {(() => {
+                      const isTempCur = Boolean(cur.temp_share || deskSessions[cur.alias]?.tempShare)
+                      return (
+                        <Tooltip title={isTempCur ? '断开临时连接（关闭桌面与 SSH，移除主机与临时密钥）' : '关闭并断开当前远程桌面连接'}><span>
+                          <Button size="small" color="error" disabled={!!deskClosing[cur.alias]} startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">{isTempCur ? '断开连接' : '关闭远控'}</span></Button>
+                        </span></Tooltip>
+                      )
+                    })()}
                   </>
                 ) : (
-                  <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
-                    <Button size="small" color="inherit" aria-label="在 VSCode 打开" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}><span className="host-action-label">{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</span></Button>
-                  </span></Tooltip>
+                  <>
+                    <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
+                      <Button size="small" color="inherit" aria-label="在 VSCode 打开" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}><span className="host-action-label">{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</span></Button>
+                    </span></Tooltip>
+                    {(cur.temp_share || deskSessions[cur.alias]?.tempShare) && (
+                      <Tooltip title="断开临时连接（关闭桌面与 SSH，移除主机与临时密钥）"><span>
+                        <Button size="small" color="error" disabled={!!deskClosing[cur.alias]} startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">断开连接</span></Button>
+                      </span></Tooltip>
+                    )}
+                  </>
                 )}
               </Box>
               {rdBusy[cur.alias] && (

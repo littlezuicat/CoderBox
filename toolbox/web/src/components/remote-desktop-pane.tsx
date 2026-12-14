@@ -31,6 +31,7 @@ export type EmbeddedDesktopSession = {
   peer_ip?: string
   codec?: string
   res?: string
+  tempShare?: boolean
 }
 
 type DisplayMeta = {
@@ -891,6 +892,7 @@ export default function RemoteDesktopPane({
 
   const isLan = session.mode === 'lan'
   const isRelay = session.mode === 'relay'
+  const closeLabel = session.tempShare ? '断开连接' : '关闭远控'
   const connLabel = isLan
     ? '局域网高速连接'
     : isRelay
@@ -973,7 +975,7 @@ export default function RemoteDesktopPane({
               onClick={() => { onExitFullscreen?.(); onClose(false) }}
               sx={{ color: '#fca5a5', fontWeight: 600, fontSize: 12.5, px: 1, py: 0.25, borderRadius: 1.5, textTransform: 'none', flexShrink: 0, '&:hover': { bgcolor: 'rgba(239,68,68,0.2)', color: '#fecaca' } }}
             >
-              关闭远控
+              {closeLabel}
             </Button>
           </Box>
         </>
@@ -1087,7 +1089,7 @@ export default function RemoteDesktopPane({
                   onClick={() => { onExitFullscreen?.(); onClose(false) }}
                   sx={{ textTransform: 'none', borderRadius: 1.5 }}
                 >
-                  关闭远控
+                  {closeLabel}
                 </Button>
               </Box>
             </Box>
@@ -1108,6 +1110,11 @@ export default function RemoteDesktopPane({
                 <Button size="small" variant="outlined" color="inherit" onClick={onBackToIde} sx={{ textTransform: 'none', borderRadius: 1.5 }}>
                   返回文件与终端
                 </Button>
+                {session.tempShare && (
+                  <Button size="small" variant="outlined" color="error" startIcon={<PowerSettingsNewRounded sx={{ fontSize: 15 }} />} onClick={() => { onExitFullscreen?.(); onClose(false) }} sx={{ textTransform: 'none', borderRadius: 1.5 }}>
+                    {closeLabel}
+                  </Button>
+                )}
               </Box>
             )}
           </Box>

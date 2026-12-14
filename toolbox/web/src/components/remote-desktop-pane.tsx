@@ -11,7 +11,7 @@ import { api } from '../bridge'
 import { useEvent } from '../hooks'
 import { RdeskGlRenderer, type GlRenderMode } from './rdesk-gl'
 
-// 动感极速闪电图标（前倾锐角 + 左侧速度流线，体现局域网高速直连感）
+// 动感极速闪电图标（前倾锐角 + 左侧速度流线，体现内网直连速度感）
 export function FastBoltIcon({ size = 16 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ display: 'block', flexShrink: 0 }}>
@@ -19,6 +19,158 @@ export function FastBoltIcon({ size = 16 }: { size?: number }) {
       <path d="M1.0 13.4H5.0" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity="0.38" />
       <path d="M15.8 2.0L6.6 13.1H12.2L10.1 22.0L20.8 10.0H14.9L15.8 2.0Z" fill="currentColor" />
     </svg>
+  )
+}
+
+// 正在远程桌面控制中的动态蓝色窗口图标（替代主机列表绿点：屏幕微光脉冲 + 窗口内鼠标指针持续游动）
+export function ActiveRdeskIcon({ reconnecting = false }: { reconnecting?: boolean }) {
+  return (
+    <Box
+      component="span"
+      sx={(th) => {
+        const col = reconnecting ? th.palette.warning.main : th.palette.primary.main
+        return {
+          position: 'relative',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: 16,
+          height: 16,
+          mr: 0.55,
+          ml: -0.25,
+          flexShrink: 0,
+          color: col,
+          '&::before': {
+            content: '""',
+            position: 'absolute',
+            inset: -2,
+            borderRadius: '5px',
+            bgcolor: alpha(col, 0.22),
+            animation: 'mj-rd-halo 1.8s ease-in-out infinite',
+          },
+          '& .mj-rd-cur': {
+            transformOrigin: '10px 8px',
+            animation: 'mj-rd-cursor 2.2s ease-in-out infinite',
+          },
+          '& .mj-rd-dot': {
+            animation: 'mj-rd-blink 1.2s ease-in-out infinite',
+          },
+          '@keyframes mj-rd-halo': {
+            '0%, 100%': { opacity: 0.25, transform: 'scale(0.92)' },
+            '50%': { opacity: 0.85, transform: 'scale(1.12)' },
+          },
+          '@keyframes mj-rd-cursor': {
+            '0%, 100%': { transform: 'translate(-1.8px, -1.2px)' },
+            '35%': { transform: 'translate(2.4px, 0.4px)' },
+            '70%': { transform: 'translate(0.5px, 2.2px)' },
+          },
+          '@keyframes mj-rd-blink': {
+            '0%, 100%': { opacity: 0.35 },
+            '50%': { opacity: 1 },
+          },
+        }
+      }}
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" style={{ position: 'relative', zIndex: 1, display: 'block' }}>
+        <rect x="2.2" y="3.5" width="19.6" height="13.5" rx="2.8" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="2.1" />
+        <path d="M8.5 20.5H15.5M12 17V20.5" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+        <circle className="mj-rd-dot" cx="5.7" cy="6.8" r="1.15" fill="currentColor" />
+        <g className="mj-rd-cur">
+          <path d="M10.2 7.2L15.4 10.6L12.7 11.3L14.2 13.7L12.9 14.5L11.4 12.1L9.8 13.6Z" fill="currentColor" />
+        </g>
+      </svg>
+    </Box>
+  )
+}
+
+export type StreamStats = {
+  res: string
+  codec: string
+  fps: number
+  low1Fps: number | null
+  latencyMs: number | null
+  dropPct: number
+  bitrateMbps: number
+  elapsedSec: number
+}
+
+function formatDurationHms(sec: number): string {
+  const s = Math.max(0, Math.floor(sec))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const r = s % 60
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+}
+
+// 内网直连实时串流数据条（仅在内网直连模式下展示：分辨率/编码 | 帧率 & 1%低帧 | 串流延迟/丢帧数/码率 | 连接时长）
+export function StreamStatsBar({ stats, darkSurface = false, compact = false }: { stats: StreamStats; darkSurface?: boolean; compact?: boolean }) {
+  const mono = {
+    fontFamily: 'Consolas, "JetBrains Mono", ui-monospace, monospace',
+    fontVariantNumeric: 'tabular-nums',
+  } as const
+  const labelColor = darkSurface ? 'rgba(226, 232, 240, 0.62)' : 'rgba(51, 65, 85, 0.65)'
+  const valColor = darkSurface ? '#f8fafc' : '#0f172a'
+  const unitColor = darkSurface ? 'rgba(226, 232, 240, 0.72)' : 'rgba(51, 65, 85, 0.72)'
+  const divColor = darkSurface ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.13)'
+  const dropColor = stats.dropPct >= 1 ? (darkSurface ? '#fbbf24' : '#d97706') : valColor
+  const latColor = stats.latencyMs !== null && stats.latencyMs >= 40 ? (darkSurface ? '#fbbf24' : '#d97706') : valColor
+  const bitrateText = stats.bitrateMbps >= 0.05
+    ? `${stats.bitrateMbps.toFixed(1)}`
+    : stats.bitrateMbps > 0
+      ? `${Math.round(stats.bitrateMbps * 1000)}`
+      : '0.0'
+  const bitrateUnit = stats.bitrateMbps > 0 && stats.bitrateMbps < 0.05 ? 'Kbps' : 'Mbps'
+  const sep = <Box component="span" sx={{ width: '1px', height: 11, bgcolor: divColor, mx: compact ? 0.55 : 0.75, flexShrink: 0 }} />
+
+  return (
+    <Box
+      sx={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        minWidth: 0,
+        overflow: 'hidden',
+        whiteSpace: 'nowrap',
+        px: compact ? 0.9 : 1.15,
+        py: compact ? 0.25 : 0.35,
+        borderRadius: 999,
+        bgcolor: darkSurface ? 'rgba(15, 23, 42, 0.72)' : 'rgba(15, 23, 42, 0.045)',
+        border: '1px solid',
+        borderColor: darkSurface ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.08)',
+        fontSize: compact ? 11 : 11.5,
+        lineHeight: 1.2,
+        userSelect: 'none',
+        flexShrink: 1,
+      }}
+    >
+      <Box component="span" sx={{ ...mono, fontWeight: 700, color: valColor }}>
+        {stats.res || '--'}
+      </Box>
+      {stats.codec && (
+        <Box component="span" sx={{ ...mono, fontWeight: 700, color: valColor, ml: 0.7 }}>
+          {stats.codec}
+        </Box>
+      )}
+      {sep}
+      <Box component="span" sx={{ color: labelColor, mr: 0.45 }}>帧率</Box>
+      <Box component="span" sx={{ ...mono, fontWeight: 700, color: valColor }}>{stats.fps}</Box>
+      <Box component="span" sx={{ ...mono, fontSize: 10.5, color: unitColor, ml: 0.25 }}>fps</Box>
+      <Box component="span" sx={{ color: labelColor, ml: 0.85, mr: 0.45 }}>1% 低帧</Box>
+      <Box component="span" sx={{ ...mono, fontWeight: 700, color: valColor }}>{stats.low1Fps !== null ? stats.low1Fps : '--'}</Box>
+      {stats.low1Fps !== null && <Box component="span" sx={{ ...mono, fontSize: 10.5, color: unitColor, ml: 0.25 }}>fps</Box>}
+      {sep}
+      <Box component="span" sx={{ color: labelColor, mr: 0.45 }}>串流延迟</Box>
+      <Box component="span" sx={{ ...mono, fontWeight: 700, color: latColor }}>{stats.latencyMs !== null ? stats.latencyMs : '--'}</Box>
+      {stats.latencyMs !== null && <Box component="span" sx={{ ...mono, fontSize: 10.5, color: unitColor, ml: 0.25 }}>ms</Box>}
+      <Box component="span" sx={{ color: labelColor, ml: 0.85, mr: 0.45 }}>丢帧数</Box>
+      <Box component="span" sx={{ ...mono, fontWeight: 700, color: dropColor }}>{stats.dropPct.toFixed(1)}%</Box>
+      <Box component="span" sx={{ color: labelColor, ml: 0.85, mr: 0.45 }}>码率</Box>
+      <Box component="span" sx={{ ...mono, fontWeight: 700, color: valColor }}>{bitrateText}</Box>
+      <Box component="span" sx={{ ...mono, fontSize: 10.5, color: unitColor, ml: 0.25 }}>{bitrateUnit}</Box>
+      {sep}
+      <Box component="span" sx={{ ...mono, fontWeight: 600, color: valColor }}>
+        {formatDurationHms(stats.elapsedSec)}
+      </Box>
+    </Box>
   )
 }
 
@@ -70,6 +222,7 @@ type Props = {
   onReconnectingChange?: (info: { active: boolean; remainingSec: number; attempt: number }) => void
   onClose: (stopRemote?: boolean) => void
   onMeta?: (meta: { mode?: string; peer_ip?: string; codec?: string; res?: string }) => void
+  onStats?: (stats: StreamStats | null) => void
 }
 
 // Windows 虚拟键码 (VK) → RustDesk ControlKey（用于低级钩子拦截 Win+E/R/D/Tab、Alt+Tab 等系统快捷键）
@@ -137,6 +290,7 @@ export default function RemoteDesktopPane({
   onReconnectingChange,
   onClose,
   onMeta,
+  onStats,
 }: Props) {
   const theme = useTheme()
   const canvasBg = theme.palette.background.paper
@@ -162,6 +316,10 @@ export default function RemoteDesktopPane({
   const cursorCacheRef = useRef<Record<string, string>>({})
   const onMetaRef = useRef(onMeta)
   onMetaRef.current = onMeta
+  const onStatsRef = useRef(onStats)
+  onStatsRef.current = onStats
+  const connectedAtRef = useRef(0)
+  const [lanStats, setLanStats] = useState<StreamStats | null>(null)
   const [rdCursorCss, setRdCursorCss] = useState('default')
 
   // 局域网走方案 4（源头 Best 码率 + 4:4:4 无损色度 + 物理像素锐利采样），公网走方案 2（WebGL2 AMD FSR 1.0 EASU + RCAS 实时超分锐化）
@@ -477,9 +635,76 @@ export default function RemoteDesktopPane({
     let lastKeyframeReq = 0
     let syntheticPts = 0
     let lastRes = ''
+    let curCodecName = ''
     let dirtySinceMotion = false
     let lastSettleRefresh = 0
     let settleTimer: number | null = null
+    let isConnected = false
+    const frameTs: number[] = []
+    const pktLog: { t: number; bytes: number; dropped: boolean }[] = []
+    const decodeStartMap = new Map<number, number>()
+    let netRttMs: number | null = null
+    let decodeAvgMs = 0
+    let smoothBitrateMbps = 0
+    let lastValidLow1: number | null = null
+
+    const pushStats = () => {
+      if (disposed) return
+      if (!isConnected || renderModeRef.current !== 'lan') {
+        setLanStats(null)
+        onStatsRef.current?.(null)
+        return
+      }
+      const now = performance.now()
+      while (frameTs.length && now - frameTs[0] > 5000) frameTs.shift()
+      while (pktLog.length && now - pktLog[0].t > 10000) pktLog.shift()
+      let fps = 0
+      for (let i = frameTs.length - 1; i >= 0; i--) {
+        if (now - frameTs[i] <= 1000) fps++
+        else break
+      }
+      const intervals: number[] = []
+      for (let i = 1; i < frameTs.length; i++) {
+        const dt = frameTs[i] - frameTs[i - 1]
+        if (dt > 1 && dt < 250) intervals.push(dt)
+      }
+      if (intervals.length >= 3) {
+        intervals.sort((a, b) => b - a)
+        const p99Dt = intervals[Math.min(intervals.length - 1, Math.floor(intervals.length * 0.01))]
+        lastValidLow1 = Math.max(1, Math.round(1000 / p99Dt))
+      }
+      let bytes1s = 0
+      let dropped10s = 0
+      for (let i = pktLog.length - 1; i >= 0; i--) {
+        const p = pktLog[i]
+        if (p.dropped) dropped10s++
+        if (now - p.t <= 1000) bytes1s += p.bytes
+      }
+      const instMbps = (bytes1s * 8) / 1_000_000
+      smoothBitrateMbps = smoothBitrateMbps <= 0 ? instMbps : (smoothBitrateMbps * 0.55 + instMbps * 0.45)
+      if (instMbps === 0 && smoothBitrateMbps < 0.02) smoothBitrateMbps = 0
+      const dropPct = pktLog.length > 0 ? (dropped10s / pktLog.length) * 100 : 0
+      const latencyMs = netRttMs !== null
+        ? Math.max(1, Math.round(netRttMs + decodeAvgMs))
+        : decodeAvgMs > 0
+          ? Math.max(1, Math.round(decodeAvgMs))
+          : null
+      const resStr = lastRes || (srcSizeRef.current.w && srcSizeRef.current.h ? `${srcSizeRef.current.w}×${srcSizeRef.current.h}` : '')
+      const elapsedSec = connectedAtRef.current > 0 ? Math.max(0, Math.floor((Date.now() - connectedAtRef.current) / 1000)) : 0
+      const next: StreamStats = {
+        res: resStr,
+        codec: curCodecName,
+        fps,
+        low1Fps: lastValidLow1,
+        latencyMs,
+        dropPct,
+        bitrateMbps: smoothBitrateMbps,
+        elapsedSec,
+      }
+      setLanStats(next)
+      onStatsRef.current?.(next)
+    }
+    const statsTimer = window.setInterval(pushStats, 500)
 
     const clearSettleTimer = () => {
       if (settleTimer !== null) {
@@ -535,6 +760,14 @@ export default function RemoteDesktopPane({
         decoder = new VD({
           output: (frame: any) => {
             if (disposed) { try { frame.close() } catch { /* */ } return }
+            const outNow = performance.now()
+            frameTs.push(outNow)
+            const tStart = decodeStartMap.get(frame.timestamp)
+            if (tStart !== undefined) {
+              decodeStartMap.delete(frame.timestamp)
+              const dms = Math.max(0, Math.min(200, outNow - tStart))
+              decodeAvgMs = decodeAvgMs <= 0 ? dms : (decodeAvgMs * 0.75 + dms * 0.25)
+            }
             const fw = frame.displayWidth || frame.codedWidth || 1920
             const fh = frame.displayHeight || frame.codedHeight || 1080
             if (srcSizeRef.current.w !== fw || srcSizeRef.current.h !== fh) {
@@ -570,6 +803,7 @@ export default function RemoteDesktopPane({
         })
         decoder.configure({ codec: info.codec, optimizeForLatency: true })
         curCodecKey = key
+        curCodecName = info.name
         curIs444 = !!info.is444
         waitingKey = true
         onMetaRef.current?.({ codec: info.name })
@@ -599,8 +833,10 @@ export default function RemoteDesktopPane({
         const rawUs = pts >= 0 ? pts * 1000 : 0
         syntheticPts = rawUs > syntheticPts ? rawUs : (syntheticPts + 16667)
         const tsUs = syntheticPts
+        const pktNow = performance.now()
         const payload = new Uint8Array(buf, 12)
         if (!ensureDecoder(codecId, payload, isKey)) {
+          pktLog.push({ t: pktNow, bytes: buf.byteLength, dropped: true })
           if (!isKey) {
             const now = Date.now()
             if (now - lastKeyframeReq > 1200) {
@@ -611,6 +847,7 @@ export default function RemoteDesktopPane({
           return
         }
         if (waitingKey && !isKey) {
+          pktLog.push({ t: pktNow, bytes: buf.byteLength, dropped: true })
           const now = Date.now()
           if (now - lastKeyframeReq > 1200) {
             lastKeyframeReq = now
@@ -619,6 +856,7 @@ export default function RemoteDesktopPane({
           return
         }
         waitingKey = false
+        pktLog.push({ t: pktNow, bytes: buf.byteLength, dropped: false })
         // 画面运动静止后自动补一帧完整 IDR 关键帧，彻底消除 VP9 帧间编码残余块效应
         if (isKey) {
           dirtySinceMotion = false
@@ -645,8 +883,11 @@ export default function RemoteDesktopPane({
             timestamp: tsUs,
             data: payload,
           })
+          if (decodeStartMap.size > 64) decodeStartMap.clear()
+          decodeStartMap.set(tsUs, performance.now())
           decoder.decode(chunk)
         } catch {
+          if (pktLog.length) pktLog[pktLog.length - 1].dropped = true
           waitingKey = true
           closeDecoder()
           sendJson({ type: 'refresh_video' })
@@ -677,9 +918,15 @@ export default function RemoteDesktopPane({
             ...(curD.width && curD.height ? { res: `${curD.width}×${curD.height}` } : {}),
           })
           stopRecovery()
+          isConnected = true
+          if (connectedAtRef.current <= 0) connectedAtRef.current = Date.now()
           setStatus('connected')
           setStatusMsg('')
+          pushStats()
           setTimeout(() => { try { rdWrapRef.current?.focus() } catch { /* */ } }, 60)
+        } else if (msg.type === 'rtt' && typeof msg.ms === 'number' && Number.isFinite(msg.ms) && msg.ms >= 0) {
+          const m = Math.min(9999, msg.ms)
+          netRttMs = netRttMs === null ? m : (netRttMs * 0.6 + m * 0.4)
         } else if (msg.type === 'cursor_data' && msg.rgba_b64 && msg.width > 0 && msg.height > 0 && msg.width <= 128 && msg.height <= 128) {
           try {
             const bin = atob(msg.rgba_b64)
@@ -757,9 +1004,13 @@ export default function RemoteDesktopPane({
 
     return () => {
       disposed = true
+      isConnected = false
+      window.clearInterval(statsTimer)
       clearSettleTimer()
       rdWsRef.current = null
       closeDecoder()
+      setLanStats(null)
+      onStatsRef.current?.(null)
       try { ws.close() } catch { /* */ }
     }
   }, [session.ws_url])
@@ -946,7 +1197,7 @@ export default function RemoteDesktopPane({
   const isRelay = session.mode === 'relay'
   const closeLabel = session.tempShare ? '断开连接' : '关闭远控'
   const connLabel = isLan
-    ? '局域网高速连接'
+    ? '内网直连'
     : isRelay
       ? '公网直连（速度慢，请将两台设备处于同一局域网下可以显著提升速度）'
       : '公网 P2P 直连'
@@ -1012,6 +1263,7 @@ export default function RemoteDesktopPane({
                 {isRelay ? <ErrorOutline sx={{ fontSize: 16, flexShrink: 0 }} /> : <FastBoltIcon size={17} />}
               </Box>
             </Tooltip>
+            {isLan && lanStats && <StreamStatsBar stats={lanStats} darkSurface compact />}
             <Divider orientation="vertical" flexItem sx={{ borderColor: 'rgba(255,255,255,0.16)', my: 0.4 }} />
             <Button
               size="small"

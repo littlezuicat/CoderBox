@@ -69,6 +69,10 @@ struct Config {
     server_key: String,
     password: String,
     force_relay: bool,
+    /// 视频码率上限（kbps），0 = 按连接方式取默认
+    max_kbps: u32,
+    /// 帧率上限，0 = 按连接方式取默认
+    fps: u32,
 }
 
 fn parse_args() -> Result<Config> {
@@ -78,6 +82,8 @@ fn parse_args() -> Result<Config> {
     let mut server_key = String::new();
     let mut password = env::var("MAJING_RD_PW").unwrap_or_default();
     let mut force_relay = false;
+    let mut max_kbps: u32 = 0;
+    let mut fps: u32 = 0;
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
@@ -116,6 +122,18 @@ fn parse_args() -> Result<Config> {
             "--force-relay" => {
                 force_relay = true;
             }
+            "--max-kbps" => {
+                i += 1;
+                if i < args.len() {
+                    max_kbps = args[i].trim().parse().unwrap_or(0);
+                }
+            }
+            "--fps" => {
+                i += 1;
+                if i < args.len() {
+                    fps = args[i].trim().parse().unwrap_or(0);
+                }
+            }
             _ => {}
         }
         i += 1;
@@ -139,7 +157,101 @@ fn parse_args() -> Result<Config> {
         server_key: server_key.trim().to_string(),
         password,
         force_relay,
+        max_kbps,
+        fps,
     })
+}
+
+/// 码率/帧率上限：延迟优先，码率封顶在链路带宽以下，避免排队。
+/// 默认：局域网 30 Mbps / 60 帧，公网 1.2 Mbps / 30 帧（由 Python 按网络档位传入覆盖）。
+fn link_limits(cfg: &Config, is_lan: bool) -> (u32, u32) {
+    let kbps = if cfg.max_kbps > 0 {
+        cfg.max_kbps
+    } else if is_lan {
+        30000
+    } else {
+        1200
+    };
+    let fps = if cfg.fps > 0 {
+        cfg.fps.clamp(1, 120)
+    } else if is_lan {
+        60
+    } else {
+        30
+    };
+    (kbps, fps)
+}
+
+/// 与 RustDesk 1.5.5 `scrap::codec::base_bitrate` 相同：被控端码率 = base_bitrate(宽,高) × 画质倍数
+fn base_bitrate(width: u32, height: u32) -> u32 {
+    const PRESETS: &[(u32, u32, u32)] = &[
+        (640, 480, 400),
+        (800, 600, 500),
+        (1024, 768, 800),
+        (1280, 720, 1000),
+        (1366, 768, 1100),
+        (1440, 900, 1300),
+        (1600, 900, 1500),
+        (1920, 1080, 2073),
+        (2048, 1080, 2200),
+        (2560, 1440, 3000),
+        (3440, 1440, 4000),
+        (3840, 2160, 5000),
+        (7680, 4320, 12000),
+    ];
+    let pixels = width * height;
+    let (pp, pb) = PRESETS
+        .iter()
+        .map(|(w, h, b)| (w * h, *b))
+        .min_by_key(|(pp, _)| if *pp >= pixels { pp - pixels } else { pixels - pp })
+        .unwrap_or((1920 * 1080, 2073));
+    ((pb as f32) * (pixels as f32 / pp as f32)).round().max(1.0) as u32
+}
+
+/// 把码率上限换成 RustDesk 的自定义画质值：倍数 b = ((q>>8)&0xFFF)*2/100，范围 0.2~40。
+/// 这是上限，被控端检测到延迟升高时会自己往下降。
+fn custom_quality(kbps: u32, width: i32, height: i32) -> i32 {
+    let (w, h) = if width > 0 && height > 0 {
+        (width as u32, height as u32)
+    } else {
+        (1920, 1080)
+    };
+    let b = (kbps as f32 / base_bitrate(w, h) as f32).clamp(0.2, 40.0);
+    let v = ((b * 50.0).round() as i32).clamp(10, 2000);
+    v << 8
+}
+
+/// 解码能力：优先显卡硬编（H.265/H.264），4:2:0；不声明 AV1，避免没有显卡时落到很慢的 AV1 软编。
+/// 被控端没有可用的硬编时自动退回 VP9（内存 ≤4G 时 VP8）。
+fn decoding(h265: bool) -> SupportedDecoding {
+    SupportedDecoding {
+        ability_vp9: 1,
+        ability_vp8: 1,
+        ability_h264: 1,
+        ability_av1: 0,
+        ability_h265: if h265 { 1 } else { 0 },
+        prefer: if h265 {
+            supported_decoding::PreferCodec::H265.into()
+        } else {
+            supported_decoding::PreferCodec::H264.into()
+        },
+        prefer_chroma: Chroma::I420.into(),
+        ..Default::default()
+    }
+}
+
+/// 拿到真实分辨率后按它重算画质倍数
+fn quality_message(kbps: u32, fps: u32, width: i32, height: i32) -> Message {
+    let mut m = Misc::new();
+    m.set_option(OptionMessage {
+        image_quality: ImageQuality::NotSet.into(),
+        custom_image_quality: custom_quality(kbps, width, height),
+        custom_fps: fps as i32,
+        ..Default::default()
+    });
+    let mut msg = Message::new();
+    msg.set_misc(m);
+    msg
 }
 
 fn ensure_port(host: &str, default_port: u16) -> String {
@@ -446,44 +558,13 @@ fn build_login_request(cfg: &Config, hash: &Hash, is_lan: bool) -> Message {
         h2.finalize().to_vec()
     };
 
-    let dec = if is_lan {
-        SupportedDecoding {
-            ability_vp9: 1,
-            ability_vp8: 1,
-            ability_h264: 1,
-            ability_av1: 1,
-            ability_h265: 0,
-            prefer: supported_decoding::PreferCodec::VP9.into(),
-            i444: MessageField::some(CodecAbility {
-                vp9: true,
-                av1: true,
-                ..Default::default()
-            }),
-            prefer_chroma: Chroma::I444.into(),
-            ..Default::default()
-        }
-    } else {
-        SupportedDecoding {
-            ability_vp9: 1,
-            ability_vp8: 1,
-            ability_h264: 1,
-            ability_av1: 1,
-            ability_h265: 0,
-            prefer: supported_decoding::PreferCodec::VP9.into(),
-            prefer_chroma: Chroma::I420.into(),
-            ..Default::default()
-        }
-    };
+    let dec = decoding(false);
+    let (kbps, fps) = link_limits(cfg, is_lan);
     let opt = OptionMessage {
-        // 局域网直连：使用 Custom 高码率（250 << 8 => ratio=5.0，约 10~15 Mbps，显著压低拖动/滚动块效应）
-        // 公网连接：Balanced 省带宽 + 主控端 WebGL2 AMD FSR 1.0 超分锐化
-        image_quality: if is_lan {
-            ImageQuality::NotSet.into()
-        } else {
-            ImageQuality::Balanced.into()
-        },
-        custom_image_quality: if is_lan { 250 << 8 } else { 0 },
-        custom_fps: if is_lan { 60 } else { 0 },
+        // 延迟优先：码率封顶在链路带宽以下（先按 1080p 算，拿到真实分辨率后再校准）
+        image_quality: ImageQuality::NotSet.into(),
+        custom_image_quality: custom_quality(kbps, 1920, 1080),
+        custom_fps: fps as i32,
         show_remote_cursor: option_message::BoolOption::Yes.into(),
         disable_audio: option_message::BoolOption::Yes.into(),
         disable_clipboard: option_message::BoolOption::No.into(),
@@ -574,6 +655,8 @@ enum ClientCmd {
     Quality { level: String },
     #[serde(rename = "chroma")]
     Chroma { chroma: String },
+    #[serde(rename = "codec")]
+    Codec { prefer: String },
 }
 
 fn peer_supports_multi_clip(version: &str, platform: &str) -> bool {
@@ -866,31 +949,10 @@ fn cmd_to_rd_message(cmd: ClientCmd, peer_platform: &str, peer_multi_clip: bool)
             });
             msg.set_misc(m);
         }
-        ClientCmd::Chroma { chroma } => {
-            let use_444 = chroma.eq_ignore_ascii_case("i444");
-            let dec = SupportedDecoding {
-                ability_vp9: 1,
-                ability_vp8: 1,
-                ability_h264: 1,
-                ability_av1: 1,
-                ability_h265: 0,
-                prefer: supported_decoding::PreferCodec::VP9.into(),
-                i444: if use_444 {
-                    MessageField::some(CodecAbility {
-                        vp9: true,
-                        av1: true,
-                        ..Default::default()
-                    })
-                } else {
-                    MessageField::none()
-                },
-                prefer_chroma: if use_444 {
-                    Chroma::I444.into()
-                } else {
-                    Chroma::I420.into()
-                },
-                ..Default::default()
-            };
+        ClientCmd::Chroma { .. } | ClientCmd::Codec { .. } => {
+            // chroma：旧前端的 4:4:4 回退请求，现在一律 4:2:0；codec：公网下本机能硬解 H.265 时切过去
+            let h265 = matches!(&cmd, ClientCmd::Codec { prefer } if prefer.eq_ignore_ascii_case("h265"));
+            let dec = decoding(h265);
             let mut m = Misc::new();
             m.set_option(OptionMessage {
                 supported_decoding: MessageField::some(dec),
@@ -1062,10 +1124,13 @@ async fn handle_ws_session(
 
     // Main bidirectional select loop between RustDesk stream and WebView2 WebSocket
     let mut last_rd_rx = std::time::Instant::now();
-    let mut hb_tick = tokio::time::interval(Duration::from_secs(3));
+    let mut hb_tick = tokio::time::interval(Duration::from_secs(2));
     hb_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut hb_seq: i64 = 1;
+    let mut logged_in = false;
+    let mut ping_inflight: Option<(i64, std::time::Instant)> = None;
     let mut peer_platform = String::new();
+    let (link_kbps, link_fps) = link_limits(&cfg, mode == "lan");
     let mut peer_multi_clip = true;
     loop {
         let bytes = if !pending.is_empty() {
@@ -1112,7 +1177,7 @@ async fn handle_ws_session(
                         let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端无响应，连接已中断"}).to_string().into())).await;
                         break;
                     }
-                    if idle >= Duration::from_secs(4) {
+                    if logged_in || idle >= Duration::from_secs(4) {
                         hb_seq = hb_seq.wrapping_add(1);
                         let mut ping = Message::new();
                         ping.set_test_delay(TestDelay {
@@ -1120,6 +1185,7 @@ async fn handle_ws_session(
                             from_client: true,
                             ..Default::default()
                         });
+                        ping_inflight = Some((hb_seq, std::time::Instant::now()));
                         if rd.send(&ping).await.is_err() {
                             let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端连接已中断"}).to_string().into())).await;
                             break;
@@ -1174,6 +1240,21 @@ async fn handle_ws_session(
                         if ws_tx.send(WsMsg::Text(payload.to_string().into())).await.is_err() {
                             break;
                         }
+                        logged_in = true;
+                        // 按当前屏幕的真实分辨率重算码率上限
+                        let cur = pi.displays.get(pi.current_display.max(0) as usize);
+                        let (dw, dh) = cur.map(|d| (d.width, d.height)).unwrap_or((0, 0));
+                        let _ = rd.send(&quality_message(link_kbps, link_fps, dw, dh)).await;
+                        // 建连后立即发一次延迟探测，避免等待首个心跳周期
+                        hb_seq = hb_seq.wrapping_add(1);
+                        let mut ping = Message::new();
+                        ping.set_test_delay(TestDelay {
+                            time: hb_seq,
+                            from_client: true,
+                            ..Default::default()
+                        });
+                        ping_inflight = Some((hb_seq, std::time::Instant::now()));
+                        let _ = rd.send(&ping).await;
                     }
                     _ => {}
                 }
@@ -1205,6 +1286,15 @@ async fn handle_ws_session(
                         ..Default::default()
                     });
                     let _ = rd.send(&echo).await;
+                    if td.last_delay > 0 && ping_inflight.is_none() {
+                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"rtt","ms":td.last_delay}).to_string().into())).await;
+                    }
+                } else if let Some((seq, sent)) = ping_inflight {
+                    if seq == td.time {
+                        ping_inflight = None;
+                        let rtt_ms = sent.elapsed().as_millis().min(9999) as u64;
+                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"rtt","ms":rtt_ms}).to_string().into())).await;
+                    }
                 }
             }
             Some(message::Union::Clipboard(cb)) => {
@@ -1249,6 +1339,7 @@ async fn handle_ws_session(
                             "height": sd.height,
                             "cursor_embedded": sd.cursor_embedded,
                         }).to_string().into())).await;
+                        let _ = rd.send(&quality_message(link_kbps, link_fps, sd.width, sd.height)).await;
                     }
                     Some(misc::Union::CloseReason(reason)) => {
                         let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":reason}).to_string().into())).await;

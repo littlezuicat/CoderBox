@@ -611,6 +611,7 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
 
   const handleRdKey = (e: React.KeyboardEvent<HTMLDivElement>, down: boolean) => {
     if (status !== 'connected') return
+    if (e.nativeEvent.isComposing) return
     e.preventDefault()
     e.stopPropagation()
     const mods: number[] = []
@@ -629,8 +630,9 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
       if (e.ctrlKey || e.altKey || e.metaKey) {
         const ch = e.key.toLowerCase().charCodeAt(0)
         sendRdCmd({ type: 'key', down, chr: ch, modifiers: mods })
-      } else if (cp > 0) {
-        sendRdCmd({ type: 'key', down, unicode: cp, modifiers: mods })
+      } else if (down && cp > 0) {
+        // RustDesk 服务端对 KeyEvent::Unicode 无视 down 标志直接输入字符，因此仅在 keydown 发送一次，避免松键再多打一个字符
+        sendRdCmd({ type: 'key', down: true, press: true, unicode: cp, modifiers: [] })
       }
     }
   }

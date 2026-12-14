@@ -1850,6 +1850,43 @@ def _local_caller_identity():
     return name, avatar
 
 
+def _launch_linux_rdesk_hud(c, caller_name, caller_avatar):
+    """在远端 Linux X11 桌面后台拉起码境控制悬浮栏并隐藏 RustDesk 原生 --cm 弹窗（零额外安装包、不阻塞连接启动）。"""
+    try:
+        from majing.core import rdesk_hud
+        av_b64, av_sz = _local_caller_avatar_rgb(caller_avatar, size=48)
+        payload = json.dumps({
+            "ver": rdesk_hud.LINUX_HUD_VER,
+            "info": {
+                "name": str(caller_name or "码境用户").strip() or "码境用户",
+                "avatar_rgb": av_b64,
+                "avatar_size": av_sz,
+                "ts": time.time(),
+            },
+            "script": rdesk_hud.LINUX_HUD_SCRIPT,
+        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        boot = (
+            "import json,os,signal,subprocess,sys; "
+            "d=json.loads(sys.stdin.read()); "
+            "cd=os.path.join(os.path.expanduser('~'),'.cache'); os.makedirs(cd,exist_ok=True); "
+            "ip=os.path.join(cd,'majing_rdesk_hud.json'); sp=os.path.join(cd,'majing_rdesk_hud.py'); pp=os.path.join(cd,'majing_rdesk_hud.pid'); "
+            "tp=ip+'.tmp'; open(tp,'w',encoding='utf-8').write(json.dumps(d['info'],ensure_ascii=False)); os.replace(tp,ip); "
+            "tag='# MAJING_LINUX_HUD_VER='+str(d['ver']); "
+            "need_write=(not os.path.isfile(sp)) or (tag not in open(sp,encoding='utf-8',errors='ignore').read(256)); "
+            "need_write and open(sp,'w',encoding='utf-8').write(d['script']); "
+            "alive=False\n"
+            "if os.path.isfile(pp) and not need_write:\n"
+            "  try:\n"
+            "    pid=int(open(pp).read().strip()); os.kill(pid,0); alive=True\n"
+            "  except Exception: pass\n"
+            "if not alive:\n"
+            "  subprocess.Popen(['python3',sp],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)\n"
+        )
+        _run_stdin(c, "python3 -c " + shlex.quote(boot), payload, timeout=10)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
 def _local_caller_avatar_rgb(avatar_url, size=48):
     """预先在本机下载并渲染圆形抗锯齿头像（48×48 RGB24，约 9 KB），随 /prep 直接发给远端轻量组件，即使远端断网也能显示真实头像。"""
     url = str(avatar_url or "").strip()
@@ -2613,6 +2650,8 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 rd_id = m_id.group(1)
                 pub_ip = m_pub.group(1) if m_pub else ""
                 rd_pw = sess_pw if (m_pwok and m_pwok.group(1) == "1") else ""
+                # 异步拉起远端 Linux 码境悬浮控制栏并隐藏 RustDesk 原生 --cm 弹窗（零额外连接延迟）
+                threading.Thread(target=_launch_linux_rdesk_hud, args=(c, caller_name, caller_avatar), daemon=True).start()
                 lan_ips = []
                 if m_lans:
                     for tok in m_lans.group(1).split():

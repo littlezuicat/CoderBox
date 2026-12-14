@@ -50,7 +50,7 @@ import { Switch } from '../components/base-switch'
 import { HostDialogLayout, InfoTip, rounded, Row, Segment } from '../components/common'
 import { EnhancedCard } from '../components/enhanced-card'
 import { GpuBars, GpuBoard, GpuMini, TrainingSetup, useGpu } from '../components/gpu-board'
-import RemoteDesktopPane, { FastBoltIcon, type EmbeddedDesktopSession } from '../components/remote-desktop-pane'
+import RemoteDesktopPane, { ActiveRdeskIcon, FastBoltIcon, StreamStatsBar, type EmbeddedDesktopSession, type StreamStats } from '../components/remote-desktop-pane'
 import SysInfoBar, { SysInfoBadge, type SysInfo } from '../components/sysinfo-bar'
 import { CUR_DIR } from '../ide/explorer'
 import IdePane from '../ide/ide-pane'
@@ -1643,6 +1643,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const [deskView, setDeskView] = useState<Record<string, boolean>>({})                          // 当前主机右侧红框是否显示远程桌面
   const [deskClosing, setDeskClosing] = useState<Record<string, boolean>>({})                    // 主动关闭远控时的过渡退场动画态
   const [deskReconn, setDeskReconn] = useState<Record<string, { active: boolean; remainingSec: number; attempt: number }>>({})
+  const [deskStats, setDeskStats] = useState<Record<string, StreamStats>>({})
   const [deskFs, setDeskFs] = useState<string>('')                                               // 当前处于全屏远控的主机别名
   const [rdToast, setRdToast] = useState('')                                                     // 右上角轻提示（如未检测到远程桌面）
   const closeTimersRef = useRef<Record<string, number>>({})
@@ -1866,6 +1867,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     const isTemp = Boolean(deskSessions[alias]?.tempShare || hostsRef.current.find((h) => h.alias === alias)?.temp_share)
     setDeskFs((f) => (f === alias ? '' : f))
     setDeskReconn((m) => { if (!m[alias]) return m; const n = { ...m }; delete n[alias]; return n })
+    setDeskStats((m) => { if (!m[alias]) return m; const n = { ...m }; delete n[alias]; return n })
     if (toastMsg) setRdToast(toastMsg)
     // 立即通知后端释放远控进程（临时会话同时断开 SSH/终端/文件、撤销远端临时密钥并移除主机），不阻塞前台退场动画
     const closePromise = api.rdesk_close(alias, stopRemote, isTemp).catch(() => {})
@@ -2095,9 +2097,17 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                         sx={{ p: 0.2, mr: 0.25, ml: -0.35, flexShrink: 0 }}
                       />
                     )}
-                    <Tooltip title={!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}>
-                      <Box sx={{ width: 9, height: 9, borderRadius: '50%', flexShrink: 0, mr: 0.8, bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled', opacity: c?.st === 'bad' ? 0.55 : 1, animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } } }} />
-                    </Tooltip>
+                    {deskSessions[h.alias] ? (
+                      <Tooltip title={deskReconn[h.alias]?.active ? '远程桌面重连中…' : '正在远程桌面控制'}>
+                        <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center' }}>
+                          <ActiveRdeskIcon reconnecting={!!deskReconn[h.alias]?.active} />
+                        </Box>
+                      </Tooltip>
+                    ) : (
+                      <Tooltip title={!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}>
+                        <Box sx={{ width: 9, height: 9, borderRadius: '50%', flexShrink: 0, mr: 0.8, bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled', opacity: c?.st === 'bad' ? 0.55 : 1, animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } } }} />
+                      </Tooltip>
+                    )}
                     <Box sx={{ flex: 1, minWidth: 0 }}>
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6 }}>
                         <Tooltip title={h.remark ? `${h.remark}（${h.alias}）` : ''} disableHoverListener={!h.remark}>
@@ -2422,32 +2432,36 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                   const isLan = ds.mode === 'lan'
                   const isRelay = ds.mode === 'relay'
                   const label = isLan
-                    ? '局域网高速连接'
+                    ? '内网直连'
                     : isRelay
                       ? '公网直连（速度慢，请将两台设备处于同一局域网下可以显著提升速度）'
                       : '公网 P2P 直连'
                   const detail = [
-                    isLan ? '局域网源头高清（Best 码率 · 物理像素渲染）' : isRelay ? '公网中转 · AMD FSR 1.0 实时超分锐化' : '公网 P2P · AMD FSR 1.0 实时超分锐化',
+                    isLan ? '内网直连源头高清（Best 码率 · 物理像素渲染）' : isRelay ? '公网中转 · AMD FSR 1.0 实时超分锐化' : '公网 P2P · AMD FSR 1.0 实时超分锐化',
                     ds.peer_ip,
                     ds.codec,
                     ds.res,
                   ].filter(Boolean).join(' · ')
+                  const st = isLan ? deskStats[cur.alias] : null
                   return (
-                    <Tooltip title={isRelay ? `${label}${detail ? `（${detail}）` : ''}` : detail || label}>
-                      <Box sx={(th) => ({
-                        display: 'inline-flex', alignItems: 'center', gap: 0.45, minWidth: 0,
-                        px: 0.85, py: 0.2, borderRadius: 999,
-                        color: isRelay ? 'warning.main' : 'primary.main',
-                        bgcolor: alpha(isRelay ? th.palette.warning.main : th.palette.primary.main, dark ? 0.16 : 0.09),
-                      })}>
-                        {isRelay
-                          ? <ErrorOutline sx={{ fontSize: 15, flexShrink: 0 }} />
-                          : <FastBoltIcon size={16} />}
-                        <Typography variant="caption" noWrap sx={{ fontWeight: 600, color: 'inherit', minWidth: 0 }}>
-                          {label}
-                        </Typography>
-                      </Box>
-                    </Tooltip>
+                    <>
+                      <Tooltip title={isRelay ? `${label}${detail ? `（${detail}）` : ''}` : detail || label}>
+                        <Box sx={(th) => ({
+                          display: 'inline-flex', alignItems: 'center', gap: 0.45, minWidth: 0, flexShrink: isLan ? 0 : 1,
+                          px: 0.85, py: 0.2, borderRadius: 999,
+                          color: isRelay ? 'warning.main' : 'primary.main',
+                          bgcolor: alpha(isRelay ? th.palette.warning.main : th.palette.primary.main, dark ? 0.16 : 0.09),
+                        })}>
+                          {isRelay
+                            ? <ErrorOutline sx={{ fontSize: 15, flexShrink: 0 }} />
+                            : <FastBoltIcon size={16} />}
+                          <Typography variant="caption" noWrap sx={{ fontWeight: 600, color: 'inherit', minWidth: 0 }}>
+                            {label}
+                          </Typography>
+                        </Box>
+                      </Tooltip>
+                      {st && <StreamStatsBar stats={st} darkSurface={dark} />}
+                    </>
                   )
                 })()}
                 {!deskView[cur.alias] && note && <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0 }}>· {note}</Typography>}
@@ -2520,6 +2534,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                     onReconnectingChange={(info) => setDeskReconn((m) => (info.active ? { ...m, [a]: info } : (() => { if (!m[a]) return m; const n = { ...m }; delete n[a]; return n })()))}
                     onClose={(stopRemote) => closeDesktop(a, stopRemote)}
                     onMeta={(meta) => setDeskSessions((m) => (m[a] ? { ...m, [a]: { ...m[a], ...meta } } : m))}
+                    onStats={(st) => setDeskStats((m) => (st ? { ...m, [a]: st } : (() => { if (!m[a]) return m; const n = { ...m }; delete n[a]; return n })()))}
                   />
                 ))}
               </Box>

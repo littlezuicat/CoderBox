@@ -240,10 +240,6 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
             <ErrorOutlineRounded sx={{ fontSize: 38, color: 'warning.main', opacity: 0.9 }} />
             <Typography sx={{ fontSize: 15, fontWeight: 700, color: 'text.primary' }}>无法打开 {base(cur)}</Typography>
             <Typography sx={{ fontSize: 13.5, color: 'text.secondary', textAlign: 'center', maxWidth: 460, lineHeight: 1.6 }}>{f.error || '读取文件失败'}</Typography>
-            <Box sx={{ display: 'flex', gap: 1, mt: 0.6 }}>
-              <Button size="small" variant="outlined" onClick={() => openFile(cur, true)} sx={{ borderRadius: 2, px: 1.8 }}>重试</Button>
-              <Button size="small" color="inherit" onClick={() => close(cur)} sx={{ borderRadius: 2, px: 1.8, color: 'text.secondary' }}>关闭标签</Button>
-            </Box>
           </Box>
         )}
         {cur && f?.model && (f.saveErr || f.saving) && (

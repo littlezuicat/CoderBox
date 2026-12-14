@@ -658,7 +658,7 @@ class _Iface(paramiko.ServerInterface):
 
     def check_channel_exec_request(self, channel, command):
         self.srv._tag(self.sid, "命令")
-        threading.Thread(target=self.srv._exec, args=(channel, command.decode("utf-8", "replace")), daemon=True).start()
+        threading.Thread(target=self.srv._exec, args=(channel, command.decode("utf-8", "replace"), self.sid), daemon=True).start()
         return True
 
     def check_channel_env_request(self, channel, name, value):
@@ -800,13 +800,16 @@ class ShareServer:
         self.log.append({"t": time.time(), "text": text})
         del self.log[:-30]
 
-    def _approve_locked(self, uid, username, name, avatar):
+    def _approve_locked(self, uid, username, name, avatar, mode="temp"):
         prev = self._approved.get(uid) or {}
+        prev_mode = prev.get("mode") or ""
+        final_mode = "permanent" if (mode == "permanent" or prev_mode == "permanent") else (mode or "temp")
         self._approved[uid] = {
             "uid": uid, "username": username, "name": name or username,
             "avatar": avatar or prev.get("avatar") or "",
             "ts": prev.get("ts") or time.time(),
             "keys": list(prev.get("keys") or []),
+            "mode": final_mode,
         }
         if settings.get("share_auto_start", False):
             _save_approved(self._approved)
@@ -913,7 +916,7 @@ class ShareServer:
             req["decision"] = bool(allow)
             label = req["name"] or req["username"]
             if allow:
-                self._approve_locked(req["uid"], req["username"], req["name"], req["avatar"])
+                self._approve_locked(req["uid"], req["username"], req["name"], req["avatar"], mode="temp")
                 self._note("已允许码境用户 %s（%s）连接" % (label, req["username"]))
             else:
                 self._note("已拒绝码境用户 %s 的连接请求" % label)
@@ -921,28 +924,41 @@ class ShareServer:
         self._changed()
         return {"ok": True, **self.info()}
 
-    def revoke(self, uid):
+    def revoke(self, uid, extra_keys=None):
         """取消某个用户的授权：断开其所有活跃会话、移出已授权列表，并删除其临时公钥。"""
         uid = str(uid or "").strip()
+        extra = [str(k).strip() for k in (extra_keys or []) if isinstance(k, str) and str(k).strip()]
         with self._lock:
             ent = self._approved.pop(uid, None)
             _clear_approved_file()
-            if ent:
-                _remove_keys_from_auth_file(ent.get("keys") or [])
-                uname = ent.get("username") or ""
-                for v in list(self.sessions.values()):
-                    if v.get("uid") == uid or (uname and v.get("who") == uname):
-                        try:
-                            v["transport"].close()
-                        except Exception:
-                            pass
-                try:
-                    from majing.core import rdesk
-                    rdesk.stop_host()                          # 撤销授权时立刻断开并轮换远程桌面临时密码
-                except Exception:                              # noqa: BLE001
-                    pass
+            keys_to_remove = list((ent or {}).get("keys") or []) + extra
+            if keys_to_remove:
+                _remove_keys_from_auth_file(keys_to_remove)
+            uname = (ent or {}).get("username") or ""
+            closed_any = False
+            for v in list(self.sessions.values()):
+                if (uid and v.get("uid") == uid) or (uname and v.get("who") == uname):
+                    closed_any = True
+                    try:
+                        v["transport"].close()
+                    except Exception:
+                        pass
+            if ent or closed_any or keys_to_remove:
+                other_remote = any(
+                    not self._is_self(v) and v.get("uid") != uid and (not uname or v.get("who") != uname)
+                    for v in self.sessions.values()
+                )
+                if not other_remote:
+                    try:
+                        from majing.core import rdesk
+                        rdesk.stop_host()                      # 撤销授权时立刻断开并轮换远程桌面临时密码
+                    except Exception:                          # noqa: BLE001
+                        pass
                 self._temp_pw = _gen_temp_pw()
-                self._note("已取消码境用户 %s 的授权" % (ent.get("name") or uname or uid))
+                if ent:
+                    self._note("已取消码境用户 %s 的授权" % (ent.get("name") or uname or uid))
+                else:
+                    self._note("临时会话已断开并清理临时密钥")
         self._changed()
         return {"ok": True, **self.info()}
 
@@ -1036,6 +1052,7 @@ class ShareServer:
                 "who": meta.get("who", ""), "uid": meta.get("uid", ""),
                 "name": meta.get("name", ""), "avatar": meta.get("avatar", ""),
                 "self": bool(meta.get("self")),
+                "auth_mode": meta.get("auth_mode") or ("permanent" if meta.get("self") else ""),
             }
             label = meta.get("name") or meta.get("who") or ip
             self._note("%s 已连接" % label)
@@ -1098,7 +1115,7 @@ class ShareServer:
             if not self.on or self._stop.is_set():
                 return False
             # 认得这把公钥就是自己账号的设备：直接标记 self。刚启动时本机还没拿到账号 uid（my_uid 为空），只靠 uid 比对会被当成“有人连上”
-            self._pend_meta[sid] = {"uid": uid, "who": "同账号设备", "name": "同账号设备（内网 %s）" % ip, "avatar": "", "self": True}
+            self._pend_meta[sid] = {"uid": uid, "who": "同账号设备", "name": "同账号设备（内网 %s）" % ip, "avatar": "", "self": True, "auth_mode": "permanent"}
         return True
 
     def _is_self(self, meta):
@@ -1135,34 +1152,42 @@ class ShareServer:
         with self._lock:
             if not self.on or self._stop.is_set():
                 return False
-            # 已授权过：直接放行，不再弹窗
+            # 已授权过：若带了密码则校验长期密码升级，否则直接沿用已有授权模式放行
             if uid in self._approved:
                 ent = self._approved[uid]
+                if unattended_pw:
+                    cur_temp = self._temp_pw
+                    if has_unattended_password() and verify_unattended_password(unattended_pw):
+                        ent["mode"] = "permanent"
+                    elif not (cur_temp and hmac.compare_digest(unattended_pw.encode("utf-8"), cur_temp.encode("utf-8"))):
+                        self._note("拒绝码境用户 %s：密码不正确" % (name or uname))
+                        return False
                 if name and ent.get("name") != name:
                     ent["name"] = name
                 if avatar and ent.get("avatar") != avatar:
                     ent["avatar"] = avatar
                 if uname and ent.get("username") != uname:
                     ent["username"] = uname
-                self._pend_meta[sid] = {"uid": uid, "who": uname, "name": ent["name"], "avatar": ent["avatar"]}
+                amode = ent.get("mode") or ("permanent" if self._same_account(uid) else "temp")
+                self._pend_meta[sid] = {"uid": uid, "who": uname, "name": ent["name"], "avatar": ent["avatar"], "auth_mode": amode}
                 return True
             # 同一个码境账号的另一台设备（中转已核验身份）：直接放行，不弹窗
             if self._same_account(uid):
-                self._approve_locked(uid, uname, name, avatar)
-                self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar}
+                self._approve_locked(uid, uname, name, avatar, mode="permanent")
+                self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar, "auth_mode": "permanent"}
                 self._note("同账号设备经公网中转连入")
                 pw_authed = True
             # 若对方带了密码：匹配临时密码或长期密码直接授权放行（不弹窗）；密码错直接拒绝（不弹窗）
             elif unattended_pw:
                 cur_temp = self._temp_pw
                 if cur_temp and hmac.compare_digest(unattended_pw.encode("utf-8"), cur_temp.encode("utf-8")):
-                    self._approve_locked(uid, uname, name, avatar)
-                    self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar}
+                    self._approve_locked(uid, uname, name, avatar, mode="temp")
+                    self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar, "auth_mode": "temp"}
                     self._note("码境用户 %s 通过临时密码连入" % (name or uname))
                     pw_authed = True
                 elif has_unattended_password() and verify_unattended_password(unattended_pw):
-                    self._approve_locked(uid, uname, name, avatar)
-                    self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar}
+                    self._approve_locked(uid, uname, name, avatar, mode="permanent")
+                    self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar, "auth_mode": "permanent"}
                     self._note("码境用户 %s 通过长期密码连入" % (name or uname))
                     pw_authed = True
                 else:
@@ -1206,7 +1231,7 @@ class ShareServer:
             else:
                 ok = bool(req["decision"]) and self.on and not self._stop.is_set()
             if ok:
-                self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar}
+                self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar, "auth_mode": "temp"}
         if timed_out_changed:
             self._changed()
         return ok
@@ -1248,8 +1273,8 @@ class ShareServer:
                 except Exception:                           # noqa: BLE001
                     ok_key = False
                 if ok_key:
-                    self._approve_locked(uid, uname, name, avatar)
-                    self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar}
+                    self._approve_locked(uid, uname, name, avatar, mode="permanent")
+                    self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar, "auth_mode": "permanent"}
                     return True
             if ent is None:
                 return False                                # 未经本机点击授权（或已关闭重开/被撤销）：拒绝密钥登录
@@ -1265,6 +1290,7 @@ class ShareServer:
                 "uid": ent["uid"], "who": ent["username"],
                 "name": name or ent.get("name") or ent["username"],
                 "avatar": avatar or ent.get("avatar") or "",
+                "auth_mode": ent.get("mode") or ("permanent" if self._same_account(ent["uid"]) else "temp"),
             }
             return True
 
@@ -1456,10 +1482,52 @@ class ShareServer:
                 except Exception:
                     pass
 
-    def _exec(self, ch, cmd):
+    def _session_auth_info(self, sid):
+        with self._lock:
+            meta = self.sessions.get(sid) or self._pend_meta.get(sid) or {}
+            uid = str(meta.get("uid") or "").strip()
+            ent = self._approved.get(uid) if uid else None
+            is_self = self._is_self(meta)
+            mode = str(meta.get("auth_mode") or (ent.get("mode") if ent else "") or ("permanent" if is_self else "temp"))
+            return uid, mode, is_self
+
+    def _exec(self, ch, cmd, sid=None):
         stripped = (cmd or "").strip()
+        if stripped == "__MAJING_SHARE_MODE__":
+            _uid, auth_mode, _is_self = self._session_auth_info(sid)
+            try:
+                ch.sendall((json.dumps({"ok": True, "auth_mode": auth_mode}, ensure_ascii=False) + "\n").encode("utf-8"))
+                ch.shutdown_write()
+                ch.send_exit_status(0)
+                ch.close()
+            except Exception:
+                pass
+            return
+        if stripped.startswith("__MAJING_SHARE_DISCONNECT__"):
+            arg_str = stripped[len("__MAJING_SHARE_DISCONNECT__"):].strip()
+            pub_blob = ""
+            if arg_str.startswith("{"):
+                try:
+                    ao = json.loads(arg_str)
+                    if isinstance(ao, dict):
+                        pub_blob = _extract_key_blob(str(ao.get("pub") or "")) or str(ao.get("pub") or "").strip()
+                except Exception:                            # noqa: BLE001
+                    pass
+            uid, auth_mode, is_self = self._session_auth_info(sid)
+            do_revoke = bool(uid) and (not is_self) and auth_mode == "temp"
+            try:
+                ch.sendall((json.dumps({"ok": True, "revoked": do_revoke}, ensure_ascii=False) + "\n").encode("utf-8"))
+                ch.shutdown_write()
+                ch.send_exit_status(0)
+                ch.close()
+            except Exception:
+                pass
+            if do_revoke:
+                threading.Thread(target=self.revoke, args=(uid, [pub_blob] if pub_blob else None), daemon=True).start()
+            return
         if stripped.startswith("__MAJING_RDESK_PREP__"):
             # 已授权主控请求远程桌面参数：按需启动隔离便携 RustDesk 宿主并返回一次性会话密码与网络信息（兼容 JSON 反向内网直连参数）
+            _uid, auth_mode, _is_self = self._session_auth_info(sid)
             arg_str = stripped[len("__MAJING_RDESK_PREP__"):].strip()
             caller_ip, caller_lans, rev_port, rev_tok = "", [], 0, ""
             caller_name, caller_avatar = "", ""
@@ -1487,6 +1555,8 @@ class ShareServer:
                     caller_name=caller_name,
                     caller_avatar=caller_avatar,
                 )
+                if isinstance(res, dict) and res.get("ok"):
+                    res["auth_mode"] = auth_mode
             except Exception as e:                             # noqa: BLE001
                 res = {"ok": False, "error": "启动远程桌面失败：%s" % e}
             try:

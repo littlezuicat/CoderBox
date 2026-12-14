@@ -228,9 +228,62 @@ def _addrs_for(alias, host, port):
     return [primary] + rest
 
 
+def _temp_shares_path():
+    return os.path.join(_data_dir(), "temp_shares.json")
+
+
+def _load_temp_shares():
+    try:
+        with open(_temp_shares_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:                                        # noqa: BLE001
+        return {}
+
+
+def _save_temp_shares(d):
+    p = _temp_shares_path()
+    tmp = p + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def is_temp_share(alias):
+    alias = (alias or "").strip()
+    if not alias:
+        return False
+    with _LOCK:
+        return alias in _load_temp_shares()
+
+
+def mark_temp_share(alias, meta=None):
+    alias = (alias or "").strip()
+    if not alias:
+        return
+    with _LOCK:
+        d = _load_temp_shares()
+        d[alias] = {**(meta or {}), "ts": time.time()}
+        _save_temp_shares(d)
+
+
+def unmark_temp_share(alias):
+    alias = (alias or "").strip()
+    if not alias:
+        return
+    with _LOCK:
+        d = _load_temp_shares()
+        if d.pop(alias, None) is not None:
+            _save_temp_shares(d)
+
+
 def list_hosts():
     lines, _ = _read_lines()
     pw = _load_pw()
+    temp_map = _load_temp_shares()
     hosts = []
     for s, e, pats in _blocks(lines):
         if len(pats) != 1 or any(c in pats[0] for c in "*?!") or _hidden(pats[0]):
@@ -250,6 +303,7 @@ def list_hosts():
             "identity": ident, "has_password": alias in pw, "common_key": common,
             "managed": s > 0 and lines[s - 1].strip() == MARK,
             "auto": any(a["host"].lower().endswith(".rev.majing") for a in addrs),     # 自动发现的同账号设备（devdisco）
+            "temp_share": alias in temp_map,                                          # 经临时密码/弹窗授权建立的临时共享会话（断开即清除）
         })
     return hosts
 
@@ -391,6 +445,8 @@ def delete_host(alias):
         if pool_d.pop(alias, None) is not None:
             _store_pool(pool_d)
         _put_status(alias, None)
+    unmark_temp_share(alias)
+    drop_exec(alias)
     _drop(alias)
     return True
 
@@ -861,15 +917,18 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
     wan_limit = relay and devdisco.is_auto_host(p)        # 同账号设备走公网中转：限速 1 Mbps，别挤占中转带宽
     user = (p.get("user") or getpass.getuser()).partition("+")[0] if relay else (p.get("user") or getpass.getuser())
     attempts = []
+    explicit_share_pw = bool(relay and allow_ask and (p.get("unattended_pw") or "").strip())
+    if explicit_share_pw:
+        attempts.append(("share_ask", None))
     if use_key:
         for kp in _key_candidates(p):
             attempts.append(("key", kp))
-    if relay:
+    if relay and not explicit_share_pw:
         if allow_ask:
             attempts.append(("share_ask", None))
         elif use_password:
             attempts.append(("share_check", None))
-    elif use_password and p.get("password"):
+    elif not relay and use_password and p.get("password"):
         attempts.append(("password", None))
     if not attempts:
         raise AuthError("这个主机还没有密码，也没有可用的私钥。")
@@ -1487,12 +1546,14 @@ def setup_key_for(alias, on_step=None):
             b = bind_relay_key(key_path())
             log.info("  第2b步 公钥已绑定到码境账号 %s", b.get("username") or "")
         pub = _pub_line()
+        key_added = False
         if via == "key" and _verify_key(p):
             log.info("  通用密钥本来就能登录，跳过写入")
         else:
             if on_step:
                 on_step("key_write")
             _install_pub(c, pub, os_name)
+            key_added = True
             log.info("  第3步 公钥已写入 authorized_keys")
             if on_step:
                 on_step("key_verify")
@@ -1524,12 +1585,121 @@ def setup_key_for(alias, on_step=None):
         clear_password(alias)
         log.info("  第5b步 已清除共享一次性密码（改用密钥登录）")
     log.info("配置通用密钥 [%s] 完成", alias)
-    return {"ok": True}
+    return {"ok": True, "key_added": key_added}
+
+
+def _query_share_mode(c):
+    """查询被控端本次共享会话的鉴权模式（temp = 临时密码/弹窗允许；permanent = 长期密码/同账号）。旧版被控端返回空串。"""
+    try:
+        code, out, _ = _run(c, "__MAJING_SHARE_MODE__", timeout=5)
+        raw = (out or "").strip()
+        if code == 0 and raw.startswith("{"):
+            d = json.loads(raw)
+            m = str(d.get("auth_mode") or "").strip()
+            if m in ("temp", "permanent"):
+                return m
+    except Exception:                                        # noqa: BLE001
+        pass
+    return ""
+
+
+def _remove_pub_fallback(c, pub, os_name):
+    """兼容旧版被控端（不支持 __MAJING_SHARE_DISCONNECT__）：从对方 authorized_keys 移除本次写入的临时公钥。"""
+    if not pub:
+        return
+    try:
+        if os_name != "Windows":
+            cmd = (
+                "f=~/.ssh/authorized_keys; [ -f \"$f\" ] && "
+                "grep -vxF %s \"$f\" > \"$f.mjtmp\" 2>/dev/null; "
+                "[ -f \"$f.mjtmp\" ] && mv -f \"$f.mjtmp\" \"$f\" && chmod 600 \"$f\""
+            ) % shlex.quote(pub)
+            _run(c, cmd, timeout=6)
+        else:
+            ps = (
+                "$k='%s'; $f=Join-Path $env:USERPROFILE '.ssh\\authorized_keys'; "
+                "if(Test-Path $f){ $ls=@(Get-Content $f | Where-Object { $_.Trim() -ne $k }); "
+                "Set-Content -Path $f -Value $ls -Encoding ascii }"
+            ) % pub.replace("'", "''")
+            _run(c, _ps_cmd(ps), timeout=8)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def disconnect_temp_share(alias, remote=True):
+    """彻底断开临时共享会话：关桌面、通知被控端撤销授权并删远端临时公钥、关本机终端与 SSH/SFTP 连接、从左侧主机列表移除。"""
+    alias = (alias or "").strip()
+    if not alias:
+        return {"ok": True}
+    try:
+        from majing.core import rdesk
+        rdesk.close_embedded_client(alias)
+    except Exception:                                        # noqa: BLE001
+        pass
+    meta = _load_temp_shares().get(alias) or {}
+    pub_line = ""
+    pub_blob = ""
+    try:
+        pub_line = _pub_line()
+        parts = pub_line.split()
+        if len(parts) >= 2:
+            pub_blob = "%s %s" % (parts[0], parts[1])
+    except Exception:                                        # noqa: BLE001
+        pass
+    if remote:
+        c = None
+        owned = False
+        try:
+            with _LOCK:
+                ent = _POOL.get(alias)
+                c = ent[0] if (ent and ent[0].get_transport() and ent[0].get_transport().is_active()) else None
+                if c is None:
+                    ex = _EXEC.get(alias)
+                    c = ex if (ex and ex.get_transport() and ex.get_transport().is_active()) else None
+            if c is None:
+                try:
+                    c, _ = connect(_params(alias), timeout=4)
+                    owned = True
+                except Exception:                            # noqa: BLE001
+                    c = None
+            if c is not None:
+                arg = json.dumps({"pub": pub_blob}, separators=(",", ":"))
+                code, out, _ = _run(c, "__MAJING_SHARE_DISCONNECT__ " + arg, timeout=4)
+                handled = False
+                if code == 0 and (out or "").strip().startswith("{"):
+                    try:
+                        handled = bool(json.loads((out or "").strip()).get("ok"))
+                    except Exception:                        # noqa: BLE001
+                        handled = False
+                if not handled and meta.get("key_added") and pub_line:
+                    _remove_pub_fallback(c, pub_line, detect_os(c))
+        except Exception:                                    # noqa: BLE001
+            pass
+        finally:
+            if owned and c is not None:
+                _close_quiet(c)
+    try:
+        term_close_alias(alias)
+    except Exception:                                        # noqa: BLE001
+        pass
+    _WIN_AGENT_CACHE.pop(alias, None)
+    delete_host(alias)
+    return {"ok": True, "disconnected": True}
+
+
+def cleanup_temp_shares(remote=False):
+    """启动或退出时清理残留的临时共享主机条目，确保临时会话不会残留在左侧主机列表。"""
+    aliases = list(_load_temp_shares().keys())
+    for al in aliases:
+        try:
+            disconnect_temp_share(al, remote=remote)
+        except Exception:                                    # noqa: BLE001
+            unmark_temp_share(al)
 
 
 def connect_share(code, alias="", password="", on_step=None):
     """主控连接一台共享设备（coderland -ssh <用户ID或用户名> 与工具箱界面共用）：
-    校验码境登录 → 连接并等待对方点击「允许」授权（已授权则直接通过）→ 保存主机备注（别名）→ 绑定公钥并自动配置免密密钥。"""
+    校验码境登录 → 连接并等待对方点击「允许」授权（已授权或带密码直接通过）→ 识别临时/长期模式 → 保存主机备注 → 绑定公钥并自动配置免密密钥。"""
     from majing import APP_VERSION
     from majing.core import sharetunnel
 
@@ -1551,11 +1721,12 @@ def connect_share(code, alias="", password="", on_step=None):
 
     host, port = sharetunnel.CFG["host"], int(sharetunnel.CFG["port"])
     existing = find_share_host(code)
+    existing_permanent = bool(existing and not is_temp_share(existing["alias"]))
     for h in list_hosts():
         if h["alias"] == alias and not (is_share_relay(h.get("host"), h.get("port")) and (h.get("user") or "").partition("+")[0].lower() == code.lower()):
             return {"ok": False, "error": "备注“%s”已被另一台主机占用，请换一个备注。" % alias}
 
-    # 2) 连接（已有有效密钥直接通过；带无人值守密码直接验证；否则在对方界面弹窗等待点击「允许」）
+    # 2) 连接（带密码时优先核验密码；无密码时先试已有密钥再弹窗等待对方点击「允许」）并探测本次是临时会话还是长期密码会话
     if on_step:
         on_step("approve")
     test_p = {
@@ -1563,9 +1734,22 @@ def connect_share(code, alias="", password="", on_step=None):
         "unattended_pw": (password or "").strip(),
         "identity": (existing or {}).get("identity", ""), "allow_ask": True,
     }
-    r = test(test_p)
+    try:
+        r, _rows = probe_all(test_p, timeout=8)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    c_probe = r.pop("_client", None)
     if not r.get("ok"):
         return {"ok": False, "need_login": bool(r.get("need_login")), "error": r.get("error") or "连接失败。"}
+    share_mode = ""
+    if c_probe is not None:
+        try:
+            share_mode = _query_share_mode(c_probe)
+        finally:
+            _close_quiet(c_probe)
+    if share_mode not in ("temp", "permanent"):
+        share_mode = "permanent" if existing_permanent else "temp"
+    is_temp = (share_mode == "temp")
 
     # 3) 保存主机配置并应用备注（别名）
     if on_step:
@@ -1582,10 +1766,20 @@ def connect_share(code, alias="", password="", on_step=None):
     if on_step:
         on_step("key")
     kr = setup_key_for(alias, on_step=on_step)
+    if is_temp:
+        if old_alias and old_alias != alias:
+            unmark_temp_share(old_alias)
+        mark_temp_share(alias, {"code": code, "key_added": bool(kr.get("key_added")), "existed_before": existing_permanent})
+    else:
+        unmark_temp_share(alias)
+        if old_alias and old_alias != alias:
+            unmark_temp_share(old_alias)
     saved = next((x for x in list_hosts() if x["alias"] == alias), saved)
-    note = ("已连接并配好免密密钥，可直接 ssh %s" % alias) if kr.get("ok") else ("已连接，但密钥配置未完成：%s" % kr.get("error", ""))
+    saved["temp_share"] = is_temp
+    note = ("已建立临时连接（断开连接后自动清理）" if is_temp else ("已连接并配好免密密钥，可直接 ssh %s" % alias)) if kr.get("ok") else ("已连接，但密钥配置未完成：%s" % kr.get("error", ""))
     return {
         "ok": True, "host": saved, "alias": alias, "code": code,
+        "share_mode": share_mode, "temp_share": is_temp,
         "account": st.get("username") or st.get("name") or "",
         "key_ok": bool(kr.get("ok")), "key_error": kr.get("error", ""), "note": note,
     }
@@ -2431,7 +2625,8 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 if not r.get("ok"):
                     return r
                 _prog(100, "远程桌面已启动")
-                return {**r, "alias": alias, "kind": "toolbox"}
+                share_mode = str(d.get("auth_mode") or "")
+                return {**r, "alias": alias, "kind": "toolbox", **({"share_mode": share_mode, "temp_share": (share_mode == "temp")} if share_mode else {})}
 
         # 2) Windows OpenSSH 主机（兼容 cmd.exe / PowerShell / Git Bash）：
         #    优先走码境轻量远控组件（MajingRdeskAgent）或已带浮窗的最新完整工具箱；
@@ -4505,3 +4700,28 @@ def term_close(tid):
         except Exception:
             pass
     return True
+
+
+def term_close_alias(alias):
+    """关闭指定主机的所有内置交互终端并清理输出缓冲。"""
+    alias = (alias or "").strip()
+    if not alias:
+        return 0
+    with _LOCK:
+        tids = [tid for tid, ring in list(_TERM_RINGS.items()) if ring.get("alias") == alias]
+        ents = []
+        for tid in tids:
+            ent = _TERMS.pop(tid, None)
+            if ent:
+                ents.append(ent)
+            _TERM_RINGS.pop(tid, None)
+    for ent in ents:
+        try:
+            ent[1].close()
+        except Exception:                                    # noqa: BLE001
+            pass
+        try:
+            ent[0].close()
+        except Exception:                                    # noqa: BLE001
+            pass
+    return len(ents)

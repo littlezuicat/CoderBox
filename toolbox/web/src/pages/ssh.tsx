@@ -1400,7 +1400,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
       } else if (r?.no_desktop || String(r?.error || '').includes('未检测到')) {
         setRdToast('未检测到远程桌面')
       } else {
-        setNote(`${alias}：${r?.error || '没能打开远程桌面'}`)
+        setRdToast(r?.error || '没能打开远程桌面')
       }
     } finally {
       setRdBusy((m) => ({ ...m, [alias]: false }))
@@ -1569,10 +1569,10 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
       </Dialog>
       <Snackbar
         open={!!rdToast}
-        autoHideDuration={3200}
+        autoHideDuration={3600}
         onClose={() => setRdToast('')}
         anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
-        sx={{ top: { xs: 56, sm: 56 } }}
+        sx={{ top: { xs: 140, sm: 140 }, right: { xs: 20, sm: 20 } }}
       >
         <Alert onClose={() => setRdToast('')} severity="warning" variant="filled" sx={{ borderRadius: 2, fontWeight: 600 }}>
           {rdToast}

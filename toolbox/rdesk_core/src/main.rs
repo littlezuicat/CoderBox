@@ -1,0 +1,891 @@
+//! MajingToolbox headless RustDesk 1.5.5 protocol client.
+//!
+//! Connects to any RustDesk 1.5.5 peer via:
+//!   1. Direct IP / RevBridge (`host` or `host:port`, default port 21118)
+//!   2. hbbs Rendezvous (`server:21116`) -> TCP P2P hole punch -> automatic hbbr relay fallback
+//!   3. Forced hbbr Relay (`--force-relay` or `<id>/r`)
+//!
+//! Exposes a single-session, token-authenticated local WebSocket on `127.0.0.1:<ephemeral>`
+//! streaming raw encoded VP9/VP8/H.264/AV1 video frames directly to WebView2's hardware
+//! WebCodecs `VideoDecoder`, and translating browser mouse/keyboard/clipboard events into
+//! genuine RustDesk protobuf `Message` frames.
+
+use anyhow::{anyhow, bail, Context, Result};
+use base::protos::message::{
+    message, misc, option_message, supported_decoding, video_frame, Clipboard, ClipboardFormat,
+    ControlKey, EncodedVideoFrames, Hash, ImageQuality, KeyEvent, KeyboardMode, LoginRequest,
+    Message, Misc, MouseEvent, OptionMessage, PublicKey, SupportedDecoding, SwitchDisplay,
+    TestDelay,
+};
+use base64::Engine as _;
+use bytes::Bytes;
+use futures::{SinkExt, StreamExt};
+use hbb_common::{
+    compress::decompress,
+    protobuf::{Enum, EnumOrUnknown, Message as ProtoMessage, MessageField},
+    protos::rendezvous::{
+        punch_hole_response, rendezvous_message, ConnType, IdPk, NatType, PunchHoleRequest,
+        RendezvousMessage, RequestRelay,
+    },
+    socket_client::{connect_tcp, connect_tcp_local},
+    sodiumoxide::crypto::{box_, secretbox, sign},
+    tcp::{kx_version_for, KxTranscript},
+    AddrMangle, Stream as RdStream,
+};
+use tokio_tungstenite::{
+    accept_hdr_async,
+    tungstenite::{
+        handshake::server::{ErrorResponse, Request, Response},
+        http::StatusCode,
+        Message as WsMsg,
+    },
+};
+use rand::Rng;
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    env,
+    io::{self, Write},
+    net::SocketAddr,
+    time::Duration,
+};
+use tokio::{net::TcpListener, time::timeout};
+
+const CONNECT_TIMEOUT_MS: u64 = 12_000;
+const READ_TIMEOUT_SECS: u64 = 15;
+const DIRECT_PORT: u16 = 21118;
+const REND_PORT: u16 = 21116;
+const RELAY_PORT: u16 = 21117;
+
+#[derive(Clone, Debug)]
+struct Config {
+    target: String,
+    peer_id: String,
+    server: String,
+    server_key: String,
+    password: String,
+    force_relay: bool,
+}
+
+fn parse_args() -> Result<Config> {
+    let mut target = String::new();
+    let mut peer_id = String::new();
+    let mut server = String::from("todesk.zuicat.cn:21116");
+    let mut server_key = String::new();
+    let mut password = env::var("MAJING_RD_PW").unwrap_or_default();
+    let mut force_relay = false;
+
+    let args: Vec<String> = env::args().collect();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--target" => {
+                i += 1;
+                if i < args.len() {
+                    target = args[i].clone();
+                }
+            }
+            "--peer-id" => {
+                i += 1;
+                if i < args.len() {
+                    peer_id = args[i].clone();
+                }
+            }
+            "--server" => {
+                i += 1;
+                if i < args.len() {
+                    server = args[i].clone();
+                }
+            }
+            "--key" => {
+                i += 1;
+                if i < args.len() {
+                    server_key = args[i].clone();
+                }
+            }
+            "--password" => {
+                i += 1;
+                if i < args.len() {
+                    password = args[i].clone();
+                }
+            }
+            "--force-relay" => {
+                force_relay = true;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    target = target.trim().to_string();
+    if let Some(stripped) = target.strip_suffix("/r") {
+        target = stripped.to_string();
+        force_relay = true;
+    }
+    if target.is_empty() {
+        bail!("missing --target");
+    }
+    if peer_id.is_empty() {
+        peer_id = target.clone();
+    }
+    Ok(Config {
+        target,
+        peer_id,
+        server: ensure_port(&server, REND_PORT),
+        server_key: server_key.trim().to_string(),
+        password,
+        force_relay,
+    })
+}
+
+fn ensure_port(host: &str, default_port: u16) -> String {
+    let h = host.trim();
+    if h.is_empty() {
+        return format!("127.0.0.1:{default_port}");
+    }
+    if h.starts_with('[') {
+        if h.contains("]:") {
+            h.to_string()
+        } else {
+            format!("{h}:{default_port}")
+        }
+    } else if h.contains(':') {
+        h.to_string()
+    } else {
+        format!("{h}:{default_port}")
+    }
+}
+
+fn is_direct_target(t: &str) -> bool {
+    hbb_common::is_ip_str(t) || hbb_common::is_domain_port_str(t)
+}
+
+fn get_pk(bytes: &[u8]) -> Option<[u8; 32]> {
+    if bytes.len() == 32 {
+        let mut a = [0u8; 32];
+        a.copy_from_slice(bytes);
+        Some(a)
+    } else {
+        None
+    }
+}
+
+fn get_rs_pk(b64: &str) -> Option<sign::PublicKey> {
+    let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
+    get_pk(&raw).map(sign::PublicKey)
+}
+
+fn decode_id_pk_dtls(signed: &[u8], key: &sign::PublicKey) -> Result<(String, [u8; 32], u32)> {
+    let verified = sign::verify(signed, key).map_err(|_| anyhow!("signature mismatch"))?;
+    let res = IdPk::parse_from_bytes(&verified)?;
+    let pk = get_pk(&res.pk).ok_or_else(|| anyhow!("wrong peer public key length"))?;
+    Ok((res.id, pk, res.kx_version))
+}
+
+fn create_symmetric_key_msg(their_pk_b: [u8; 32]) -> (Bytes, Bytes, secretbox::Key) {
+    let their_pk_b = box_::PublicKey(their_pk_b);
+    let (our_pk_b, our_sk_b) = box_::gen_keypair();
+    let key = secretbox::gen_key();
+    let nonce = box_::Nonce([0u8; box_::NONCEBYTES]);
+    let sealed_key = box_::seal(&key.0, &nonce, &their_pk_b, &our_sk_b);
+    (Vec::from(our_pk_b.0).into(), sealed_key.into(), key)
+}
+
+async fn secure_peer_connection(
+    peer_id: &str,
+    signed_id_pk: &[u8],
+    server_key: &str,
+    conn: &mut RdStream,
+) -> Result<()> {
+    let mut sign_pk = None;
+    if !signed_id_pk.is_empty() {
+        if let Some(rs_pk) = get_rs_pk(server_key) {
+            if let Ok((id, pk, _)) = decode_id_pk_dtls(signed_id_pk, &rs_pk) {
+                if id == peer_id {
+                    sign_pk = Some(sign::PublicKey(pk));
+                }
+            }
+        }
+    }
+    let Some(sign_pk) = sign_pk else {
+        conn.send(&Message::new()).await?;
+        return Ok(());
+    };
+    let next = timeout(Duration::from_secs(READ_TIMEOUT_SECS), conn.next())
+        .await
+        .context("handshake timeout waiting for SignedId")?;
+    let bytes = match next {
+        Some(res) => res?,
+        None => bail!("connection reset during handshake"),
+    };
+    let msg_in = Message::parse_from_bytes(&bytes)?;
+    if let Some(message::Union::SignedId(si)) = msg_in.union {
+        if let Ok((id, their_pk_b, kx_version)) = decode_id_pk_dtls(&si.id, &sign_pk) {
+            if id == peer_id {
+                let (asymmetric_value, symmetric_value, key) = create_symmetric_key_msg(their_pk_b);
+                let picked = kx_version_for(kx_version);
+                let mut msg_out = Message::new();
+                msg_out.set_public_key(PublicKey {
+                    asymmetric_value: asymmetric_value.clone(),
+                    symmetric_value,
+                    kx_version: picked,
+                    ..Default::default()
+                });
+                timeout(Duration::from_millis(CONNECT_TIMEOUT_MS), conn.send(&msg_out)).await??;
+                conn.set_negotiated_key(
+                    key,
+                    true,
+                    &KxTranscript {
+                        initiator_pk: &asymmetric_value,
+                        responder_pk: &their_pk_b,
+                        advertised: kx_version,
+                        picked,
+                    },
+                )?;
+                return Ok(());
+            }
+        }
+        let mut msg_out = Message::new();
+        msg_out.set_public_key(PublicKey::new());
+        conn.send(&msg_out).await?;
+    } else {
+        conn.send(&Message::new()).await?;
+    }
+    Ok(())
+}
+
+async fn next_rendezvous_msg(socket: &mut RdStream) -> Result<Option<RendezvousMessage>> {
+    loop {
+        let item = timeout(Duration::from_millis(CONNECT_TIMEOUT_MS), socket.next()).await?;
+        match item {
+            Some(Ok(bytes)) => {
+                let msg = RendezvousMessage::parse_from_bytes(&bytes)?;
+                if matches!(msg.union, Some(rendezvous_message::Union::KeyExchange(_))) {
+                    continue;
+                }
+                return Ok(Some(msg));
+            }
+            Some(Err(e)) => return Err(e.into()),
+            None => return Ok(None),
+        }
+    }
+}
+
+async fn create_relay(
+    peer: &str,
+    uuid: String,
+    relay_server: String,
+    key: &str,
+) -> Result<RdStream> {
+    let relay_addr = ensure_port(&relay_server, RELAY_PORT);
+    let mut conn = connect_tcp(relay_addr.as_str(), CONNECT_TIMEOUT_MS)
+        .await
+        .with_context(|| format!("failed to connect relay server {relay_addr}"))?;
+    let mut msg_out = RendezvousMessage::new();
+    msg_out.set_request_relay(RequestRelay {
+        licence_key: key.to_owned(),
+        id: peer.to_owned(),
+        uuid,
+        conn_type: ConnType::DEFAULT_CONN.into(),
+        ..Default::default()
+    });
+    conn.send(&msg_out).await?;
+    Ok(conn)
+}
+
+async fn request_relay_via_hbbs(
+    peer: &str,
+    relay_server: String,
+    rendezvous_server: &str,
+    key: &str,
+) -> Result<RdStream> {
+    let mut last_err = anyhow!("relay request timeout");
+    for _ in 0..3 {
+        let mut socket = match connect_tcp(rendezvous_server, CONNECT_TIMEOUT_MS).await {
+            Ok(s) => s,
+            Err(e) => {
+                last_err = e;
+                continue;
+            }
+        };
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let mut msg_out = RendezvousMessage::new();
+        msg_out.set_request_relay(RequestRelay {
+            id: peer.to_owned(),
+            uuid: uuid.clone(),
+            relay_server: relay_server.clone(),
+            secure: true,
+            ..Default::default()
+        });
+        socket.send(&msg_out).await?;
+        if let Some(msg_in) = next_rendezvous_msg(&mut socket).await? {
+            if let Some(rendezvous_message::Union::RelayResponse(rs)) = msg_in.union {
+                if !rs.refuse_reason.is_empty() {
+                    bail!("relay refused: {}", rs.refuse_reason);
+                }
+                let rs_srv = if rs.relay_server.is_empty() {
+                    relay_server
+                } else {
+                    rs.relay_server
+                };
+                return create_relay(peer, uuid, rs_srv, key).await;
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn connect_rustdesk(cfg: &Config) -> Result<(RdStream, &'static str, String)> {
+    // 1) Direct LAN / RevBridge IP connection
+    if is_direct_target(&cfg.target) {
+        let addr = ensure_port(&cfg.target, DIRECT_PORT);
+        let conn = connect_tcp_local(addr.as_str(), None, CONNECT_TIMEOUT_MS)
+            .await
+            .with_context(|| format!("failed to direct-connect {addr}"))?;
+        return Ok((conn, "lan", cfg.target.clone()));
+    }
+
+    // 2) Rendezvous server (hbbs) punch hole / relay
+    let mut socket = connect_tcp(cfg.server.as_str(), CONNECT_TIMEOUT_MS)
+        .await
+        .with_context(|| format!("failed to connect rendezvous server {}", cfg.server))?;
+    let my_addr = socket.local_addr();
+    let nat_type = if cfg.force_relay {
+        NatType::SYMMETRIC
+    } else {
+        NatType::ASYMMETRIC
+    };
+    let mut msg_out = RendezvousMessage::new();
+    msg_out.set_punch_hole_request(PunchHoleRequest {
+        id: cfg.target.clone(),
+        nat_type: nat_type.into(),
+        licence_key: cfg.server_key.clone(),
+        conn_type: ConnType::DEFAULT_CONN.into(),
+        version: "1.5.5".to_string(),
+        ..Default::default()
+    });
+    socket.send(&msg_out).await?;
+
+    let msg_in = next_rendezvous_msg(&mut socket)
+        .await?
+        .ok_or_else(|| anyhow!("rendezvous server closed connection"))?;
+
+    match msg_in.union {
+        Some(rendezvous_message::Union::RelayResponse(rr)) => {
+            if !rr.refuse_reason.is_empty() {
+                bail!("{}", rr.refuse_reason);
+            }
+            let signed_pk = rr.pk().to_vec();
+            let relay_srv = if rr.relay_server.is_empty() {
+                cfg.server.split(':').next().unwrap_or("127.0.0.1").to_string()
+            } else {
+                rr.relay_server
+            };
+            let mut conn = create_relay(&cfg.target, rr.uuid, relay_srv.clone(), &cfg.server_key).await?;
+            secure_peer_connection(&cfg.target, &signed_pk, &cfg.server_key, &mut conn).await?;
+            Ok((conn, "relay", relay_srv))
+        }
+        Some(rendezvous_message::Union::PunchHoleResponse(ph)) => {
+            if ph.socket_addr.is_empty() {
+                if !ph.other_failure.is_empty() {
+                    bail!("{}", ph.other_failure);
+                }
+                match ph.failure.enum_value() {
+                    Ok(punch_hole_response::Failure::ID_NOT_EXIST) => bail!("目标设备 ID 不存在"),
+                    Ok(punch_hole_response::Failure::OFFLINE) => bail!("目标远程桌面未在线"),
+                    Ok(punch_hole_response::Failure::LICENSE_MISMATCH) => bail!("中控服务器 Key 不匹配"),
+                    Ok(punch_hole_response::Failure::LICENSE_OVERUSE) => bail!("中控服务器授权超限"),
+                    _ => bail!("无法通过中控服务器定位目标设备"),
+                }
+            }
+            let signed_pk: Vec<u8> = ph.pk.to_vec();
+            let peer_addr: SocketAddr = AddrMangle::decode(&ph.socket_addr);
+            let relay_srv = if ph.relay_server.is_empty() {
+                cfg.server.split(':').next().unwrap_or("127.0.0.1").to_string()
+            } else {
+                ph.relay_server
+            };
+            drop(socket);
+
+            // Try TCP P2P direct punch first (unless force_relay)
+            if !cfg.force_relay && peer_addr.port() > 0 {
+                if let Ok(mut conn) = connect_tcp_local(peer_addr, Some(my_addr), 2800).await {
+                    if secure_peer_connection(&cfg.target, &signed_pk, &cfg.server_key, &mut conn)
+                        .await
+                        .is_ok()
+                    {
+                        return Ok((conn, "p2p", peer_addr.ip().to_string()));
+                    }
+                }
+            }
+
+            // Fallback cleanly to hbbr relay
+            let mut conn = request_relay_via_hbbs(&cfg.target, relay_srv.clone(), &cfg.server, &cfg.server_key).await?;
+            secure_peer_connection(&cfg.target, &signed_pk, &cfg.server_key, &mut conn).await?;
+            Ok((conn, "relay", relay_srv))
+        }
+        _ => bail!("unexpected response from rendezvous server"),
+    }
+}
+
+fn build_login_request(cfg: &Config, hash: &Hash) -> Message {
+    let pw_bytes = if cfg.password.is_empty() {
+        Vec::new()
+    } else {
+        let mut h1 = Sha256::new();
+        h1.update(cfg.password.as_bytes());
+        h1.update(hash.salt.as_bytes());
+        let first = h1.finalize();
+        let mut h2 = Sha256::new();
+        h2.update(&first[..]);
+        h2.update(hash.challenge.as_bytes());
+        h2.finalize().to_vec()
+    };
+
+    let dec = SupportedDecoding {
+        ability_vp9: 1,
+        ability_vp8: 1,
+        ability_h264: 1,
+        ability_av1: 1,
+        ability_h265: 0,
+        prefer: supported_decoding::PreferCodec::VP9.into(),
+        ..Default::default()
+    };
+    let opt = OptionMessage {
+        image_quality: ImageQuality::Balanced.into(),
+        show_remote_cursor: option_message::BoolOption::Yes.into(),
+        disable_audio: option_message::BoolOption::Yes.into(),
+        disable_clipboard: option_message::BoolOption::No.into(),
+        supported_decoding: MessageField::some(dec),
+        ..Default::default()
+    };
+
+    let mut lr = LoginRequest {
+        username: cfg.peer_id.clone(),
+        password: pw_bytes.into(),
+        my_id: "majing-toolbox".to_string(),
+        my_name: "MajingToolbox".to_string(),
+        my_platform: "Windows".to_string(),
+        version: "1.5.5".to_string(),
+        video_ack_required: false,
+        session_id: rand::thread_rng().gen::<u64>(),
+        option: MessageField::some(opt),
+        ..Default::default()
+    };
+    if is_direct_target(&cfg.target) {
+        lr.username = cfg.target.clone();
+    }
+    let mut msg = Message::new();
+    msg.set_login_request(lr);
+    msg
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type")]
+enum ClientCmd {
+    #[serde(rename = "mouse")]
+    Mouse {
+        mask: i32,
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        alt: bool,
+        #[serde(default)]
+        ctrl: bool,
+        #[serde(default)]
+        shift: bool,
+        #[serde(default)]
+        meta: bool,
+    },
+    #[serde(rename = "key")]
+    Key {
+        down: bool,
+        #[serde(default)]
+        press: bool,
+        #[serde(default)]
+        control_key: i32,
+        #[serde(default)]
+        unicode: u32,
+        #[serde(default)]
+        chr: u32,
+        #[serde(default)]
+        seq: String,
+        #[serde(default)]
+        modifiers: Vec<i32>,
+    },
+    #[serde(rename = "clipboard")]
+    Clipboard { text: String },
+    #[serde(rename = "switch_display")]
+    SwitchDisplay { display: i32 },
+    #[serde(rename = "refresh_video")]
+    RefreshVideo,
+    #[serde(rename = "ctrl_alt_del")]
+    CtrlAltDel,
+    #[serde(rename = "quality")]
+    Quality { level: String },
+}
+
+fn cmd_to_rd_message(cmd: ClientCmd) -> Message {
+    let mut msg = Message::new();
+    match cmd {
+        ClientCmd::Mouse {
+            mask,
+            x,
+            y,
+            alt,
+            ctrl,
+            shift,
+            meta,
+        } => {
+            let mut me = MouseEvent {
+                mask,
+                x,
+                y,
+                ..Default::default()
+            };
+            if alt {
+                me.modifiers.push(ControlKey::Alt.into());
+            }
+            if shift {
+                me.modifiers.push(ControlKey::Shift.into());
+            }
+            if ctrl {
+                me.modifiers.push(ControlKey::Control.into());
+            }
+            if meta {
+                me.modifiers.push(ControlKey::Meta.into());
+            }
+            msg.set_mouse_event(me);
+        }
+        ClientCmd::Key {
+            down,
+            press,
+            control_key,
+            unicode,
+            chr,
+            seq,
+            modifiers,
+        } => {
+            let mut ke = KeyEvent {
+                down,
+                press,
+                mode: KeyboardMode::Legacy.into(),
+                ..Default::default()
+            };
+            for m in modifiers {
+                ke.modifiers.push(EnumOrUnknown::from_i32(m));
+            }
+            if control_key > 0 {
+                ke.set_control_key(ControlKey::from_i32(control_key).unwrap_or(ControlKey::Unknown));
+            } else if !seq.is_empty() {
+                ke.set_seq(seq);
+            } else if unicode > 0 {
+                ke.set_unicode(unicode);
+            } else if chr > 0 {
+                ke.set_chr(chr);
+            }
+            msg.set_key_event(ke);
+        }
+        ClientCmd::Clipboard { text } => {
+            msg.set_clipboard(Clipboard {
+                compress: false,
+                content: text.into_bytes().into(),
+                format: ClipboardFormat::Text.into(),
+                ..Default::default()
+            });
+        }
+        ClientCmd::SwitchDisplay { display } => {
+            let mut m = Misc::new();
+            m.set_switch_display(SwitchDisplay {
+                display,
+                ..Default::default()
+            });
+            msg.set_misc(m);
+        }
+        ClientCmd::RefreshVideo => {
+            let mut m = Misc::new();
+            m.set_refresh_video(true);
+            msg.set_misc(m);
+        }
+        ClientCmd::CtrlAltDel => {
+            let mut ke = KeyEvent {
+                press: true,
+                ..Default::default()
+            };
+            ke.set_control_key(ControlKey::CtrlAltDel);
+            msg.set_key_event(ke);
+        }
+        ClientCmd::Quality { level } => {
+            let q = match level.as_str() {
+                "best" => ImageQuality::Best,
+                "low" => ImageQuality::Low,
+                _ => ImageQuality::Balanced,
+            };
+            let mut m = Misc::new();
+            m.set_option(OptionMessage {
+                image_quality: q.into(),
+                ..Default::default()
+            });
+            msg.set_misc(m);
+        }
+    }
+    msg
+}
+
+fn pack_video_frames(codec_id: u8, display: i32, frames: &EncodedVideoFrames) -> Vec<Vec<u8>> {
+    let mut out = Vec::with_capacity(frames.frames.len());
+    for f in &frames.frames {
+        let mut buf = Vec::with_capacity(12 + f.data.len());
+        buf.push(0x01u8); // packet type = encoded video frame
+        buf.push(codec_id);
+        buf.push(if f.key { 1u8 } else { 0u8 });
+        buf.push((display.max(0) & 0xFF) as u8);
+        buf.extend_from_slice(&f.pts.to_be_bytes());
+        buf.extend_from_slice(&f.data);
+        out.push(buf);
+    }
+    out
+}
+
+async fn handle_ws_session(
+    tcp: tokio::net::TcpStream,
+    expected_token: String,
+    cfg: Config,
+) -> Result<()> {
+    let _ = tcp.set_nodelay(true);
+    let ws = accept_hdr_async(tcp, |req: &Request, resp: Response| {
+        let uri = req.uri().to_string();
+        let ok = uri
+            .split("token=")
+            .nth(1)
+            .map(|rest| rest.split('&').next().unwrap_or("") == expected_token)
+            .unwrap_or(false);
+        if ok {
+            Ok(resp)
+        } else {
+            let mut err = ErrorResponse::new(Some("Forbidden".to_string()));
+            *err.status_mut() = StatusCode::FORBIDDEN;
+            Err(err)
+        }
+    })
+    .await?;
+
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    let _ = ws_tx
+        .send(WsMsg::Text(
+            json!({"type": "status", "state": "connecting", "text": "正在建立 RustDesk 加密连接…"}).to_string().into(),
+        ))
+        .await;
+
+    let (mut rd, mode, peer_ip) = match connect_rustdesk(&cfg).await {
+        Ok(x) => x,
+        Err(e) => {
+            let _ = ws_tx
+                .send(WsMsg::Text(
+                    json!({"type": "error", "message": format!("连接远端失败：{e}")}).to_string().into(),
+                ))
+                .await;
+            return Err(e);
+        }
+    };
+
+    let _ = ws_tx
+        .send(WsMsg::Text(
+            json!({"type": "status", "state": "authenticating", "mode": mode, "peer_ip": peer_ip, "text": "连接已建立，正在认证…"}).to_string().into(),
+        ))
+        .await;
+
+    // Main bidirectional select loop between RustDesk stream and WebView2 WebSocket
+    loop {
+        tokio::select! {
+            rd_item = rd.next() => {
+                let Some(res) = rd_item else {
+                    let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端已断开连接"}).to_string().into())).await;
+                    break;
+                };
+                let bytes = match res {
+                    Ok(b) => b,
+                    Err(e) => {
+                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":format!("网络中断：{e}")}).to_string().into())).await;
+                        break;
+                    }
+                };
+                let Ok(msg) = Message::parse_from_bytes(&bytes) else { continue; };
+                match msg.union {
+                    Some(message::Union::Hash(h)) => {
+                        let lr = build_login_request(&cfg, &h);
+                        if let Err(e) = rd.send(&lr).await {
+                            let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":format!("发送登录认证失败：{e}")}).to_string().into())).await;
+                            break;
+                        }
+                    }
+                    Some(message::Union::LoginResponse(lr)) => {
+                        match lr.union {
+                            Some(base::protos::message::login_response::Union::Error(err)) => {
+                                let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":err}).to_string().into())).await;
+                                break;
+                            }
+                            Some(base::protos::message::login_response::Union::PeerInfo(pi)) => {
+                                let displays: Vec<_> = pi.displays.iter().enumerate().map(|(idx, d)| {
+                                    json!({
+                                        "idx": idx,
+                                        "x": d.x,
+                                        "y": d.y,
+                                        "width": d.width,
+                                        "height": d.height,
+                                        "name": d.name,
+                                        "online": d.online,
+                                        "cursor_embedded": d.cursor_embedded,
+                                        "scale": d.scale,
+                                    })
+                                }).collect();
+                                let payload = json!({
+                                    "type": "peer_info",
+                                    "hostname": pi.hostname,
+                                    "username": pi.username,
+                                    "platform": pi.platform,
+                                    "version": pi.version,
+                                    "current_display": pi.current_display,
+                                    "displays": displays,
+                                    "mode": mode,
+                                    "peer_ip": peer_ip,
+                                });
+                                if ws_tx.send(WsMsg::Text(payload.to_string().into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some(message::Union::VideoFrame(vf)) => {
+                        let disp = vf.display;
+                        let packets = match vf.union {
+                            Some(video_frame::Union::Vp9s(fs)) => pack_video_frames(1, disp, &fs),
+                            Some(video_frame::Union::Vp8s(fs)) => pack_video_frames(2, disp, &fs),
+                            Some(video_frame::Union::H264s(fs)) => pack_video_frames(3, disp, &fs),
+                            Some(video_frame::Union::Av1s(fs)) => pack_video_frames(4, disp, &fs),
+                            Some(video_frame::Union::H265s(fs)) => pack_video_frames(5, disp, &fs),
+                            _ => Vec::new(),
+                        };
+                        for pkt in packets {
+                            if ws_tx.send(WsMsg::Binary(pkt.into())).await.is_err() {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    Some(message::Union::TestDelay(td)) => {
+                        if !td.from_client {
+                            let mut echo = Message::new();
+                            echo.set_test_delay(TestDelay {
+                                time: td.time,
+                                from_client: false,
+                                last_delay: td.last_delay,
+                                target_bitrate: td.target_bitrate,
+                                ..Default::default()
+                            });
+                            let _ = rd.send(&echo).await;
+                        }
+                    }
+                    Some(message::Union::Clipboard(cb)) => {
+                        if cb.format.enum_value() == Ok(ClipboardFormat::Text) {
+                            let raw = if cb.compress {
+                                decompress(&cb.content)
+                            } else {
+                                cb.content.to_vec()
+                            };
+                            if let Ok(text) = String::from_utf8(raw) {
+                                let _ = ws_tx.send(WsMsg::Text(json!({"type":"clipboard","text":text}).to_string().into())).await;
+                            }
+                        }
+                    }
+                    Some(message::Union::CursorData(cd)) => {
+                        let rgba = decompress(&cd.colors);
+                        let raw = if rgba.is_empty() { cd.colors.to_vec() } else { rgba };
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+                        let _ = ws_tx.send(WsMsg::Text(json!({
+                            "type": "cursor_data",
+                            "id": cd.id.to_string(),
+                            "hotx": cd.hotx,
+                            "hoty": cd.hoty,
+                            "width": cd.width,
+                            "height": cd.height,
+                            "rgba_b64": b64,
+                        }).to_string().into())).await;
+                    }
+                    Some(message::Union::CursorId(cid)) => {
+                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"cursor_id","id":cid.to_string()}).to_string().into())).await;
+                    }
+                    Some(message::Union::CursorPosition(cp)) => {
+                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"cursor_pos","x":cp.x,"y":cp.y}).to_string().into())).await;
+                    }
+                    Some(message::Union::Misc(m)) => {
+                        match m.union {
+                            Some(misc::Union::SwitchDisplay(sd)) => {
+                                let _ = ws_tx.send(WsMsg::Text(json!({
+                                    "type": "switch_display",
+                                    "display": sd.display,
+                                    "x": sd.x,
+                                    "y": sd.y,
+                                    "width": sd.width,
+                                    "height": sd.height,
+                                    "cursor_embedded": sd.cursor_embedded,
+                                }).to_string().into())).await;
+                            }
+                            Some(misc::Union::CloseReason(reason)) => {
+                                let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":reason}).to_string().into())).await;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some(message::Union::MessageBox(mb)) => {
+                        if mb.msgtype == "error" || !mb.text.is_empty() {
+                            let _ = ws_tx.send(WsMsg::Text(json!({"type":"msgbox","msgtype":mb.msgtype,"title":mb.title,"text":mb.text}).to_string().into())).await;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            ws_item = ws_rx.next() => {
+                match ws_item {
+                    Some(Ok(WsMsg::Text(txt))) => {
+                        if let Ok(cmd) = serde_json::from_str::<ClientCmd>(&txt) {
+                            let msg = cmd_to_rd_message(cmd);
+                            if rd.send(&msg).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Some(Ok(WsMsg::Close(_))) | None => break,
+                    Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let _ = hbb_common::sodiumoxide::init();
+    let cfg = parse_args()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let mut tok_bytes = [0u8; 18];
+    rand::thread_rng().fill(&mut tok_bytes);
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(tok_bytes);
+    let ws_url = format!("ws://127.0.0.1:{port}/rd?token={token}");
+
+    // Emit single startup JSON line for Python parent to read immediately
+    println!("{}", json!({"ok": true, "ws_url": ws_url, "port": port}));
+    let _ = io::stdout().flush();
+
+    // Wait up to 30 seconds for WebView2 to open the WebSocket, then serve this session
+    let accept_res = timeout(Duration::from_secs(30), listener.accept()).await;
+    if let Ok(Ok((tcp, _))) = accept_res {
+        let _ = handle_ws_session(tcp, token, cfg).await;
+    }
+    Ok(())
+}

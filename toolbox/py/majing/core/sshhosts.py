@@ -1750,6 +1750,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                     rev_target=rev_target,
                     rev_peer_ip=rev_peer,
                     on_progress=_prog,
+                    session_key=alias,
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
@@ -1846,6 +1847,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                         rev_target=rev_target,
                         rev_peer_ip=rev_peer,
                         on_progress=_prog,
+                        session_key=alias,
                     )
                     if r.get("ok") and rev_target and r.get("target") == rev_target:
                         used_bridge = True
@@ -1934,6 +1936,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                         rev_target=rev_target,
                         rev_peer_ip=rev_peer,
                         on_progress=_prog,
+                        session_key=alias,
                     )
                     if r.get("ok") and rev_target and r.get("target") == rev_target:
                         used_bridge = True
@@ -1969,7 +1972,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                     r = rdesk.connect_peer(
                         rd_id, "", lan_ips=lan_ips, public_ip=pub_ip,
                         force_relay=bool(force_relay), rev_target=rev_target, rev_peer_ip=rev_peer,
-                        on_progress=_prog,
+                        on_progress=_prog, session_key=alias,
                     )
                     if r.get("ok") and rev_target and r.get("target") == rev_target:
                         used_bridge = True
@@ -2035,7 +2038,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                     r = rdesk.connect_peer(
                         rd_id, rd_pw, lan_ips=lan_ips, public_ip=pub_ip,
                         force_relay=bool(force_relay), rev_target=rev_target, rev_peer_ip=rev_peer,
-                        on_progress=_prog,
+                        on_progress=_prog, session_key=alias,
                     )
                     if r.get("ok") and rev_target and r.get("target") == rev_target:
                         used_bridge = True

@@ -68,6 +68,7 @@ _LOCAL_RPC_STOP = False
 _LOCAL_RPC_TOKEN = ""
 _REV_BRIDGES = []
 _REV_SLOT = 2
+_EMBED_PROCS = {}  # session_key -> subprocess.Popen (自编译无头 RustDesk 协议核心)
 
 
 # ------------------------------------------------------------------ 路径与隔离环境
@@ -148,11 +149,55 @@ def bundled_installer():
     return ""
 
 
+def embedded_core_exe():
+    """查找自编译的无头 RustDesk 1.5.5 协议核心（majing_rdesk_core），直出 WebCodecs Canvas，不再依赖外部 rustdesk.exe。"""
+    env_p = os.environ.get("MAJING_RDESK_CORE")
+    if env_p and os.path.isfile(env_p):
+        return env_p
+    here = os.path.dirname(os.path.abspath(__file__))
+    name = "majing_rdesk_core.exe" if sys.platform == "win32" else "majing_rdesk_core"
+    cands = [
+        os.path.join(here, "..", "bin", name),
+        os.path.join(here, "..", "..", "..", "rdesk_core", "target", "release", name),
+    ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cands.append(os.path.join(meipass, "majing", "bin", name))
+    for p in cands:
+        ap = os.path.abspath(p)
+        if os.path.isfile(ap):
+            return ap
+    return ""
+
+
 def available():
-    """本机是否具备可用的内置远程桌面二进制（支持 Windows 与 macOS）。"""
+    """本机是否具备可用的内置远程桌面组件（支持自编译无头核心及原有二进制）。"""
     if sys.platform not in ("win32", "darwin"):
         return False
-    return bool(bundled_installer() or os.path.isfile(_unpacked_exe()))
+    return bool(embedded_core_exe() or bundled_installer() or os.path.isfile(_unpacked_exe()))
+
+
+def close_embedded_client(session_key):
+    """关闭指定主机的自编译无头 RustDesk 协议进程。"""
+    with _LOCK:
+        p = _EMBED_PROCS.pop(str(session_key or ""), None)
+    if p is not None and p.poll() is None:
+        try:
+            p.terminate()
+            p.wait(timeout=1.5)
+        except Exception:                                    # noqa: BLE001
+            try:
+                p.kill()
+            except Exception:                                # noqa: BLE001
+                pass
+    return {"ok": True}
+
+
+def close_all_embedded():
+    with _LOCK:
+        keys = list(_EMBED_PROCS.keys())
+    for k in keys:
+        close_embedded_client(k)
 
 
 def rd_env():
@@ -1486,9 +1531,10 @@ def _probe_lan_direct(lan_ips, port, tun_ifs):
     return ""
 
 
-def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PORT, force_relay=False, auto_bypass=True, rev_target="", rev_peer_ip="", on_progress=None):
-    """主控端一键拉起内置隔离 RustDesk 窗口连接目标设备。
-    优先局域网/校园网双向直连（正向或反向内网桥） → 其次绕 TUN 公网 P2P 打洞 → 兜底 jing 中转。
+def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PORT, force_relay=False, auto_bypass=True, rev_target="", rev_peer_ip="", on_progress=None, session_key=""):
+    """主控端一键连接目标远程桌面：
+    优先使用自编译无头 RustDesk 1.5.5 协议核心（majing_rdesk_core）直出 WebView2 内嵌画布，零外部弹窗；
+    通道优先级：局域网/校园网双向直连（正向或反向内网桥） → 绕 TUN 公网 P2P 打洞 → 兜底 jing 中转。
     """
     if sys.platform not in ("win32", "darwin"):
         return {"ok": False, "error": "内置远程桌面客户端目前仅支持 Windows 与 macOS"}
@@ -1504,13 +1550,18 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
             except Exception:                                # noqa: BLE001
                 pass
 
-    if not is_unpacked():
-        _emit(76, "首次连接正在解压本机远程桌面组件（约 10 秒）…")
-    else:
+    core_exe = embedded_core_exe()
+    if core_exe:
         _emit(78, "正在检测本机网络环境…")
-    exe = ensure_binary()
+    else:
+        if not is_unpacked():
+            _emit(76, "首次连接正在解压本机远程桌面组件（约 10 秒）…")
+        else:
+            _emit(78, "正在检测本机网络环境…")
+        exe = ensure_binary()
     srv = resolve_server_ip()
-    write_config(server_ip=srv)
+    if not core_exe:
+        write_config(server_ip=srv)
     probe = network_probe()
 
     mode = "relay" if force_relay else "p2p"
@@ -1541,8 +1592,75 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
         br = apply_tun_bypass([public_ip] if public_ip else [], prompt_uac=True)
         bypassed = bool(br.get("bypassed"))
 
-    _prepare_peer_prefs(target, force_relay=bool(force_relay))
     mode_zh = "内网直连" if mode == "lan" else ("中转" if mode == "relay" else "P2P 直连")
+
+    # 优先走自编译无头核心（majing_rdesk_core）：零外部 exe 窗口，直接内嵌在工具箱右侧红框
+    if core_exe:
+        _emit(94, "正在启动内置远程桌面引擎（%s）…" % mode_zh)
+        skey = str(session_key or target)
+        close_embedded_client(skey)
+        argv = [
+            core_exe,
+            "--target", target,
+            "--peer-id", rd_id or target,
+            "--server", "%s:%d" % (srv, REND_PORT),
+            "--key", SERVER_KEY,
+        ]
+        if force_relay:
+            argv.append("--force-relay")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI") and k != "_MEIPASS2"}
+        env["MAJING_RD_PW"] = rd_pw
+        pop_kw = dict(
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if sys.platform == "win32":
+            pop_kw["creationflags"] = NOWIN | NEW_PGROUP
+        else:
+            pop_kw["start_new_session"] = True
+        log.info("拉起自编译内置远程桌面核心：target=%s mode=%s peer_ip=%s tun_bypassed=%s", target, mode, peer_ip, bypassed)
+        proc = subprocess.Popen(argv, **pop_kw)
+        line = ""
+        try:
+            raw_line = proc.stdout.readline() if proc.stdout else b""
+            line = raw_line.decode("utf-8", "replace").strip()
+        except Exception:                                    # noqa: BLE001
+            line = ""
+        info = None
+        if line.startswith("{"):
+            try:
+                info = json.loads(line)
+            except Exception:                                # noqa: BLE001
+                info = None
+        if not isinstance(info, dict) or not info.get("ok") or not info.get("ws_url"):
+            err_detail = ""
+            try:
+                if proc.poll() is not None and proc.stderr:
+                    err_detail = proc.stderr.read().decode("utf-8", "replace").strip()[:200]
+            except Exception:                                # noqa: BLE001
+                pass
+            try:
+                proc.terminate()
+            except Exception:                                # noqa: BLE001
+                pass
+            return {"ok": False, "error": "启动内置远程桌面核心失败：%s" % (err_detail or line or "未知错误")}
+        with _LOCK:
+            _EMBED_PROCS[skey] = proc
+        return {
+            "ok": True,
+            "embed": True,
+            "proto": "rustdesk",
+            "ws_url": info["ws_url"],
+            "target": target,
+            "mode": mode,
+            "peer_ip": peer_ip,
+            "tun_active": probe["tun_active"],
+            "tun_bypassed": bypassed,
+        }
+
+    _prepare_peer_prefs(target, force_relay=bool(force_relay))
     _emit(95, "正在打开远程桌面窗口（%s）…" % mode_zh)
 
     argv = [exe, "--connect", target]

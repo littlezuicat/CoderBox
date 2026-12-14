@@ -252,6 +252,16 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
     let lastKeyframeReq = 0
     let syntheticPts = 0
     let lastRes = ''
+    let dirtySinceMotion = false
+    let lastSettleRefresh = 0
+    let settleTimer: number | null = null
+
+    const clearSettleTimer = () => {
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer)
+        settleTimer = null
+      }
+    }
 
     const ensureGl = (): RdeskGlRenderer | null => {
       if (glRef.current) return glRef.current
@@ -360,7 +370,10 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
         const isKey = (view.getUint8(2) & 1) === 1
         let pts = -1
         try { pts = Number(view.getBigInt64(4, false)) } catch { pts = -1 }
-        const tsUs = pts >= 0 ? pts * 1000 : (syntheticPts += 33333)
+        // 确保 WebCodecs timestamp 严格单调递增（refresh_video 触发的新关键帧 pts 会归零，避免硬件解码器回退丢帧）
+        const rawUs = pts >= 0 ? pts * 1000 : 0
+        syntheticPts = rawUs > syntheticPts ? rawUs : (syntheticPts + 16667)
+        const tsUs = syntheticPts
         const payload = new Uint8Array(buf, 12)
         if (!ensureDecoder(codecId, payload, isKey)) {
           if (!isKey) {
@@ -381,6 +394,25 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
           return
         }
         waitingKey = false
+        // 画面运动静止后自动补一帧完整 IDR 关键帧，彻底消除 VP9 帧间编码残余块效应
+        if (isKey) {
+          dirtySinceMotion = false
+          clearSettleTimer()
+        } else if (payload.byteLength >= 4096) {
+          dirtySinceMotion = true
+          clearSettleTimer()
+          const settleDelay = renderModeRef.current === 'lan' ? 360 : 650
+          settleTimer = window.setTimeout(() => {
+            settleTimer = null
+            if (disposed || !dirtySinceMotion) return
+            const now = Date.now()
+            const cooldown = renderModeRef.current === 'lan' ? 1200 : 2800
+            if (now - lastSettleRefresh < cooldown) return
+            dirtySinceMotion = false
+            lastSettleRefresh = now
+            sendJson({ type: 'refresh_video' })
+          }, settleDelay)
+        }
         try {
           const Chunk = (window as any).EncodedVideoChunk
           const chunk = new Chunk({
@@ -475,6 +507,7 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
 
     return () => {
       disposed = true
+      clearSettleTimer()
       rdWsRef.current = null
       closeDecoder()
       if (glRef.current) {

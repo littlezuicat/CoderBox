@@ -95,7 +95,15 @@ export default function App() {
     } else finish()
     return () => { clearTimeout(t1); clearTimeout(t2); cancelAnimationFrame(r1); cancelAnimationFrame(r2); if (idle) (window as any).cancelIdleCallback?.(idle) }
   }, [ready, appMode, mode])
-  useEffect(() => { if (ready && appMode === 'app') api.set_titlebar(mode) }, [mode, ready, appMode])
+  // 顶栏原生那一块（空白拖动区 + 右上角按钮）跟着换色：等网页这一帧真的画出新主题后再通知后端。
+  // 以前是先换原生再切网页，整页换主题要重算样式，网页要晚 30~110ms 才变，原生那块先跳色很扎眼；现在只差一次接口调用（几毫秒）
+  useEffect(() => {
+    if (!(ready && appMode === 'app')) return
+    // 第一帧画新主题，第二帧之后 WebView2 才把它合成上屏（实测只等一帧时原生那块仍会早 20~40ms），所以等两帧
+    let t: any, r2 = 0
+    const r = requestAnimationFrame(() => { r2 = requestAnimationFrame(() => { t = setTimeout(() => api.set_titlebar(mode), 0) }) })
+    return () => { cancelAnimationFrame(r); cancelAnimationFrame(r2); clearTimeout(t) }
+  }, [mode, ready, appMode])
   // 弹窗（MUI 遮罩）打开时，顶栏里原生的那一块也要压暗：监听遮罩出现/消失，告诉后端。（菜单的遮罩是透明的，不算）
   useEffect(() => {
     if (!ready || appMode !== 'app' || !isReal()) return
@@ -204,10 +212,8 @@ export default function App() {
     if (isReal()) api.win_zoomed().then((z: boolean) => setZoomed(!!z))
     window.addEventListener('resize', f); return () => { window.removeEventListener('resize', f); clearTimeout(t) }
   }, [])
-  // 先把顶栏原生区域的底色交给后端，再切网页主题，尽量让两边同时变色（不然中间会闪一下旧颜色）
-  // 先等后端把顶栏原生区域和窗口底色换好，再切网页主题：这样原生那一块不会先亮着旧颜色
-  const changePref = useCallback(async (m: 'light' | 'dark' | 'system') => {
-    if (m !== 'system' && isReal()) { try { await api.set_titlebar(m) } catch { /* 失败就直接切 */ } }
+  // 原生顶栏区域的换色在上面按 mode 变化后做（等网页画完新主题）
+  const changePref = useCallback((m: 'light' | 'dark' | 'system') => {
     setPref(m); api.settings_set('theme', m)
   }, [])      // 引用要稳定，页面组件才能 memo
   if (!ready) return null

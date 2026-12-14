@@ -69,6 +69,10 @@ _LOCAL_RPC_TOKEN = ""
 _REV_BRIDGES = []
 _REV_SLOT = 2
 _EMBED_PROCS = {}  # session_key -> subprocess.Popen (自编译无头 RustDesk 协议核心)
+_LAST_CALLER = {"name": "", "avatar": ""}
+_CM_WATCHER_ON = False
+_CM_PIDS = set()
+_CM_FAST_UNTIL = 0.0
 
 
 # ------------------------------------------------------------------ 路径与隔离环境
@@ -1246,11 +1250,189 @@ def start_rev_connector(caller_lan_ips, rev_port, rev_token, direct_port=DIRECT_
     return True
 
 
-def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_port=0, rev_token=""):
+def _pid_is_our_rustdesk(pid, home_low):
+    """判断指定 Windows PID 是否是本工具箱隔离目录内的 rustdesk 可执行进程。"""
+    if not pid or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        hp = k32.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not hp:
+            return False
+        try:
+            buf = ctypes.create_unicode_buffer(512)
+            sz = wintypes.DWORD(512)
+            if k32.QueryFullProcessImageNameW(hp, 0, buf, ctypes.byref(sz)):
+                p = buf.value.lower().replace("/", "\\")
+                return home_low in p and "rustdesk" in os.path.basename(p)
+        finally:
+            k32.CloseHandle(hp)
+    except Exception:                                        # noqa: BLE001
+        pass
+    return False
+
+
+def _pid_alive_win(pid):
+    if not pid or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        hp = k32.OpenProcess(0x1000, False, int(pid))
+        if not hp:
+            return False
+        try:
+            code = wintypes.DWORD(0)
+            return bool(k32.GetExitCodeProcess(hp, ctypes.byref(code)) and code.value == 259)  # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(hp)
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
+def _kill_our_cm_pids():
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        for pid in list(_CM_PIDS):
+            hp = k32.OpenProcess(0x0001, False, int(pid))      # PROCESS_TERMINATE
+            if hp:
+                try:
+                    k32.TerminateProcess(hp, 0)
+                finally:
+                    k32.CloseHandle(hp)
+        _CM_PIDS.clear()
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def _start_cm_watcher():
+    """Windows 被控端守护：隐藏隔离 RustDesk 自动弹出的原生 --cm 窗口，并在检测到有主控连入时
+    在屏幕右下角弹出码境工具箱控制悬浮栏（头像 + 用户名 + 计时 + 收回 + 断开），主控断开后自动收起。"""
+    global _CM_WATCHER_ON
+    if sys.platform != "win32":
+        return
+    with _LOCK:
+        if _CM_WATCHER_ON:
+            return
+        _CM_WATCHER_ON = True
+
+    def _loop():
+        global _CM_WATCHER_ON
+        import ctypes
+        from ctypes import wintypes
+        from majing.core import rdesk_hud
+        u = ctypes.windll.user32
+        WNDENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        u.EnumWindows.argtypes = [WNDENUM, wintypes.LPARAM]
+        u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u.IsWindowVisible.argtypes = [wintypes.HWND]
+        u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        u.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+
+        home_low = os.path.abspath(home_dir()).lower().replace("/", "\\")
+        pid_cache = {}
+        hud_shown = False
+
+        try:
+            while _host_alive():
+                host_pid = _HOST_PROC.pid if _HOST_PROC is not None else 0
+                found_cm = set()
+
+                def _cb(hwnd, _lp):
+                    dp = wintypes.DWORD(0)
+                    u.GetWindowThreadProcessId(hwnd, ctypes.byref(dp))
+                    pid = int(dp.value)
+                    if not pid or pid == host_pid:
+                        return True
+                    is_cm = pid_cache.get(pid)
+                    if is_cm is None:
+                        is_cm = _pid_is_our_rustdesk(pid, home_low)
+                        pid_cache[pid] = is_cm
+                    if is_cm:
+                        found_cm.add(pid)
+                        if u.IsWindowVisible(hwnd):
+                            ex = u.GetWindowLongPtrW(hwnd, -20)       # GWL_EXSTYLE
+                            new_ex = (ex & ~0x00040000) | 0x00000080  # ~WS_EX_APPWINDOW | WS_EX_TOOLWINDOW
+                            if new_ex != ex:
+                                u.SetWindowLongPtrW(hwnd, -20, new_ex)
+                            u.ShowWindow(hwnd, 0)                     # SW_HIDE
+                    return True
+
+                try:
+                    u.EnumWindows(WNDENUM(_cb), 0)
+                except Exception:                            # noqa: BLE001
+                    pass
+
+                for pid in found_cm:
+                    _CM_PIDS.add(pid)
+                for pid in list(_CM_PIDS):
+                    if not _pid_alive_win(pid):
+                        _CM_PIDS.discard(pid)
+                        pid_cache.pop(pid, None)
+                if len(pid_cache) > 128:
+                    pid_cache.clear()
+
+                if _CM_PIDS:
+                    if not hud_shown:
+                        hud_shown = True
+                        rdesk_hud.show_hud(
+                            _LAST_CALLER.get("name") or "码境用户",
+                            _LAST_CALLER.get("avatar") or "",
+                            on_disconnect=stop_host,
+                        )
+                elif hud_shown:
+                    hud_shown = False
+                    rdesk_hud.hide_hud()
+
+                time.sleep(0.04 if time.time() < _CM_FAST_UNTIL else 0.14)
+        finally:
+            rdesk_hud.hide_hud()
+            with _LOCK:
+                _CM_WATCHER_ON = False
+
+    threading.Thread(target=_loop, daemon=True, name="rdesk-cm-watch").start()
+
+
+def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_port=0, rev_token="", caller_name="", caller_avatar=""):
     """被控端收到已授权主控的桌面连接请求时调用：确保便携宿主运行、写入本次随机密码并返回连接参数。"""
-    global _HOST_PROC, _HOST_PW
+    global _HOST_PROC, _HOST_PW, _CM_FAST_UNTIL
     if sys.platform not in ("win32", "darwin"):
         return {"ok": False, "error": "被控端内置远程桌面目前仅支持 Windows 与 macOS"}
+    if caller_name:
+        _LAST_CALLER["name"] = str(caller_name).strip()
+    if caller_avatar is not None and str(caller_avatar).strip():
+        _LAST_CALLER["avatar"] = str(caller_avatar).strip()
+    elif caller_name:
+        _LAST_CALLER["avatar"] = ""
+    _CM_FAST_UNTIL = time.time() + 18.0
+    if sys.platform == "win32" and _CM_PIDS:
+        try:
+            from majing.core import rdesk_hud
+            rdesk_hud.show_hud(_LAST_CALLER.get("name") or "码境用户", _LAST_CALLER.get("avatar") or "", on_disconnect=stop_host)
+        except Exception:                                    # noqa: BLE001
+            pass
     with _LOCK:
         exe = ensure_binary()
         srv = resolve_server_ip()
@@ -1296,6 +1478,8 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
                 time.sleep(0.15)
         if not _host_alive():
             return {"ok": False, "error": "便携远程桌面进程未能正常启动"}
+        if sys.platform == "win32":
+            _start_cm_watcher()
 
         rev_started = False
         if caller_lan_ips and rev_port and rev_token:
@@ -1324,6 +1508,12 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
 def stop_host(keep_pw=False):
     """停止便携远程桌面宿主并清空临时密码（关闭共享 / 撤销授权 / 退出工具箱时调用）。"""
     global _HOST_PROC, _HOST_PW
+    if sys.platform == "win32":
+        try:
+            from majing.core import rdesk_hud
+            rdesk_hud.hide_hud()
+        except Exception:                                    # noqa: BLE001
+            pass
     with _LOCK:
         p = _HOST_PROC
         _HOST_PROC = None
@@ -1338,6 +1528,7 @@ def stop_host(keep_pw=False):
                     p.kill()
                 except Exception:
                     pass
+        _kill_our_cm_pids()
         # 清空隔离 RustDesk.toml 里的密码，防止关闭后还能直连
         if not keep_pw and os.path.isdir(_cfg_dir()):
             try:
@@ -1419,6 +1610,8 @@ def _rpc_handle(conn, tok):
                 caller_lan_ips=req_obj.get("caller_lan_ips") or [],
                 rev_port=int(req_obj.get("rev_port") or 0),
                 rev_token=str(req_obj.get("rev_token") or "").strip(),
+                caller_name=str(req_obj.get("caller_name") or "").strip(),
+                caller_avatar=str(req_obj.get("caller_avatar") or "").strip(),
             )
         except Exception as e:                               # noqa: BLE001
             res = {"ok": False, "error": "准备远程桌面失败：%s" % e}

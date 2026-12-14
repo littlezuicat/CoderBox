@@ -1651,6 +1651,32 @@ def _spawn_win_rev_fallback(c, lan_ips, rev_port, rev_tok, direct_port):
     threading.Thread(target=_bg, daemon=True).start()
 
 
+_CALLER_ID_CACHE = {"ts": 0.0, "name": "", "avatar": ""}
+
+
+def _local_caller_identity():
+    """读取本机主控的码境账号用户名与头像（缓存 60 秒，未登录回退本机系统用户名），供被控端右下角控制悬浮栏展示。"""
+    now = time.time()
+    if now - _CALLER_ID_CACHE["ts"] < 60.0 and _CALLER_ID_CACHE["name"]:
+        return _CALLER_ID_CACHE["name"], _CALLER_ID_CACHE["avatar"]
+    name, avatar = "", ""
+    try:
+        from majing import APP_VERSION
+        st = account.status(APP_VERSION)
+        if isinstance(st, dict) and st.get("bound"):
+            name = (st.get("name") or st.get("username") or "").strip()
+            avatar = (st.get("avatar") or "").strip()
+    except Exception:                                        # noqa: BLE001
+        pass
+    if not name:
+        try:
+            name = getpass.getuser()
+        except Exception:                                    # noqa: BLE001
+            name = "码境用户"
+    _CALLER_ID_CACHE.update({"ts": now, "name": name, "avatar": avatar})
+    return name, avatar
+
+
 def open_remote_desktop(alias, force_relay=False, on_progress=None):
     """通过已连接/已授权的 SSH 主机一键拉起内置远程桌面：
     · 自动尝试双向内网直连（含跨路由器校园网反向内网桥，60+ Mbps / 2-3ms，0 消耗 jing 带宽），不通时无缝回退公网 P2P / jing 中转。
@@ -1702,11 +1728,14 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
             bridge = None
 
     try:
+        caller_name, caller_avatar = _local_caller_identity()
         prep_arg = json.dumps({
             "caller_ip": my_pub,
             "caller_lan_ips": my_lan_ips if bridge else [],
             "rev_port": bridge.lan_port if bridge else 0,
             "rev_token": bridge.token if bridge else "",
+            "caller_name": caller_name,
+            "caller_avatar": caller_avatar,
         }, separators=(",", ":"))
         cmd = "__MAJING_RDESK_PREP__ " + prep_arg
         c = None
@@ -1770,6 +1799,8 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                 "caller_lan_ips": my_lan_ips if bridge else [],
                 "rev_port": bridge.lan_port if bridge else 0,
                 "rev_token": bridge.token if bridge else "",
+                "caller_name": caller_name,
+                "caller_avatar": caller_avatar,
             }, separators=(",", ":"))
             ps_rpc = (
                 "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
@@ -1779,7 +1810,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                 "    $j = Get-Content $p -Raw | ConvertFrom-Json; "
                 "    $body = '%s'; "
                 "    $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/prep') -Method Post "
-                "      -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json' -Body $body -TimeoutSec 55; "
+                "      -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 55; "
                 "    $r | ConvertTo-Json -Compress; exit 0 "
                 "  } catch {} "
                 "} "
@@ -1881,6 +1912,8 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
                 "caller_lan_ips": my_lan_ips if bridge else [],
                 "rev_port": bridge.lan_port if bridge else 0,
                 "rev_token": bridge.token if bridge else "",
+                "caller_name": caller_name,
+                "caller_avatar": caller_avatar,
             }, separators=(",", ":"))
             mac_rpc_cmd = (
                 "P=\"$HOME/Library/Application Support/MajingToolbox/rdesk_local.json\"; "
@@ -3977,6 +4010,26 @@ def download(alias, items, local_dir, emit, cancelled):
 
 # ------------------------------------------------------------------ 内嵌命令行（交互式 shell）
 _TERMS = {}
+_TERM_RINGS = {}          # tid -> {"alias": str, "chunks": deque, "chars": int, "ts": float}
+
+
+def term_recent_outputs(alias, max_age=3600):
+    """返回本机内置终端在该主机上最近的纯文本输出片段列表 [(tid, ts, text), ...]，供本地无-W&B 训练监控复用（0 SSH 开销）。"""
+    now = time.time()
+    out = []
+    with _LOCK:
+        for tid, ent in list(_TERM_RINGS.items()):
+            if ent["alias"] != alias:
+                continue
+            if now - ent["ts"] > max_age:
+                if tid not in _TERMS:
+                    _TERM_RINGS.pop(tid, None)
+                continue
+            txt = "".join(ent["chunks"])
+            if txt.strip():
+                out.append((tid, ent["ts"], txt))
+    out.sort(key=lambda x: x[1], reverse=True)
+    return out
 
 
 class _TermCodec:
@@ -4064,8 +4117,10 @@ def term_open(alias, cols, rows, on_data, on_close):
         return {"ok": False, "error": "打开命令行失败：%s" % e}
     tid = uuid.uuid4().hex[:8]
     codec = _TermCodec(enc, enc.startswith("cp") and enc != "cp65001")
+    from collections import deque as _deque
     with _LOCK:
         _TERMS[tid] = (c, chan, codec)
+        ring = _TERM_RINGS[tid] = {"alias": alias, "chunks": _deque(maxlen=400), "chars": 0, "ts": time.time()}
 
     def pump():
         reason = ""
@@ -4076,12 +4131,19 @@ def term_open(alias, cols, rows, on_data, on_close):
                     break
                 txt = codec.decode(data)
                 if txt:
+                    with _LOCK:
+                        ring["chunks"].append(txt)
+                        ring["chars"] += len(txt)
+                        ring["ts"] = time.time()
+                        while ring["chars"] > 65536 and len(ring["chunks"]) > 1:
+                            ring["chars"] -= len(ring["chunks"].popleft())
                     on_data(tid, txt)
         except Exception as e:
             reason = str(e)
         finally:
             with _LOCK:
                 _TERMS.pop(tid, None)
+                ring["ts"] = time.time()
             try:
                 c.close()
             except Exception:

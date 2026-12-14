@@ -891,7 +891,7 @@ function PeopleBadge({ n, children }: { n: number; children: React.ReactNode }) 
   return <Badge badgeContent={n} color="success" invisible={!n} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} sx={{ '& .MuiBadge-badge': { minWidth: 15, height: 15, fontSize: 10, padding: '0 3px', right: -3, bottom: -3 } }}>{children}</Badge>
 }
 
-function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean; st: any; hosts: Host[]; onClose: () => void; onConnected: (h: Host, note: string) => void }) {
+function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean; st: any; hosts: Host[]; onClose: () => void; onConnected: (h: Host, note: string, rdesk?: any) => void }) {
   const [role, setRole] = useState<0 | 1>(0)           // 0 = 我是被控，1 = 我是主控
   // 被控端：可选长期密码（本机可查看）
   const [unPw, setUnPw] = useState('')
@@ -1032,7 +1032,7 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
         ? `已打开远程桌面（${r.rdesk.mode === 'lan' ? (r.rdesk.peer_ip ? `内网直连 · ${r.rdesk.peer_ip}` : '内网直连') : r.rdesk.mode === 'relay' ? '中转' : 'P2P 直连'}）`
         : `${finalNote ? finalNote + '；' : ''}远程桌面未打开：${r.rdesk.error || '未知错误'}`
     }
-    onConnected(r.host, finalNote)
+    onConnected(r.host, finalNote, openDesktop ? r.rdesk : undefined)
     onClose()
   }
   const doConnectRef = useRef(doConnect); doConnectRef.current = doConnect
@@ -1356,7 +1356,26 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
     const r = await api.open_vscode(alias, CUR_DIR[alias] || '')       // 先在后台修复/确认服务器环境，没问题才启动 VS Code；结束时收到 vsc:open
     if (!r?.ok) { setVscBusy((m) => ({ ...m, [alias]: false })); setNote(`${alias}：${r?.error || '没能打开 VS Code'}`) }
   }
-  // 一键打开/切换这台主机的内嵌远程桌面（无桌面 Linux 自动拉起轻量真图形桌面并内嵌红框）
+  const activateEmbeddedDesktop = (alias: string, r: any): boolean => {
+    if (!r?.ok || !r.embed || !r.ws_url) return false
+    setDeskSessions((m) => ({
+      ...m,
+      [alias]: {
+        alias,
+        proto: (r.proto === 'rustdesk' ? 'rustdesk' : 'vnc'),
+        kind: r.kind,
+        mode: r.mode,
+        ws_url: r.ws_url,
+        password: r.password || '',
+        display: r.display || '',
+        wm: r.wm || '',
+        peer_ip: r.peer_ip || '',
+      },
+    }))
+    setDeskView((m) => ({ ...m, [alias]: true }))
+    return true
+  }
+  // 一键打开/切换这台主机的内嵌远程桌面（无桌面 Linux 自动拉起轻量真图形桌面，RustDesk 走自编译无头核心直出红框）
   const openDesktop = async (alias: string, forceReconnect = false) => {
     if (!forceReconnect && deskSessions[alias]) {
       setDeskView((m) => ({ ...m, [alias]: !m[alias] }))
@@ -1367,23 +1386,11 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
     try {
       const r = await api.rdesk_open(alias)
       if (r?.ok) {
-        if (r.embed && r.ws_url) {
-          setDeskSessions((m) => ({
-            ...m,
-            [alias]: {
-              alias,
-              proto: (r.proto === 'rustdesk' ? 'rustdesk' : 'vnc'),
-              kind: r.kind,
-              mode: r.mode,
-              ws_url: r.ws_url,
-              password: r.password || '',
-              display: r.display || '',
-              wm: r.wm || '',
-              peer_ip: r.peer_ip || '',
-            },
-          }))
-          setDeskView((m) => ({ ...m, [alias]: true }))
-          setNote(`已在当前窗口打开 ${alias} 图形桌面${r.display ? `（DISPLAY=${r.display}）` : ''}`)
+        if (activateEmbeddedDesktop(alias, r)) {
+          const modeLabel = r.proto === 'vnc'
+            ? (r.display ? `DISPLAY=${r.display}` : 'Linux 图形桌面')
+            : (r.mode === 'lan' ? (r.peer_ip ? `内网直连 · ${r.peer_ip}` : '内网直连') : r.mode === 'relay' ? '中转' : 'P2P 直连')
+          setNote(`已在当前窗口打开 ${alias} 远程桌面（${modeLabel}）`)
         } else {
           const modeLabel = r.mode === 'lan' ? (r.peer_ip ? `内网直连 · ${r.peer_ip}` : '内网直连') : r.mode === 'relay' ? '中转' : (r.tun_active && r.tun_bypassed ? 'P2P 直连 · 已绕过 TUN' : 'P2P 直连')
           setNote(`已打开 ${alias} 远程桌面（${modeLabel}）`)
@@ -1413,6 +1420,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
     try {
       const r = await api.rdesk_setup(targetAlias)
       if (r?.ok) {
+        activateEmbeddedDesktop(targetAlias, r)
         const modeLabel = r.mode === 'lan' ? (r.peer_ip ? `内网直连 · ${r.peer_ip}` : '内网直连') : r.mode === 'relay' ? '中转' : (r.tun_active && r.tun_bypassed ? 'P2P 直连 · 已绕过 TUN' : 'P2P 直连')
         setNote(`已打开 ${targetAlias} 远程桌面（${modeLabel}）`)
         setRdSetup(null)
@@ -1528,7 +1536,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
   const dialogs = (
     <>
       <HostDialog open={!!dlg} host={dlg?.host || null} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} />
-      <ShareDialog open={shareOpen} st={share} hosts={hosts} onClose={() => setShareOpen(false)} onConnected={onSaved} />
+      <ShareDialog open={shareOpen} st={share} hosts={hosts} onClose={() => setShareOpen(false)} onConnected={(h, n, rd) => { onSaved(h, n); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
       <Dialog open={!!rdSetup} onClose={() => !rdSetupBusy && setRdSetup(null)} PaperProps={{ sx: { borderRadius: 3, width: 440 } }}>
         <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>
           {rdSetup?.installed ? (rdSetup.platform === 'darwin' ? '启动码境工具箱' : '更新并启动码境工具箱') : '安装码境工具箱'}

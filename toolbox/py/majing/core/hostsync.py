@@ -200,8 +200,16 @@ def hidden_devices():
             if k.startswith(DEV_PREFIX) and int(v or 0) > int(upd.get(k) or 0)}
 
 
-def mark_key_updated():
+def mark_key_updated(generated=False):
+    """generated=True：本机刚自动生成的钥（还没配到任何服务器），时间记成 1——账号里已有的钥一律优先，
+    免得新装工具箱的设备自己生成一把、再同步覆盖掉其它设备上已经配好的钥。"""
     with _LOCK:
+        meta = _load_meta()
+        if generated:
+            meta["key_updated_at"] = 1
+            _save_meta(meta)
+            monitor.schedule()
+            return
         meta = _load_meta()
         meta["key_updated_at"] = max(int(time.time()), int(meta.get("key_updated_at") or 0) + 1)
         _save_meta(meta)
@@ -407,6 +415,10 @@ def _merge_remote(remote):
     hosts_changed = False
     key_changed = False
 
+    if has_local_key_conflict(meta, remote) and not _WARNED.get("key"):
+        _WARNED["key"] = True
+        log.warning("通用密钥和别的设备不一致且时间相同：保留本机的，不自动替换（需要时在设置里手动统一）")
+
     # 1) 合并删除墓碑
     for k, ts in (remote.get("deleted") or {}).items():
         ts = int(ts or 0)
@@ -421,17 +433,11 @@ def _merge_remote(remote):
     kp = sshhosts.key_path()
     has_local_key = os.path.isfile(kp)
     l_kts = int(meta.get("key_updated_at") or (int(os.path.getmtime(kp)) if has_local_key else 0))
-    l_pub = ""
-    if has_local_key and r_priv and r_kts == l_kts:
+    # 只在本机没有密钥、或远端的明确更新时才换。绝不按别的规则（如公钥大小）去换：本机的钥可能已经配在一堆服务器上
+    if r_priv and (not has_local_key or r_kts > l_kts) and not (has_local_key and _same_key(kp, r_pub)):
         try:
-            with open(kp + ".pub", "r", encoding="utf-8") as f:
-                l_pub = f.read().strip()
-        except OSError:
-            pass
-    # 时间戳相同但密钥不同（两台同一秒各自生成）：按公钥文本大小定一个，两边结果一致，否则永远对不上、反复上传
-    tie = bool(r_kts == l_kts and r_pub and l_pub and r_pub.split()[:2] != l_pub.split()[:2] and r_pub > l_pub)
-    if r_priv and (not has_local_key or r_kts > l_kts or tie):
-        try:
+            if has_local_key:
+                _backup_key(kp)
             d = sshhosts.ssh_dir()
             os.makedirs(d, exist_ok=True)
             _chmod_private(d, 0o700)
@@ -535,6 +541,61 @@ def _merge_remote(remote):
     return hosts_changed, key_changed
 
 
+_WARNED = {}
+
+
+def _same_key(kp, pub_line):
+    try:
+        with open(kp + ".pub", "r", encoding="utf-8") as f:
+            return f.read().split()[:2] == (pub_line or "").split()[:2]
+    except OSError:
+        return False
+
+
+def _backup_key(kp):
+    """换通用密钥前把本机原来的留一份（claude_toolbox_ed25519.bak-时间），最多留 5 份。"""
+    tag = time.strftime("%Y%m%d-%H%M%S")
+    for suf in ("", ".pub"):
+        src = kp + suf
+        if os.path.isfile(src):
+            dst = "%s.bak-%s%s" % (kp, tag, suf)
+            try:
+                with open(src, "rb") as f, open(dst, "wb") as g:
+                    g.write(f.read())
+                if not suf:
+                    _chmod_private(dst, 0o600)
+            except OSError as e:
+                log.warning("备份通用密钥失败：%s", e)
+    try:
+        d = os.path.dirname(kp)
+        base = os.path.basename(kp) + ".bak-"
+        olds = sorted(n for n in os.listdir(d) if n.startswith(base) and not n.endswith(".pub"))
+        for n in olds[:-5]:
+            for suf in ("", ".pub"):
+                try:
+                    os.remove(os.path.join(d, n + suf))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    log.warning("通用密钥将被同步来的新钥替换，原来的已备份为 %s.bak-%s", kp, tag)
+
+
+def has_local_key_conflict(meta, remote):
+    rk = (remote or {}).get("ssh_key") or {}
+    kp = sshhosts.key_path()
+    return bool(rk.get("public_ssh") and os.path.isfile(kp) and int(rk.get("updated_at") or 0) == int(meta.get("key_updated_at") or 0)
+                and not _same_key(kp, rk.get("public_ssh")))
+
+
+def _cmp_snapshot(local, remote):
+    """比较用的本机快照：通用密钥时间相同但内容不同时（两台各自生成过），不当成差异——否则两台会永远互相覆盖上传。"""
+    lk, rk = local.get("ssh_key") or {}, (remote or {}).get("ssh_key") or {}
+    if rk and int(lk.get("updated_at") or 0) == int(rk.get("updated_at") or 0):
+        return dict(local, ssh_key=rk)
+    return local
+
+
 def _sync_once():
     """执行一次免口令双向同步（拉取合并 + 有实质变更才上传）。"""
     tok = account.token()
@@ -562,13 +623,13 @@ def _sync_once():
             if exists:
                 remote_snap = unseal(k, remote["blob"])
                 remote_hash = _canonical_hash(remote_snap)
-                if rev != int(st.get("rev") or 0) or st.get("user") != user:
+                if rev != int(st.get("rev") or 0) or st.get("user") != user or not os.path.isfile(sshhosts.key_path()):
                     hc, kc = _merge_remote(remote_snap)
                     hosts_changed = hosts_changed or hc
                     key_changed = key_changed or kc
 
             snap = _export_local_snapshot()
-            local_hash = _canonical_hash(snap)
+            local_hash = _canonical_hash(_cmp_snapshot(snap, remote_snap) if exists else snap)
             now = int(time.time())
 
             if not exists or local_hash != remote_hash:
@@ -730,6 +791,14 @@ class Monitor:
 
 
 monitor = Monitor()
+
+
+def pull_account_key():
+    """本机没有通用密钥时：先同步一次，把账号里的那把拿下来。拿到返回 True。"""
+    if not account.token():
+        return False
+    r = monitor._run_once(wait=True)
+    return bool(r and r.get("ok") and os.path.isfile(sshhosts.key_path()))
 
 
 def on_remote_rev(rev):

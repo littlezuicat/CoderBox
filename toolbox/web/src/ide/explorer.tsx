@@ -9,7 +9,7 @@ import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded'
 import NoteAddOutlined from '@mui/icons-material/NoteAddOutlined'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { alpha, Box, Divider, IconButton, InputBase, LinearProgress, ListItemText, Menu, MenuItem, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Box, Button, Divider, IconButton, InputBase, LinearProgress, ListItemText, Menu, MenuItem, Tooltip, Typography, useTheme } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
@@ -461,9 +461,23 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
         ...(compact && { '& .MuiIconButton-root': { p: 0.375 }, '& .MuiSvgIcon-root': { fontSize: 15 } }) }}>
         {onCollapse && (
           <Tooltip title="收起文件栏">
-            <IconButton size="small" aria-label="收起文件栏" onClick={onCollapse}>
-              <SidebarToggleIcon open />
-            </IconButton>
+            <Button
+              size="small"
+              color="inherit"
+              aria-label="收起文件栏"
+              startIcon={<SidebarToggleIcon open />}
+              onClick={onCollapse}
+              sx={{
+                minWidth: 0, px: 0.6, py: 0.25, borderRadius: 1.5,
+                fontSize: 12, fontWeight: 600, lineHeight: 1.2,
+                color: 'text.secondary', whiteSpace: 'nowrap', flexShrink: 0,
+                textTransform: 'none',
+                '& .MuiButton-startIcon': { mr: 0.4, ml: 0 },
+                '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
+              }}
+            >
+              收起
+            </Button>
           </Tooltip>
         )}
         <Box sx={{ flex: 1 }} />

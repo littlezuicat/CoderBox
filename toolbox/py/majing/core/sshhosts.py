@@ -2518,7 +2518,7 @@ def _try_win_agent_fast_prep(c, alias, body_bytes, want_ver):
     ent = _WIN_AGENT_CACHE.get(alias)
     if ent and _ver_ok(ent.get("ver") or "", ent.get("hud")):
         res = _http_post_via_ssh_tunnel(c, ent["port"], ent["token"], body_bytes, timeout=25.0)
-        if isinstance(res, dict) and res.get("ok"):
+        if isinstance(res, dict) and (res.get("ok") or res.get("loopback")):
             return res
         _WIN_AGENT_CACHE.pop(alias, None)
 
@@ -2558,10 +2558,62 @@ def _try_win_agent_fast_prep(c, alias, body_bytes, want_ver):
         if not (port > 0 and tok and _ver_ok(ver, hud_ok)):
             continue
         res = _http_post_via_ssh_tunnel(c, port, tok, body_bytes, timeout=25.0)
+        if isinstance(res, dict) and res.get("loopback"):
+            return res
         if isinstance(res, dict) and res.get("ok"):
             _WIN_AGENT_CACHE[alias] = {"port": port, "token": tok, "ver": ver, "hud": hud_ok, "ts": time.time()}
             return res
     return None
+
+
+def _check_remote_loopback_file(c, os_name, my_ident):
+    """快速读取远端主机的 rdesk_outbound.json，判断远端主机当前是否正在远程控制本机（防止经过独立 Agent 或 OpenSSH 绕过回环拦截）。"""
+    from majing.core import rdesk
+    try:
+        if os_name == "Windows" or os_name.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
+            cmd = (
+                'if exist "%LOCALAPPDATA%\\MajingToolbox\\rdesk_outbound.json" ('
+                'type "%LOCALAPPDATA%\\MajingToolbox\\rdesk_outbound.json"'
+                ')'
+            )
+            _rc, out, _er = _run(c, cmd, timeout=4)
+        elif os_name == "Darwin":
+            cmd = 'P="$HOME/Library/Application Support/MajingToolbox/rdesk_outbound.json"; [ -f "$P" ] && cat "$P"'
+            _rc, out, _er = _run(c, cmd, timeout=4)
+        else:
+            cmd = 'P="$HOME/.local/share/MajingToolbox/rdesk_outbound.json"; [ -f "$P" ] && cat "$P"'
+            _rc, out, _er = _run(c, cmd, timeout=4)
+        raw = (out or "").strip()
+        m = re.search(r"\{.*\}", raw, re.S)
+        if not m:
+            return None
+        doc = json.loads(m.group(0))
+        return rdesk.check_remote_outbound_doc(doc, my_ident=my_ident)
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def _write_remote_win_incoming(c, my_ident, chain):
+    """给走独立 Agent 的 Windows 被控端同步写入 rdesk_incoming.json（用于被控端打开工具箱时立刻识别上游控制链）。"""
+    try:
+        payload = json.dumps({
+            "chain": list(chain or []),
+            "lan_ips": list(my_ident.get("lan_ips") or []),
+            "rd_ids": [my_ident["rd_id"]] if my_ident.get("rd_id") else [],
+            "hostnames": [my_ident["hostname"]] if my_ident.get("hostname") else [],
+            "ts": time.time(),
+        }, separators=(",", ":"))
+        b64 = base64.b64encode(payload.encode("utf-8")).decode("ascii")
+        ps = (
+            "$d = Join-Path $env:LOCALAPPDATA 'MajingToolbox'; "
+            "New-Item -ItemType Directory -Force -Path $d | Out-Null; "
+            "$b = [System.Convert]::FromBase64String('%s'); "
+            "[IO.File]::WriteAllBytes((Join-Path $d 'rdesk_incoming.json'), $b)"
+        ) % b64
+        enc = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
+        _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, timeout=6)
+    except Exception:                                        # noqa: BLE001
+        pass
 
 
 def _local_caller_identity():
@@ -3037,6 +3089,25 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
             done.set()
 
     _prog(8, "正在准备本机网络通道…")
+    my_ident = rdesk.local_identity()
+    my_chain = rdesk.outgoing_control_chain()
+    # 0) 发起远控前本地预检：禁止远程桌面控制本机自己，或反控正在控制本机桌面的上游主机（SSH 仍完全不受影响）
+    try:
+        _hobj = next((x for x in list_hosts() if x["alias"] == alias), None)
+        _pre_addrs = (_hobj.get("addrs") or [{"host": _hobj.get("host"), "port": _hobj.get("port")}]) if _hobj else []
+        _pre_meta = {}
+        try:
+            from majing.core import devdisco
+            _dev_id = devdisco.device_of_host(_hobj) if _hobj else ""
+            if _dev_id:
+                _pre_meta["machine_id"] = _dev_id
+        except Exception:                                    # noqa: BLE001
+            pass
+        _lb_pre = rdesk.check_outbound_loopback(target_addrs=_pre_addrs, target_meta=_pre_meta)
+        if _lb_pre is not None:
+            return _lb_pre
+    except Exception:                                        # noqa: BLE001
+        pass
     # 公网 IP 优先读内存缓存，冷启动时放到后台并行探测，避免拖慢内网直连启动
     my_pub = rdesk._PUB_CACHE.get("ip") or ""
     if not my_pub or (time.time() - rdesk._PUB_CACHE.get("ts", 0.0)) >= 300.0:
@@ -3085,6 +3156,10 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                         "rev_token": bridge.token if bridge else "",
                         "caller_name": caller_name,
                         "caller_avatar": caller_avatar,
+                        "caller_machine_id": my_ident["machine_id"],
+                        "caller_chain": my_chain,
+                        "caller_rd_id": my_ident["rd_id"],
+                        "caller_hostname": my_ident["hostname"],
                     }, separators=(",", ":"))
                     cmd = "__MAJING_RDESK_PREP__ " + prep_arg
                     code, out, err = _run_ticked(
@@ -3110,7 +3185,10 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 d = None
             if isinstance(d, dict):
                 if not d.get("ok"):
-                    return {"ok": False, "error": d.get("error") or "对端远程桌面未能就绪。"}
+                    return {"ok": False, **({"loopback": True} if d.get("loopback") else {}), "error": d.get("error") or "对端远程桌面未能就绪。"}
+                _lb_post = rdesk.check_outbound_loopback(target_meta=d)
+                if _lb_post is not None:
+                    return _lb_post
                 rev_target, rev_peer = "", ""
                 if bridge and d.get("rev_started"):
                     _prog(70, "正在探测内网直连 / P2P 通道…")
@@ -3127,6 +3205,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     rev_peer_ip=rev_peer,
                     on_progress=_prog,
                     session_key=alias,
+                    target_meta={"alias": alias, "machine_id": d.get("machine_id") or "", "rd_id": d.get("rd_id") or "", "lan_ips": d.get("lan_ips") or [], "public_ip": d.get("public_ip") or "", "hostname": d.get("hostname") or ""},
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
@@ -3140,6 +3219,9 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
         #    优先走码境轻量远控组件（MajingRdeskAgent）或已带浮窗的最新完整工具箱；
         #    先经 SSH direct-tcpip 直连本地回环口（零 PowerShell 冷启动，~0.2s），不通或未安装时回落 PowerShell 检测并自动唤醒/热更新。
         os_name = detect_os(c)
+        _lb_rem = _check_remote_loopback_file(c, os_name, my_ident)
+        if _lb_rem is not None:
+            return _lb_rem
         if os_name == "Windows" or os_name.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
             av_rgb_b64, av_rgb_sz = _local_caller_avatar_rgb(caller_avatar, size=48)
             srv_ip_now = rdesk.resolve_server_ip()
@@ -3153,6 +3235,10 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 "caller_avatar": caller_avatar,
                 "caller_avatar_rgb": av_rgb_b64,
                 "caller_avatar_size": av_rgb_sz,
+                "caller_machine_id": my_ident["machine_id"],
+                "caller_chain": my_chain,
+                "caller_rd_id": my_ident["rd_id"],
+                "caller_hostname": my_ident["hostname"],
                 "server_ip": srv_ip_now,
                 "server_key": rdesk.SERVER_KEY,
             }, separators=(",", ":"))
@@ -3214,7 +3300,14 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                         dw = json.loads(m_json.group(0))
                     except Exception:                        # noqa: BLE001
                         dw = None
+            if isinstance(dw, dict) and dw.get("loopback"):
+                return {"ok": False, "loopback": True, "error": dw.get("error") or "不允许回环远程桌面控制（SSH 仍可正常使用）"}
             if isinstance(dw, dict) and dw.get("ok"):
+                _lb_w = rdesk.check_outbound_loopback(target_meta=dw)
+                if _lb_w is not None:
+                    return _lb_w
+                if dw.get("agent"):
+                    threading.Thread(target=_write_remote_win_incoming, args=(c, my_ident, my_chain), daemon=True).start()
                 lan_list = dw.get("lan_ips") or []
                 if isinstance(lan_list, str):
                     lan_list = [lan_list]
@@ -3241,6 +3334,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     rev_peer_ip=rev_peer,
                     on_progress=_prog,
                     session_key=alias,
+                    target_meta={"alias": alias, "machine_id": dw.get("machine_id") or "", "rd_id": dw.get("rd_id") or "", "lan_ips": lan_list, "public_ip": dw.get("public_ip") or "", "hostname": dw.get("hostname") or ""},
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
@@ -3285,6 +3379,10 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 "caller_avatar": caller_avatar,
                 "caller_avatar_rgb": av_rgb_b64,
                 "caller_avatar_size": av_rgb_sz,
+                "caller_machine_id": my_ident["machine_id"],
+                "caller_chain": my_chain,
+                "caller_rd_id": my_ident["rd_id"],
+                "caller_hostname": my_ident["hostname"],
             }, separators=(",", ":"))
             mac_rpc_cmd = (
                 "P=\"$HOME/Library/Application Support/MajingToolbox/rdesk_local.json\"; "
@@ -3322,7 +3420,12 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     dm = json.loads(raw_m)
                 except Exception:                            # noqa: BLE001
                     dm = None
+                if isinstance(dm, dict) and dm.get("loopback"):
+                    return {"ok": False, "loopback": True, "error": dm.get("error") or "不允许回环远程桌面控制（SSH 仍可正常使用）"}
                 if isinstance(dm, dict) and dm.get("ok"):
+                    _lb_m = rdesk.check_outbound_loopback(target_meta=dm)
+                    if _lb_m is not None:
+                        return _lb_m
                     permissions = dm.get("mac_perms") or {}
                     if not permissions.get("screen", True) or not permissions.get("accessibility", True):
                         return {"ok": False, "error": "请在远端 Mac 的「系统设置 → 隐私与安全性」为远程桌面启用屏幕录制和辅助功能，再重试。"}
@@ -3347,6 +3450,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                         rev_peer_ip=rev_peer,
                         on_progress=_prog,
                         session_key=alias,
+                        target_meta={"alias": alias, "machine_id": dm.get("machine_id") or "", "rd_id": dm.get("rd_id") or "", "lan_ips": lan_list, "public_ip": dm.get("public_ip") or "", "hostname": dm.get("hostname") or ""},
                     )
                     if r.get("ok") and rev_target and r.get("target") == rev_target:
                         used_bridge = True
@@ -3380,10 +3484,14 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                                 rev_target, rev_peer = bridge.target, bridge.peer_ip
                         except Exception:                    # noqa: BLE001
                             pass
+                    _lb_m2 = rdesk.check_outbound_loopback(target_meta={"rd_id": rd_id, "lan_ips": lan_ips})
+                    if _lb_m2 is not None:
+                        return _lb_m2
                     r = rdesk.connect_peer(
                         rd_id, "", lan_ips=lan_ips, public_ip=pub_ip,
                         force_relay=bool(force_relay), rev_target=rev_target, rev_peer_ip=rev_peer,
                         on_progress=_prog, session_key=alias,
+                        target_meta={"alias": alias, "rd_id": rd_id, "lan_ips": lan_ips, "public_ip": pub_ip},
                     )
                     if r.get("ok") and rev_target and r.get("target") == rev_target:
                         used_bridge = True
@@ -3454,10 +3562,14 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     _prog(70, "正在探测内网直连 / P2P 通道…")
                     if bridge.wait_ready(1.5):
                         rev_target, rev_peer = bridge.target, bridge.peer_ip
+                _lb_l = rdesk.check_outbound_loopback(target_meta={"rd_id": rd_id, "lan_ips": lan_ips})
+                if _lb_l is not None:
+                    return _lb_l
                 r = rdesk.connect_peer(
                     rd_id, rd_pw, lan_ips=lan_ips, public_ip=pub_ip,
                     force_relay=bool(force_relay), rev_target=rev_target, rev_peer_ip=rev_peer,
                     on_progress=_prog, session_key=alias,
+                    target_meta={"alias": alias, "rd_id": rd_id, "lan_ips": lan_ips, "public_ip": pub_ip},
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
@@ -5117,7 +5229,8 @@ def _remote_encoding(c):
 
 
 def term_open(alias, cols, rows, on_data, on_close):
-    """在应用里开一个到主机的交互 shell。on_data(id, 文本) / on_close(id, 原因) 在后台线程里回调。返回 {ok, id, error}。"""
+    """在应用里开一个到主机的交互 shell。on_data(id, 文本) / on_close(id, 原因, 是否正常退出) 在后台线程里回调。返回 {ok, id, error}。
+    正常退出 = shell 自己结束了（用户敲 exit、服务器发回退出码，连接还在）；否则是连接断了（对方重启/网络断），界面会自动重连。"""
     import codecs
     import uuid
     try:
@@ -5165,6 +5278,16 @@ def term_open(alias, cols, rows, on_data, on_close):
         except Exception as e:
             reason = str(e)
         finally:
+            try:                                              # 收到过退出码，或连接本身还活着 → shell 正常结束；否则是掉线
+                exited = chan.exit_status != -1                # 真收到了退出码（掉线时 paramiko 也会置 status_event，所以不能看它）
+                if not exited:                                # paramiko 掉线时先唤醒通道、后标记连接失效，稍等再看
+                    tr = c.get_transport()
+                    t_end = time.time() + 0.5
+                    while tr and tr.is_active() and time.time() < t_end:
+                        time.sleep(0.05)
+                    exited = bool(tr and tr.is_active())
+            except Exception:
+                exited = False
             with _LOCK:
                 _TERMS.pop(tid, None)
                 ring["ts"] = time.time()
@@ -5172,7 +5295,7 @@ def term_open(alias, cols, rows, on_data, on_close):
                 c.close()
             except Exception:
                 pass
-            on_close(tid, reason)
+            on_close(tid, reason, exited)
 
     threading.Thread(target=pump, daemon=True).start()
     return {"ok": True, "id": tid, "via": via}

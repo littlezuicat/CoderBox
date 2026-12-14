@@ -31,6 +31,7 @@ def _flt(s):
 
 # ---- 行内模式 ----
 RE_EPOCH_RATIO = re.compile(r"(?:\b(?:epochs?|ep)\b[^\d\n]{0,10}|第\s*)" + N + r"\s*/\s*" + N + r"(?:\s*轮)?", re.I)
+RE_YOLO_EPOCH = re.compile(r"^\s*(\d{1,5})\s*/\s*(\d{1,5})\s+\d+(?:\.\d+)?[GMK]\b")                                 # Ultralytics YOLO：65/300  4.17G  0.8002 ...
 RE_EPOCH_MM = re.compile(r"\bepoch\b\W*(?:\(\w+\))?\W*\[\s*(\d+)\s*\]\s*\[\s*(\d+)\s*/\s*(\d+)\s*\]", re.I)        # mmcv：Epoch [3][100/500]
 RE_EPOCH_ONE = re.compile(r"(?:\b(?:epochs?|ep)\b[^\d\n]{0,6}?|第\s*)" + N + r"(?:\s*轮)?(?!\s*/)(?![\d.]*\s*/)", re.I)
 RE_ITER_RATIO = re.compile(r"\b(iters?|iterations?|steps?|updates?|global[_ ]?steps?|itr|it|batch(?:es)?)\b[^\d\n]{0,8}?(?:\(\w+\)[^\d\n]{0,6})?" + N + r"\s*/\s*" + N, re.I)
@@ -327,16 +328,20 @@ def parse_line(i, line):
         r.epoch = _int(m.group(1))
         r.batch = (_int(m.group(2)), _int(m.group(3)))
     else:
-        m = RE_EPOCH_RATIO.search(line)
+        m = RE_YOLO_EPOCH.search(line)
         if m and _int(m.group(2)) and _int(m.group(1)) is not None and _int(m.group(1)) <= _int(m.group(2)) + 1:
             r.epoch, r.epoch_tot = _int(m.group(1)), _int(m.group(2))
         else:
-            m = RE_EPOCH_ONE.search(line)
-            if m:
-                v = _flt(m.group(1))
-                if v is not None:
-                    r.epoch_float = abs(v - round(v)) > 1e-9 or "." in m.group(1)
-                    r.epoch = v if r.epoch_float else int(v)
+            m = RE_EPOCH_RATIO.search(line)
+            if m and _int(m.group(2)) and _int(m.group(1)) is not None and _int(m.group(1)) <= _int(m.group(2)) + 1:
+                r.epoch, r.epoch_tot = _int(m.group(1)), _int(m.group(2))
+            else:
+                m = RE_EPOCH_ONE.search(line)
+                if m:
+                    v = _flt(m.group(1))
+                    if v is not None:
+                        r.epoch_float = abs(v - round(v)) > 1e-9 or "." in m.group(1)
+                        r.epoch = v if r.epoch_float else int(v)
     m = RE_ITER_RATIO.search(line)
     if m and _int(m.group(3)) and _int(m.group(2)) is not None and _int(m.group(2)) <= _int(m.group(3)) + 1:
         lab = m.group(1).lower()
@@ -349,8 +354,8 @@ def parse_line(i, line):
         if m and _int(m.group(2)) is not None:
             r.it, r.it_label = _int(m.group(2)), m.group(1).lower()
     m = RE_TQDM.search(line)
-    if m and re.search(r"\b(?:val|valid|validation|validating|test|testing|eval|evaluating|evaluation|infer|inference)\b", line[:m.start()] + line[m.end():m.end() + 40], re.I):
-        m = None                   # 验证/测试用的进度条不是训练进度
+    if m and re.search(r"\b(?:val|valid|validation|validating|test|testing|eval|evaluating|evaluation|infer|inference|mAP50|mAP50-95)\b|Class\s+Images\s+Instances", line[:m.start()] + line[m.end():m.end() + 40], re.I):
+        m = None                   # 验证/测试用的进度条（含 YOLO 验证条）不是训练进度
     if m:
         n, tot = _int(m.group(2)), _int(m.group(3))
         if tot and n is not None and n <= tot:
@@ -522,7 +527,15 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
     elif iter_global is False and any(r.it is not None for r in prog) and not has_epoch and I_total:
         mode = "iter"
     elif any(r.tq for r in prog):
-        mode = "bar"
+        # 防止把“单轮 tqdm 进度条”误当成总训练进度：如果进程已跑远超当前进度条耗时且条总数不等于声明总轮数/步数，拒绝当总进度
+        last_tq = next((r.tq for r in reversed(prog) if r.tq), None)
+        tq_tot = last_tq[1] if last_tq else 0
+        tq_el = last_tq[2] if last_tq else 0
+        matches_tot = bool((totals.get("epoch") and tq_tot in (totals["epoch"], totals["epoch"] + 1)) or (totals.get("iter") and tq_tot == totals["iter"]))
+        if not matches_tot and started and (now - started) > max(600, tq_el * 2.5) and tq_el < 7200:
+            mode = None
+        else:
+            mode = "bar"
     elif any(r.batch for r in prog):
         mode = "bar"
 
@@ -632,11 +645,22 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
         eta, src = (1 - frac) / rate, "rate"
     if rate:
         out["rate"] = rate
-    if eta is None and mode == "epoch" and epoch_tot and not cur_e_float and lastr.tq and lastr.tq[3] is not None and lastr.tq[0] < lastr.tq[1]:
+    if eta is None and mode == "epoch" and epoch_tot and not cur_e_float and lastr.tq and lastr.tq[3] is not None:
         el, rem = lastr.tq[2], lastr.tq[3]
-        ln = el + rem
-        left_epochs = max(0, epoch_tot - (cur_e - base) - 1)
-        eta, src = rem + left_epochs * ln, "epoch-eta"
+        # 优先取最近多个已完成轮次的 tqdm 耗时中位数（避免单轮刚结束或刚开始时抖动）
+        done_durs = [r.tq[2] for r in prog[-30:] if r.tq and r.tq[0] == r.tq[1] and r.tq[2] > 0]
+        if done_durs:
+            done_durs.sort()
+            ln = done_durs[len(done_durs) // 2]
+        else:
+            ln = el + rem
+        if ln > 0:
+            if lastr.tq[0] >= lastr.tq[1]:
+                left_epochs = max(0, epoch_tot - (cur_e - base) - 1)
+                eta, src = left_epochs * ln, "epoch-eta"
+            else:
+                left_epochs = max(0, epoch_tot - (cur_e - base) - 1)
+                eta, src = rem + left_epochs * ln, "epoch-eta"
     # c) tqdm 自带剩余时间（只在“只有进度条”时可靠）
     if eta is None and mode == "bar" and lastr.tq and lastr.tq[3] is not None:
         eta, src = lastr.tq[3], "log"

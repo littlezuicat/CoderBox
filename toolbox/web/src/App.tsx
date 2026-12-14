@@ -1,7 +1,6 @@
 // 版式取自 clash-verge-rev（GPL-3.0）：pages/_layout.tsx、components/layout/layout-sidebar.tsx、layout-item.tsx
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import CropSquareRounded from '@mui/icons-material/CropSquareRounded'
-import DescriptionOutlined from '@mui/icons-material/DescriptionOutlined'
 import FilterNoneRounded from '@mui/icons-material/FilterNoneRounded'
 import HorizontalRuleRounded from '@mui/icons-material/HorizontalRuleRounded'
 import ErrorOutline from '@mui/icons-material/ErrorOutline'
@@ -28,7 +27,7 @@ const SHOW_LIBRARY = false
 
 const NAV = [
   { key: 'ssh', label: 'SSH管理', icon: <NavIcon k="ssh" />, Page: memo(SshPage), files: 'files:ssh' },
-  { key: 'files', label: '文件处理', icon: <DescriptionOutlined />, Page: memo(FilesPage), files: '' },
+  { key: 'files', label: '文件处理', icon: <NavIcon k="files" />, Page: memo(FilesPage), files: '' },
   { key: 'security', label: '设备安全', icon: <NavIcon k="security" />, Page: memo(SecurityPage), files: '' },
   ...(SHOW_LIBRARY ? [{ key: 'library', label: '图书馆', icon: <NavIcon k="library" />, Page: memo(LibraryPage), files: '' }] : []),
   { key: 'online', label: '在线工具', icon: <NavIcon k="online" />, Page: memo(OnlinePage), files: '' },

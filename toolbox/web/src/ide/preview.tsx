@@ -1,5 +1,8 @@
-// 编辑器里的文件预览：图片、PDF、Excel 表格、Markdown。
-// 图片/PDF/表格没有 Monaco 模型，按字节从服务器读回来（api.ssh_read_bytes，base64），在这里渲染；Markdown 仍是文本文件，预览只是把源码渲染一遍。
+// 编辑器里的文件预览：图片、PDF、Excel 表格、Markdown、CSV/TSV。
+// 图片/PDF/Excel 没有 Monaco 模型，按字节从服务器读回来（api.ssh_read_bytes，base64），在这里渲染；Markdown 和 CSV/TSV 仍是文本文件，默认渲染并支持一键切源码编辑。
+import ArrowDownwardRounded from '@mui/icons-material/ArrowDownwardRounded'
+import ArrowUpwardRounded from '@mui/icons-material/ArrowUpwardRounded'
+import SearchRounded from '@mui/icons-material/SearchRounded'
 import ZoomInRounded from '@mui/icons-material/ZoomInRounded'
 import ZoomOutRounded from '@mui/icons-material/ZoomOutRounded'
 import { Box, IconButton, Typography } from '@mui/material'
@@ -17,6 +20,7 @@ const IMG_MIME: Record<string, string> = {
 }
 const SHEET_EXT = new Set(['xlsx', 'xlsm', 'xlsb', 'xls', 'ods'])
 const MD_EXT = new Set(['md', 'markdown', 'mdown', 'mkd'])
+const CSV_EXT = new Set(['csv', 'tsv'])
 const MB = 1048576
 const LIMIT: Record<PKind, number> = { image: 60 * MB, pdf: 150 * MB, sheet: 40 * MB }
 
@@ -29,6 +33,7 @@ export const previewKind = (p: string): PKind | null => {
   return null
 }
 export const isMarkdown = (p: string) => MD_EXT.has(extOf(p))
+export const isCsv = (p: string) => CSV_EXT.has(extOf(p))
 
 const toBytes = (b64: string) => {
   const s = atob(b64), u = new Uint8Array(s.length)
@@ -215,5 +220,247 @@ export function MdView({ text, dark }: { text: string; dark: boolean }) {
         '& table': { borderCollapse: 'collapse', display: 'block', overflow: 'auto', '& th, & td': { border: 1, borderColor: 'divider', px: 1.4, py: 0.6 }, '& th': { bgcolor: code } },
         '& hr': { border: 0, borderTop: 1, borderColor: 'divider', my: 3 }, '& img': { maxWidth: '100%' } }}
       dangerouslySetInnerHTML={{ __html: html }} />
+  )
+}
+
+// ---------------- CSV / TSV 表格渲染（RFC 4180 解析 + 自动分隔符 + 排序 + 过滤，保留源码编辑能力） ----------------
+function detectDelimiter(text: string, isTsv: boolean): string {
+  if (isTsv) return '\t'
+  const sample = text.slice(0, 8192)
+  const candidates = [',', '\t', ';'] as const
+  let best = ','
+  let bestScore = -1
+  for (const sep of candidates) {
+    let inQ = false
+    const counts: number[] = []
+    let cur = 0
+    for (let i = 0; i < sample.length && counts.length < 15; i++) {
+      const ch = sample[i]
+      if (ch === '"') {
+        if (inQ && sample[i + 1] === '"') i++
+        else inQ = !inQ
+      } else if (!inQ && ch === sep) {
+        cur++
+      } else if (!inQ && (ch === '\n' || ch === '\r')) {
+        if (ch === '\r' && sample[i + 1] === '\n') i++
+        if (cur > 0 || counts.length > 0) counts.push(cur)
+        cur = 0
+      }
+    }
+    if (cur > 0 && counts.length < 15) counts.push(cur)
+    const nonZero = counts.filter((c) => c > 0)
+    if (!nonZero.length) continue
+    const first = nonZero[0]
+    const consistent = nonZero.filter((c) => c === first).length
+    // 一致列数优先，其次看出现次数（默认逗号略微加权避免文本含分号误判）
+    const score = consistent * 1000 + first * 10 + (sep === ',' ? 5 : 0)
+    if (score > bestScore) { bestScore = score; best = sep }
+  }
+  return best
+}
+
+export function parseCsv(raw: string, isTsv = false): { rows: string[][]; totalRows: number; totalCols: number; delimiter: string } {
+  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
+  if (!text.trim()) return { rows: [], totalRows: 0, totalCols: 0, delimiter: isTsv ? '\t' : ',' }
+  const sep = detectDelimiter(text, isTsv)
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ''
+  let inQ = false
+  let curCols = 0
+  let totalRows = 0
+  let totalCols = 0
+  const len = text.length
+
+  const pushRow = () => {
+    if (row.length < MAX_COLS) row.push(cell)
+    curCols++
+    if (curCols > totalCols) totalCols = curCols
+    totalRows++
+    if (rows.length < MAX_ROWS) rows.push(row)
+    row = []
+    cell = ''
+    curCols = 0
+  }
+
+  for (let i = 0; i < len; i++) {
+    const ch = text[i]
+    if (inQ) {
+      if (ch === '"') {
+        if (i + 1 < len && text[i + 1] === '"') { cell += '"'; i++ }
+        else inQ = false
+      } else {
+        cell += ch
+      }
+    } else if (ch === '"' && cell === '') {
+      inQ = true
+    } else if (ch === sep) {
+      if (row.length < MAX_COLS) row.push(cell)
+      curCols++
+      cell = ''
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && i + 1 < len && text[i + 1] === '\n') i++
+      pushRow()
+    } else {
+      cell += ch
+    }
+  }
+  if (cell !== '' || row.length > 0) pushRow()
+  // 去掉末尾空行
+  while (rows.length > 0 && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === '') {
+    rows.pop()
+    totalRows = Math.max(rows.length, totalRows - 1)
+  }
+  const colW = Math.min(MAX_COLS, Math.max(0, ...rows.map((r) => r.length)))
+  for (const r of rows) {
+    while (r.length < colW) r.push('')
+  }
+  return { rows, totalRows, totalCols: Math.max(totalCols, colW), delimiter: sep }
+}
+
+const NUM_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+const parseNum = (s: string): number | null => {
+  const t = s.trim()
+  if (!t) return null
+  const cleaned = t.replace(/,/g, '').replace(/%$/, '')
+  if (!NUM_RE.test(cleaned)) return null
+  const n = Number(cleaned)
+  return Number.isFinite(n) ? n : null
+}
+
+export function CsvView({ text, path, dark, onMeta }: { text: string; path: string; dark: boolean; onMeta?: (s: string) => void }) {
+  const isTsv = extOf(path) === 'tsv'
+  const parsed = useMemo(() => parseCsv(text, isTsv), [text, isTsv])
+  const [hasHeader, setHasHeader] = useState(true)
+  const [filter, setFilter] = useState('')
+  const [sort, setSort] = useState<{ col: number; dir: 'asc' | 'desc' } | null>(null)
+
+  useEffect(() => { setSort(null); setFilter('') }, [path])
+
+  const useHeader = hasHeader && parsed.rows.length > 1
+  const headers = useMemo(() => {
+    const colW = parsed.rows[0]?.length || 0
+    if (useHeader) return parsed.rows[0]
+    return Array.from({ length: colW }, (_, i) => colName(i))
+  }, [parsed.rows, useHeader])
+
+  const bodyRows = useMemo(() => {
+    const src = useHeader ? parsed.rows.slice(1) : parsed.rows
+    const indexed = src.map((cells, i) => ({ idx: useHeader ? i + 2 : i + 1, cells }))
+    const kw = filter.trim().toLowerCase()
+    const filtered = kw ? indexed.filter((r) => r.cells.some((c) => c.toLowerCase().includes(kw))) : indexed
+    if (!sort) return filtered
+    const { col, dir } = sort
+    const mul = dir === 'asc' ? 1 : -1
+    return [...filtered].sort((a, b) => {
+      const sa = a.cells[col] ?? '', sb = b.cells[col] ?? ''
+      if (sa === sb) return a.idx - b.idx
+      if (!sa) return 1
+      if (!sb) return -1
+      const na = parseNum(sa), nb = parseNum(sb)
+      if (na !== null && nb !== null) return (na - nb) * mul || (a.idx - b.idx)
+      return sa.localeCompare(sb, undefined, { numeric: true, sensitivity: 'base' }) * mul
+    })
+  }, [parsed.rows, useHeader, filter, sort])
+
+  // 判断哪些列主要是数值列（自动右对齐，阅读科研指标表更清晰）
+  const numCols = useMemo(() => {
+    const src = useHeader ? parsed.rows.slice(1, 61) : parsed.rows.slice(0, 60)
+    const colW = headers.length
+    const out = new Array<boolean>(colW).fill(false)
+    for (let c = 0; c < colW; c++) {
+      let nonEmpty = 0, numCnt = 0
+      for (const r of src) {
+        const v = (r[c] || '').trim()
+        if (!v) continue
+        nonEmpty++
+        if (parseNum(v) !== null) numCnt++
+      }
+      out[c] = nonEmpty > 0 && numCnt / nonEmpty >= 0.8
+    }
+    return out
+  }, [parsed.rows, useHeader, headers.length])
+
+  useEffect(() => {
+    if (!onMeta) return
+    const cut = parsed.totalRows > MAX_ROWS || parsed.totalCols > MAX_COLS
+    const sepLabel = parsed.delimiter === '\t' ? 'TSV' : parsed.delimiter === ';' ? '分号分隔' : 'CSV'
+    onMeta(`${sepLabel} · ${parsed.totalRows} 行 × ${parsed.totalCols} 列${cut ? `（只显示前 ${Math.min(parsed.totalRows, MAX_ROWS)} 行 ${Math.min(parsed.totalCols, MAX_COLS)} 列）` : ''}`)
+  }, [parsed, onMeta])
+
+  const onHeaderClick = (col: number) => {
+    setSort((prev) => {
+      if (!prev || prev.col !== col) return { col, dir: 'asc' }
+      if (prev.dir === 'asc') return { col, dir: 'desc' }
+      return null
+    })
+  }
+
+  return (
+    <Box sx={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', bgcolor: 'background.paper' }}>
+      <Box sx={{ flex: '0 0 32px', display: 'flex', alignItems: 'center', gap: 1, px: 1.2, borderBottom: 1, borderColor: 'divider', bgcolor: 'background.default', fontSize: 12 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 0.8, height: 22, borderRadius: 1, border: 1, borderColor: 'divider', bgcolor: 'background.paper', flex: '0 1 240px', minWidth: 110 }}>
+          <SearchRounded sx={{ fontSize: 14, color: 'text.disabled', flexShrink: 0 }} />
+          <Box component="input" value={filter} onChange={(e: any) => setFilter(e.target.value)} placeholder="筛选单元格内容…"
+            sx={{ border: 0, outline: 'none', bgcolor: 'transparent', color: 'text.primary', fontSize: 12, width: '100%', fontFamily: 'inherit', '&::placeholder': { color: 'text.disabled' } }} />
+        </Box>
+        {parsed.rows.length > 1 && (
+          <Box component="label" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4, cursor: 'pointer', color: 'text.secondary', userSelect: 'none', whiteSpace: 'nowrap' }}>
+            <input type="checkbox" checked={hasHeader} onChange={(e) => setHasHeader(e.target.checked)} style={{ margin: 0, cursor: 'pointer' }} />
+            首行表头
+          </Box>
+        )}
+        <Box sx={{ flex: 1 }} />
+        <Typography sx={{ fontSize: 11.5, color: 'text.secondary', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+          {filter.trim() ? `匹配 ${bodyRows.length} / ${useHeader ? Math.max(0, parsed.rows.length - 1) : parsed.rows.length} 行` : `${parsed.totalRows} 行 × ${parsed.totalCols} 列`}
+        </Typography>
+      </Box>
+      <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', bgcolor: 'background.paper' }}>
+        {parsed.rows.length === 0 ? (
+          <Typography sx={{ p: 3, color: 'text.disabled', fontSize: 14 }}>这个表格是空的</Typography>
+        ) : (
+          <Box component="table" sx={{
+            borderCollapse: 'separate', borderSpacing: 0, fontSize: 12.5, userSelect: 'text',
+            fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
+            fontVariantNumeric: 'tabular-nums',
+            '& td, & th': { border: 0, borderRight: 1, borderBottom: 1, borderColor: 'divider', px: 1, py: '3px', whiteSpace: 'pre', maxWidth: 380, overflow: 'hidden', textOverflow: 'ellipsis', height: 25 },
+            '& thead th': { position: 'sticky', top: 0, zIndex: 2, bgcolor: 'background.default', color: 'text.primary', fontWeight: 600, textAlign: 'left', userSelect: 'none' },
+            '& thead th.sortable': { cursor: 'pointer', '&:hover': { bgcolor: dark ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.05)' } },
+            '& th.rn': { position: 'sticky', left: 0, zIndex: 1, top: 'auto', minWidth: 42, bgcolor: 'background.default', color: 'text.secondary', fontWeight: 500, textAlign: 'center', userSelect: 'none' },
+            '& thead th.corner': { left: 0, zIndex: 3, textAlign: 'center', color: 'text.secondary', fontWeight: 500 },
+            '& tbody tr:nth-of-type(even) td': { bgcolor: dark ? 'rgba(255,255,255,.025)' : 'rgba(0,0,0,.018)' },
+            '& tbody tr:hover td': { bgcolor: dark ? 'rgba(255,255,255,.07)' : 'rgba(25,118,210,.06)' },
+          }}>
+            <thead>
+              <tr>
+                <th className="corner">#</th>
+                {headers.map((h, c) => (
+                  <th key={c} className="sortable" onClick={() => onHeaderClick(c)} title={`点击按「${h || colName(c)}」排序`}>
+                    <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4, maxWidth: '100%' }}>
+                      <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{h || colName(c)}</Box>
+                      {sort?.col === c && (sort.dir === 'asc'
+                        ? <ArrowUpwardRounded sx={{ fontSize: 13, color: 'primary.main', flexShrink: 0 }} />
+                        : <ArrowDownwardRounded sx={{ fontSize: 13, color: 'primary.main', flexShrink: 0 }} />)}
+                    </Box>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {bodyRows.map((row) => (
+                <tr key={row.idx}>
+                  <th className="rn">{row.idx}</th>
+                  {row.cells.map((t, c) => (
+                    <td key={c} title={t.length > 36 || t.includes('\n') ? t : undefined} style={{ textAlign: numCols[c] ? 'right' : 'left' }}>
+                      {t.includes('\n') ? t.replace(/\r?\n/g, ' ↵ ') : t}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </Box>
+        )}
+      </Box>
+    </Box>
   )
 }

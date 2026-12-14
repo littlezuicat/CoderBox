@@ -1,6 +1,7 @@
 // 编辑器：标签页 + Monaco。点开远程文件（经 SFTP 读），Ctrl+S 存回服务器；没保存的标签上有圆点。
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import CodeRounded from '@mui/icons-material/CodeRounded'
+import TableChartOutlined from '@mui/icons-material/TableChartOutlined'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import { Box, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
@@ -9,7 +10,7 @@ import { api } from '../bridge'
 import { StatStrip, type SysInfo } from '../components/sysinfo-bar'
 import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
-import { freePreview, isMarkdown, type Loaded, loadPreview, MdView, PreviewView, type PKind, previewKind } from './preview'
+import { CsvView, freePreview, isCsv, isMarkdown, type Loaded, loadPreview, MdView, PreviewView, type PKind, previewKind } from './preview'
 
 // 文本文件有 Monaco 模型；图片/PDF/表格没有模型，只有 pv（读回来的字节做成的对象地址或工作簿）
 type F = { model?: any; kind: 'text' | PKind; pv?: Loaded; enc: string; saved: number; view?: any; saving?: boolean; timer?: number }
@@ -51,7 +52,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, onStatus 
     const f = files.current.get(path); if (!f) return
     if (f.model) { e.setModel(f.model); if (f.view) e.restoreViewState(f.view) } else e.setModel(null)
     setMeta(''); setCur(path)
-    if (f.model && !(isMarkdown(path) && !mdSrcRef.current.has(path))) e.focus()
+    if (f.model && !((isMarkdown(path) || isCsv(path)) && !mdSrcRef.current.has(path))) e.focus()
   }
   // 保存某个文件。改完停一会儿自动保存（SSH 主机上的文件不弹“没保存”确认），Ctrl+S 立刻保存
   const saveFile = async (path: string): Promise<boolean> => {
@@ -136,9 +137,13 @@ export default function EditorPanel({ alias, req, visible, dark, info, onStatus 
   useEffect(() => { if (visible) setTimeout(() => ed.current?.layout(), 30) }, [visible])
   const f = files.current.get(cur)
   const md = !!f?.model && isMarkdown(cur)
+  const csv = !!f?.model && isCsv(cur)
+  const rich = md || csv
   const mdPreview = md && !mdSrc.has(cur)
-  const textShown = !!f?.model && !mdPreview
-  const toggleMd = () => { setMdSrc((s) => { const n = new Set(s); n.has(cur) ? n.delete(cur) : n.add(cur); return n }); setTimeout(() => { ed.current?.layout(); ed.current?.focus() }, 30) }
+  const csvPreview = csv && !mdSrc.has(cur)
+  const richPreview = mdPreview || csvPreview
+  const textShown = !!f?.model && !richPreview
+  const toggleRich = () => { setMdSrc((s) => { const n = new Set(s); n.has(cur) ? n.delete(cur) : n.add(cur); return n }); setTimeout(() => { ed.current?.layout(); ed.current?.focus() }, 30) }
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
@@ -156,16 +161,17 @@ export default function EditorPanel({ alias, req, visible, dark, info, onStatus 
           </Box>
         ))}
         <Box sx={{ flex: 1 }} />
-        {md && (
-          <Box onClick={toggleMd} title={mdPreview ? '看源码（可编辑）' : '看渲染后的效果'}
+        {rich && (
+          <Box onClick={toggleRich} title={richPreview ? '看源码（可编辑）' : (csv ? '以表格查看' : '看渲染后的效果')}
             sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1.2, cursor: 'pointer', fontSize: 12.5, color: 'text.secondary', flexShrink: 0, '&:hover': { color: 'text.primary', bgcolor: 'action.hover' } }}>
-            {mdPreview ? <CodeRounded sx={{ fontSize: 16 }} /> : <VisibilityRounded sx={{ fontSize: 16 }} />}{mdPreview ? '源码' : '预览'}
+            {richPreview ? <CodeRounded sx={{ fontSize: 16 }} /> : csv ? <TableChartOutlined sx={{ fontSize: 16 }} /> : <VisibilityRounded sx={{ fontSize: 16 }} />}{richPreview ? '源码' : (csv ? '表格' : '预览')}
           </Box>
         )}
       </Box>
       <Box sx={{ flex: 1, minHeight: 0, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
         <div ref={box} style={{ position: 'absolute', inset: 0, visibility: textShown ? 'visible' : 'hidden' }} />
-        {mdPreview && <MdView text={f!.model.getValue()} dark={dark} />}
+        {mdPreview && <MdView key={cur} text={f!.model.getValue()} dark={dark} />}
+        {csvPreview && <CsvView key={cur} text={f!.model.getValue()} path={cur} dark={dark} onMeta={setMeta} />}
         {f && !f.model && f.pv && <PreviewView key={cur} kind={f.kind as PKind} pv={f.pv} dark={dark} onMeta={setMeta} />}
         {!cur && (
           <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', color: 'text.disabled', userSelect: 'none' }}>
@@ -175,7 +181,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, onStatus 
       </Box>
       <Box sx={{ flex: '0 0 22px', display: 'flex', alignItems: 'center', gap: 2, px: 1.2, fontSize: 11.5, color: 'text.secondary', borderTop: 1, borderColor: 'divider', whiteSpace: 'nowrap', overflow: 'hidden', '& > span': { flexShrink: 0 } }}>
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flexShrink: 1 }}>{msg}</span>
-        {cur && f?.model && <><span>{pos}</span><span>{f.enc}</span><span>{langOf(cur)}</span></>}
+        {cur && f?.model && (csvPreview ? <><span>{meta}</span><span>{f.enc}</span></> : <><span>{pos}</span><span>{f.enc}</span><span>{langOf(cur)}</span></>)}
         {cur && f && !f.model && <span>{meta}</span>}
         <StatStrip info={info ?? null} />
       </Box>

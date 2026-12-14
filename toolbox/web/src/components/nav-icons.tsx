@@ -72,6 +72,12 @@ const GLYPH: Record<string, React.ReactNode> = {
     <path d="M3.6 12h16.8" />
     <path d="M12 3.6c2.6 2.4 3.8 5.2 3.8 8.4s-1.2 6-3.8 8.4c-2.6-2.4-3.8-5.2-3.8-8.4S9.4 6 12 3.6z" />
   </>),
+  // 文件处理：折角文档 + 文字线（与其它顶栏图标保持 24px 视框和 1.6 线宽）
+  files: (<>
+    <path d="M6.4 3.6h7.4l4.6 4.6v10.6c0 .9-.7 1.6-1.6 1.6H6.4c-.9 0-1.6-.7-1.6-1.6V5.2c0-.9.7-1.6 1.6-1.6z" />
+    <path d="M13.6 3.8v4.6h4.6" />
+    <path d="M8.4 12.2h7.2M8.4 15.6h5.2" />
+  </>),
 }
 
 export function NavIcon({ k, size = 24 }: { k: string; size?: number }) {

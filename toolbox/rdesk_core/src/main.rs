@@ -472,11 +472,14 @@ fn build_login_request(cfg: &Config, hash: &Hash, is_lan: bool) -> Message {
         }
     };
     let opt = OptionMessage {
+        // 局域网直连：使用 Custom 高码率（250 << 8 => ratio=5.0，约 10~15 Mbps，显著压低拖动/滚动块效应）
+        // 公网连接：Balanced 省带宽 + 主控端 WebGL2 AMD FSR 1.0 超分锐化
         image_quality: if is_lan {
-            ImageQuality::Best.into()
+            ImageQuality::NotSet.into()
         } else {
             ImageQuality::Balanced.into()
         },
+        custom_image_quality: if is_lan { 250 << 8 } else { 0 },
         custom_fps: if is_lan { 60 } else { 0 },
         show_remote_cursor: option_message::BoolOption::Yes.into(),
         disable_audio: option_message::BoolOption::Yes.into(),

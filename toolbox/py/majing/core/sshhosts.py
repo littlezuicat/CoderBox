@@ -1655,9 +1655,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
     · 若对端是经 Windows OpenSSH 连入的局域网 Windows 主机（如 622）：通过运行在桌面会话（Session 1）的码境工具箱本地回环桥拉起便携宿主。
     · 若对端是装有 RustDesk 的 Linux 主机（如 worker）：自动读取其 RustDesk ID + 局域网/公网 IP 并经 SSH 注入一次性随机密码拉起内置客户端。
     """
-    from majing.core import rdesk, sshserver
-    if not rdesk.available():
-        return {"ok": False, "error": "本机未找到内置远程桌面组件（仅支持 Windows 与 macOS）。"}
+    from majing.core import linuxdesk, rdesk, sshserver
 
     def _prog(pct, text):
         if on_progress:
@@ -1982,65 +1980,71 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
             _, installed, _ = _run(c, _MAC_APP_FIND, timeout=6)
             return {"ok": False, "need_setup": True, "installed": bool(installed.strip()), "platform": "darwin"}
 
-        # 3) 兜底：对端是普通 Linux SSH 主机且装了 RustDesk（如工作站）
-        _prog(38, "正在检测 %s 的远程桌面服务…" % alias)
-        import secrets
-        srv_ip = rdesk.resolve_server_ip()
-        sess_pw = secrets.token_urlsafe(14).replace("-", "a").replace("_", "b")
-        rev_snippet = ""
-        if bridge and my_lan_ips:
-            py_b64 = base64.b64encode(_LINUX_REV_PY.encode("utf-8")).decode("ascii")
-            rev_snippet = (
-                "if command -v python3 >/dev/null 2>&1; then "
-                "nohup python3 -c \"import base64;exec(base64.b64decode('%s'))\" %s %d %s %d </dev/null >/dev/null 2>&1 & "
-                "fi; "
-            ) % (py_b64, shlex.quote(",".join(my_lan_ips)), bridge.lan_port, shlex.quote(bridge.token), rdesk.DIRECT_PORT)
-        probe_cmd = (
-            "if command -v rustdesk >/dev/null 2>&1; then "
-            "RDID=$(rustdesk --get-id 2>/dev/null | tr -dc '0-9'); "
-            "PUB=$(curl -fsS --max-time 2 http://%s:%d/myip 2>/dev/null || true); "
-            "LANS=$(hostname -I 2>/dev/null || true); "
-            "PWOK=0; "
-            "if [ \"$(id -u)\" = \"0\" ]; then rustdesk --password %s >/dev/null 2>&1 && PWOK=1; "
-            "elif sudo -n rustdesk --password %s >/dev/null 2>&1; then PWOK=1; "
-            "elif rustdesk --password %s >/dev/null 2>&1; then PWOK=1; fi; "
-            "%s"
-            "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\"; "
-            "else echo 'NO_RUSTDESK'; fi"
-        ) % (srv_ip, rdesk.RELAY_PORT, sess_pw, sess_pw, sess_pw, rev_snippet)
-        _c2, out2, _e2 = _run(c, probe_cmd, timeout=14)
-        s2 = (out2 or "").strip()
-        if "RDID=" in s2:
-            m_id = re.search(r"RDID=(\d{6,})", s2)
-            m_pub = re.search(r"PUB=(\d+\.\d+\.\d+\.\d+)", s2)
-            m_pwok = re.search(r"PWOK=(\d)", s2)
-            m_lans = re.search(r"LANS=(.*)$", s2)
-            if m_id:
-                rd_id = m_id.group(1)
-                pub_ip = m_pub.group(1) if m_pub else ""
-                rd_pw = sess_pw if (m_pwok and m_pwok.group(1) == "1") else ""
-                lan_ips = []
-                if m_lans:
-                    for tok in m_lans.group(1).split():
-                        if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", tok) and not tok.startswith(("127.", "169.254.", "198.18.", "172.17.")):
-                            lan_ips.append(tok)
-                rev_target, rev_peer = "", ""
-                if bridge:
-                    _prog(70, "正在探测内网直连 / P2P 通道…")
-                    if bridge.wait_ready(1.5):
-                        rev_target, rev_peer = bridge.target, bridge.peer_ip
-                r = rdesk.connect_peer(
-                    rd_id, rd_pw, lan_ips=lan_ips, public_ip=pub_ip,
-                    force_relay=bool(force_relay), rev_target=rev_target, rev_peer_ip=rev_peer,
-                    on_progress=_prog,
-                )
-                if r.get("ok") and rev_target and r.get("target") == rev_target:
-                    used_bridge = True
-                if not r.get("ok"):
-                    return r
-                _prog(100, "远程桌面已启动")
-                return {**r, "alias": alias, "kind": "linux"}
-        return {"ok": False, "error": "这台主机未运行码境工具箱（也未安装 RustDesk），无法直接打开远程桌面。"}
+        # 3) 对端是 Linux SSH 主机：
+        #    · 若检测到活跃物理/系统桌面且装有 RustDesk（如工作站）→ 走 RustDesk 通道；
+        #    · 若未检测到桌面（无桌面算力机/容器）或未装 RustDesk → 自动拉起轻量真 Linux 图形桌面（TigerVNC/Xvfb + Openbox/XFCE），经 SSH 隧道内嵌到工具箱红框。
+        _prog(32, "正在检测 %s 的图形桌面环境…" % alias)
+        ld_info = linuxdesk.check_linux_desktop(c, _run)
+        if ld_info["has_rustdesk"] and ld_info["has_desktop"] and not ld_info["mj_alive"] and rdesk.available():
+            _prog(38, "检测到 %s 已有桌面环境与 RustDesk，正在建立连接…" % alias)
+            import secrets
+            srv_ip = rdesk.resolve_server_ip()
+            sess_pw = secrets.token_urlsafe(14).replace("-", "a").replace("_", "b")
+            rev_snippet = ""
+            if bridge and my_lan_ips:
+                py_b64 = base64.b64encode(_LINUX_REV_PY.encode("utf-8")).decode("ascii")
+                rev_snippet = (
+                    "if command -v python3 >/dev/null 2>&1; then "
+                    "nohup python3 -c \"import base64;exec(base64.b64decode('%s'))\" %s %d %s %d </dev/null >/dev/null 2>&1 & "
+                    "fi; "
+                ) % (py_b64, shlex.quote(",".join(my_lan_ips)), bridge.lan_port, shlex.quote(bridge.token), rdesk.DIRECT_PORT)
+            probe_cmd = (
+                "if command -v rustdesk >/dev/null 2>&1; then "
+                "RDID=$(rustdesk --get-id 2>/dev/null | tr -dc '0-9'); "
+                "PUB=$(curl -fsS --max-time 2 http://%s:%d/myip 2>/dev/null || true); "
+                "LANS=$(hostname -I 2>/dev/null || true); "
+                "PWOK=0; "
+                "if [ \"$(id -u)\" = \"0\" ]; then rustdesk --password %s >/dev/null 2>&1 && PWOK=1; "
+                "elif sudo -n rustdesk --password %s >/dev/null 2>&1; then PWOK=1; "
+                "elif rustdesk --password %s >/dev/null 2>&1; then PWOK=1; fi; "
+                "%s"
+                "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\"; "
+                "else echo 'NO_RUSTDESK'; fi"
+            ) % (srv_ip, rdesk.RELAY_PORT, sess_pw, sess_pw, sess_pw, rev_snippet)
+            _c2, out2, _e2 = _run(c, probe_cmd, timeout=14)
+            s2 = (out2 or "").strip()
+            if "RDID=" in s2:
+                m_id = re.search(r"RDID=(\d{6,})", s2)
+                m_pub = re.search(r"PUB=(\d+\.\d+\.\d+\.\d+)", s2)
+                m_pwok = re.search(r"PWOK=(\d)", s2)
+                m_lans = re.search(r"LANS=(.*)$", s2)
+                if m_id:
+                    rd_id = m_id.group(1)
+                    pub_ip = m_pub.group(1) if m_pub else ""
+                    rd_pw = sess_pw if (m_pwok and m_pwok.group(1) == "1") else ""
+                    lan_ips = []
+                    if m_lans:
+                        for tok in m_lans.group(1).split():
+                            if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", tok) and not tok.startswith(("127.", "169.254.", "198.18.", "172.17.")):
+                                lan_ips.append(tok)
+                    rev_target, rev_peer = "", ""
+                    if bridge:
+                        _prog(70, "正在探测内网直连 / P2P 通道…")
+                        if bridge.wait_ready(1.5):
+                            rev_target, rev_peer = bridge.target, bridge.peer_ip
+                    r = rdesk.connect_peer(
+                        rd_id, rd_pw, lan_ips=lan_ips, public_ip=pub_ip,
+                        force_relay=bool(force_relay), rev_target=rev_target, rev_peer_ip=rev_peer,
+                        on_progress=_prog,
+                    )
+                    if r.get("ok") and rev_target and r.get("target") == rev_target:
+                        used_bridge = True
+                    if not r.get("ok"):
+                        return r
+                    _prog(100, "远程桌面已启动")
+                    return {**r, "alias": alias, "kind": "linux"}
+
+        return linuxdesk.open_linux_desktop(alias, c, _run, on_progress=_prog)
     finally:
         if bridge is not None and not used_bridge:
             bridge.close()

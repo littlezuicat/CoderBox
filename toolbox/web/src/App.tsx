@@ -190,6 +190,7 @@ export default function App() {
   useEffect(() => {
     let t: any
     const f = () => { clearTimeout(t); t = setTimeout(() => api.win_zoomed().then((z: boolean) => setZoomed(!!z)), 120) }
+    if (isReal()) api.win_zoomed().then((z: boolean) => setZoomed(!!z))
     window.addEventListener('resize', f); return () => { window.removeEventListener('resize', f); clearTimeout(t) }
   }, [])
   // 先把顶栏原生区域的底色交给后端，再切网页主题，尽量让两边同时变色（不然中间会闪一下旧颜色）

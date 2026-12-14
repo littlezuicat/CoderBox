@@ -83,7 +83,9 @@ class Api:
         self._busy = {}                   # 名称 -> 提示文字；有任务在跑就非空
         self._vsc_auto = {}               # 主机别名 -> {ok, t}：自动安装 VS Code Server 的结果（失败 30 分钟后才重试）
         self._vsc_lock = threading.Lock()  # 一次只给一台主机装
-        sshhosts.on_session = self._auto_vsc
+        self._key_auto = {}               # 主机别名 -> {ok, t, run}：连接后后台自动配置通用密钥的记录
+        self._key_lock = threading.Lock()
+        sshhosts.on_session = self._on_ssh_session
         self._ppt_stop = False
         self._cv_job = None
         self._cv_stop = False
@@ -1904,7 +1906,57 @@ class Api:
         return sshhosts.test(p)
 
     def ssh_check(self, alias):
-        return sshhosts.check(alias)
+        r = sshhosts.check(alias)
+        if r and r.get("ok"):
+            self._maybe_auto_key(alias, r.get("via"))
+        return r
+
+    def _on_ssh_session(self, alias):
+        self._thread(self._auto_vsc, alias)
+        self._thread(self._auto_setup_key, alias)
+
+    def _maybe_auto_key(self, alias, via=None):
+        if not alias:
+            return
+        if via == "key":
+            h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
+            if not h or h.get("common_key") or h.get("auto") or h.get("temp_share"):
+                return
+        self._thread(self._auto_setup_key, alias)
+
+    def _auto_setup_key(self, alias):
+        """主机连接成功后静默自动配置通用 SSH 密钥（不打扰用户、不再需要手动点“+密钥”），配置完成后同步给其他终端。"""
+        alias = (alias or "").strip()
+        if not alias:
+            return
+        h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
+        if not h or h.get("auto") or h.get("temp_share"):
+            return
+        now = time.time()
+        st = self._key_auto.get(alias)
+        if st and (st.get("run") or (st.get("ok") and h.get("common_key")) or now - st.get("t", 0) < 600):
+            return
+        if h.get("common_key"):
+            last_st = sshhosts.load_status().get(alias) or {}
+            if last_st.get("ok") and last_st.get("via") == "key":
+                self._key_auto[alias] = {"ok": True, "t": now, "run": False}
+                return
+        self._key_auto[alias] = {"ok": False, "t": now, "run": True}
+        with self._key_lock:
+            try:
+                r = sshhosts.setup_key_for(alias)
+                ok = bool(r and r.get("ok"))
+                self._key_auto[alias] = {"ok": ok, "t": time.time(), "run": False}
+                if ok:
+                    try:
+                        from majing.core import hostsync
+                        hostsync.mark_host_updated(alias)
+                    except Exception:                        # noqa: BLE001
+                        pass
+                    self._emit("ssh:keyauto", {"alias": alias, "ok": True})
+            except Exception as e:                           # noqa: BLE001
+                logging.getLogger("majing.ssh").info("自动配置通用密钥 %s 跳过：%s", alias, e)
+                self._key_auto[alias] = {"ok": False, "t": time.time(), "run": False}
 
     def _auto_vsc(self, alias):
         """连上主机后自动在服务器上装 VS Code Server（已经装好的几秒就过）：本机没有 VS Code、不是 Linux、网络不通等都静默跳过，失败 30 分钟后才再试。
@@ -1985,7 +2037,12 @@ class Api:
             return {"ok": False, "error": str(e)}
         except OSError as e:
             return {"ok": False, "error": "写入 ssh 配置失败：%s" % e}
-        note = ""            # 2.0.6 起不再保存时自动配密钥：要用通用密钥，点主机右边的“+密钥”图标
+        note = ""
+        self._key_auto.pop(saved.get("alias") or "", None)
+        if old_alias and old_alias != saved.get("alias"):
+            self._key_auto.pop(old_alias, None)
+        if saved.get("alias") and not saved.get("auto") and not saved.get("temp_share") and not saved.get("common_key"):
+            self._thread(self._auto_setup_key, saved["alias"])
         try:
             from majing.core import hostsync
             if not saved.get("auto"):                        # 自动发现的同账号设备不上云，也不留墓碑
@@ -2609,8 +2666,11 @@ class Api:
         return True
 
     def term_open(self, alias, cols, rows):
-        return sshhosts.term_open(alias, cols, rows, lambda i, d: self._emit("term:data", {"id": i, "data": d}),
-                                  lambda i, why: self._emit("term:close", {"id": i, "reason": why}))
+        r = sshhosts.term_open(alias, cols, rows, lambda i, d: self._emit("term:data", {"id": i, "data": d}),
+                               lambda i, why, exited=False: self._emit("term:close", {"id": i, "reason": why, "exited": exited}))
+        if r and r.get("ok"):
+            self._maybe_auto_key(alias, r.get("via"))
+        return r
 
     def term_input(self, tid, data):
         return sshhosts.term_input(tid, data)

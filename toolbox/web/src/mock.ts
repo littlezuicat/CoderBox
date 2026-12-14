@@ -465,6 +465,9 @@ export const mock: any = {
   },
   ssh_cancel: () => true,
   term_open: async (alias: string) => {
+    const W = window as any
+    W.__mockEmit = emitLocal                                   // 调试用：在控制台里模拟 term:close 等事件
+    if (W.__termFail > 0) { W.__termFail--; await sleep(100); return { ok: false, error: '连接超时', conn: true } }
     const id = 't' + Math.random().toString(36).slice(2, 6)
     const prompt = 'demo@' + alias + ':~$ '
     terminalPrompts.set(id, prompt)

@@ -122,6 +122,10 @@ cd web; npx tsc --noEmit -p .                                           # 类型
 - 命令行的调用也写进工具箱日志（密码参数打码）；意外异常 → `E_INTERNAL`，提示 `coderland feedback`。
 - **验证过**（2026-12-05）：源码版对真主机 worker 的 hosts/exec（超时、cwd、env、stdin、退出码）/fs 全部子命令/sysinfo/gpu；exp list、convert（图片）、security check、doctor、log、settings、update check、account status、各组 --help；打包版 `coderland.exe` 控制台输出、管道、退出码、启动约 1.1 秒；PATH 增删可完全还原。**没验证**：真实安装包→安装→自动装 coderland→新终端里直接敲命令的整条链路、ppt fix、hosts add/edit/rm 对真 ~/.ssh/config 的写入、`fs extract`、`account login` 的真授权、`feedback` 真上传。
 
+## 更新重启与终端自动重连（2026-12-15）
+- 自动更新下载完后只等**本机自己的任务**（`api.busy_text(share=False)`：PPT/转换/PDF/传文件等），别人连着这台电脑（被控、SSH、远程桌面）不再等，直接重启（用户要求）。
+- 内置终端掉线自动重连（`ssh.tsx` 的 `TermSession`）：后端 `term_open` 的 on_close 多带一个 `exited`——收到真实退出码（`chan.exit_status != -1`）或连接仍活着 = shell 自己结束（敲 exit），**不**重连；否则是掉线，前端按 1/2/3/5/5… 秒重试最多 5 分钟，右上角黄色角标显示第几次，连上后在终端里写「[已重新连接]」。**坑**：paramiko 掉线时也会置 `status_event`，所以不能用它判断；掉线时先唤醒通道、后把连接标记失效，所以没有退出码时等 0.5 秒再看 `is_active()`。重连是新 shell，原来跑着的命令没了。mock 里 `window.__termFail=N` + `window.__mockEmit('term:close',{id:window.__tid,exited:false})` 可在浏览器里模拟。本地假 SSH 服务器测 4 种断开×3 轮全对；**没在真实被控端重启时验证**。
+
 ## 主机密码明文保存（2026-12-14，2.0.202，用户明确要求）
 - 主机密码存 `%APPDATA%\MajingToolbox\hosts_pw.json`（**明文**，用户要求编辑主机时点小眼睛能反复看到）；旧版 DPAPI 加密的 `hosts.bin` 第一次读时自动迁过来并删掉（`sshhosts._load_pw`）。编辑框打开时 `api.ssh_password(alias)` 读出已存密码填进密码框；清空密码框保存 = 删掉密码（`clear_password`）。编辑框里「私钥文件（可选）」栏已去掉（用户要求；已有的 IdentityFile 保存时原样保留）。
 

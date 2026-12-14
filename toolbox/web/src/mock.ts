@@ -237,6 +237,7 @@ export const mock: any = {
   // ---- GPU 总览（浏览器里调界面用的假数据）：只在打开页面/点刷新时采样一次
   gpu_state: () => ({ samples: mockSamples() }),
   gpu_sample_now: () => { const m = mockSamples(); setTimeout(() => { for (const a of Object.keys(m)) emitLocal('gpu:sample', { alias: a, sample: m[a] }) }, 300); return { ok: true, busy: false } },
+  ssh_password: async (_alias: string) => ({ ok: true, password: 'demo-pass-123' }),
   ssh_test: async (h: any) => { await sleep(500); return h.password === 'bad' ? { ok: false, error: '认证失败：密码或密钥不对。' } : { ok: true, via: h.password ? 'password' : 'key', os: 'Linux' } },
   ssh_save: (h: any, old?: string) => {
     const i = S.hosts.findIndex((x: any) => x.alias === (old || h.alias))

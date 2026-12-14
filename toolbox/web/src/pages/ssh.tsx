@@ -119,6 +119,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   const overRef = useRef(-1)
   const rowRefs = useRef<(HTMLElement | null)[]>([])
   const [show, setShow] = useState(false)
+  const [savedPw, setSavedPw] = useState('')                 // 已保存的密码（明文保存，打开编辑框时读出来，点小眼睛能看到）
   const [res, setRes] = useState<null | { ok: boolean; text: string; via?: string; rows?: any[] }>(null)
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
@@ -135,8 +136,13 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
     setJump(host?.jump || '')
     setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
     const list = host ? (host.addrs?.length ? host.addrs : [{ host: host.host, port: host.port }]) : [{ host: '', port: 22 }]
-    setAddrs(list.map((a) => ({ host: a.host, port: String(a.port) }))); setAdv(list.length > 1 || !!host?.jump || !!host?.identity)
-    setRes(null); setErr(''); setShow(false)
+    setAddrs(list.map((a) => ({ host: a.host, port: String(a.port) }))); setAdv(list.length > 1 || !!host?.jump)
+    setRes(null); setErr(''); setShow(false); setSavedPw('')
+    if (host?.has_password) {
+      let live = true
+      api.ssh_password(host.alias).then((r: any) => { if (!live || !r?.password) return; setSavedPw(r.password); setF((o) => (o.password ? o : { ...o, password: r.password })) })
+      return () => { live = false }
+    }
   }, [open, host])
   const set = (k: string) => (e: any) => { setF({ ...f, [k]: e.target.value }); setRes(null); setErr('') }
   const setAddr = (i: number, k: 'host' | 'port') => (e: any) => { setAddrs((l) => l.map((a, j) => (j === i ? { ...a, [k]: e.target.value } : a))); setRes(null) }
@@ -179,7 +185,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   }
   const filled = addrs.filter((a) => a.host.trim())
   const defAlias = () => { const h = filled[0]?.host.trim() || ''; const pt = Number(filled[0]?.port) || 22; return (pt === 22 ? h : `${h}-${pt}`).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64) }      // 别名没填就用主机地址（非 22 端口加上端口号）
-  const payload = () => ({ ...f, user: f.user.trim() || 'root', alias: f.alias.trim() || defAlias(), addrs: filled.map((a) => ({ host: a.host.trim(), port: Number(a.port) || 22 })), old_alias: host?.alias, ...(jumpValid ? { jump } : { jump: host?.jump || '', keep_jump: true }) })
+  const payload = () => ({ ...f, user: f.user.trim() || 'root', alias: f.alias.trim() || defAlias(), addrs: filled.map((a) => ({ host: a.host.trim(), port: Number(a.port) || 22 })), old_alias: host?.alias, clear_password: !!savedPw && !f.password, ...(jumpValid ? { jump } : { jump: host?.jump || '', keep_jump: true }) })
 
   useEvent('ssh:sharestep', (d: any) => { if (open && d?.step) setShareStep(d.step) })
   const connectShare = async () => {
@@ -217,7 +223,6 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   const connectSave = async () => {
     if (shareCode) { await connectShare(); return }
     if (cmd.trim() && !parseSshCmd(cmd)) { setCmdHint('没认出主机，格式像：ssh -p 2222 用户名@主机'); return }
-    if (f.identity && !adv) setAdv(true)                   // 命令里带了私钥：展开高级模式，失败时好改
     setBusy('test'); setErr(''); setRes(null); setNeedLogin(false)
     const r = await api.ssh_test(payload())
     if (!r.ok) {
@@ -246,7 +251,6 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
   const [delAsk, setDelAsk] = useState(false)
   const [delSync, setDelSync] = useState(true)                // 登录了码境账号 = 删除会经云同步传到所有同账号设备
   const askDel = () => { setDelSync(true); setDelAsk(true); api.account_status().then((s: any) => setDelSync(!!s?.bound)).catch(() => {}) }
-  const pickKey = async () => { const r = await api.pick_files('any'); if (r?.length) { setF({ ...f, identity: r[0] }); setRes(null) } }
 
   return (
     <HostDialogLayout open={open} onClose={() => !busy && onClose()} heading={edit ? '编辑主机' : '添加主机'}
@@ -337,12 +341,7 @@ function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; ho
           <TextField {...field} label="用户名" placeholder="留空默认 root" value={f.user} onChange={set('user')}
             InputProps={{ endAdornment: <InputAdornment position="end"><InfoTip text="目标服务器的用户名（账号名），不是算力平台网站的登录名。留空默认用 root。" /></InputAdornment> }} />
           <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="密码" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
-            placeholder={edit && host!.has_password ? '已保存，不改就留空' : ''}
             InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
-          {adv && (
-            <TextField {...field} label="私钥文件（可选）" placeholder="用密码就不用填" value={f.identity} onChange={set('identity')}
-              InputProps={{ endAdornment: <InputAdornment position="end"><Button size="small" onClick={pickKey}>选择</Button></InputAdornment> }} />
-          )}
           {adv && (
             <TextField {...field} select label="跳板主机（可选）" value={jumpValid ? jump : '__raw'} disabled={!jumpValid}
               onChange={(e) => { setJump(e.target.value); setRes(null) }}

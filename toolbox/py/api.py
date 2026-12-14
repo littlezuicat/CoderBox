@@ -1853,6 +1853,10 @@ class Api:
         except Exception as e:
             return {"ok": False, "error": "读取 ssh 配置失败：%s" % e}
 
+    def ssh_password(self, alias):
+        """编辑主机时显示已保存的密码（明文保存，用户要求能反复看到）。"""
+        return {"ok": True, "password": sshhosts.get_password(alias)}
+
     def ssh_test(self, h):
         """测试一组参数（可以是还没保存的）。已保存的主机编辑时不改密码，就用保存的那个。"""
         p = dict(h)

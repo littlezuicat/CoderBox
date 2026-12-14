@@ -341,7 +341,8 @@ export class RdeskGlRenderer {
         antialias: false,
         depth: false,
         stencil: false,
-        desynchronized: true,
+        // 不开 desynchronized（低延迟直出）：Windows 上它在页面其它元素叠加/重排时会闪白，平均只省约半帧
+        desynchronized: false,
         powerPreference: 'default',
         preserveDrawingBuffer: false,
       })
@@ -501,6 +502,7 @@ export class RdeskGlRenderer {
     }
 
     const gl = this.gl
+    if (gl.isContextLost()) return
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.srcTex)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame)

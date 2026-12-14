@@ -753,7 +753,7 @@ class ShareServer:
                     "sid": k, "ip": v["ip"], "since": v["since"],
                     "kinds": list(v.get("kinds", {})), "who": v.get("who", ""),
                     "uid": v.get("uid", ""), "name": v.get("name", ""), "avatar": v.get("avatar", ""),
-                    "self": self._same_account(v.get("uid", "")),   # 同账号自己的设备（后台取信息、反向直连），界面不当成“有人连上”
+                    "self": self._is_self(v),   # 同账号自己的设备（后台取信息、反向直连），界面不当成“有人连上”
                 } for k, v in self.sessions.items()],
                 "approved": [{
                     "uid": v["uid"], "username": v["username"],
@@ -1035,6 +1035,7 @@ class ShareServer:
                 "kinds": self._pend_kinds.pop(sid, {}),
                 "who": meta.get("who", ""), "uid": meta.get("uid", ""),
                 "name": meta.get("name", ""), "avatar": meta.get("avatar", ""),
+                "self": bool(meta.get("self")),
             }
             label = meta.get("name") or meta.get("who") or ip
             self._note("%s 已连接" % label)
@@ -1096,8 +1097,16 @@ class ShareServer:
         with self._lock:
             if not self.on or self._stop.is_set():
                 return False
-            self._pend_meta[sid] = {"uid": uid, "who": "同账号设备", "name": "同账号设备（内网 %s）" % ip, "avatar": ""}
+            # 认得这把公钥就是自己账号的设备：直接标记 self。刚启动时本机还没拿到账号 uid（my_uid 为空），只靠 uid 比对会被当成“有人连上”
+            self._pend_meta[sid] = {"uid": uid, "who": "同账号设备", "name": "同账号设备（内网 %s）" % ip, "avatar": "", "self": True}
         return True
+
+    def _is_self(self, meta):
+        """这条会话是不是自己账号的设备：认证时账号已知就要和现在的账号一致；刚启动时还不知道账号（uid 空），认得公钥就算。"""
+        uid = (meta or {}).get("uid") or ""
+        if uid:
+            return self._same_account(uid)
+        return bool((meta or {}).get("self"))
 
     def _same_account(self, uid):
         try:
@@ -1282,7 +1291,7 @@ class ShareServer:
         with self._lock:
             meta = self._pend_meta.get(sid) or self.sessions.get(sid) or {}
             uid = meta.get("uid") or ""
-        if t is None or not self._same_account(uid):
+        if t is None or not self._is_self(meta):
             log.info("拒绝跳板转发：不是同账号设备（会话 %s）", sid)
             return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
         try:

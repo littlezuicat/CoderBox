@@ -1,9 +1,10 @@
 // 编辑器：标签页 + Monaco。点开远程文件（经 SFTP 读），Ctrl+S 存回服务器；没保存的标签上有圆点。
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import CodeRounded from '@mui/icons-material/CodeRounded'
+import ErrorOutlineRounded from '@mui/icons-material/ErrorOutlineRounded'
 import TableChartOutlined from '@mui/icons-material/TableChartOutlined'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
-import { Box, Button, Popover, Typography } from '@mui/material'
+import { Alert, Box, Button, CircularProgress, Popover, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
@@ -12,8 +13,20 @@ import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
 import { CsvView, freePreview, isCsv, isMarkdown, type Loaded, loadPreview, MdView, PreviewView, type PKind, previewKind } from './preview'
 
-// 文本文件有 Monaco 模型；图片/PDF/表格没有模型，只有 pv（读回来的字节做成的对象地址或工作簿）
-type F = { model?: any; kind: 'text' | PKind; pv?: Loaded; enc: string; saved: number; view?: any; saving?: boolean; timer?: number }
+// 文本文件有 Monaco 模型；图片/PDF/表格没有模型，只有 pv；打开过程与打不开的报错也占一个标签，直接在编辑器中间展示
+type F = {
+  model?: any
+  kind: 'text' | PKind | 'loading' | 'error'
+  pv?: Loaded
+  enc: string
+  saved: number
+  view?: any
+  saving?: boolean
+  saveErr?: string
+  error?: string
+  loadId?: number
+  timer?: number
+}
 // 深色主题：vs-dark 自带的底色是接近纯黑的 #1e1e1e，和界面的深灰蓝（面板色 #282A36）不搭，这里换成面板色
 monaco.editor.defineTheme('majing-dark', {
   base: 'vs-dark', inherit: true, rules: [],
@@ -36,7 +49,8 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   const mdSrcRef = useRef<Set<string>>(new Set())
   const [tabs, setTabs] = useState<{ path: string; dirty: boolean }[]>([])
   const [cur, setCur] = useState('')
-  const [msg, setMsg] = useState('')
+  const [, setVer] = useState(0)
+  const loadSeq = useRef(0)
   const [hostStatusAnchor, setHostStatusAnchor] = useState<HTMLElement | null>(null)
   const [pos, setPos] = useState('')
   const [meta, setMeta] = useState('')
@@ -44,15 +58,25 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   curRef.current = cur
   mdSrcRef.current = mdSrc
 
+  const bump = () => setVer((v) => v + 1)
   const syncTabs = () => setTabs((t) => t.map((x) => { const f = files.current.get(x.path); return { ...x, dirty: !!f?.model && f.model.getAlternativeVersionId() !== f.saved } }))
-  const say = (s: string) => { setMsg(s); onStatus?.(s) }
+  const say = (s: string) => { onStatus?.(s) }
 
   const show = (path: string) => {
     const e = ed.current; if (!e) return
     const old = files.current.get(curRef.current); if (old?.model) old.view = e.saveViewState()
     const f = files.current.get(path); if (!f) return
-    if (f.model) { e.setModel(f.model); if (f.view) e.restoreViewState(f.view) } else e.setModel(null)
-    setMeta(''); setCur(path)
+    setMeta(''); setPos('')
+    if (f.model) {
+      e.setModel(f.model)
+      if (f.view) e.restoreViewState(f.view)
+      const p = e.getPosition()
+      if (p) setPos(`行 ${p.lineNumber}，列 ${p.column}`)
+    } else {
+      e.setModel(null)
+    }
+    curRef.current = path
+    setCur(path)
     if (f.model && !((isMarkdown(path) || isCsv(path)) && !mdSrcRef.current.has(path))) e.focus()
   }
   // 保存某个文件。改完停一会儿自动保存（SSH 主机上的文件不弹“没保存”确认），Ctrl+S 立刻保存
@@ -63,12 +87,12 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
     if (f.saving) return false
     const ver = f.model.getAlternativeVersionId()
     if (ver === f.saved) return true
-    f.saving = true; say('正在保存…')
+    f.saving = true; f.saveErr = ''; bump(); say('正在保存…')
     let r: any
     try { r = await api.ssh_write_file(alias, path, f.model.getValue(), f.enc) } catch (e) { r = { ok: false, error: String(e) } }
     f.saving = false
-    if (!r.ok) { say(r.error || '保存失败'); return false }
-    f.saved = ver; syncTabs(); say(`已保存 ${base(path)}`)
+    if (!r.ok) { f.saveErr = r.error || '保存失败'; bump(); say(f.saveErr); return false }
+    f.saved = ver; f.saveErr = ''; syncTabs(); bump(); say(`已保存 ${base(path)}`)
     if (files.current.get(path) === f && f.model.getAlternativeVersionId() !== f.saved) { f.timer = window.setTimeout(() => saveFile(path), 600) }      // 保存的过程中又改了
     return true
   }
@@ -106,33 +130,63 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   }, [])
   useEffect(() => { monaco.editor.setTheme(themeOf(dark)) }, [dark])
 
-  // 外面（文件树）要求打开某个文件
-  useEffect(() => {
-    if (!req) return
-    const path = req.path
-    if (files.current.has(path)) { show(path); return }
-    say(`正在打开 ${base(path)}…`)
+  const openFile = (path: string, retry = false) => {
+    const existing = files.current.get(path)
+    if (existing && !retry && existing.kind !== 'error') { show(path); return }
+    const lid = ++loadSeq.current
+    files.current.set(path, { kind: 'loading', enc: '', saved: 0, loadId: lid })
+    setTabs((t) => (t.some((x) => x.path === path) ? t : [...t, { path, dirty: false }]))
+    show(path); bump(); say(`正在打开 ${base(path)}…`)
     const pk = previewKind(path)
     if (pk) {                                           // 图片 / PDF / 表格：按字节读回来预览
       loadPreview(alias, path, pk).then((r) => {
-        if ('error' in r) return say(r.error)
-        if (files.current.has(path)) { freePreview(r.pv); return show(path) }
-        files.current.set(path, { kind: pk, pv: r.pv, enc: '', saved: 0 })
-        setTabs((t) => [...t, { path, dirty: false }])
-        show(path); say(base(path))
+        const curEntry = files.current.get(path)
+        if (!curEntry || curEntry.loadId !== lid) { if ('pv' in r) freePreview(r.pv); return }
+        if ('error' in r) {
+          files.current.set(path, { kind: 'error', error: r.error || '打不开这个文件', enc: '', saved: 0, loadId: lid })
+          bump(); say(r.error || '打不开')
+          return
+        }
+        files.current.set(path, { kind: pk, pv: r.pv, enc: '', saved: 0, loadId: lid })
+        if (curRef.current === path) show(path)
+        bump(); say(base(path))
+      }).catch((err) => {
+        const curEntry = files.current.get(path)
+        if (!curEntry || curEntry.loadId !== lid) return
+        const msg = String(err || '读取失败')
+        files.current.set(path, { kind: 'error', error: msg, enc: '', saved: 0, loadId: lid })
+        bump(); say(msg)
       })
       return
     }
     api.ssh_read_file(alias, path).then((r: any) => {
-      if (!r.ok) return say(r.error || '打不开')
-      if (files.current.has(path)) return show(path)
+      const curEntry = files.current.get(path)
+      if (!curEntry || curEntry.loadId !== lid) return
+      if (!r?.ok) {
+        const msg = r?.error || '打不开这个文件'
+        files.current.set(path, { kind: 'error', error: msg, enc: '', saved: 0, loadId: lid })
+        bump(); say(msg)
+        return
+      }
       const model = monaco.editor.createModel(r.text, langOf(path), monaco.Uri.parse(`remote://${alias}${path}`))
-      const f: F = { model, kind: 'text', enc: r.encoding, saved: model.getAlternativeVersionId() }
+      const f: F = { model, kind: 'text', enc: r.encoding, saved: model.getAlternativeVersionId(), loadId: lid }
       model.onDidChangeContent(() => { syncTabs(); autoSave(path) })
       files.current.set(path, f)
-      setTabs((t) => [...t, { path, dirty: false }])
-      show(path); say(`${base(path)} · ${r.encoding}`)
+      if (curRef.current === path) show(path)
+      bump(); say(`${base(path)} · ${r.encoding}`)
+    }).catch((err: any) => {
+      const curEntry = files.current.get(path)
+      if (!curEntry || curEntry.loadId !== lid) return
+      const msg = String(err || '读取失败')
+      files.current.set(path, { kind: 'error', error: msg, enc: '', saved: 0, loadId: lid })
+      bump(); say(msg)
     })
+  }
+
+  // 外面（文件树）要求打开某个文件
+  useEffect(() => {
+    if (!req) return
+    openFile(req.path)
   }, [req])
 
   useEffect(() => { if (visible) setTimeout(() => ed.current?.layout(), 30) }, [visible])
@@ -174,6 +228,43 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
         {mdPreview && <MdView key={cur} text={f!.model.getValue()} dark={dark} />}
         {csvPreview && <CsvView key={cur} text={f!.model.getValue()} path={cur} dark={dark} onMeta={setMeta} />}
         {f && !f.model && f.pv && <PreviewView key={cur} kind={f.kind as PKind} pv={f.pv} dark={dark} onMeta={setMeta} />}
+        {cur && f?.kind === 'loading' && (
+          <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.2, px: 3, userSelect: 'none' }}>
+            <CircularProgress size={26} />
+            <Typography sx={{ fontSize: 14, fontWeight: 600, color: 'text.primary' }}>正在打开 {base(cur)}…</Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ maxWidth: 460, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cur}</Typography>
+          </Box>
+        )}
+        {cur && f?.kind === 'error' && (
+          <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.1, px: 3, userSelect: 'none' }}>
+            <ErrorOutlineRounded sx={{ fontSize: 38, color: 'warning.main', opacity: 0.9 }} />
+            <Typography sx={{ fontSize: 15, fontWeight: 700, color: 'text.primary' }}>无法打开 {base(cur)}</Typography>
+            <Typography sx={{ fontSize: 13.5, color: 'text.secondary', textAlign: 'center', maxWidth: 460, lineHeight: 1.6 }}>{f.error || '读取文件失败'}</Typography>
+            <Box sx={{ display: 'flex', gap: 1, mt: 0.6 }}>
+              <Button size="small" variant="outlined" onClick={() => openFile(cur, true)} sx={{ borderRadius: 2, px: 1.8 }}>重试</Button>
+              <Button size="small" color="inherit" onClick={() => close(cur)} sx={{ borderRadius: 2, px: 1.8, color: 'text.secondary' }}>关闭标签</Button>
+            </Box>
+          </Box>
+        )}
+        {cur && f?.model && (f.saveErr || f.saving) && (
+          <Box sx={{ position: 'absolute', top: 14, left: '50%', transform: 'translateX(-50%)', zIndex: 20, maxWidth: 'min(480px, 90%)' }}>
+            {f.saveErr ? (
+              <Alert
+                severity="error"
+                onClose={() => { f.saveErr = ''; bump() }}
+                action={<Button size="small" color="inherit" onClick={() => saveFile(cur)} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>重试</Button>}
+                sx={{ borderRadius: 2, boxShadow: 3, py: 0.3 }}
+              >
+                {f.saveErr}
+              </Alert>
+            ) : (
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, px: 1.6, py: 0.6, borderRadius: 99, bgcolor: 'background.paper', border: 1, borderColor: 'divider', boxShadow: 2 }}>
+                <CircularProgress size={13} />
+                <Typography sx={{ fontSize: 12.5, fontWeight: 600, color: 'text.secondary' }}>正在保存…</Typography>
+              </Box>
+            )}
+          </Box>
+        )}
         {!cur && (
           <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', color: 'text.disabled', userSelect: 'none' }}>
             <Typography sx={{ fontSize: 15 }}>点左边的文件，在这里打开</Typography>
@@ -181,9 +272,9 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
         )}
       </Box>
       <Box sx={{ flex: '0 0 22px', display: 'flex', alignItems: 'center', gap: compact ? 1.1 : 2, px: 1.2, fontSize: 11.5, color: 'text.secondary', borderTop: 1, borderColor: 'divider', whiteSpace: 'nowrap', overflow: 'hidden', '& > span': { flexShrink: 0 } }}>
-        <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flexShrink: 1 }}>{msg}</span>
+        <span title={cur || ''} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flexShrink: 1 }}>{cur}</span>
         {cur && f?.model && (csvPreview ? <><span>{meta}</span><span>{f.enc}</span></> : <><span>{pos}</span><span>{f.enc}</span><span>{langOf(cur)}</span></>)}
-        {cur && f && !f.model && <span>{meta}</span>}
+        {cur && f && !f.model && f.pv && <span>{meta}</span>}
         {compact ? info?.ok && (
           <>
             <Button size="small" color="inherit" aria-expanded={!!hostStatusAnchor} onClick={(event) => setHostStatusAnchor(event.currentTarget)}

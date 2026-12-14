@@ -162,6 +162,14 @@ class Api:
             pass
 
     def _shutdown(self):
+        try:
+            self.rdesk_kbd_grab(False)
+        except Exception:                                    # noqa: BLE001
+            pass
+        try:
+            self.win_fullscreen(False)
+        except Exception:                                    # noqa: BLE001
+            pass
         self._share.stop("工具箱已退出")
         rdesk.stop_local_rpc()
         rdesk.stop_all_bridges()
@@ -590,6 +598,8 @@ class Api:
             # 标题栏三个按钮（最小化/最大化/关闭）是我们自己画的，但命中测试按系统标题栏按钮返回（HTMINBUTTON/HTMAXBUTTON/HTCLOSE）：
             # Win11 据此在鼠标悬停最大化按钮时弹出“贴靠布局”浮层；点击/悬停/按下的状态自己管
             if msg == 0x0084:                                                              # WM_NCHITTEST
+                if getattr(self, "_fs_on", False):
+                    return 1                                                               # 全屏态不挖系统标题栏/按钮区
                 r = u.CallWindowProcW(old, h, msg, wp, lp)
                 hole = getattr(self, "_hole", None)
                 if r == 1 and hole:
@@ -645,6 +655,8 @@ class Api:
                 self._paint_caption(h)
                 return r
             if msg == 0x0083 and wp:                                                        # WM_NCCALCSIZE（wParam=TRUE）
+                if getattr(self, "_fs_on", False):
+                    return 0                                                               # 全屏态零边框，客户区铺满整块屏幕
                 prm = ctypes.cast(lp, ctypes.POINTER(NCSP)).contents
                 top, left = prm.rgrc[0].top, prm.rgrc[0].left
                 r = u.CallWindowProcW(old, h, msg, wp, lp)
@@ -670,9 +682,15 @@ class Api:
                         if 0 < pt.x - wr.left < 40:
                             self._frame_px = pt.x - wr.left
                     f, w = self._frame_px, mi.rcWork
-                    mm.ptMaxPosition.x, mm.ptMaxPosition.y = w.left - mi.rcMonitor.left - f, w.top - mi.rcMonitor.top - f
-                    mm.ptMaxSize.x, mm.ptMaxSize.y = w.right - w.left + 2 * f, w.bottom - w.top + 2 * f
-                    mm.ptMaxTrackSize.x, mm.ptMaxTrackSize.y = mm.ptMaxSize.x, mm.ptMaxSize.y
+                    if getattr(self, "_fs_on", False):
+                        m = mi.rcMonitor
+                        mm.ptMaxPosition.x, mm.ptMaxPosition.y = 0, 0
+                        mm.ptMaxSize.x, mm.ptMaxSize.y = m.right - m.left, m.bottom - m.top
+                        mm.ptMaxTrackSize.x, mm.ptMaxTrackSize.y = mm.ptMaxSize.x, mm.ptMaxSize.y
+                    else:
+                        mm.ptMaxPosition.x, mm.ptMaxPosition.y = w.left - mi.rcMonitor.left - f, w.top - mi.rcMonitor.top - f
+                        mm.ptMaxSize.x, mm.ptMaxSize.y = w.right - w.left + 2 * f, w.bottom - w.top + 2 * f
+                        mm.ptMaxTrackSize.x, mm.ptMaxTrackSize.y = mm.ptMaxSize.x, mm.ptMaxSize.y
                 except Exception:                                                          # noqa: BLE001
                     pass
                 return r
@@ -698,6 +716,11 @@ class Api:
         except Exception:                                  # noqa: BLE001
             return 0
         u.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
+        if getattr(self, "_fs_on", False):
+            u.SetWindowRgn(wv, None, True)
+            self._hole = None
+            self._blank_hole = None
+            return 0
         u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         u.IsZoomed.argtypes = [wintypes.HWND]
         g.CreateRectRgn.restype = wintypes.HANDLE
@@ -1064,6 +1087,245 @@ class Api:
         u = ctypes.windll.user32
         u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
         u.SetWindowPos(hwnd, None, n[0], n[1], n[2] - n[0], n[3] - n[1], 0x0004 | 0x0010)
+
+    def win_fullscreen(self, on):
+        """远程桌面全屏切换：盖住整块显示器（含任务栏与标题栏），退出时精准还原窗口位置/最大化状态与自定义标题栏挖孔。"""
+        want = bool(on)
+        if sys.platform == "darwin":
+            try:
+                cur = bool(getattr(self, "_fs_on", False))
+                if want != cur and self._window is not None:
+                    self._window.toggle_fullscreen()
+                    self._fs_on = want
+                return bool(getattr(self, "_fs_on", False))
+            except Exception:                                # noqa: BLE001
+                return False
+        if sys.platform != "win32":
+            return False
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            def _apply():
+                u = ctypes.windll.user32
+                hwnd = self._hwnd()
+                if not hwnd:
+                    return False
+                cur = bool(getattr(self, "_fs_on", False))
+                if want == cur:
+                    return cur
+                GWL_STYLE = -16
+                CHROME = 0x00CF0000                          # WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINBOX | WS_MAXBOX
+                u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+                u.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+                u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+                u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+                u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+                u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+                u.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
+                MONITORINFO = _monitorinfo_cls()
+                u.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+                u.MonitorFromWindow.restype = wintypes.HANDLE
+                u.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+                u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+
+                if want:
+                    was_zoomed = self._win_zoomed(hwnd)
+                    cur_style = u.GetWindowLongPtrW(hwnd, GWL_STYLE)
+                    wr = wintypes.RECT()
+                    u.GetWindowRect(hwnd, ctypes.byref(wr))
+                    self._fs_saved = (was_zoomed, cur_style, (wr.left, wr.top, wr.right, wr.bottom))
+                    mi = MONITORINFO()
+                    mi.cbSize = ctypes.sizeof(MONITORINFO)
+                    u.GetMonitorInfoW(u.MonitorFromWindow(hwnd, 2), ctypes.byref(mi))
+                    self._fs_on = True
+                    if was_zoomed:
+                        u.ShowWindow(hwnd, 9)                # SW_RESTORE，确保 SetWindowPos 能铺满整块屏幕而非工作区
+                    u.SetWindowLongPtrW(hwnd, GWL_STYLE, cur_style & ~CHROME)
+                    try:
+                        u.SetWindowRgn(int(self._window.native.webview.Handle.ToInt64()), None, True)
+                    except Exception:                        # noqa: BLE001
+                        pass
+                    self._hole = None
+                    self._blank_hole = None
+                    m = mi.rcMonitor
+                    u.SetWindowPos(hwnd, None, m.left, m.top, m.right - m.left, m.bottom - m.top, 0x0020 | 0x0040)
+                    return True
+
+                saved = getattr(self, "_fs_saved", None)
+                self._fs_on = False
+                self._fs_saved = None
+                if saved:
+                    was_zoomed, old_style, rect = saved
+                    u.SetWindowLongPtrW(hwnd, GWL_STYLE, old_style)
+                    if was_zoomed:
+                        u.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020)
+                        u.ShowWindow(hwnd, 3)                # SW_MAXIMIZE
+                    else:
+                        u.SetWindowPos(hwnd, None, rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1], 0x0004 | 0x0020)
+                if getattr(self, "_nc_on", False):
+                    self._apply_caption_hole(hwnd)
+                    self._paint_caption(hwnd)
+                return False
+
+            return bool(self._run_on_ui(_apply))
+        except Exception:                                    # noqa: BLE001
+            self._fs_on = False
+            return False
+
+    def rdesk_kbd_grab(self, on):
+        """Windows 远程桌面激活聚焦时挂接低级键盘钩子（WH_KEYBOARD_LL），仅拦截系统保留组合键（Win+E/R/D/Tab/X/I/方向键、Alt+Tab、Alt+Esc、Ctrl+Esc、PrintScreen 等）转发给远端桌面，避免误触发本机资源管理器/开始菜单；普通打字与中文输入法完全不经过钩子。"""
+        want = bool(on)
+        if sys.platform != "win32":
+            return {"ok": True, "active": False}
+        lock = getattr(self, "_kbd_lock", None)
+        if lock is None:
+            lock = self._kbd_lock = threading.Lock()
+        with lock:
+            cur_tid = getattr(self, "_kbd_tid", 0)
+            if not want:
+                self._kbd_enabled = False
+                if cur_tid:
+                    try:
+                        import ctypes
+                        ctypes.windll.user32.PostThreadMessageW(int(cur_tid), 0x0012, 0, 0)  # WM_QUIT
+                    except Exception:                        # noqa: BLE001
+                        pass
+                    self._kbd_tid = 0
+                return {"ok": True, "active": False}
+
+            self._kbd_enabled = True
+            if cur_tid:
+                return {"ok": True, "active": True}
+
+            import queue
+            q = queue.SimpleQueue()
+            self._kbd_q = q
+
+            def _emit_loop():
+                while True:
+                    item = q.get()
+                    if item is None:
+                        break
+                    try:
+                        self._emit("rdesk:llkey", item)
+                    except Exception:                        # noqa: BLE001
+                        pass
+
+            threading.Thread(target=_emit_loop, daemon=True, name="rdesk-llkey-emit").start()
+
+            def _hook_loop():
+                import ctypes
+                from ctypes import wintypes
+                u = ctypes.windll.user32
+                k32 = ctypes.windll.kernel32
+                WH_KEYBOARD_LL = 13
+                WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0100, 0x0101, 0x0104, 0x0105
+                LLKHF_INJECTED = 0x10
+
+                class KBDLLHOOKSTRUCT(ctypes.Structure):
+                    _fields_ = [
+                        ("vkCode", wintypes.DWORD),
+                        ("scanCode", wintypes.DWORD),
+                        ("flags", wintypes.DWORD),
+                        ("time", wintypes.DWORD),
+                        ("dwExtraInfo", ctypes.c_size_t),
+                    ]
+
+                HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+                u.SetWindowsHookExW.restype = wintypes.HANDLE
+                u.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+                u.CallNextHookEx.restype = ctypes.c_ssize_t
+                u.CallNextHookEx.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+                u.UnhookWindowsHookEx.argtypes = [wintypes.HANDLE]
+                u.GetForegroundWindow.restype = wintypes.HWND
+                u.GetAsyncKeyState.argtypes = [ctypes.c_int]
+                u.GetAsyncKeyState.restype = ctypes.c_short
+                u.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+                k32.GetCurrentThreadId.restype = wintypes.DWORD
+
+                win_held = set()
+                swallowed = set()
+                hhook = None
+
+                def _cb(nCode, wParam, lParam):
+                    if nCode == 0 and getattr(self, "_kbd_enabled", False):
+                        try:
+                            kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                            if not (kb.flags & LLKHF_INJECTED):
+                                vk = int(kb.vkCode)
+                                down = wParam in (WM_KEYDOWN, WM_SYSKEYDOWN)
+                                up = wParam in (WM_KEYUP, WM_SYSKEYUP)
+                                if down or up:
+                                    fg = u.GetForegroundWindow()
+                                    my_hwnd = self._hwnd()
+                                    in_fg = bool(my_hwnd and fg == my_hwnd)
+                                    # 始终放行松开时已经吞掉的按键，避免远端或本机卡键
+                                    if up and vk in swallowed:
+                                        swallowed.discard(vk)
+                                        win_held.discard(vk)
+                                        ctrl = bool(u.GetAsyncKeyState(0x11) & 0x8000)
+                                        alt = bool(u.GetAsyncKeyState(0x12) & 0x8000)
+                                        shift = bool(u.GetAsyncKeyState(0x10) & 0x8000)
+                                        q.put({"vk": vk, "down": False, "win": bool(win_held), "ctrl": ctrl, "alt": alt, "shift": shift})
+                                        return 1
+                                    if in_fg:
+                                        ctrl = bool(u.GetAsyncKeyState(0x11) & 0x8000)
+                                        alt = bool(u.GetAsyncKeyState(0x12) & 0x8000)
+                                        shift = bool(u.GetAsyncKeyState(0x10) & 0x8000)
+                                        is_win = vk in (0x5B, 0x5C)
+                                        intercept = (
+                                            is_win
+                                            or bool(win_held)
+                                            or (alt and vk in (0x09, 0x1B, 0x20))   # Alt+Tab / Alt+Esc / Alt+Space
+                                            or (ctrl and vk == 0x1B)                 # Ctrl+Esc
+                                            or vk == 0x2C                            # PrintScreen
+                                        )
+                                        if intercept:
+                                            if down:
+                                                swallowed.add(vk)
+                                                if is_win:
+                                                    win_held.add(vk)
+                                            else:
+                                                swallowed.discard(vk)
+                                                win_held.discard(vk)
+                                            q.put({"vk": vk, "down": down, "win": bool(win_held), "ctrl": ctrl, "alt": alt, "shift": shift})
+                                            return 1
+                                    elif up:
+                                        win_held.discard(vk)
+                        except Exception:                    # noqa: BLE001
+                            pass
+                    return u.CallNextHookEx(hhook, nCode, wParam, lParam)
+
+                cb = HOOKPROC(_cb)
+                tid = int(k32.GetCurrentThreadId())
+                hhook = u.SetWindowsHookExW(WH_KEYBOARD_LL, cb, None, 0)
+                if not hhook:
+                    with lock:
+                        if getattr(self, "_kbd_tid", 0) == tid:
+                            self._kbd_tid = 0
+                    q.put(None)
+                    return
+                with lock:
+                    if not getattr(self, "_kbd_enabled", False):
+                        u.UnhookWindowsHookEx(hhook)
+                        q.put(None)
+                        return
+                    self._kbd_tid = tid
+                msg = wintypes.MSG()
+                while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                    pass
+                u.UnhookWindowsHookEx(hhook)
+                # 退出钩子前把仍处于按下态的拦截键补发松开事件，防远端卡住 Win 键
+                for vk in list(swallowed):
+                    q.put({"vk": vk, "down": False, "win": False, "ctrl": False, "alt": False, "shift": False})
+                q.put(None)
+                with lock:
+                    if getattr(self, "_kbd_tid", 0) == tid:
+                        self._kbd_tid = 0
+
+            threading.Thread(target=_hook_loop, daemon=True, name="rdesk-llkey-hook").start()
+            return {"ok": True, "active": True}
 
     def win_front(self):
         """把窗口叫到最前面（从托盘叫回来、收到授权弹窗、或第二次启动时用）：最小化着就还原。"""

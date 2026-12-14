@@ -1,6 +1,6 @@
 // GPU 总览：每台服务器一张卡片，每张显卡一行（负载条 + 显存条）。打开页面时采样，之后每 8 秒自动采一次（页面关了就停）。
 // 同时导出左侧主机列表里用的迷你双条（GpuMini / GpuBars）和状态 hook（useGpu）。
-import AddChartRounded from '@mui/icons-material/AddChartRounded'
+import AddChartRounded from '@mui/icons-material/AddchartRounded'
 import LocalFireDepartmentRounded from '@mui/icons-material/LocalFireDepartmentRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import { alpha, Box, Button, CircularProgress, Divider, IconButton, LinearProgress, Portal, Stack, TextField, Tooltip, Typography, useTheme } from '@mui/material'

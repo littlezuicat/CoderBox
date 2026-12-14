@@ -1858,7 +1858,13 @@ class Api:
     def ssh_hosts(self):
         """主机列表（和 ~/.ssh/config 同步）+ 通用密钥状态 + “自动配置密钥”开关。"""
         try:
-            return {"ok": True, "hosts": sshhosts.list_hosts(), "key": sshhosts.key_status(), "status": sshhosts.load_status(),
+            hosts = sshhosts.list_hosts()
+            try:
+                from majing.core import devdisco
+                devdisco.annotate_hosts(hosts)               # self_host：本机自己（不显示）；same_account：同账号设备（置顶+徽标）
+            except Exception as e:                           # noqa: BLE001
+                logging.getLogger("majing.ssh").warning("主机列表标注失败：%s", e)
+            return {"ok": True, "hosts": hosts, "key": sshhosts.key_status(), "status": sshhosts.load_status(),
                     "config": os.path.join(sshhosts.ssh_dir(), "config")}
         except Exception as e:
             return {"ok": False, "error": "读取 ssh 配置失败：%s" % e}

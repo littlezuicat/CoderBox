@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>授权克劳德工具箱 - 码境</title>
+<style>
+  :root { --bg:#f5f5f5; --card:#fff; --text:#1f1f1f; --sub:#6b7280; --line:#e5e7eb; --pri:#2f6df6; --pri-text:#fff; --danger:#d93025; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1e1f27; --card:#2a2c37; --text:#f2f2f2; --sub:#9aa0ad; --line:#3a3d4b; } .logo { filter: invert(1) hue-rotate(180deg); } }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:var(--bg); color:var(--text); font:15px/1.6 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }
+  main { width:min(420px, calc(100vw - 32px)); background:var(--card); border-radius:20px; padding:32px 28px; box-shadow:0 8px 30px rgba(0,0,0,.08); }
+  .logo { height:30px; display:block; margin:0 auto 22px; }
+  h1 { font-size:19px; margin:0 0 6px; text-align:center; }
+  p { margin:6px 0; color:var(--sub); text-align:center; }
+  .code { font:700 30px/1.2 Consolas,monospace; letter-spacing:4px; text-align:center; margin:18px 0 6px; padding:14px; border-radius:14px; background:var(--bg); }
+  .who { text-align:center; margin:14px 0 4px; font-weight:600; }
+  .row { display:flex; gap:10px; margin-top:20px; }
+  button, a.btn { flex:1; display:block; text-align:center; text-decoration:none; font:inherit; font-weight:700; padding:11px 0; border-radius:12px; border:1px solid var(--line); background:transparent; color:var(--text); cursor:pointer; }
+  button.pri, a.btn.pri { background:var(--pri); border-color:var(--pri); color:var(--pri-text); }
+  button:disabled { opacity:.55; cursor:default; }
+  .err { color:var(--danger); }
+  .ok { color:#16a34a; font-weight:700; }
+  [hidden] { display:none !important; }
+  .field { display:block; margin:12px 0 0; }
+  .field input { width:100%; font:inherit; padding:10px 12px; border-radius:12px; border:1px solid var(--line); background:var(--bg); color:var(--text); outline:none; }
+  .field input:focus { border-color:var(--pri); }
+  .cap { display:flex; gap:10px; align-items:center; }
+  .cap img { height:42px; border-radius:10px; cursor:pointer; }
+  .links { display:flex; justify-content:space-between; margin-top:12px; font-size:13px; }
+  .links a { color:var(--sub); text-decoration:none; }
+  .links a:hover { color:var(--pri); }
+</style>
+</head>
+<body>
+<main>
+  <img class="logo" src="/assets/toolbox-wordmark.png" alt="克劳德工具箱">
+  <section id="loading"><p>正在读取授权请求…</p></section>
+
+  <section id="bad" hidden><h1>无法授权</h1><p class="err" id="bad-msg"></p></section>
+
+  <section id="login" hidden>
+    <h1>先登录码境</h1>
+    <p>登录后直接在这里完成授权。</p>
+    <form id="lf" autocomplete="on">
+      <label class="field"><input id="lu" placeholder="用户名" autocomplete="username" required></label>
+      <label class="field"><input id="lp" type="password" placeholder="密码" autocomplete="current-password" required></label>
+      <label class="field cap" id="lcap" hidden><input id="lc" inputmode="numeric" maxlength="4" placeholder="验证码"><img id="lci" alt="验证码" title="看不清？点一下换一张"></label>
+      <div class="row"><button id="lb" class="pri" type="submit">登录</button></div>
+      <p class="err" id="lerr"></p>
+      <div class="links"><a href="/" target="_blank" rel="noopener" id="lreg">没有账号？去注册</a><a href="/" target="_blank" rel="noopener">忘记密码</a></div>
+    </form>
+  </section>
+
+  <section id="ask" hidden>
+    <h1>授权克劳德工具箱</h1>
+    <p><b id="dev"></b> 请求绑定你的码境账号</p>
+    <div class="who" id="who"></div>
+    <div class="code" id="code"></div>
+    <p>请确认和工具箱里显示的授权码一致。<br>授权后它可以读取你的昵称和头像；你随时可在工具箱里解绑。</p>
+    <div class="row">
+      <button id="no">拒绝</button>
+      <button id="yes" class="pri">授权</button>
+    </div>
+    <p class="err" id="ask-err"></p>
+  </section>
+
+  <section id="done" hidden><h1 id="done-title"></h1><p id="done-sub"></p></section>
+</main>
+<script>
+(function () {
+  var code = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase();
+  var $ = function (id) { return document.getElementById(id); };
+  var user = null, timer = null;
+  function show(id) { ['loading','bad','login','ask','done'].forEach(function (k) { $(k).hidden = k !== id; }); }
+  function bad(msg) { $('bad-msg').textContent = msg; show('bad'); }
+  function getJSON(url) { return fetch(url, { credentials: 'same-origin' }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); }); }
+
+  if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) return bad('链接不完整，请回到克劳德工具箱重新点“绑定”。');
+
+  getJSON('/api/auth/device/info?code=' + encodeURIComponent(code)).then(function (r) {
+    if (!r.ok) return bad(r.j.error || '授权请求不存在或已过期。');
+    if (r.j.state !== 'pending') return bad('这个授权请求已经处理过了。');
+    $('dev').textContent = r.j.name; $('code').textContent = code;
+    check();
+  }).catch(function () { bad('网络错误，请刷新重试。'); });
+
+  function check() {
+    getJSON('/api/auth/me').then(function (r) {
+      if (r.ok && r.j.user) {
+        user = r.j.user; clearInterval(timer);
+        $('who').textContent = '当前账号：' + (user.display_name || user.username);
+        show('ask');
+      } else {
+        show('login');
+        if (!timer) timer = setInterval(check, 2000);
+      }
+    }).catch(function () { show('login'); });
+  }
+
+  // 没登录：直接在本页登录（和码境首页同一个接口），登录成功马上进入授权；在别的标签页登录 / 注册也会被每 2 秒的检查发现
+  var capId = '';
+  function refreshCap() {
+    getJSON('/api/auth/captcha').then(function (r) { capId = r.j.captcha_id || ''; $('lci').src = r.j.image_url || ''; $('lc').value = ''; }).catch(function () {});
+  }
+  $('lci').onclick = refreshCap;
+  $('lf').onsubmit = function (e) {
+    e.preventDefault();
+    $('lb').disabled = true; $('lerr').textContent = '';
+    fetch('/api/auth/login', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: $('lu').value.trim(), password: $('lp').value, captcha_id: capId, captcha: $('lc').value.trim(), terms_accepted: false, agreement_version: '' })
+    }).then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); }).then(function (r) {
+      $('lb').disabled = false;
+      if (r.ok) { $('lp').value = ''; check(); return; }
+      $('lerr').textContent = r.j.error || r.j.detail || '登录失败，请重试。';
+      $('lcap').hidden = false; $('lc').required = true; refreshCap();
+    }).catch(function () { $('lb').disabled = false; $('lerr').textContent = '网络错误，请重试。'; });
+  };
+
+  function answer(approve) {
+    $('yes').disabled = $('no').disabled = true; $('ask-err').textContent = '';
+    fetch('/api/auth/device/approve', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': user.csrf_token },
+      body: JSON.stringify({ code: code, approve: approve })
+    }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); }).then(function (r) {
+      if (!r.ok) { $('ask-err').textContent = r.j.error || '操作失败。'; $('yes').disabled = $('no').disabled = false; return; }
+      $('done-title').textContent = approve ? '已授权' : '已拒绝';
+      $('done-title').className = approve ? 'ok' : '';
+      $('done-sub').textContent = approve ? '可以回到克劳德工具箱了，这个页面可以关闭。' : '工具箱不会得到你的账号。';
+      show('done');
+    }).catch(function () { $('ask-err').textContent = '网络错误，请重试。'; $('yes').disabled = $('no').disabled = false; });
+  }
+  $('yes').onclick = function () { answer(true); };
+  $('no').onclick = function () { answer(false); };
+})();
+</script>
+</body>
+</html>

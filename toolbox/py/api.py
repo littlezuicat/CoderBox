@@ -165,6 +165,11 @@ class Api:
         self._share.stop("工具箱已退出")
         rdesk.stop_local_rpc()
         rdesk.stop_all_bridges()
+        try:
+            from majing.core import linuxdesk
+            linuxdesk.close_all()
+        except Exception:                                    # noqa: BLE001
+            pass
         self._agent.stop()
     # ------------------------------------------------------------------ 通用
     # ---------------- 论文检索/下载（paperdl-service） ----------------
@@ -2050,7 +2055,7 @@ class Api:
         return rdesk.open_mac_privacy(str(kind or "screen"))
 
     def rdesk_open(self, alias, force_relay=False):
-        """对主机列表里任意一台已授权的码境共享设备（或装有 RustDesk 的工作站）一键打开内置远程桌面。"""
+        """对主机列表里任意一台已授权的码境共享设备（或装有 RustDesk / 无桌面 Linux 的工作站）一键打开内置远程桌面。"""
         try:
             return sshhosts.open_remote_desktop(
                 alias,
@@ -2061,6 +2066,14 @@ class Api:
             return {"ok": False, "error": "打开远程桌面失败：%s" % e}
         finally:
             self._emit("rdesk:progress", {"alias": alias, "pct": 100, "text": "", "done": True})
+
+    def rdesk_close(self, alias, stop_remote=False):
+        """关闭指定主机的内嵌远程桌面通道（可选停止远端虚拟 Linux 桌面以释放内存）。"""
+        try:
+            from majing.core import linuxdesk
+            return linuxdesk.close_desktop(alias, stop_remote=bool(stop_remote))
+        except Exception as e:                               # noqa: BLE001
+            return {"ok": False, "error": str(e)}
 
     def rdesk_setup(self, alias):
         """在远程 Windows 主机上自动安装或更新最新版码境工具箱、在桌面会话静默启动并打开远程桌面。"""

@@ -110,8 +110,11 @@ function detectCodecSpec(codecId: number, payload: Uint8Array, isKey: boolean): 
 export default function RemoteDesktopPane({ alias, session, active, fullscreen = false, onExitFullscreen, onBackToIde, onReconnect, onClose, onMeta }: Props) {
   const theme = useTheme()
   const canvasBg = theme.palette.background.paper
+  const canvasDiv = theme.palette.mode === 'dark' ? '#3F4254' : '#D4D4D8'
   const canvasBgRef = useRef(canvasBg)
   canvasBgRef.current = canvasBg
+  const canvasDivRef = useRef(canvasDiv)
+  canvasDivRef.current = canvasDiv
   const rdWrapRef = useRef<HTMLDivElement>(null)
   const rdCanvasRef = useRef<HTMLCanvasElement>(null)
   const rdWsRef = useRef<WebSocket | null>(null)
@@ -134,13 +137,13 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
     }
   }, [session.mode])
 
-  // 主题亮暗切换时同步更新适应比例填充底色（与工具箱同色）并即时重绘
+  // 主题亮暗切换时同步更新适应比例填充底色与边界分割线（与工具箱同色）并即时重绘
   useEffect(() => {
     const gl = glRef.current
     if (!gl) return
-    gl.setBackground(canvasBg)
+    gl.setBackground(canvasBg, canvasDiv)
     gl.redraw(renderModeRef.current)
-  }, [canvasBg])
+  }, [canvasBg, canvasDiv])
 
   // 监听容器尺寸/全屏/DPI 变化，立即按物理像素重绘 GPU 纹理（无需等待下一视频帧）
   useEffect(() => {
@@ -254,7 +257,7 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
       if (glRef.current) return glRef.current
       const cv = rdCanvasRef.current
       if (!cv) return null
-      glRef.current = new RdeskGlRenderer(cv, canvasBgRef.current)
+      glRef.current = new RdeskGlRenderer(cv, canvasBgRef.current, canvasDivRef.current)
       return glRef.current
     }
 
@@ -658,13 +661,10 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
             <Typography sx={{ fontSize: 13, fontWeight: 700, color: '#fff', flexShrink: 0 }}>{alias}</Typography>
             <Tooltip title={connLabel}>
               <Box sx={{
-                display: 'inline-flex', alignItems: 'center', gap: 0.4, minWidth: 0,
+                display: 'inline-flex', alignItems: 'center',
                 color: isLan ? '#38bdf8' : isRelay ? '#fbbf24' : '#60a5fa',
               }}>
-                {isRelay ? <ErrorOutline sx={{ fontSize: 15, flexShrink: 0 }} /> : <FastBoltIcon size={16} />}
-                <Typography variant="caption" noWrap sx={{ fontWeight: 600, color: 'inherit', maxWidth: 360 }}>
-                  {connLabel}
-                </Typography>
+                {isRelay ? <ErrorOutline sx={{ fontSize: 16, flexShrink: 0 }} /> : <FastBoltIcon size={17} />}
               </Box>
             </Tooltip>
             <Divider orientation="vertical" flexItem sx={{ borderColor: 'rgba(255,255,255,0.16)', my: 0.4 }} />

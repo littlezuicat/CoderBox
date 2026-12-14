@@ -311,6 +311,8 @@ export class RdeskGlRenderer {
   private srcH = 0
   private bgHex = '#F5F5F5'
   private bgRgb: [number, number, number] = [0.9608, 0.9608, 0.9608]
+  private divHex = '#D4D4D8'
+  private divRgb: [number, number, number] = [0.8314, 0.8314, 0.8471]
 
   private progLan: WebGLProgram | null = null
   private uLanSrc: WebGLUniformLocation | null = null
@@ -329,10 +331,12 @@ export class RdeskGlRenderer {
   public readonly canvas: HTMLCanvasElement
   public readonly isWebGL2: boolean
 
-  constructor(canvas: HTMLCanvasElement, bgHex = '#F5F5F5') {
+  constructor(canvas: HTMLCanvasElement, bgHex = '#F5F5F5', divHex = '#D4D4D8') {
     this.canvas = canvas
     this.bgHex = bgHex
     this.bgRgb = parseHexRgb(bgHex)
+    this.divHex = divHex
+    this.divRgb = parseHexRgb(divHex)
     let gl: WebGL2RenderingContext | null = null
     try {
       gl = canvas.getContext('webgl2', {
@@ -432,10 +436,44 @@ export class RdeskGlRenderer {
     return { vx, vy, vw, vh }
   }
 
-  public setBackground(hex: string) {
-    if (!hex || hex === this.bgHex) return
-    this.bgHex = hex
-    this.bgRgb = parseHexRgb(hex)
+  public setBackground(hex: string, divHex?: string) {
+    if (hex && hex !== this.bgHex) {
+      this.bgHex = hex
+      this.bgRgb = parseHexRgb(hex)
+    }
+    if (divHex && divHex !== this.divHex) {
+      this.divHex = divHex
+      this.divRgb = parseHexRgb(divHex)
+    }
+  }
+
+  private drawFrameDividers(cw: number, ch: number, vx: number, vy: number, vw: number, vh: number) {
+    const gl = this.gl
+    if (!gl) return
+    const linePx = Math.max(1, Math.round(window.devicePixelRatio || 1))
+    const [dr, dg, db] = this.divRgb
+    gl.enable(gl.SCISSOR_TEST)
+    gl.clearColor(dr, dg, db, 1.0)
+    // 底部分割线（紧贴远控画面下边缘，区分远端任务栏与下方同色填充区）
+    if (vy >= linePx) {
+      gl.scissor(vx, vy - linePx, vw, linePx)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+    }
+    // 顶部分割线（有上下留边时对称）
+    if (vy + vh + linePx <= ch) {
+      gl.scissor(vx, vy + vh, vw, linePx)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+    }
+    // 左右留边分割线（宽屏时清晰界定左右边界）
+    if (vx >= linePx) {
+      gl.scissor(vx - linePx, vy, linePx, vh)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+    }
+    if (vx + vw + linePx <= cw) {
+      gl.scissor(vx + vw, vy, linePx, vh)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+    }
+    gl.disable(gl.SCISSOR_TEST)
   }
 
   public uploadAndDraw(frame: any, fw: number, fh: number, mode: GlRenderMode) {
@@ -452,6 +490,16 @@ export class RdeskGlRenderer {
       ctx.imageSmoothingEnabled = true
       ctx.imageSmoothingQuality = 'high'
       ctx.drawImage(frame, vx, vy, vw, vh)
+      const linePx = Math.max(1, Math.round(window.devicePixelRatio || 1))
+      ctx.fillStyle = this.divHex
+      if (vy >= linePx) {
+        ctx.fillRect(vx, vy + vh, vw, linePx)
+        ctx.fillRect(vx, vy - linePx, vw, linePx)
+      }
+      if (vx >= linePx) {
+        ctx.fillRect(vx - linePx, vy, linePx, vh)
+        ctx.fillRect(vx + vw, vy, linePx, vh)
+      }
       return
     }
 
@@ -477,6 +525,7 @@ export class RdeskGlRenderer {
       gl.viewport(0, 0, cw, ch)
       gl.clearColor(br, bg, bb, 1.0)
       gl.clear(gl.COLOR_BUFFER_BIT)
+      this.drawFrameDividers(cw, ch, vx, vy, vw, vh)
       gl.viewport(vx, vy, vw, vh)
       gl.useProgram(this.progLan)
       gl.activeTexture(gl.TEXTURE0)
@@ -503,6 +552,7 @@ export class RdeskGlRenderer {
     gl.viewport(0, 0, cw, ch)
     gl.clearColor(br, bg, bb, 1.0)
     gl.clear(gl.COLOR_BUFFER_BIT)
+    this.drawFrameDividers(cw, ch, vx, vy, vw, vh)
     gl.viewport(vx, vy, vw, vh)
     gl.useProgram(this.progRcas)
     gl.activeTexture(gl.TEXTURE0)

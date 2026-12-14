@@ -31,7 +31,7 @@ import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import FullscreenRounded from '@mui/icons-material/FullscreenRounded'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
 import ShareOutlined from '@mui/icons-material/ShareOutlined'
-import { alpha, Alert, Avatar, Badge, Box, Button, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Tab, Tabs, TextField, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Alert, Avatar, Badge, Box, Button, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Snackbar, Tab, Tabs, TextField, Tooltip, Typography, useTheme } from '@mui/material'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
@@ -1246,6 +1246,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
   const [deskSessions, setDeskSessions] = useState<Record<string, EmbeddedDesktopSession>>({})   // 内嵌在右侧红框里的远程桌面会话（按主机独立保活）
   const [deskView, setDeskView] = useState<Record<string, boolean>>({})                          // 当前主机右侧红框是否显示远程桌面
   const [deskFs, setDeskFs] = useState<string>('')                                               // 当前处于全屏远控的主机别名
+  const [rdToast, setRdToast] = useState('')                                                     // 右上角轻提示（如未检测到远程桌面）
   const [rdSetup, setRdSetup] = useState<{ alias: string; installed: boolean; installed_ver: string; running: boolean; platform?: string } | null>(null)
   const [rdSetupBusy, setRdSetupBusy] = useState(false)
   const [rdSetupProg, setRdSetupProg] = useState<{ pct: number; text: string }>({ pct: 0, text: '' })
@@ -1396,6 +1397,8 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
         setRdSetupErr('')
         setRdSetupProg({ pct: 0, text: '' })
         setRdSetup({ alias, installed: !!r.installed, installed_ver: r.installed_ver || '', running: !!r.running, platform: r.platform })
+      } else if (r?.no_desktop || String(r?.error || '').includes('未检测到')) {
+        setRdToast('未检测到远程桌面')
       } else {
         setNote(`${alias}：${r?.error || '没能打开远程桌面'}`)
       }
@@ -1564,19 +1567,21 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
           </Button>
         </DialogActions>
       </Dialog>
+      <Snackbar
+        open={!!rdToast}
+        autoHideDuration={3200}
+        onClose={() => setRdToast('')}
+        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+        sx={{ top: { xs: 56, sm: 56 } }}
+      >
+        <Alert onClose={() => setRdToast('')} severity="warning" variant="filled" sx={{ borderRadius: 2, fontWeight: 600 }}>
+          {rdToast}
+        </Alert>
+      </Snackbar>
     </>
   )
   if (ide) {
     const addrOf = (h: Host) => target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
-    const curSys = sysInfo && (!sysInfo.alias || sysInfo.alias === cur?.alias) ? sysInfo : null
-    const canDesktop = Boolean(
-      cur && (
-        deskSessions[cur.alias] ||
-        deskView[cur.alias] ||
-        rdBusy[cur.alias] ||
-        (curSys?.ok && (curSys.hasDesktop === true || curSys.family === 'windows' || curSys.family === 'macos'))
-      )
-    )
     return (
       <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
         <Box sx={{ width: 244, flexShrink: 0, minHeight: 0, p: 0.8, display: 'flex', flexDirection: 'column', bgcolor: 'background.default' }}>{hostCard}</Box>
@@ -1625,11 +1630,9 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                 {vscNote[cur.alias] && <Typography variant="caption" color="text.disabled" noWrap sx={{ minWidth: 0 }}>· {vscNote[cur.alias]}</Typography>}
                 <Box sx={{ flex: 1, minWidth: 8 }} />
                 <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
-                {canDesktop && (
-                  <Tooltip title={deskView[cur.alias] ? '切回文件管理器与终端（保持桌面在线）' : deskSessions[cur.alias] ? '切回已打开的内嵌远程桌面' : '在右侧区域内嵌打开远程桌面'}><span>
-                    <Button size="small" variant={deskView[cur.alias] ? 'contained' : 'text'} color={deskView[cur.alias] ? 'primary' : 'inherit'} startIcon={rdBusy[cur.alias] ? <CircularProgress size={14} /> : deskView[cur.alias] ? <FolderOpenOutlined sx={{ fontSize: 16 }} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}>{rdBusy[cur.alias] ? '准备桌面…' : deskView[cur.alias] ? '返回文件' : deskSessions[cur.alias] ? '切回桌面' : '远程桌面'}</Button>
-                  </span></Tooltip>
-                )}
+                <Tooltip title={deskView[cur.alias] ? '切回文件管理器与终端（保持桌面在线）' : deskSessions[cur.alias] ? '切回已打开的内嵌远程桌面' : '在右侧区域内嵌打开远程桌面'}><span>
+                  <Button size="small" variant={deskView[cur.alias] ? 'contained' : 'text'} color={deskView[cur.alias] ? 'primary' : 'inherit'} startIcon={rdBusy[cur.alias] ? <CircularProgress size={14} /> : deskView[cur.alias] ? <FolderOpenOutlined sx={{ fontSize: 16 }} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}>{rdBusy[cur.alias] ? '准备桌面…' : deskView[cur.alias] ? '返回文件' : deskSessions[cur.alias] ? '切回桌面' : '远程桌面'}</Button>
+                </span></Tooltip>
                 {deskView[cur.alias] && deskSessions[cur.alias] ? (
                   <>
                     <Tooltip title="全屏显示远程桌面（鼠标滑到屏幕顶部可调出退出工具栏）"><span>
@@ -1711,9 +1714,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                 </Tabs>
                 {tab !== 2 && <>
                   <Tooltip title={`全部地址（优先内网，内网不通再走公网）：${(cur.addrs?.length ? cur.addrs : [{ host: cur.host, port: cur.port }]).map((a) => a.host + (a.port !== 22 ? ':' + a.port : '')).join('  →  ')}`}><Typography variant="caption" color="text.secondary" sx={{ ml: 'auto', mr: 1 }}>{cur.alias} · {target(chk[cur.alias]?.st === 'ok' && chk[cur.alias].addr ? { ...cur, host: chk[cur.alias].addr!.host, port: chk[cur.alias].addr!.port } : cur)}</Typography></Tooltip>
-                  {Boolean(deskSessions[cur.alias] || rdBusy[cur.alias] || (sysInfo?.ok && (!sysInfo.alias || sysInfo.alias === cur.alias) && (sysInfo.hasDesktop === true || sysInfo.family === 'windows' || sysInfo.family === 'macos'))) && (
-                    <Tooltip title="打开内置远程桌面"><span><IconButton size="small" disabled={!!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}>{rdBusy[cur.alias] ? <CircularProgress size={16} /> : <DesktopWindowsOutlined fontSize="small" />}</IconButton></span></Tooltip>
-                  )}
+                  <Tooltip title="打开内置远程桌面"><span><IconButton size="small" disabled={!!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}>{rdBusy[cur.alias] ? <CircularProgress size={16} /> : <DesktopWindowsOutlined fontSize="small" />}</IconButton></span></Tooltip>
                 </>}
               </Box>
               {rdBusy[cur.alias] && (

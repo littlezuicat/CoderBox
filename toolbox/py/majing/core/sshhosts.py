@@ -5198,34 +5198,40 @@ class _TermCodec:
 
 
 def _remote_encoding(c):
-    """交互 shell 的字符编码，返回 (编码名, 是否需要强制 UTF-8)。
-    Windows 的 OpenSSH 按控制台代码页输出（中文系统是 GBK/cp936）；Linux 看登录 shell 的 locale：
-    UTF-8 → 不动；GBK/GB2312/GB18030 → 按 gb18030 解码；POSIX/ASCII（没设语言，中文会显示成问号/转义）→ 开 shell 时要求用 UTF-8。"""
+    """交互 shell 的字符编码与 Windows OpenSSH 提示符探测，返回 (编码名, 是否需要强制 UTF-8, 是否去掉 Windows OpenSSH 默认的 user@host 提示符前缀)。
+    Windows 的 OpenSSH 按控制台代码页输出（中文系统是 GBK/cp936），且 sshd 会强行注入 PROMPT=user@host $P$G；
+    Linux 看登录 shell 的 locale：UTF-8 → 不动；GBK/GB2312/GB18030 → 按 gb18030 解码；POSIX/ASCII → 开 shell 时要求用 UTF-8。"""
     import codecs
     try:
         if detect_os(c) != "Windows":
             _, out, _ = _run(c, '"${SHELL:-sh}" -lc "locale charmap" 2>/dev/null', 8)
             cm = out.strip().upper()
             if not cm or cm.startswith("UTF"):
-                return "utf-8", False
+                return "utf-8", False, False
             if cm.startswith("ANSI_X3.4") or cm in ("ASCII", "POSIX", "C"):
-                return "utf-8", True
+                return "utf-8", True, False
             if cm in ("GBK", "GB2312", "GB18030", "CP936"):
-                return "gb18030", False
+                return "gb18030", False, False
             try:
                 codecs.lookup(cm)
-                return cm.lower(), False
+                return cm.lower(), False, False
             except LookupError:
-                return "utf-8", False
-        _, out, _ = _run(c, "chcp", 8)
-        m = re.search(r"(\d{3,5})", out)
+                return "utf-8", False, False
+        _, out, _ = _run(c, "chcp & echo __MJ_P__%PROMPT%", 8)
+        m_p = re.search(r"__MJ_P__([^\r\n]+)", out)
+        pr = m_p.group(1).strip() if m_p else ""
+        # Windows OpenSSH sshd 默认以 cmd.exe 启动并把 PROMPT 设成 "user@HOST $P$G"；
+        # 仅当 %PROMPT% 真正被 cmd 展开且符合 "user@host $P$G" 形态时启用精简提示符（不影响 PowerShell/Git Bash 及自定义 PROMPT）
+        clean_prompt = bool(pr and pr != "%PROMPT%" and re.match(r"^\S+@\S+\s+\$P\$G$", pr, re.IGNORECASE))
+        m = re.search(r"(\d{3,5})", out.split("__MJ_P__", 1)[0])
         if m:
             name = "cp" + m.group(1)
             codecs.lookup(name)
-            return ("utf-8" if m.group(1) == "65001" else name), False
+            return ("utf-8" if m.group(1) == "65001" else name), False, clean_prompt
+        return "utf-8", False, clean_prompt
     except Exception:
         pass
-    return "utf-8", False
+    return "utf-8", False, False
 
 
 def term_open(alias, cols, rows, on_data, on_close):
@@ -5235,7 +5241,7 @@ def term_open(alias, cols, rows, on_data, on_close):
     import uuid
     try:
         c, via = connect(_params(alias))
-        enc, force_utf8 = _remote_encoding(c)
+        enc, force_utf8, win_clean_prompt = _remote_encoding(c)
         chan = c.get_transport().open_session()
         env_ok = True
         if force_utf8:
@@ -5244,7 +5250,10 @@ def term_open(alias, cols, rows, on_data, on_close):
             except Exception:
                 env_ok = False
         chan.get_pty(term="xterm-256color", width=max(int(cols), 20), height=max(int(rows), 5))
-        chan.invoke_shell()
+        if win_clean_prompt:
+            chan.exec_command("cmd.exe /k prompt $P$G")
+        else:
+            chan.invoke_shell()
         if force_utf8 and not env_ok:
             chan.send(b" export LANG=C.UTF-8 2>/dev/null; clear\r")
     except ConnectionError as e:

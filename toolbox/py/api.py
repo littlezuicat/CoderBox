@@ -479,8 +479,11 @@ class Api:
             add(p, recurse=(kind == "any"))
         return out
 
-    def busy_text(self):
+    def busy_text(self, share=True):
+        """正在进行的任务。share=False 只看本机自己的任务（PPT/转换/传文件等），不管别人是否连着这台电脑。"""
         t = [v for v in self._busy.values() if v]
+        if not share:
+            return t
         # 同账号自己的设备（别的电脑上的工具箱后台取 GPU/系统信息、内网直连）常驻连着，不算“有人在用”，否则更新永远等不到重启
         n = sum(1 for v in list(self._share.sessions.values()) if not self._share._is_self(v))
         if n:
@@ -2989,8 +2992,8 @@ class Api:
             self._emit("update:state", {"state": "err", "text": "更新失败，请稍后重试"})
             return
         self._update_pending = info
-        while True:                                   # 没有任务在跑就重启，有就等做完
-            busy = self.busy_text()
+        while True:                                   # 本机有任务在跑就等做完；别人连着（被控）不等，重启后对方会自动重连
+            busy = self.busy_text(share=False)
             if not busy:
                 break
             self._emit("update:state", {"state": "busy", "pct": 100, "text": "已更新，任务结束后重启"})

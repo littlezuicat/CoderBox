@@ -38,6 +38,7 @@ SERVER_FALLBACK_IP = os.environ.get("MAJING_RDESK_IP") or "82.157.113.47"
 SERVER_KEY = os.environ.get("MAJING_RDESK_KEY") or "a3XCxhoRzH6kK6lXtD6gjES6xLYHENECSK7s5ES3JL0="
 RUSTDESK_VER = "1.5.5"
 RUSTDESK_BIN_NAME = "rustdesk-1.5.5-x86_64.exe"
+AGENT_VERSION = "1.0.1"
 DIRECT_PORT = 21118
 RELAY_PORT = 21117
 REND_PORT = 21116
@@ -69,7 +70,7 @@ _LOCAL_RPC_TOKEN = ""
 _REV_BRIDGES = []
 _REV_SLOT = 2
 _EMBED_PROCS = {}  # session_key -> subprocess.Popen (自编译无头 RustDesk 协议核心)
-_LAST_CALLER = {"name": "", "avatar": ""}
+_LAST_CALLER = {"name": "", "avatar": "", "avatar_rgb": None, "avatar_size": 0}
 _CM_WATCHER_ON = False
 _CM_PIDS = set()
 _CM_FAST_UNTIL = 0.0
@@ -1377,8 +1378,8 @@ def _start_cm_watcher():
                     vis = bool(u.IsWindowVisible(hwnd))
                     n = u.GetClassNameW(hwnd, cls_buf, 128)
                     cls = cls_buf.value[:n] if n > 0 else ""
-                    # 排除长期常驻后台的 --tray 隐藏消息窗；仅识别 --cm 弹出的连接管理窗（Flutter/可见顶层窗）
-                    if vis or cls == "FLUTTER_RUNNER_WIN32_WINDOW" or pid in _CM_PIDS:
+                    # 排除长期常驻后台的 --tray 隐藏 Flutter 窗；仅识别实际弹出可见的 --cm 窗口（或已跟踪的 --cm PID）
+                    if vis or pid in _CM_PIDS:
                         found_cm.add(pid)
                         if vis:
                             ex = u.GetWindowLongPtrW(hwnd, -20)       # GWL_EXSTYLE
@@ -1405,40 +1406,67 @@ def _start_cm_watcher():
                 if _CM_PIDS:
                     if not hud_shown:
                         hud_shown = True
+                        try:
+                            ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002)
+                        except Exception:                    # noqa: BLE001
+                            pass
                         rdesk_hud.show_hud(
                             _LAST_CALLER.get("name") or "码境用户",
                             _LAST_CALLER.get("avatar") or "",
                             on_disconnect=stop_host,
+                            avatar_rgb=_LAST_CALLER.get("avatar_rgb"),
+                            avatar_size=_LAST_CALLER.get("avatar_size") or 0,
                         )
                 elif hud_shown:
                     hud_shown = False
                     rdesk_hud.hide_hud()
+                    try:
+                        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+                    except Exception:                        # noqa: BLE001
+                        pass
 
                 time.sleep(0.04 if time.time() < _CM_FAST_UNTIL else 0.14)
         finally:
             rdesk_hud.hide_hud()
+            try:
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+            except Exception:                                # noqa: BLE001
+                pass
             with _LOCK:
                 _CM_WATCHER_ON = False
 
     threading.Thread(target=_loop, daemon=True, name="rdesk-cm-watch").start()
 
 
-def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_port=0, rev_token="", caller_name="", caller_avatar=""):
+def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_port=0, rev_token="", caller_name="", caller_avatar="", caller_avatar_rgb=None, caller_avatar_size=0):
     """被控端收到已授权主控的桌面连接请求时调用：确保便携宿主运行、写入本次随机密码并返回连接参数。"""
     global _HOST_PROC, _HOST_PW, _CM_FAST_UNTIL
     if sys.platform not in ("win32", "darwin"):
         return {"ok": False, "error": "被控端内置远程桌面目前仅支持 Windows 与 macOS"}
     if caller_name:
         _LAST_CALLER["name"] = str(caller_name).strip()
-    if caller_avatar is not None and str(caller_avatar).strip():
+    if caller_avatar_rgb and int(caller_avatar_size or 0) > 0:
+        _LAST_CALLER["avatar_rgb"] = caller_avatar_rgb
+        _LAST_CALLER["avatar_size"] = int(caller_avatar_size)
+    elif caller_avatar is not None and str(caller_avatar).strip():
         _LAST_CALLER["avatar"] = str(caller_avatar).strip()
+        _LAST_CALLER["avatar_rgb"] = None
+        _LAST_CALLER["avatar_size"] = 0
     elif caller_name:
         _LAST_CALLER["avatar"] = ""
+        _LAST_CALLER["avatar_rgb"] = None
+        _LAST_CALLER["avatar_size"] = 0
     _CM_FAST_UNTIL = time.time() + 18.0
     if sys.platform == "win32" and _CM_PIDS:
         try:
             from majing.core import rdesk_hud
-            rdesk_hud.show_hud(_LAST_CALLER.get("name") or "码境用户", _LAST_CALLER.get("avatar") or "", on_disconnect=stop_host)
+            rdesk_hud.show_hud(
+                _LAST_CALLER.get("name") or "码境用户",
+                _LAST_CALLER.get("avatar") or "",
+                on_disconnect=stop_host,
+                avatar_rgb=_LAST_CALLER.get("avatar_rgb"),
+                avatar_size=_LAST_CALLER.get("avatar_size") or 0,
+            )
         except Exception:                                    # noqa: BLE001
             pass
     with _LOCK:
@@ -1498,6 +1526,8 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
         pub_ip = detect_public_ip()
         res = {
             "ok": True,
+            "hud": True,
+            "agent_ver": AGENT_VERSION,
             "rd_id": rd_id,
             "rd_pw": _HOST_PW,
             "lan_ips": lan_ips,
@@ -1587,11 +1617,8 @@ def _rpc_handle(conn, tok):
             _rpc_send(conn, "400 Bad Request")
             return
         method, path = parts[0].upper(), parts[1].split("?", 1)[0]
-        if path != "/prep":
+        if path not in ("/prep", "/health", "/stop"):
             _rpc_send(conn, "404 Not Found")
-            return
-        if method != "POST":
-            _rpc_send(conn, "405 Method Not Allowed")
             return
         hdrs = {}
         for ln in lines[1:]:
@@ -1602,7 +1629,17 @@ def _rpc_handle(conn, tok):
         if not got_tok or not hmac.compare_digest(got_tok, tok):
             _rpc_send(conn, "403 Forbidden")
             return
-        clen = min(max(int(hdrs.get("content-length") or 0), 0), 4096)
+        if path == "/health":
+            _rpc_send(conn, "200 OK", json.dumps({"ok": True, "hud": True, "agent_ver": AGENT_VERSION, "host_running": _host_alive()}).encode("utf-8"))
+            return
+        if method != "POST":
+            _rpc_send(conn, "405 Method Not Allowed")
+            return
+        if path == "/stop":
+            stop_host()
+            _rpc_send(conn, "200 OK", b'{"ok":true}')
+            return
+        clen = min(max(int(hdrs.get("content-length") or 0), 0), 262144)
         body = rest[:clen]
         while len(body) < clen:
             chunk = conn.recv(clen - len(body))
@@ -1613,6 +1650,15 @@ def _rpc_handle(conn, tok):
             req_obj = json.loads(body.decode("utf-8", "replace")) if body else {}
             if not isinstance(req_obj, dict):
                 req_obj = {}
+            av_rgb = None
+            av_sz = int(req_obj.get("caller_avatar_size") or 0)
+            av_b64 = str(req_obj.get("caller_avatar_rgb") or "").strip()
+            if av_b64 and av_sz > 0:
+                try:
+                    import base64 as _b64
+                    av_rgb = _b64.b64decode(av_b64)
+                except Exception:                            # noqa: BLE001
+                    av_rgb = None
             res = prepare_host(
                 caller_public_ip=str(req_obj.get("caller_ip") or "").strip(),
                 caller_lan_ips=req_obj.get("caller_lan_ips") or [],
@@ -1620,6 +1666,8 @@ def _rpc_handle(conn, tok):
                 rev_token=str(req_obj.get("rev_token") or "").strip(),
                 caller_name=str(req_obj.get("caller_name") or "").strip(),
                 caller_avatar=str(req_obj.get("caller_avatar") or "").strip(),
+                caller_avatar_rgb=av_rgb,
+                caller_avatar_size=av_sz,
             )
         except Exception as e:                               # noqa: BLE001
             res = {"ok": False, "error": "准备远程桌面失败：%s" % e}
@@ -1655,7 +1703,7 @@ def start_local_rpc():
             p = _local_rpc_info_path()
             tmp = p + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"port": port, "token": tok, "pid": os.getpid()}, f)
+                json.dump({"port": port, "token": tok, "pid": os.getpid(), "hud": True, "agent_ver": AGENT_VERSION}, f)
             if sys.platform != "win32":
                 try:
                     os.chmod(tmp, 0o600)

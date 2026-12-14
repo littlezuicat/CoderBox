@@ -46,6 +46,21 @@ def _rgb(r, g, b):
 
 def _build_circle_bgra(img_bytes, size, bg_rgb=(0x1E, 0x22, 0x30)):
     """把头像图片居中裁成正方形并抗锯齿圆形蒙版混合到底色，返回 top-down BGRA 字节（仅依赖 PIL.Image）。"""
+    rgb = build_circle_rgb(img_bytes, size, bg_rgb=bg_rgb)
+    if not rgb:
+        return None
+    n = size * size
+    out = bytearray(n * 4)
+    for i in range(n):
+        out[i * 4] = rgb[i * 3 + 2]
+        out[i * 4 + 1] = rgb[i * 3 + 1]
+        out[i * 4 + 2] = rgb[i * 3]
+        out[i * 4 + 3] = 255
+    return bytes(out)
+
+
+def build_circle_rgb(img_bytes, size=48, bg_rgb=(0x1E, 0x22, 0x30)):
+    """把头像图片居中裁成正方形并抗锯齿圆形蒙版混合到浮窗底色，返回 top-down RGB24 字节（供本机与远端轻量代理离线绘制）。"""
     try:
         from PIL import Image
         im = Image.open(io.BytesIO(img_bytes)).convert("RGBA")
@@ -59,33 +74,37 @@ def _build_circle_bgra(img_bytes, size, bg_rgb=(0x1E, 0x22, 0x30)):
         raw = im.tobytes()
     except Exception:                                        # noqa: BLE001
         return None
-    out = bytearray(size * size * 4)
+    out = bytearray(size * size * 3)
     r0, g0, b0 = bg_rgb
     half = (size - 1) * 0.5
     rad = size * 0.5 - 0.6
     for y in range(size):
         dy = y - half
         dy2 = dy * dy
-        row_off = y * size * 4
+        row_off4 = y * size * 4
+        row_off3 = y * size * 3
         for x in range(size):
             dx = x - half
             dist = (dx * dx + dy2) ** 0.5
-            idx = row_off + x * 4
+            i4 = row_off4 + x * 4
+            i3 = row_off3 + x * 3
             if dist >= rad + 0.8:
-                out[idx] = b0
-                out[idx + 1] = g0
-                out[idx + 2] = r0
-                out[idx + 3] = 255
+                out[i3] = r0
+                out[i3 + 1] = g0
+                out[i3 + 2] = b0
                 continue
             cov = 1.0 if dist <= rad - 0.8 else max(0.0, min(1.0, (rad + 0.8 - dist) / 1.6))
-            pr, pg, pb, pa = raw[idx], raw[idx + 1], raw[idx + 2], raw[idx + 3]
+            pr, pg, pb, pa = raw[i4], raw[i4 + 1], raw[i4 + 2], raw[i4 + 3]
             a = cov * (pa / 255.0)
             ia = 1.0 - a
-            out[idx] = int(pb * a + b0 * ia + 0.5)
-            out[idx + 1] = int(pg * a + g0 * ia + 0.5)
-            out[idx + 2] = int(pr * a + r0 * ia + 0.5)
-            out[idx + 3] = 255
+            out[i3] = int(pr * a + r0 * ia + 0.5)
+            out[i3 + 1] = int(pg * a + g0 * ia + 0.5)
+            out[i3 + 2] = int(pb * a + b0 * ia + 0.5)
     return bytes(out)
+
+
+def fetch_avatar_bytes(url):
+    return _fetch_avatar_bytes(url)
 
 
 def _fetch_avatar_bytes(url):
@@ -148,7 +167,7 @@ class _MonitorInfo(ctypes.Structure):
 
 
 class _HudWindow:
-    def __init__(self, username, avatar_url, on_disconnect):
+    def __init__(self, username, avatar_url, on_disconnect, avatar_rgb=None, avatar_size=0):
         self.username = (username or "码境用户").strip()
         self.avatar_url = (avatar_url or "").strip()
         self.on_disconnect = on_disconnect
@@ -166,6 +185,8 @@ class _HudWindow:
         self._avatar_big = None
         self._avatar_small = None
         self._avatar_raw = None
+        self._avatar_rgb = avatar_rgb
+        self._avatar_rgb_size = int(avatar_size or 0)
         self._avatar_size_big = 0
         self._avatar_size_small = 0
         self._closed = False
@@ -174,18 +195,54 @@ class _HudWindow:
     def start(self):
         threading.Thread(target=self._run, daemon=True, name="rdesk-hud").start()
         self._ready.wait(timeout=2.0)
-        if self.avatar_url:
+        if self._avatar_rgb and self._avatar_rgb_size > 0:
+            self._apply_rgb_avatar(self._avatar_rgb, self._avatar_rgb_size)
+            self._post(_WM_APP_UPDATE)
+        elif self.avatar_url:
             threading.Thread(target=self._load_avatar, args=(self.avatar_url,), daemon=True, name="rdesk-hud-avatar").start()
 
-    def update(self, username, avatar_url, on_disconnect=None):
+    def _apply_rgb_avatar(self, rgb_bytes, src_sz):
+        try:
+            from PIL import Image
+            if len(rgb_bytes) != src_sz * src_sz * 3:
+                return
+            im = Image.frombytes("RGB", (src_sz, src_sz), rgb_bytes)
+            resamp = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
+            sb = max(24, int(round(34 * self.scale)))
+            ss = max(20, int(round(24 * self.scale)))
+
+            def _to_bgra(sz):
+                r_im = im if sz == src_sz else im.resize((sz, sz), resamp)
+                raw = r_im.tobytes()
+                out = bytearray(sz * sz * 4)
+                for i in range(sz * sz):
+                    out[i * 4] = raw[i * 3 + 2]
+                    out[i * 4 + 1] = raw[i * 3 + 1]
+                    out[i * 4 + 2] = raw[i * 3]
+                    out[i * 4 + 3] = 255
+                return bytes(out)
+
+            self._avatar_big = _to_bgra(sb)
+            self._avatar_size_big = sb
+            self._avatar_small = _to_bgra(ss)
+            self._avatar_size_small = ss
+        except Exception:                                    # noqa: BLE001
+            pass
+
+    def update(self, username, avatar_url, on_disconnect=None, avatar_rgb=None, avatar_size=0):
         if username:
             self.username = str(username).strip()
         if on_disconnect is not None:
             self.on_disconnect = on_disconnect
-        new_av = (avatar_url or "").strip()
-        if new_av and new_av != self.avatar_url:
-            self.avatar_url = new_av
-            threading.Thread(target=self._load_avatar, args=(new_av,), daemon=True, name="rdesk-hud-avatar").start()
+        if avatar_rgb and int(avatar_size or 0) > 0:
+            self._avatar_rgb = avatar_rgb
+            self._avatar_rgb_size = int(avatar_size)
+            self._apply_rgb_avatar(avatar_rgb, self._avatar_rgb_size)
+        else:
+            new_av = (avatar_url or "").strip()
+            if new_av and new_av != self.avatar_url:
+                self.avatar_url = new_av
+                threading.Thread(target=self._load_avatar, args=(new_av,), daemon=True, name="rdesk-hud-avatar").start()
         self._post(_WM_APP_UPDATE)
 
     def close(self):
@@ -658,16 +715,16 @@ class _HudWindow:
         self.hwnd = None
 
 
-def show_hud(username, avatar_url="", on_disconnect=None):
+def show_hud(username, avatar_url="", on_disconnect=None, avatar_rgb=None, avatar_size=0):
     """在被控 Windows 右下角显示/更新码境工具箱远程控制悬浮栏。"""
     global _HUD
     if sys.platform != "win32":
         return
     with _LOCK:
         if _HUD is not None and _HUD.hwnd and not _HUD._closed:
-            _HUD.update(username, avatar_url, on_disconnect=on_disconnect)
+            _HUD.update(username, avatar_url, on_disconnect=on_disconnect, avatar_rgb=avatar_rgb, avatar_size=avatar_size)
             return
-        hud = _HudWindow(username, avatar_url, on_disconnect)
+        hud = _HudWindow(username, avatar_url, on_disconnect, avatar_rgb=avatar_rgb, avatar_size=avatar_size)
         _HUD = hud
     hud.start()
 

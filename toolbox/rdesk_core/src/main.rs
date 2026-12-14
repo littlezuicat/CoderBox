@@ -10,6 +10,9 @@
 //! WebCodecs `VideoDecoder`, and translating browser mouse/keyboard/clipboard events into
 //! genuine RustDesk protobuf `Message` frames.
 
+mod agent;
+mod hud;
+
 use anyhow::{anyhow, bail, Context, Result};
 use base::protos::message::{
     message, misc, option_message, supported_decoding, video_frame, Chroma, Clipboard,
@@ -930,6 +933,15 @@ async fn handle_ws_session(
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--agent-version") {
+        println!("{}", agent::AGENT_VERSION);
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--agent") {
+        return agent::run_agent().await;
+    }
+
     let _ = hbb_common::sodiumoxide::init();
     let cfg = parse_args()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;

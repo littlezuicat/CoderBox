@@ -10,7 +10,7 @@
 ## 线上布局（和这台机器上其它服务的约定一致）
 | 东西 | 位置 |
 |---|---|
-| 脚本 | `/opt/vaultsync/host_sync_server.py`（= 本目录 `host_sync_server.py`） |
+| 脚本 | `/opt/vaultsync/vault_sync_server.py`（线上文件名；内容 = 本目录 `host_sync_server.py`） |
 | systemd | `/etc/systemd/system/vaultsync.service`（= 本目录 `vaultsync.service`）：DynamicUser、只读系统、只允许回环网络，监听 127.0.0.1:8795 |
 | 数据 | `/var/lib/vaultsync/`（StateDirectory，0700；实际在 `/var/lib/private/vaultsync/`）。每个账号 `<哈希>.json`（全是密文），上传时留 `.prev`，工具箱里“删除服务器副本”只会改名 `.deleted` |
 | nginx 限流 | `/etc/nginx/conf.d/vaultsync-limits.conf`（`vaultsync` 区，60 次/分钟/IP） |
@@ -27,4 +27,5 @@ curl -s https://www.zuicat.cn/toolbox/api/vault   # 应返回 {"error": "没有�
 - 账号标识取 `/api/auth/me` 返回的 `user.id`，没有才用 `username`。
 
 ## 重新部署（改了脚本以后）
-`scp host_sync_server.py` 到服务器 → `sudo install -m 644 … /opt/vaultsync/` → `sudo systemctl restart vaultsync`。
+`scp host_sync_server.py` 到服务器 → `sudo install -m 644 … /opt/vaultsync/vault_sync_server.py`（先 `cp -a` 留 `.bak-<说明>-<时间>`）→ `sudo systemctl restart vaultsync`。
+- 2026-12-14：加了同账号设备在线表（`?ns=presence`，长轮询，带系统 sshd 上报），`TasksMax` 64→512；备份 `vault_sync_server.py.bak-presence-20261214171033`、`vaultsync.service.bak-presence-20261214171033`。

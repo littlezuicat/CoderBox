@@ -1,0 +1,621 @@
+# -*- coding: utf-8 -*-
+"""同账号设备自动发现与直连（2026-12-14 用户需求）。
+
+两台设备登录同一个码境账号后：
+· 各自每 ≤20 秒向 www.zuicat.cn/toolbox/api/vault?ns=presence 长轮询上报：本机内网地址（跨网段内网 10.x / 路由器 192.168.x 等）、
+  内置 SSH 服务的内网监听端口、本机通用密钥公钥；服务端记下它看到的公网出口 IP，并把同账号其它在线设备回给我们。
+· 发现同账号设备后自动在主机列表里建一台主机（别名取对方电脑名），地址池 =
+    对方各内网地址:内网端口（直连，最快）
+  → 反向直连（对方主动连回本机：对方在 192.168 路由器后面、路由器本身又在 10.x 内网里时，单向能通也走内网）
+  → 公网中转 code.zuicat.cn（兜底，限速 1 Mbps，主机列表显示黄色感叹号）。
+  不管看起来在不在同一网络都会互相尝试，连上哪条由 sshhosts.connect 的“内网优先”自动决定。
+· 自动建的主机不参与 hostsync 云同步（每台设备自己发现自己的对端，否则会把“自己”同步给自己）。
+· 用户在列表里删掉的自动设备记住不再自动加回。
+信任关系：内网直连只接受「同账号设备上报的公钥」或本机通用密钥（三端同步的同一把），经中转的同账号连接免弹窗。
+"""
+import base64
+import json
+import logging
+import os
+import re
+import secrets
+import socket
+import sys
+import threading
+import time
+
+import requests
+
+from majing import APP_VERSION
+from majing.core import account
+
+log = logging.getLogger("majing.devdisco")
+logging.getLogger("majing.probe").setLevel(logging.CRITICAL)
+
+REV_SUFFIX = ".rev.majing"                # 地址池里的“反向直连”伪地址：<对端设备ID>.rev.majing:1
+REV_MAGIC = b"MJREV1 "
+WAIT_SECS = 20                            # 长轮询时长（服务端上限 20）
+WAN_LIMIT_BPS = 1_000_000                 # 公网中转限速：1 Mbps（每个方向各 1 Mbps）
+_ALIAS_OK = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_LOCK = threading.RLock()
+
+
+def presence_url():
+    from majing.core import hostsync
+    u = os.environ.get("MAJING_PRESENCE_URL") or hostsync.base_url()
+    u = re.sub(r"([?&])ns=[^&]*&?", r"\1", u).rstrip("?&")
+    return u + ("&" if "?" in u else "?") + "ns=presence"
+
+
+def _data_dir():
+    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+    d = os.path.join(base, "MajingToolbox")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _state_path():
+    return os.path.join(_data_dir(), "devdisco.json")
+
+
+def _load_state():
+    try:
+        with open(_state_path(), "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            d.setdefault("known", [])
+            d.setdefault("hidden", [])
+            return d
+    except Exception:                                        # noqa: BLE001
+        pass
+    return {"known": [], "hidden": []}
+
+
+def _save_state(st):
+    tmp = _state_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False)
+    os.replace(tmp, _state_path())
+
+
+# ------------------------------------------------------------------ 供 sshhosts / hostsync / sshserver 查询
+def rev_device(host):
+    """地址是不是“反向直连”伪地址：是就返回对端设备 ID。"""
+    h = str(host or "").strip().lower()
+    return h[: -len(REV_SUFFIX)] if h.endswith(REV_SUFFIX) and len(h) > len(REV_SUFFIX) else ""
+
+
+def device_of_host(h):
+    """主机（list_hosts 的一项或连接参数）是不是自动发现的同账号设备：是就返回对端设备 ID。"""
+    for a in (h or {}).get("addrs") or []:
+        d = rev_device(a.get("host"))
+        if d:
+            return d
+    return ""
+
+
+def is_auto_host(h):
+    return bool(device_of_host(h))
+
+
+def _blob_of(line):
+    parts = str(line or "").split()
+    for i, p in enumerate(parts):
+        if p.startswith(("ssh-", "ecdsa-", "sk-")) and i + 1 < len(parts):
+            return parts[i + 1]
+    return parts[0] if len(parts) == 1 else ""
+
+
+def _own_pub_blob():
+    try:
+        from majing.core import sshhosts
+        with open(sshhosts.key_path() + ".pub", encoding="ascii") as f:
+            return _blob_of(f.read().strip())
+    except Exception:                                        # noqa: BLE001
+        return ""
+
+
+def trusted_key(blob):
+    """内网直连 / 反向直连时，这把公钥（base64）是不是同账号设备的：本机通用密钥（三端同步同一把）或同账号在线设备上报的。"""
+    blob = str(blob or "").strip()
+    if not blob:
+        return False
+    if blob == _own_pub_blob():
+        return True
+    with monitor._lock:
+        return any(p.get("pub") == blob for p in monitor._peers.values())
+
+
+def my_uid():
+    """当前码境账号在服务端的标识（与中转核对出来的 uid 同一规则：user.id，没有则 username）。"""
+    with monitor._lock:
+        return monitor._uid if account.token() else ""
+
+
+def peer_name(dev):
+    with monitor._lock:
+        p = monitor._peers.get(dev) or {}
+    return p.get("name") or dev
+
+
+# ------------------------------------------------------------------ 公网限速 socket（paramiko 直接用）
+class _Bucket:
+    def __init__(self, bps):
+        self.rate = max(1.0, bps / 8.0)                     # 字节/秒
+        self.burst = self.rate * 0.5
+        self.tokens = self.burst
+        self.t = time.monotonic()
+        self.lock = threading.Lock()
+
+    def take(self, n):
+        with self.lock:
+            now = time.monotonic()
+            self.tokens = min(self.burst, self.tokens + (now - self.t) * self.rate)
+            self.t = now
+            self.tokens -= n
+            wait = -self.tokens / self.rate if self.tokens < 0 else 0.0
+        if wait > 0:
+            time.sleep(min(wait, 5.0))
+
+
+class ThrottledSocket:
+    """包一层 socket：收发各自按令牌桶限速。只用于同账号设备走公网中转时（1 Mbps），其余连接不受影响。"""
+    CHUNK = 16 * 1024
+
+    def __init__(self, sock, bps=WAN_LIMIT_BPS):
+        self._s = sock
+        self._up = _Bucket(bps)
+        self._down = _Bucket(bps)
+
+    def send(self, data):
+        data = data[: self.CHUNK]
+        self._up.take(len(data))
+        return self._s.send(data)
+
+    def sendall(self, data):
+        mv = memoryview(data)
+        while len(mv):
+            n = self.send(mv[: self.CHUNK])
+            mv = mv[n:]
+
+    def recv(self, n, *a):
+        d = self._s.recv(min(n, self.CHUNK), *a)
+        if d:
+            self._down.take(len(d))
+        return d
+
+    def __getattr__(self, name):
+        return getattr(self._s, name)
+
+
+def wan_socket(host, port, timeout):
+    """连公网中转用的限速 socket。"""
+    s = socket.create_connection((host, int(port)), timeout=timeout)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return ThrottledSocket(s)
+
+
+# ------------------------------------------------------------------ 反向直连
+def _my_lan_ips():
+    from majing.core import sshserver
+    # docker/WSL 默认网段（172.17/18）别人连不上，去掉；最多报 3 个：对端会逐个以 2 秒超时试内网，太多会拖慢回退到中转
+    return [ip for ip in sshserver.local_ips()
+            if not ip.startswith(("127.", "169.254.", "198.18.", "198.19.", "172.17.", "172.18."))][:3]
+
+
+def open_rev(dev, timeout=4.0):
+    """请对端设备主动连回本机（经 presence 下发事件），返回已连上、已核对口令的 socket；不成功抛 ConnectionError。
+    适用：对方在 192.168 路由器后面（我们连不进去），但它能连到我们的 10.x 地址。"""
+    tok = account.token()
+    me = monitor.device_id()
+    if not tok or not me:
+        raise ConnectionError("未登录码境账号，不能反向直连。")
+    with monitor._lock:
+        if dev not in monitor._peers:
+            raise ConnectionError("对方设备当前不在线。")
+    ips = _my_lan_ips()
+    if not ips:
+        raise ConnectionError("本机没有内网地址。")
+    ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        ls.bind(("0.0.0.0", 0))
+        ls.listen(4)
+        port = ls.getsockname()[1]
+        rtok = secrets.token_urlsafe(24)
+        try:
+            r = requests.post(presence_url(), json={"device_id": me, "rev": {"to": dev, "token": rtok, "ips": ips, "port": port}},
+                              timeout=min(6.0, timeout + 2), headers=_headers(tok))
+            j = r.json() if r.headers.get("Content-Type", "").startswith("application/json") else {}
+        except (requests.RequestException, ValueError):
+            raise ConnectionError("发不出反向连接请求。")
+        if not j.get("ok"):
+            raise ConnectionError(j.get("error") or "反向连接请求被拒绝。")
+        end = time.time() + timeout
+        want = REV_MAGIC + rtok.encode() + b"\n"
+        while True:
+            left = end - time.time()
+            if left <= 0:
+                raise ConnectionError("对方没能反向连回本机（不在同一内网）。")
+            ls.settimeout(left)
+            try:
+                cl, addr = ls.accept()
+            except socket.timeout:
+                raise ConnectionError("对方没能反向连回本机（不在同一内网）。")
+            try:
+                cl.settimeout(3.0)
+                buf = b""
+                while len(buf) < len(want) and not buf.endswith(b"\n"):
+                    chunk = cl.recv(len(want) - len(buf))
+                    if not chunk:
+                        break
+                    buf += chunk
+                if secrets.compare_digest(buf, want):
+                    cl.settimeout(None)
+                    cl.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    log.info("反向直连成功：%s 经 %s 连回本机", dev, addr[0])
+                    return cl
+            except OSError:
+                pass
+            try:
+                cl.close()
+            except OSError:
+                pass
+    finally:
+        try:
+            ls.close()
+        except OSError:
+            pass
+
+
+def _serve_rev(ev):
+    """收到同账号设备的反向连接请求：依次连它给的内网地址，连上就把这条 TCP 当成一条普通的 SSH 进站连接交给共享服务。"""
+    share = monitor._share
+    if share is None or not share.on:
+        return
+    tok = str(ev.get("token") or "")
+    port = int(ev.get("port") or 0)
+    for ip in ev.get("ips") or []:
+        try:
+            s = socket.create_connection((ip, port), timeout=1.5)
+        except OSError:
+            continue
+        try:
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            s.sendall(REV_MAGIC + tok.encode() + b"\n")
+            s.settimeout(None)
+        except OSError:
+            s.close()
+            continue
+        log.info("已反向连到同账号设备 %s（%s:%d）", ev.get("from"), ip, port)
+        share.serve_socket(s, ip)
+        return
+    log.info("反向连接同账号设备 %s 失败：它给的地址都连不上", ev.get("from"))
+
+
+# ------------------------------------------------------------------ 自动建主机
+def _alias_for(name, dev, taken):
+    base = re.sub(r"[^A-Za-z0-9._-]", "", str(name or "").replace(" ", "-"))[:40].strip(".-_")
+    if not base:
+        base = "dev-" + dev[-4:]
+    if base not in taken:
+        return base
+    cand = "%s-%s" % (base, dev[-4:])
+    i = 2
+    while cand in taken:
+        cand = "%s-%s-%d" % (base, dev[-4:], i)
+        i += 1
+    return cand
+
+
+# ------------------------------------------------------------------ 对端的系统 sshd（工具箱退出也能用原生 ssh 内网直连）
+NATIVE_RECHECK = 300                      # 多久重新核对一次对端系统 sshd 的地址
+
+
+def _probe_key(host, port, timeout=2.5):
+    """连一下 host:port，拿对方 ed25519 主机公钥（base64）；连不上返回 ""。只握手，不登录。"""
+    import paramiko
+    try:
+        s = socket.create_connection((host, int(port)), timeout=timeout)
+    except OSError:
+        return ""
+    s.settimeout(timeout)
+    t = paramiko.Transport(s)
+    t.set_log_channel("majing.probe")                     # 连不上时 paramiko 会打整段异常，静音
+    try:
+        t.banner_timeout = timeout
+        t.get_security_options().key_types = ("ssh-ed25519",)
+        t.start_client(timeout=timeout + 1)
+        k = t.get_remote_server_key()
+        return k.get_base64() if k.get_name() == "ssh-ed25519" else ""
+    except Exception:                                        # noqa: BLE001
+        return ""
+    finally:
+        t.close()
+
+
+def _native_candidates(p):
+    sd = p.get("sshd") or {}
+    try:
+        port = int(sd.get("port") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    out = []
+    if port:
+        out += [(ip, port) for ip in p.get("lan_ips") or []]
+    m = re.match(r"^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$", str(sd.get("wan") or ""))
+    if m:
+        out.append((m.group(1), int(m.group(2))))
+    seen, res = set(), []
+    for c in out:
+        if c not in seen:
+            seen.add(c)
+            res.append(c)
+    return res
+
+
+def _verify_native(p):
+    """对端上报了系统 sshd：并发连它的各个地址，主机公钥对得上的才算（内网地址优先于路由器映射）。返回 {host,port,user,key} 或 None。"""
+    sd = p.get("sshd") or {}
+    want, user = str(sd.get("key") or ""), str(sd.get("user") or "")
+    cands = _native_candidates(p)
+    if not want or not user or not cands:
+        return None
+    got = [""] * len(cands)
+
+    def one(i, c):
+        got[i] = _probe_key(*c)
+
+    ts = [threading.Thread(target=one, args=(i, c), daemon=True) for i, c in enumerate(cands)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(5)
+    for (h, port), k in zip(cands, got):
+        if k and k == want:
+            return {"host": h, "port": port, "user": user, "key": want}
+    return None
+
+
+def _trust_native(n):
+    """把对端系统 sshd 的主机公钥写进 ~/.ssh/known_hosts（原生 ssh / VS Code 第一次连不用敲 yes）。"""
+    try:
+        import paramiko
+        from majing.core import sshhosts
+        sshhosts._trust_openssh_known_host(n["host"], n["port"], paramiko.Ed25519Key(data=base64.b64decode(n["key"])))
+    except Exception as e:                                   # noqa: BLE001
+        log.info("写 known_hosts 失败：%s", e)
+
+
+def _addrs_for_peer(p, native=None, fresh=False):
+    """地址池。native = 核对过的对端系统 sshd 地址；fresh = 这次刚核对通过。
+    刚核对通过 → 它排第一（写进 ssh config：工具箱退了原生 ssh 也能内网直连）；
+    否则中转排第一（对方工具箱在线，原生 ssh 在哪都能经中转连上），旧的系统 sshd 地址留在池里给工具箱自己试。"""
+    from majing.core import sharetunnel
+    dev = p["device_id"]
+    out = [{"host": sharetunnel.CFG["host"], "port": int(sharetunnel.CFG["port"]), "user": dev}]
+    nat = {"host": native["host"], "port": int(native["port"]), "user": native["user"]} if native else None
+    if nat and fresh:
+        out.insert(0, nat)
+    lp = int(p.get("lan_port") or 0)
+    if lp:
+        for ip in p.get("lan_ips") or []:
+            out.append({"host": ip, "port": lp, "user": dev})
+    out.append({"host": dev + REV_SUFFIX, "port": 1, "user": dev})
+    if nat and not fresh:
+        out.append(nat)
+    return out
+
+
+def _sync_hosts(peers):
+    """把在线的同账号设备写进主机列表（新增 / 地址变了就更新）。返回是否有改动。"""
+    from majing.core import sshhosts
+    changed = False
+    with _LOCK:
+        st = _load_state()
+        known, hidden = set(st["known"]), set(st["hidden"])
+        hosts = sshhosts.list_hosts()
+        by_dev = {}
+        for h in hosts:
+            d = device_of_host(h)
+            if d:
+                by_dev[d] = h
+        # 之前自动加过、现在列表里没了：用户删掉的，记住不再加回
+        for d in list(known):
+            if d not in by_dev:
+                known.discard(d)
+                hidden.add(d)
+        taken = {h["alias"] for h in hosts}
+        ident = ""
+        natives = st.setdefault("native", {})
+        todo = [p for p in peers if p.get("device_id") and p["device_id"] not in hidden]
+        checked = {}
+        ths = []
+        for p in todo:                                       # 各对端的系统 sshd 同时核对（每个最多约 4 秒）
+            if (p.get("sshd") or {}).get("key"):
+                th = threading.Thread(target=lambda q=p: checked.__setitem__(q["device_id"], _verify_native(q)), daemon=True)
+                th.start()
+                ths.append(th)
+        for th in ths:
+            th.join(8)
+        for p in todo:
+            dev = p["device_id"]
+            sd = p.get("sshd") or {}
+            nat = checked.get(dev)
+            if nat:
+                if natives.get(dev) != nat:
+                    _trust_native(nat)
+                    log.info("同账号设备 %s 的系统 sshd 核对通过：%s@%s:%s", dev, nat["user"], nat["host"], nat["port"])
+                natives[dev] = nat
+            elif not sd.get("key"):
+                natives.pop(dev, None)                       # 对方关掉了系统 sshd
+            elif (natives.get(dev) or {}).get("key") != sd.get("key"):
+                natives.pop(dev, None)                       # 对方重装了 sshd（主机公钥变了），旧地址作废
+            addrs = _addrs_for_peer(p, natives.get(dev), fresh=bool(nat))
+            cur = by_dev.get(dev)
+            if cur is not None:
+                known.add(dev)
+                if [(a["host"], int(a["port"]), a.get("user") or "") for a in cur.get("addrs") or []] == \
+                        [(a["host"], a["port"], a.get("user") or "") for a in addrs]:
+                    continue
+                alias = cur["alias"]
+                old = alias
+            else:
+                alias = _alias_for(p.get("name"), dev, taken)
+                old = None
+            if not ident:
+                try:
+                    sshhosts.ensure_key()
+                    ident = sshhosts.key_path()
+                except Exception as e:                       # noqa: BLE001
+                    log.warning("准备通用密钥失败：%s", e)
+            try:
+                sshhosts.save_host({"alias": alias, "host": addrs[0]["host"], "port": addrs[0]["port"], "user": addrs[0].get("user") or dev,
+                                    "addrs": addrs, "identity": (cur or {}).get("identity") or ident}, old)
+                taken.add(alias)
+                known.add(dev)
+                changed = True
+                log.info("%s同账号设备 %s（%s）", "更新" if cur else "自动添加", alias, dev)
+            except Exception as e:                           # noqa: BLE001
+                log.warning("自动添加同账号设备 %s 失败：%s", dev, e)
+        st["known"], st["hidden"] = sorted(known), sorted(hidden)
+        _save_state(st)
+    return changed
+
+
+def unhide(dev):
+    """把用户删掉过的自动设备重新允许自动加回（目前没入口，留给设置页）。"""
+    with _LOCK:
+        st = _load_state()
+        st["hidden"] = [d for d in st["hidden"] if d != dev]
+        _save_state(st)
+    monitor.wake()
+
+
+# ------------------------------------------------------------------ 后台上报 / 长轮询
+def _headers(tok):
+    return {"Authorization": "Bearer " + tok, "User-Agent": "MajingToolbox/" + APP_VERSION, "Accept": "application/json"}
+
+
+def _os_name():
+    return "win" if sys.platform == "win32" else ("mac" if sys.platform == "darwin" else "linux")
+
+
+class Monitor:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._emit = lambda t, d=None: None
+        self._share = None
+        self._started = False
+        self._uid = ""
+        self._peers = {}               # device_id -> 服务端回来的信息
+        self._pub_ip = ""
+        self._error = ""
+        self._wake = threading.Event()
+        self._last_sig = None
+        self._native_t = 0.0
+
+    def start(self, emit, share):
+        self._emit, self._share = emit, share
+        with self._lock:
+            if self._started:
+                return
+            self._started = True
+        threading.Thread(target=self._loop, daemon=True, name="devdisco").start()
+        try:
+            from majing.core import syssshd
+            syssshd.keeper.start()
+        except Exception as e:                               # noqa: BLE001
+            log.warning("系统 sshd 维护线程没起来：%s", e)
+
+    def device_id(self):
+        try:
+            return self._share.device_id() if self._share is not None else ""
+        except Exception:                                    # noqa: BLE001
+            return ""
+
+    def wake(self):
+        self._wake.set()
+
+    def status(self):
+        with self._lock:
+            return {"uid": self._uid, "pub_ip": self._pub_ip, "error": self._error,
+                    "peers": [{k: v.get(k) for k in ("device_id", "name", "os", "lan_ips", "pub_ip")} for v in self._peers.values()]}
+
+    def bye(self):
+        tok, dev = account.token(), self.device_id()
+        with self._lock:
+            self._peers, self._uid = {}, ""
+        if tok and dev:
+            try:
+                requests.post(presence_url(), json={"device_id": dev, "bye": True}, timeout=4, headers=_headers(tok))
+            except requests.RequestException:
+                pass
+
+    def _report(self, tok, dev, wait):
+        share = self._share
+        body = {
+            "device_id": dev, "name": socket.gethostname(), "os": _os_name(),
+            "lan_ips": _my_lan_ips(),
+            "lan_port": int(getattr(share, "lan_port", 0) or 0) if share is not None and share.on else 0,
+            "pub": _own_pub_blob(), "wait": wait,
+        }
+        try:
+            from majing.core import syssshd
+            body["sshd"] = syssshd.report()
+        except Exception as e:                               # noqa: BLE001
+            log.info("读系统 sshd 状态失败：%s", e)
+        r = requests.post(presence_url(), json=body, timeout=wait + 15, headers=_headers(tok))
+        if r.status_code == 401:
+            raise RuntimeError("码境账号登录已失效")
+        if r.status_code == 404:
+            raise RuntimeError("同步服务器还没升级到支持设备发现的版本")
+        j = r.json()
+        if r.status_code >= 400 or not isinstance(j, dict) or not j.get("ok"):
+            raise RuntimeError((j or {}).get("error") if isinstance(j, dict) else "设备发现服务出错（%d）" % r.status_code)
+        return j
+
+    def _loop(self):
+        time.sleep(5)
+        backoff = 5
+        while True:
+            tok, dev = account.token(), self.device_id()
+            if not tok or not dev:
+                with self._lock:
+                    self._peers, self._uid = {}, ""
+                self._wake.wait(30)
+                self._wake.clear()
+                continue
+            try:
+                j = self._report(tok, dev, WAIT_SECS)
+                backoff = 5
+                peers = {p["device_id"]: p for p in (j.get("peers") or []) if p.get("device_id") and p["device_id"] != dev}
+                with self._lock:
+                    self._uid = str(j.get("user") or "")
+                    self._pub_ip = str((j.get("me") or {}).get("pub_ip") or "")
+                    self._peers = peers
+                    self._error = ""
+                for ev in j.get("events") or []:
+                    if ev.get("type") == "rev" and ev.get("from") in peers:
+                        threading.Thread(target=_serve_rev, args=(ev,), daemon=True, name="devdisco-rev").start()
+                sig = json.dumps([sorted((d, p.get("lan_ips"), p.get("lan_port"), p.get("name"), p.get("sshd")) for d, p in peers.items()), _my_lan_ips()], sort_keys=True)   # 本机换了网络也重新核对
+                recheck = any((p.get("sshd") or {}).get("key") for p in peers.values()) and time.time() - self._native_t > NATIVE_RECHECK
+                if sig != self._last_sig or recheck or any(ev.get("type") == "peers" for ev in j.get("events") or []):
+                    self._last_sig = sig
+                    self._native_t = time.time()
+                    try:
+                        if _sync_hosts(list(peers.values())):
+                            self._emit("hosts:synced", {"count": len(peers), "auto": True})
+                    except Exception as e:                   # noqa: BLE001
+                        log.warning("同步同账号设备到主机列表失败：%s", e)
+                    if peers:
+                        self._emit("devdisco:peers", self.status())
+            except Exception as e:                           # noqa: BLE001
+                with self._lock:
+                    self._error = str(e)
+                log.info("设备发现上报失败：%s", e)
+                self._wake.wait(backoff)
+                self._wake.clear()
+                backoff = min(backoff * 2, 120)
+
+
+monitor = Monitor()

@@ -1,5 +1,15 @@
 // 浏览器里没有 Python 时的模拟后端：只为了开发和截图，行为尽量贴近真实接口。
 import { emitLocal } from './bridge'
+import type { Sample } from './components/gpu-board'
+
+const experimentFolder = '/home/demo/projects/llm-train'
+export const previewExperiment = {
+  host: 'a100-lab',
+  folder: experimentFolder,
+  file: experimentFolder + '/train.py',
+}
+const windowsPreview = new URLSearchParams(location.search).get('preview') === 'windows'
+const terminalPrompts = new Map<string, string>()
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const S: any = {
@@ -8,7 +18,7 @@ const S: any = {
     { alias: 'nas', host: '192.168.1.20', user: 'demo', port: 22, identity: '', has_password: true, managed: true },
     { alias: 'workstation', host: '192.168.1.50', user: 'demo', port: 22, identity: '~/.ssh/id_ed25519', has_password: false, managed: false },
     { alias: 'cloud-hk', host: 'hk.example.com', user: 'root', port: 2222, identity: '', has_password: true, managed: true },
-    { alias: 'a100-lab', host: '10.0.0.8', user: 'lixiang', port: 22, identity: '', has_password: true, managed: true },
+    { alias: 'a100-lab', host: '10.0.0.8', user: 'demo', port: 22, identity: '', has_password: true, managed: true },
     { alias: '4090-box', host: '10.0.0.9', user: 'demo', port: 22, identity: '', has_password: false, managed: true },
   ],
 }
@@ -18,21 +28,49 @@ let remoteState: any = { ev: 'state', id: '799093', has_password: false, allow: 
 // ---- GPU 假数据
 const jit = (v: number, r: number, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, Math.round(v + (Math.random() - 0.5) * r)))
 const GB = 1024
-function mockSamples(): Record<string, any> {
+function mockSamples(): Record<string, Sample> {
   const t = Math.floor(Date.now() / 1000)
-  const a100 = [0, 1, 2, 3].map((i) => ({ index: i, uuid: 'GPU-a' + i, name: 'NVIDIA A100-SXM4-80GB', util: i < 2 ? jit(94, 8, 70) : i === 2 ? jit(41, 30) : jit(1, 2), mem_used: [74, 70, 31, 0][i] * GB + (i < 3 ? jit(0, 800, 0, 900) : 300), mem_total: 80 * GB, temp: [76, 73, 58, 33][i] }))
-  const box = [0, 1].map((i) => ({ index: i, uuid: 'GPU-b' + i, name: 'NVIDIA GeForce RTX 4090', util: i === 0 ? jit(63, 20) : jit(2, 3), mem_used: i === 0 ? 9 * GB : 400, mem_total: 24 * GB, temp: i === 0 ? 61 : 34 }))
+  const sample = (
+    model: string,
+    vram: number,
+    gpuPrefix: string,
+    jobs: { name: string; progress: number; secondsLeft: number; utilization: number; memory: number; temperature: number }[],
+  ): Sample => ({
+    t,
+    state: 'ok',
+    os: 'linux',
+    gpus: jobs.map((job, index) => ({
+      index,
+      uuid: gpuPrefix + index,
+      name: model,
+      util: jit(job.utilization, 6, 70),
+      mem_used: job.memory * GB,
+      mem_total: vram * GB,
+      temp: job.temperature,
+    })),
+    training: Object.fromEntries(jobs.map((job, index) => [
+      gpuPrefix + index,
+      { name: job.name, fraction: job.progress / 100, eta: t + job.secondsLeft },
+    ])),
+  })
+
   return {
-    'a100-lab': { t, state: 'ok', os: 'linux', gpus: a100 },
-    '4090-box': { t, state: 'ok', os: 'linux', gpus: box, training: {
-      [box[0].uuid]: { name: 'SRConvNet', fraction: 0.62, eta: t + 4260, completed: { unit: 'epoch', value: 62 } },
-      [box[1].uuid]: { name: 'ConvIR', fraction: null, eta: null, completed: { unit: 'epoch', value: 275 } },
-    } },
+    'a100-lab': sample('NVIDIA A100-SXM4-80GB', 80, 'GPU-a', [
+      { name: 'GPT Mini · baseline', progress: 72, secondsLeft: 2640, utilization: 92, memory: 58, temperature: 68 },
+      { name: 'GPT Mini · warmup', progress: 58, secondsLeft: 3960, utilization: 89, memory: 54, temperature: 64 },
+    ]),
+    '4090-box': sample('NVIDIA GeForce RTX 4090', 24, 'GPU-b', [
+      { name: 'SRConvNet', progress: 64, secondsLeft: 1860, utilization: 87, memory: 16, temperature: 66 },
+      { name: 'ConvIR', progress: 46, secondsLeft: 3060, utilization: 90, memory: 18, temperature: 70 },
+    ]),
     workstation: { t, state: 'nogpu', gpus: [] },
     nas: { t, state: 'nogpu', gpus: [] },
   }
 }
 
+const mockSshStatus = (alias: string) => alias === 'cloud-hk'
+  ? { ok: false, error: '连接 hk.example.com:2222 超时，请检查 IP、端口和网络。' }
+  : { ok: true, via: alias === 'workstation' || S.key.exists ? 'key' : 'password', ms: 20 + Math.floor(Math.random() * 80) }
 
 // ---- 虚拟文件系统：路径 → {dir, text?}
 type VNode = { dir: boolean; text?: string; size?: number; mtime?: number }
@@ -44,14 +82,72 @@ const vfsDel = (p: string) => { for (const k of [...VFS.keys()]) if (k === p || 
   const f = (p: string, text: string) => VFS.set(p, { dir: false, text, mtime: 1762300000 })
   ;['/', '/home', '/home/demo', '/home/demo/projects', '/home/demo/projects/llm-train', '/home/demo/projects/llm-train/configs', '/home/demo/projects/llm-train/logs', '/home/demo/backup'].forEach(d)
   f('/home/demo/notes.txt', '本周计划\n- 把 baseline 在 4090 上复现\n- A100 上跑 7B 的长上下文实验\n- 周五前把结果整理成表\n')
-  f('/home/demo/run.sh', '#!/bin/bash\ncd ~/projects/llm-train\nCUDA_VISIBLE_DEVICES=0,1 torchrun --nproc_per_node=2 train.py --config configs/base.yaml\n')
+  f('/home/demo/run.sh', '#!/bin/bash\ncd ~/projects/llm-train\nbash run.sh\n')
   VFS.set('/home/demo/dataset.tar.gz', { dir: false, size: 3_250_000_000, mtime: 1760000000 })
-  f('/home/demo/projects/llm-train/train.py', 'import argparse\nimport torch\nimport yaml\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument("--config", required=True)\n    args = ap.parse_args()\n    cfg = yaml.safe_load(open(args.config, encoding="utf-8"))\n    print("lr =", cfg["lr"], "batch =", cfg["batch_size"])\n    model = torch.nn.Linear(cfg["dim"], cfg["dim"]).cuda()\n    opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"])\n    for step in range(cfg["steps"]):\n        x = torch.randn(cfg["batch_size"], cfg["dim"], device="cuda")\n        loss = (model(x) - x).pow(2).mean()\n        loss.backward(); opt.step(); opt.zero_grad()\n        if step % 100 == 0:\n            print(f"step {step} loss {loss.item():.4f}")\n\n\nif __name__ == "__main__":\n    main()\n')
-  f('/home/demo/projects/llm-train/configs/base.yaml', 'lr: 0.0003\nbatch_size: 64\ndim: 4096\nsteps: 20000\nwarmup: 500\nseed: 42\n')
-  f('/home/demo/projects/llm-train/README.md', '# llm-train\n\n小规模语言模型训练实验。\n\n```bash\ntorchrun --nproc_per_node=2 train.py --config configs/base.yaml\n```\n')
+  f(previewExperiment.file, `import argparse
+from pathlib import Path
+
+import torch
+from torch import nn
+import yaml
+
+
+class TokenPredictor(nn.Module):
+    def __init__(self, vocab_size, hidden_size):
+        super().__init__()
+        self.layers = nn.Sequential(
+            nn.Embedding(vocab_size, hidden_size),
+            nn.Linear(hidden_size, vocab_size),
+        )
+
+    def forward(self, tokens):
+        return self.layers(tokens)
+
+
+def train(config):
+    torch.manual_seed(config["seed"])
+    device = torch.device("cuda")
+    vocab_size = config["vocab_size"]
+    model = TokenPredictor(
+        vocab_size, config["hidden_size"]
+    ).to(device)
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=config["learning_rate"]
+    )
+
+    for step in range(1, config["steps"] + 1):
+        # Synthetic sequence task for this demo.
+        tokens = torch.randint(
+            vocab_size, (config["batch_size"], 128), device=device
+        )
+        targets = (tokens + 1) % vocab_size
+        logits = model(tokens)
+        loss = nn.functional.cross_entropy(
+            logits.flatten(0, 1), targets.flatten()
+        )
+
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+        if step % 100 == 0:
+            print(f"Step {step}/{config['steps']}  loss={loss.item():.4f}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="configs/base.yaml")
+    args = parser.parse_args()
+    train(yaml.safe_load(Path(args.config).read_text(encoding="utf-8")))
+`)
+  f(experimentFolder + '/configs/base.yaml', "learning_rate: 0.0003\nbatch_size: 64\nvocab_size: 4096\nhidden_size: 256\nsteps: 20000\nseed: 42\n")
+  f(experimentFolder + '/configs/warmup.yaml', "learning_rate: 0.0002\nbatch_size: 64\nvocab_size: 4096\nhidden_size: 256\nsteps: 20000\nseed: 17\n")
+  f(experimentFolder + '/README.md', "# GPT Mini · 实验演示\n\n使用 PyTorch 训练一个小型 token 预测模型，配置位于 configs/，示例训练日志位于 logs/。\n两个进程各使用一张显卡，分别运行 baseline 和 warmup 配置。\n\n运行命令见 run.sh。\n")
+  f(experimentFolder + '/run.sh', "CUDA_VISIBLE_DEVICES=0 python train.py --config configs/base.yaml > logs/baseline.log &\nCUDA_VISIBLE_DEVICES=1 python train.py --config configs/warmup.yaml > logs/warmup.log &\nwait\n")
   ;[['pics/架构图.png', 120000], ['pics/photo.jpg', 340000], ['report.xlsx', 18000], ['paper.pdf', 2300000]].forEach(([n, z]) => VFS.set('/home/demo/projects/llm-train/' + n, { dir: false, size: z as number, mtime: 1762300000 }))
   d('/home/demo/projects/llm-train/pics')
-  f('/home/demo/projects/llm-train/logs/train.log', 'step 0 loss 1.9321\nstep 100 loss 1.2204\nstep 200 loss 0.8873\nstep 300 loss 0.6412\n')
+  f(experimentFolder + '/logs/baseline.log', 'Step 14200/20000  loss=0.0821\nStep 14300/20000  loss=0.0804\nStep 14400/20000  loss=0.0788\n')
+  f(experimentFolder + '/logs/warmup.log', 'Step 11400/20000  loss=0.1192\nStep 11500/20000  loss=0.1163\nStep 11600/20000  loss=0.1140\n')
 })()
 
 export const mock: any = {
@@ -129,10 +225,10 @@ export const mock: any = {
     return true
   },
   pdf_fix_stop: () => true,
-  ssh_hosts: () => ({ ok: true, hosts: S.hosts, key: S.key, auto_key: !!S.autoKey, config: 'C:\\Users\\demo\\.ssh\\config' }),
+  ssh_hosts: () => ({ ok: true, hosts: S.hosts, key: S.key, auto_key: !!S.autoKey, status: windowsPreview ? Object.fromEntries(S.hosts.map(({ alias }: { alias: string }) => [alias, mockSshStatus(alias)])) : undefined, config: 'C:\\Users\\demo\\.ssh\\config' }),
   ssh_extract: async (_a: string, parent: string, names: string[], here: boolean) => { await sleep(1200); return { ok: true, count: names.length, created: here ? [] : names.map((n) => parent + '/' + n.replace(/\.(zip|tar\.gz|tgz|7z|rar)$/i, '')) } },
   ssh_archive: async (_a: string, parent: string, names: string[], kind: string) => { await sleep(1200); VFS.set(vfsNorm(parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')), { dir: false, size: 12345 }); return { ok: true, count: names.length, created: [parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')] } },
-  ssh_check: async (a: string) => { await sleep(300 + Math.random() * 900); return a === 'cloud-hk' ? { ok: false, error: '连接 hk.example.com:2222 超时，请检查 IP、端口和网络。' } : { ok: true, via: a === 'workstation' || S.key.exists ? 'key' : 'password', ms: 20 + Math.floor(Math.random() * 80) } },
+  ssh_check: async (alias: string) => { await sleep(300 + Math.random() * 900); return mockSshStatus(alias) },
   vsc_install: (alias: string) => { ;(async () => { const P = (step: string, pct: number, text: string) => emitLocal('vsc:progress', { alias, step, pct, text }); P('check', 30, '本机 VS Code 1.146.0，正在连接 ' + alias + '…'); await sleep(700)
     for (let k = 0; k <= 10; k++) { P('download', k * 10, `正在下载 ${(k * 5.8).toFixed(1)} MB / 58.0 MB`); await sleep(220) }
     for (let k = 0; k <= 10; k++) { P('upload', k * 10, `正在上传 ${(k * 5.8).toFixed(1)} / 58.0 MB`); await sleep(220) }
@@ -163,8 +259,9 @@ export const mock: any = {
   open_path: () => true,
   ssh_auto_key: (on: boolean) => { S.autoKey = on; return true },
   // 虚拟文件系统（所有主机共用一份，浏览器里调界面用）
-  ssh_ls: (_alias: string, path: string) => {
-    const p = vfsNorm(path || '/home/demo')
+  ssh_ls: (alias: string, path: string) => {
+    const defaultFolder = windowsPreview && alias === previewExperiment.host ? previewExperiment.folder : '/home/demo'
+    const p = vfsNorm(path || defaultFolder)
     if (!VFS.has(p) || !VFS.get(p)!.dir) return { ok: false, error: '没有这个文件夹：' + p }
     const pre = p === '/' ? '/' : p + '/'
     const entries = [...VFS.entries()].filter(([k]) => k !== p && k.startsWith(pre) && !k.slice(pre.length).includes('/'))
@@ -191,7 +288,7 @@ export const mock: any = {
   paperdl_open_folder: async () => ({ ok: true, path: 'papers' }),
   paperdl_open_file: async (p: string) => ({ ok: true, path: p }),
   // 实验记录的示例数据（浏览器里调界面用）
-  ssh_sysinfo: async (_a: string) => ({ ok: true, family: 'linux', name: 'Ubuntu 22.04.4 LTS', arch: 'x86_64', container: true, gpus: 2, cloudPath: '/home/demo/projects', cpu: { model: 'AMD EPYC 7763 64-Core Processor', cores: 128, usage: 23 }, mem: { total: 268435456000, used: 98000000000 }, disks: [{ kind: 'system', mount: '/', total: 214748364800, used: 70000000000, nominal: true }, { kind: 'mount', mount: '/data0', total: 210000000000, used: 200000000 }, { kind: 'cloud', mount: '/cloud', total: 1073741824000, used: 457000000000 }] }),
+  ssh_sysinfo: async (alias: string) => ({ ok: true, family: 'linux', name: 'Ubuntu 22.04.4 LTS', arch: 'x86_64', container: true, gpus: 2, cloudPath: windowsPreview && alias === previewExperiment.host ? previewExperiment.folder : '/home/demo/projects', cpu: { model: 'AMD EPYC 7763 64-Core Processor', cores: 128, usage: 23 }, mem: { total: 268435456000, used: 98000000000 }, disks: [{ kind: 'system', mount: '/', total: 214748364800, used: 70000000000, nominal: true }, { kind: 'mount', mount: '/data0', total: 210000000000, used: 200000000 }, { kind: 'cloud', mount: '/cloud', total: 1073741824000, used: 457000000000 }] }),
   ssh_read_file: async (_a: string, path: string) => {
     await sleep(150)
     const f = VFS.get(vfsNorm(path))
@@ -331,6 +428,16 @@ export const mock: any = {
     setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },
+  syssshd_status: () => ({ ok: true, supported: true, enabled: !!S.syssshd, installed: true, running: !!S.syssshd, port: 22, user: 'demo', upnp: true, wan: S.syssshd ? '10.80.46.200:28511' : '', upnp_error: '', keys_pending: 0 }),
+  syssshd_enable: () => {
+    setTimeout(() => emitLocal('syssshd:progress', { text: '检查能不能用密钥登录…' }), 400)
+    setTimeout(() => { S.syssshd = true; emitLocal('syssshd:done', { ok: true, status: mock.syssshd_status() }) }, 1200)
+    return { ok: true }
+  },
+  syssshd_disable: () => {
+    setTimeout(() => { S.syssshd = false; emitLocal('syssshd:done', { ok: true, status: mock.syssshd_status() }) }, 500)
+    return { ok: true }
+  },
   share_revoke: (uid: string) => {
     S.share = { ...(S.share || {}), approved: (S.share?.approved || []).filter((u: any) => u.uid !== uid), sessions: (S.share?.sessions || []).filter((s: any) => s.uid !== uid) }
     setTimeout(() => emitLocal('share:state', S.share), 20)
@@ -348,15 +455,20 @@ export const mock: any = {
     return { ok: true, host: h, alias: al, code, account: 'demo', key_ok: true, key_error: '', note: `已连接并配好免密密钥，可直接 ssh ${al}` }
   },
   ssh_cancel: () => true,
-  term_open: async () => {
+  term_open: async (alias: string) => {
     const id = 't' + Math.random().toString(36).slice(2, 6)
-    setTimeout(() => emitLocal('term:data', { id, data: 'Welcome to Ubuntu 24.04 LTS (GNU/Linux 6.8.0 x86_64)\r\n\r\nLast login: Sat Nov 21 17:40:12 2026 from 192.168.1.103\r\ndemo@nas:~$ ' }), 200)
+    const prompt = 'demo@' + alias + ':~$ '
+    terminalPrompts.set(id, prompt)
+    setTimeout(() => emitLocal('term:data', { id, data: 'Ubuntu 24.04 LTS\r\n\r\n' + prompt }), 200)
     ;(window as any).__tid = id
     return { ok: true, id, via: 'key' }
   },
-  term_input: (id: string, d: string) => { emitLocal('term:data', { id, data: d === '\r' ? '\r\ndemo@nas:~$ ' : d }); return true },
+  term_input: (id: string, data: string) => {
+    emitLocal('term:data', { id, data: data === '\r' ? '\r\n' + (terminalPrompts.get(id) ?? '$ ') : data })
+    return true
+  },
   term_resize: () => true,
-  term_close: () => true,
+  term_close: (id: string) => { terminalPrompts.delete(id); return true },
   remote_send: async (cmd: any) => {
     await sleep(200)
     if (cmd.cmd === 'set_password') { remoteState = { ...remoteState, has_password: true, password: cmd.password }; setTimeout(() => emitLocal('remote:event', remoteState), 50); return { ok: true } }

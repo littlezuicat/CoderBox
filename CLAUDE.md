@@ -207,6 +207,15 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
   - 客户端用 AliDNS（`223.5.5.5`）直解 `todesk.zuicat.cn` 拿到真实 IP 避开 Fake-IP（`198.18.x.x`）；启动 3 秒后后台静默检测（无界面按钮），若开启了 TUN 且尚未绕过则自动触发 Windows UAC 临时写入 `ActiveStore` `/32` 物理网卡路由（中控 IP + 对端公网 IP，不改 Clash 配置、重启失效）；同时自动清理 `peers/<ID>.toml` 里可能残留的 `force-always-relay` 标记。
 - **开机自启**（`py\majing\installer.py` + `py\main.py` + `web\src\pages\settings.tsx`）：设置页「常规与外观」提供开关（默认关闭），写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ClaudeToolbox` = `"<exe>" --autostart`，开机静默驻留托盘（点托盘或收到连接授权弹窗时自动唤起），卸载时自动清理。
 
+## 同账号设备自动发现 + 系统 sshd（2026-12-14）
+- **自动发现**（`py\majing\core\devdisco.py`）：登录同一码境账号的设备向 `www.zuicat.cn/toolbox/api/vault?ns=presence` 长轮询（20 秒）上报内网 IP、内置 SSH 的内网监听端口（`sshserver` 在 0.0.0.0 随机端口，只认同账号公钥/通用密钥，不认密码）、通用密钥公钥；自动在主机列表建主机（地址池：内网 → 反向直连 `<设备ID>.rev.majing:1` → 中转 code.zuicat.cn，中转限速 1 Mbps），不进 hostsync 云同步，用户删掉的不再加回（`%APPDATA%\MajingToolbox\devdisco.json`）。
+- **地址池每个地址可以有自己的用户名**（`sshhosts._norm_addrs` 保留 `user`，`_at(p,a)` 连接时用它）：同账号设备的系统 sshd 用系统账号，中转/内置用设备 ID。
+- **系统 sshd**（`py\majing\core\syssshd.py`，「共享设备 → 我是被控 → 系统 SSH」开关，设置项 `sys_sshd`）：被控端退出工具箱后同账号设备仍能用原生 ssh/VS Code 内网直连。Windows 用 ShellExecuteEx runas 跑临时 ps1（一次 UAC）：没有 OpenSSH 服务端就装并设自动；**只有新装的**才写 `PasswordAuthentication no`（第一个 Match 前，备份 `.majing-bak`）和防火墙只放行 RFC1918；已有的 sshd 配置/防火墙不动。管理员账号写 `C:\ProgramData\ssh\administrators_authorized_keys`（按 SID 设 ACL），否则写 `~/.ssh/authorized_keys`；我们的行都以 `majing-devdisco` 结尾，关闭只删这些。主机公钥用 paramiko 握手 127.0.0.1 拿（普通用户读不到公钥文件）。macOS 走 osascript 管理员密码框 + launchctl（**没验证**）。
+- **UPnP**（`py\majing\core\upnp.py`）：路由器外侧是内网地址（如 10.x）时，被控端自动 AddPortMapping（不需要路由器密码），外侧“IP:端口”随在线表上报；不扫描端口。shang（TP-LINK 后面）上实测：映射 10.80.46.219:23107 → 本机原生 ssh 0.31 秒登录、删映射干净。
+- **主控**：对端上报了 sshd 就并发握手它的各内网地址和映射地址，ed25519 主机公钥对得上才用 → 写进 ~/.ssh/config 第一个地址（User=对方系统账号）+ known_hosts；这次核对不通则中转排第一、旧地址留池；对方关闭/重装 sshd 则删掉。每 5 分钟、对端信息变化或本机换网时重新核对。
+- **服务端**：`deploy\host-sync\host_sync_server.py`（线上文件名 `/opt/vaultsync/vault_sync_server.py`），2026-12-14 经用户授权部署，`TasksMax=512`，备份见 `deploy\host-sync\README.md`。
+- 隔离测试（会话 scratchpad，没入库）：发现 21 项 + 系统 sshd 23 项全过（用本机现成 sshd 当被控核对指纹、写 config/known_hosts、原生 ssh 主机公钥校验通过）。**没验证**：UAC 那一步真机点击、全新安装 OpenSSH、macOS、两台真机互连。
+
 ## 状态（2.0.4，2026-11-22 已发布）
 已验证：PPT 真 PowerPoint 导出、格式转换、SSH 管理、安装→运行→卸载、自动更新替换重启、真实资源管理器拖放（框变色、入队正常）、转换历史写入/重启保留、长文件名下布局无横向滚动。
 **没验证**：WPS 引擎、共享本机时有人来连的审批弹窗、SmartScreen 行为、公网访问共享本机（需网关开端口，用户未决定）、码境账号完整授权链路（2026-11-24 起设置页已显示，`SHOW_ACCOUNT`；服务器 device/start 实测可用，网页授权点“授权”这一步还没走过）。

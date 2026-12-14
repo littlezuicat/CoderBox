@@ -613,6 +613,8 @@ class ShareServer:
         self._lock = threading.RLock()
         self.sock = None
         self.port = 0
+        self.lan_sock = None        # 内网监听（0.0.0.0）：只接受同账号设备的公钥，给 跨网段内网 / 同一路由器下的同账号设备直连
+        self.lan_port = 0
         self.user = ""
         self.expires = 0            # 0 = 一直开到关闭工具箱
         self.started = 0
@@ -667,7 +669,7 @@ class ShareServer:
             pass
         with self._lock:
             return {
-                "on": self.on, "port": self.port, "user": self.user,
+                "on": self.on, "port": self.port, "lan_port": self.lan_port, "user": self.user,
                 "device_id": did, "device_code": did,
                 "enabled_pref": bool(settings.get("share_enabled", True)),
                 "temp_pw": self._temp_pw,
@@ -766,6 +768,7 @@ class ShareServer:
                 return {"ok": False, "error": "找不到可用的端口，请稍后重试。"}
             self.sock, self.port = sock, sock.getsockname()[1]
             settings.set("share_port", self.port)
+            self._open_lan_listener()
             self.user = getpass.getuser()
             self._relay_secret = secrets.token_urlsafe(24)
             self._temp_pw = _gen_temp_pw()
@@ -781,6 +784,8 @@ class ShareServer:
             self._stop.clear()
             self._note("已开启，用户 ID %s，端口 %d" % (self.device_code, self.port))
             threading.Thread(target=self._accept, args=(sock,), daemon=True).start()
+            if self.lan_sock is not None:
+                threading.Thread(target=self._accept, args=(self.lan_sock,), daemon=True).start()
             threading.Thread(target=self._timer, daemon=True).start()
             self.tunnel.start(self.port, self._hostkey, self._relay_secret)
         self._changed()
@@ -804,6 +809,12 @@ class ShareServer:
             except OSError:
                 pass
             self.sock = None
+            if self.lan_sock is not None:
+                try:
+                    self.lan_sock.close()
+                except OSError:
+                    pass
+                self.lan_sock, self.lan_port = None, 0
             self.tunnel.stop()
             for v in list(self.sessions.values()):
                 try:
@@ -971,8 +982,60 @@ class ShareServer:
                     self._temp_pw = _gen_temp_pw()             # 每次连接结束自动更新临时密码
         self._changed()
 
+    def _open_lan_listener(self):
+        """内网监听（0.0.0.0，端口尽量固定）：同账号设备在 跨网段内网 / 同一路由器下直连用，只认同账号设备的公钥，不认密码。"""
+        if settings.get("share_lan_enabled", True) is False:
+            return
+        last = int(settings.get("share_lan_port", 0) or 0)
+        for port in ([last] if last else []) + [secrets.randbelow(40000) + 20000 for _ in range(30)]:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                if sys.platform != "win32":
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("0.0.0.0", port))
+                s.listen(20)
+            except OSError:
+                s.close()
+                continue
+            self.lan_sock, self.lan_port = s, s.getsockname()[1]
+            settings.set("share_lan_port", self.lan_port)
+            return
+        log.warning("同账号设备内网直连：找不到可用端口，只能走公网中转")
+
+    def serve_socket(self, sock, ip):
+        """把一条已经建好的 TCP（反向直连：本机主动连到了同账号设备）当成进站 SSH 连接来服务，鉴权规则同内网直连。"""
+        if not self.on or not self._limiter.acquire(ip):
+            try:
+                sock.close()
+            except OSError:
+                pass
+            return
+        threading.Thread(target=self._serve_limited, args=(sock, ip), daemon=True).start()
+
     def _auth_pubkey(self, ip, username, key, sid):
-        return False                                        # 仅通过公网中转（已核验码境身份与授权）放行
+        # 回环来源（公网中转进来的）一律不认公钥，只走中转核验的码境身份；内网直连 / 反向直连只认同账号设备的公钥
+        if ip in ("127.0.0.1", "::1"):
+            return False
+        try:
+            from majing.core import devdisco
+            if not devdisco.trusted_key(key.get_base64()):
+                return False
+            uid = devdisco.my_uid()
+        except Exception:                                   # noqa: BLE001
+            return False
+        with self._lock:
+            if not self.on or self._stop.is_set():
+                return False
+            self._pend_meta[sid] = {"uid": uid, "who": "同账号设备", "name": "同账号设备（内网 %s）" % ip, "avatar": ""}
+        return True
+
+    def _same_account(self, uid):
+        try:
+            from majing.core import devdisco
+            me = devdisco.my_uid()
+        except Exception:                                   # noqa: BLE001
+            return False
+        return bool(uid) and bool(me) and uid == me
 
     def _auth_relay_ask(self, body, ask, sid):
         try:
@@ -1004,8 +1067,14 @@ class ShareServer:
                     ent["username"] = uname
                 self._pend_meta[sid] = {"uid": uid, "who": uname, "name": ent["name"], "avatar": ent["avatar"]}
                 return True
+            # 同一个码境账号的另一台设备（中转已核验身份）：直接放行，不弹窗
+            if self._same_account(uid):
+                self._approve_locked(uid, uname, name, avatar)
+                self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar}
+                self._note("同账号设备经公网中转连入")
+                pw_authed = True
             # 若对方带了密码：匹配临时密码或长期密码直接授权放行（不弹窗）；密码错直接拒绝（不弹窗）
-            if unattended_pw:
+            elif unattended_pw:
                 cur_temp = self._temp_pw
                 if cur_temp and hmac.compare_digest(unattended_pw.encode("utf-8"), cur_temp.encode("utf-8")):
                     self._approve_locked(uid, uname, name, avatar)
@@ -1092,6 +1161,17 @@ class ShareServer:
             ent = self._approved.get(uid) if uid else None
             if ent is None and uname:
                 ent = next((v for v in self._approved.values() if v.get("username", "").lower() == uname.lower()), None)
+            if ent is None and self._same_account(uid):
+                # 同账号设备用密钥经中转连入：只要这把公钥是同账号设备的（通用密钥三端同步），直接放行
+                try:
+                    from majing.core import devdisco
+                    ok_key = devdisco.trusted_key(devdisco._blob_of(kstr))
+                except Exception:                           # noqa: BLE001
+                    ok_key = False
+                if ok_key:
+                    self._approve_locked(uid, uname, name, avatar)
+                    self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar}
+                    return True
             if ent is None:
                 return False                                # 未经本机点击授权（或已关闭重开/被撤销）：拒绝密钥登录
             in_file = kstr in _authorized_blobs()

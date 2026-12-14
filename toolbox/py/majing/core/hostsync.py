@@ -297,6 +297,8 @@ def _export_local_snapshot():
     pw_map = sshhosts._load_pw()
     hosts_out = []
     for h in sorted(sshhosts.list_hosts(), key=lambda x: x["alias"].lower()):
+        if h.get("auto"):
+            continue                                         # 自动发现的同账号设备不上云：每台设备自己发现对端，否则会把“自己”同步给自己
         alias = h["alias"]
         addrs = h.get("addrs") or []
         extra = []
@@ -427,6 +429,10 @@ def _merge_remote(remote):
         alias = (rh.get("alias") or "").strip()
         if not alias:
             continue
+        if any(str(x).lower().split(":")[0].endswith(".rev.majing") for x in (rh.get("extra_addrs") or [])):
+            continue                                         # 别的版本误传上来的自动设备，不落地
+        if (local_by_alias.get(alias) or {}).get("auto"):
+            continue                                         # 本机同名的是自动发现的同账号设备，不让云端主机覆盖它
         r_ts = int(rh.get("updated_at") or 0)
         del_ts = int(del_map.get(alias) or 0)
         if del_ts > 0 and del_ts >= r_ts:
@@ -479,6 +485,8 @@ def _merge_remote(remote):
 
     # 4) 执行远端删除墓碑（同秒删除优先，与 Android isHostDeleted 保持一致）
     for alias in list(local_by_alias.keys()):
+        if (local_by_alias.get(alias) or {}).get("auto"):
+            continue                                         # 自动发现的同账号设备只由本机 devdisco 管
         del_ts = int(del_map.get(alias) or 0)
         l_ts = int(upd_map.get(alias) or 0)
         if del_ts > 0 and del_ts >= l_ts:

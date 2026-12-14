@@ -142,6 +142,11 @@ class Api:
         except Exception:                                    # noqa: BLE001
             pass
         self._thread(self._share.start, 0)           # 共享默认常开（弹窗授权 / 可选无人值守密码，不支持关闭）
+        try:
+            from majing.core import devdisco
+            devdisco.monitor.start(self._emit, self._share)   # 同账号设备自动发现：上报内网地址、自动加主机、内网/反向直连
+        except Exception:                                    # noqa: BLE001
+            pass
         self._thread(rdesk.start_local_rpc)          # 本机 Session-1 回环桥（支持经 Windows OpenSSH 直接拉起远程桌面）
         self._thread(self._auto_tun_bypass)          # 启动后台静默自动绕过代理 TUN（无需用户点按钮）
         self._thread(self._warmup_rdesk)             # 首次启动后后台预解压内置远程桌面，缩短首次远控等待
@@ -1903,16 +1908,22 @@ class Api:
         note = ""            # 2.0.6 起不再保存时自动配密钥：要用通用密钥，点主机右边的“+密钥”图标
         try:
             from majing.core import hostsync
-            if old_alias and old_alias != saved.get("alias"):
-                hostsync.mark_host_deleted(old_alias)
-            if saved.get("alias"):
-                hostsync.mark_host_updated(saved["alias"])
+            if not saved.get("auto"):                        # 自动发现的同账号设备不上云，也不留墓碑
+                if old_alias and old_alias != saved.get("alias"):
+                    hostsync.mark_host_deleted(old_alias)
+                if saved.get("alias"):
+                    hostsync.mark_host_updated(saved["alias"])
         except Exception:
             pass
         return {"ok": True, "host": saved, "note": note}
 
     def ssh_delete(self, alias):
+        auto = any(h.get("auto") for h in sshhosts.list_hosts() if h["alias"] == alias)
         sshhosts.delete_host(alias)
+        if auto:                                             # 删掉的是自动发现的同账号设备：devdisco 下一轮会记住不再加回
+            from majing.core import devdisco
+            devdisco.monitor.wake()
+            return True
         try:
             from majing.core import hostsync
             hostsync.mark_host_deleted(alias)
@@ -2292,6 +2303,42 @@ class Api:
     def share_revoke(self, uid):
         return self._share.revoke(uid)
 
+    # 系统自带 sshd（被控端：工具箱退了，同账号设备也能用原生 ssh 内网直连）
+    def syssshd_status(self):
+        from majing.core import syssshd
+        return {"ok": True, **syssshd.status()}
+
+    def syssshd_enable(self):
+        """开启（后台做，会弹一次管理员确认）；进度 syssshd:progress {text}，结果 syssshd:done {ok,error?,cancelled?}。"""
+        from majing.core import syssshd
+
+        def run():
+            try:
+                r = syssshd.enable(lambda t: self._emit("syssshd:progress", {"text": t}))
+            except Exception as e:                           # noqa: BLE001
+                r = {"ok": False, "error": str(e)}
+            from majing.core import devdisco
+            devdisco.monitor.wake()
+            self._emit("syssshd:done", {**r, "status": syssshd.status()})
+        threading.Thread(target=run, daemon=True, name="syssshd-enable").start()
+        return {"ok": True}
+
+    def syssshd_disable(self):
+        from majing.core import syssshd
+
+        def run():
+            try:
+                r = syssshd.disable()
+            except Exception as e:                           # noqa: BLE001
+                r = {"ok": False, "error": str(e)}
+            self._emit("syssshd:done", {**r, "status": syssshd.status()})
+        threading.Thread(target=run, daemon=True, name="syssshd-disable").start()
+        return {"ok": True}
+
+    def syssshd_set_upnp(self, on):
+        from majing.core import syssshd
+        return {"ok": True, **syssshd.set_upnp(bool(on))}
+
     def share_reset_password(self):
         return self._share.reset_password()
 
@@ -2540,8 +2587,9 @@ class Api:
                 if self._share.on and not self._share.sessions:
                     self._share.refresh_tunnel()
                 try:
-                    from majing.core import hostsync
+                    from majing.core import hostsync, devdisco
                     hostsync.monitor.trigger_now()
+                    devdisco.monitor.wake()
                 except Exception:                            # noqa: BLE001
                     pass
             return
@@ -2550,6 +2598,11 @@ class Api:
             self._emit("account:event", {"state": "expired"})
 
     def account_unbind(self):
+        try:
+            from majing.core import devdisco
+            devdisco.monitor.bye()                           # 解绑前先下线（解绑后就没有凭证了）
+        except Exception:                                    # noqa: BLE001
+            pass
         r = account.unbind(APP_VERSION)
         if self._share.on:
             self._share.refresh_tunnel()

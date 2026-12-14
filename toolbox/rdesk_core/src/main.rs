@@ -712,10 +712,28 @@ fn pack_video_frames(codec_id: u8, display: i32, frames: &EncodedVideoFrames) ->
     out
 }
 
+async fn preconnect_rustdesk(cfg: Config) -> Result<(RdStream, &'static str, String, Vec<Bytes>)> {
+    let (mut rd, mode, peer_ip) = connect_rustdesk(&cfg).await?;
+    let mut pending = Vec::new();
+    // Eagerly read the first frame (usually Hash) and send LoginRequest immediately while WebView2 mounts & opens WS
+    if let Ok(Some(Ok(bytes))) = timeout(Duration::from_secs(6), rd.next()).await {
+        if let Ok(msg) = Message::parse_from_bytes(&bytes) {
+            if let Some(message::Union::Hash(h)) = msg.union {
+                let lr = build_login_request(&cfg, &h, mode == "lan");
+                rd.send(&lr).await?;
+                return Ok((rd, mode, peer_ip, pending));
+            }
+        }
+        pending.push(Bytes::from(bytes));
+    }
+    Ok((rd, mode, peer_ip, pending))
+}
+
 async fn handle_ws_session(
     tcp: tokio::net::TcpStream,
     expected_token: String,
     cfg: Config,
+    pre_task: tokio::task::JoinHandle<Result<(RdStream, &'static str, String, Vec<Bytes>)>>,
 ) -> Result<()> {
     let _ = tcp.set_nodelay(true);
     let ws = accept_hdr_async(tcp, |req: &Request, resp: Response| {
@@ -742,7 +760,11 @@ async fn handle_ws_session(
         ))
         .await;
 
-    let (mut rd, mode, peer_ip) = match connect_rustdesk(&cfg).await {
+    let pre_res = match pre_task.await {
+        Ok(r) => r,
+        Err(e) => Err(anyhow!("预连接任务中断：{e}")),
+    };
+    let (mut rd, mode, peer_ip, mut pending) = match pre_res {
         Ok(x) => x,
         Err(e) => {
             let _ = ws_tx
@@ -762,170 +784,175 @@ async fn handle_ws_session(
 
     // Main bidirectional select loop between RustDesk stream and WebView2 WebSocket
     loop {
-        tokio::select! {
-            rd_item = rd.next() => {
-                let Some(res) = rd_item else {
-                    let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端已断开连接"}).to_string().into())).await;
-                    break;
-                };
-                let bytes = match res {
-                    Ok(b) => b,
-                    Err(e) => {
-                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":format!("网络中断：{e}")}).to_string().into())).await;
+        let bytes = if !pending.is_empty() {
+            pending.remove(0)
+        } else {
+            tokio::select! {
+                rd_item = rd.next() => {
+                    let Some(res) = rd_item else {
+                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端已断开连接"}).to_string().into())).await;
                         break;
-                    }
-                };
-                let Ok(msg) = Message::parse_from_bytes(&bytes) else { continue; };
-                match msg.union {
-                    Some(message::Union::Hash(h)) => {
-                        let lr = build_login_request(&cfg, &h, mode == "lan");
-                        if let Err(e) = rd.send(&lr).await {
-                            let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":format!("发送登录认证失败：{e}")}).to_string().into())).await;
+                    };
+                    match res {
+                        Ok(b) => Bytes::from(b),
+                        Err(e) => {
+                            let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":format!("网络中断：{e}")}).to_string().into())).await;
                             break;
                         }
                     }
-                    Some(message::Union::LoginResponse(lr)) => {
-                        match lr.union {
-                            Some(base::protos::message::login_response::Union::Error(err)) => {
-                                let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":err}).to_string().into())).await;
-                                break;
-                            }
-                            Some(base::protos::message::login_response::Union::PeerInfo(pi)) => {
-                                let displays: Vec<_> = pi.displays.iter().enumerate().map(|(idx, d)| {
-                                    json!({
-                                        "idx": idx,
-                                        "x": d.x,
-                                        "y": d.y,
-                                        "width": d.width,
-                                        "height": d.height,
-                                        "name": d.name,
-                                        "online": d.online,
-                                        "cursor_embedded": d.cursor_embedded,
-                                        "scale": d.scale,
-                                    })
-                                }).collect();
-                                let payload = json!({
-                                    "type": "peer_info",
-                                    "hostname": pi.hostname,
-                                    "username": pi.username,
-                                    "platform": pi.platform,
-                                    "version": pi.version,
-                                    "current_display": pi.current_display,
-                                    "displays": displays,
-                                    "mode": mode,
-                                    "peer_ip": peer_ip,
-                                });
-                                if ws_tx.send(WsMsg::Text(payload.to_string().into())).await.is_err() {
+                }
+                ws_item = ws_rx.next() => {
+                    match ws_item {
+                        Some(Ok(WsMsg::Text(txt))) => {
+                            if let Ok(cmd) = serde_json::from_str::<ClientCmd>(&txt) {
+                                let msg = cmd_to_rd_message(cmd);
+                                if rd.send(&msg).await.is_err() {
                                     break;
                                 }
                             }
-                            _ => {}
+                            continue;
+                        }
+                        Some(Ok(WsMsg::Close(_))) | None => break,
+                        Some(Err(_)) => break,
+                        _ => continue,
+                    }
+                }
+            }
+        };
+        let Ok(msg) = Message::parse_from_bytes(&bytes) else { continue; };
+        match msg.union {
+            Some(message::Union::Hash(h)) => {
+                let lr = build_login_request(&cfg, &h, mode == "lan");
+                if let Err(e) = rd.send(&lr).await {
+                    let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":format!("发送登录认证失败：{e}")}).to_string().into())).await;
+                    break;
+                }
+            }
+            Some(message::Union::LoginResponse(lr)) => {
+                match lr.union {
+                    Some(base::protos::message::login_response::Union::Error(err)) => {
+                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":err}).to_string().into())).await;
+                        break;
+                    }
+                    Some(base::protos::message::login_response::Union::PeerInfo(pi)) => {
+                        let displays: Vec<_> = pi.displays.iter().enumerate().map(|(idx, d)| {
+                            json!({
+                                "idx": idx,
+                                "x": d.x,
+                                "y": d.y,
+                                "width": d.width,
+                                "height": d.height,
+                                "name": d.name,
+                                "online": d.online,
+                                "cursor_embedded": d.cursor_embedded,
+                                "scale": d.scale,
+                            })
+                        }).collect();
+                        let payload = json!({
+                            "type": "peer_info",
+                            "hostname": pi.hostname,
+                            "username": pi.username,
+                            "platform": pi.platform,
+                            "version": pi.version,
+                            "current_display": pi.current_display,
+                            "displays": displays,
+                            "mode": mode,
+                            "peer_ip": peer_ip,
+                        });
+                        if ws_tx.send(WsMsg::Text(payload.to_string().into())).await.is_err() {
+                            break;
                         }
                     }
-                    Some(message::Union::VideoFrame(vf)) => {
-                        let disp = vf.display;
-                        let packets = match vf.union {
-                            Some(video_frame::Union::Vp9s(fs)) => pack_video_frames(1, disp, &fs),
-                            Some(video_frame::Union::Vp8s(fs)) => pack_video_frames(2, disp, &fs),
-                            Some(video_frame::Union::H264s(fs)) => pack_video_frames(3, disp, &fs),
-                            Some(video_frame::Union::Av1s(fs)) => pack_video_frames(4, disp, &fs),
-                            Some(video_frame::Union::H265s(fs)) => pack_video_frames(5, disp, &fs),
-                            _ => Vec::new(),
-                        };
-                        for pkt in packets {
-                            if ws_tx.send(WsMsg::Binary(pkt.into())).await.is_err() {
-                                return Ok(());
-                            }
-                        }
+                    _ => {}
+                }
+            }
+            Some(message::Union::VideoFrame(vf)) => {
+                let disp = vf.display;
+                let packets = match vf.union {
+                    Some(video_frame::Union::Vp9s(fs)) => pack_video_frames(1, disp, &fs),
+                    Some(video_frame::Union::Vp8s(fs)) => pack_video_frames(2, disp, &fs),
+                    Some(video_frame::Union::H264s(fs)) => pack_video_frames(3, disp, &fs),
+                    Some(video_frame::Union::Av1s(fs)) => pack_video_frames(4, disp, &fs),
+                    Some(video_frame::Union::H265s(fs)) => pack_video_frames(5, disp, &fs),
+                    _ => Vec::new(),
+                };
+                for pkt in packets {
+                    if ws_tx.send(WsMsg::Binary(pkt.into())).await.is_err() {
+                        return Ok(());
                     }
-                    Some(message::Union::TestDelay(td)) => {
-                        if !td.from_client {
-                            let mut echo = Message::new();
-                            echo.set_test_delay(TestDelay {
-                                time: td.time,
-                                from_client: false,
-                                last_delay: td.last_delay,
-                                target_bitrate: td.target_bitrate,
-                                ..Default::default()
-                            });
-                            let _ = rd.send(&echo).await;
-                        }
+                }
+            }
+            Some(message::Union::TestDelay(td)) => {
+                if !td.from_client {
+                    let mut echo = Message::new();
+                    echo.set_test_delay(TestDelay {
+                        time: td.time,
+                        from_client: false,
+                        last_delay: td.last_delay,
+                        target_bitrate: td.target_bitrate,
+                        ..Default::default()
+                    });
+                    let _ = rd.send(&echo).await;
+                }
+            }
+            Some(message::Union::Clipboard(cb)) => {
+                if cb.format.enum_value() == Ok(ClipboardFormat::Text) {
+                    let raw = if cb.compress {
+                        decompress(&cb.content)
+                    } else {
+                        cb.content.to_vec()
+                    };
+                    if let Ok(text) = String::from_utf8(raw) {
+                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"clipboard","text":text}).to_string().into())).await;
                     }
-                    Some(message::Union::Clipboard(cb)) => {
-                        if cb.format.enum_value() == Ok(ClipboardFormat::Text) {
-                            let raw = if cb.compress {
-                                decompress(&cb.content)
-                            } else {
-                                cb.content.to_vec()
-                            };
-                            if let Ok(text) = String::from_utf8(raw) {
-                                let _ = ws_tx.send(WsMsg::Text(json!({"type":"clipboard","text":text}).to_string().into())).await;
-                            }
-                        }
-                    }
-                    Some(message::Union::CursorData(cd)) => {
-                        let rgba = decompress(&cd.colors);
-                        let raw = if rgba.is_empty() { cd.colors.to_vec() } else { rgba };
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+                }
+            }
+            Some(message::Union::CursorData(cd)) => {
+                let rgba = decompress(&cd.colors);
+                let raw = if rgba.is_empty() { cd.colors.to_vec() } else { rgba };
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+                let _ = ws_tx.send(WsMsg::Text(json!({
+                    "type": "cursor_data",
+                    "id": cd.id.to_string(),
+                    "hotx": cd.hotx,
+                    "hoty": cd.hoty,
+                    "width": cd.width,
+                    "height": cd.height,
+                    "rgba_b64": b64,
+                }).to_string().into())).await;
+            }
+            Some(message::Union::CursorId(cid)) => {
+                let _ = ws_tx.send(WsMsg::Text(json!({"type":"cursor_id","id":cid.to_string()}).to_string().into())).await;
+            }
+            Some(message::Union::CursorPosition(cp)) => {
+                let _ = ws_tx.send(WsMsg::Text(json!({"type":"cursor_pos","x":cp.x,"y":cp.y}).to_string().into())).await;
+            }
+            Some(message::Union::Misc(m)) => {
+                match m.union {
+                    Some(misc::Union::SwitchDisplay(sd)) => {
                         let _ = ws_tx.send(WsMsg::Text(json!({
-                            "type": "cursor_data",
-                            "id": cd.id.to_string(),
-                            "hotx": cd.hotx,
-                            "hoty": cd.hoty,
-                            "width": cd.width,
-                            "height": cd.height,
-                            "rgba_b64": b64,
+                            "type": "switch_display",
+                            "display": sd.display,
+                            "x": sd.x,
+                            "y": sd.y,
+                            "width": sd.width,
+                            "height": sd.height,
+                            "cursor_embedded": sd.cursor_embedded,
                         }).to_string().into())).await;
                     }
-                    Some(message::Union::CursorId(cid)) => {
-                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"cursor_id","id":cid.to_string()}).to_string().into())).await;
-                    }
-                    Some(message::Union::CursorPosition(cp)) => {
-                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"cursor_pos","x":cp.x,"y":cp.y}).to_string().into())).await;
-                    }
-                    Some(message::Union::Misc(m)) => {
-                        match m.union {
-                            Some(misc::Union::SwitchDisplay(sd)) => {
-                                let _ = ws_tx.send(WsMsg::Text(json!({
-                                    "type": "switch_display",
-                                    "display": sd.display,
-                                    "x": sd.x,
-                                    "y": sd.y,
-                                    "width": sd.width,
-                                    "height": sd.height,
-                                    "cursor_embedded": sd.cursor_embedded,
-                                }).to_string().into())).await;
-                            }
-                            Some(misc::Union::CloseReason(reason)) => {
-                                let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":reason}).to_string().into())).await;
-                                break;
-                            }
-                            _ => {}
-                        }
-                    }
-                    Some(message::Union::MessageBox(mb)) => {
-                        if mb.msgtype == "error" || !mb.text.is_empty() {
-                            let _ = ws_tx.send(WsMsg::Text(json!({"type":"msgbox","msgtype":mb.msgtype,"title":mb.title,"text":mb.text}).to_string().into())).await;
-                        }
+                    Some(misc::Union::CloseReason(reason)) => {
+                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":reason}).to_string().into())).await;
+                        break;
                     }
                     _ => {}
                 }
             }
-            ws_item = ws_rx.next() => {
-                match ws_item {
-                    Some(Ok(WsMsg::Text(txt))) => {
-                        if let Ok(cmd) = serde_json::from_str::<ClientCmd>(&txt) {
-                            let msg = cmd_to_rd_message(cmd);
-                            if rd.send(&msg).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    Some(Ok(WsMsg::Close(_))) | None => break,
-                    Some(Err(_)) => break,
-                    _ => {}
+            Some(message::Union::MessageBox(mb)) => {
+                if mb.msgtype == "error" || !mb.text.is_empty() {
+                    let _ = ws_tx.send(WsMsg::Text(json!({"type":"msgbox","msgtype":mb.msgtype,"title":mb.title,"text":mb.text}).to_string().into())).await;
                 }
             }
+            _ => {}
         }
     }
     Ok(())
@@ -955,10 +982,15 @@ async fn main() -> Result<()> {
     println!("{}", json!({"ok": true, "ws_url": ws_url, "port": port}));
     let _ = io::stdout().flush();
 
+    // Start connecting + authenticating to the remote RustDesk peer immediately in parallel with WebView2 WS attach
+    let pre_task = tokio::spawn(preconnect_rustdesk(cfg.clone()));
+
     // Wait up to 30 seconds for WebView2 to open the WebSocket, then serve this session
     let accept_res = timeout(Duration::from_secs(30), listener.accept()).await;
     if let Ok(Ok((tcp, _))) = accept_res {
-        let _ = handle_ws_session(tcp, token, cfg).await;
+        let _ = handle_ws_session(tcp, token, cfg, pre_task).await;
+    } else {
+        pre_task.abort();
     }
     Ok(())
 }

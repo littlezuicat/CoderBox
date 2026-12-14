@@ -1320,7 +1320,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const [deskView, setDeskView] = useState<Record<string, boolean>>({})                          // 当前主机右侧红框是否显示远程桌面
   const [deskFs, setDeskFs] = useState<string>('')                                               // 当前处于全屏远控的主机别名
   const [rdToast, setRdToast] = useState('')                                                     // 右上角轻提示（如未检测到远程桌面）
-  const [rdSetup, setRdSetup] = useState<{ alias: string; installed: boolean; installed_ver: string; running: boolean; platform?: string } | null>(null)
+  const [rdSetup, setRdSetup] = useState<{ alias: string; installed: boolean; installed_ver: string; running: boolean; platform?: string; setup_kind?: string; has_rd_cache?: boolean; has_old_toolbox?: boolean } | null>(null)
   const [rdSetupBusy, setRdSetupBusy] = useState(false)
   const [rdSetupProg, setRdSetupProg] = useState<{ pct: number; text: string }>({ pct: 0, text: '' })
   const [rdSetupErr, setRdSetupErr] = useState('')
@@ -1469,7 +1469,16 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
       } else if (r?.need_setup) {
         setRdSetupErr('')
         setRdSetupProg({ pct: 0, text: '' })
-        setRdSetup({ alias, installed: !!r.installed, installed_ver: r.installed_ver || '', running: !!r.running, platform: r.platform })
+        setRdSetup({
+          alias,
+          installed: !!r.installed,
+          installed_ver: r.installed_ver || '',
+          running: !!r.running,
+          platform: r.platform,
+          setup_kind: r.setup_kind || '',
+          has_rd_cache: !!r.has_rd_cache,
+          has_old_toolbox: !!r.has_old_toolbox,
+        })
       } else if (r?.no_desktop || String(r?.error || '').includes('未检测到')) {
         setRdToast('未检测到远程桌面')
       } else {
@@ -1623,15 +1632,21 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
       <ShareDialog open={shareOpen} st={share} hosts={hosts} onClose={() => setShareOpen(false)} onConnected={(h, n, rd) => { onSaved(h, n); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
       <Dialog open={!!rdSetup} onClose={() => !rdSetupBusy && setRdSetup(null)} PaperProps={{ sx: { borderRadius: 3, width: 440 } }}>
         <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>
-          {rdSetup?.installed ? (rdSetup.platform === 'darwin' ? '启动码境工具箱' : '更新并启动码境工具箱') : '安装码境工具箱'}
+          {rdSetup?.setup_kind === 'agent'
+            ? '部署码境轻量远控组件'
+            : rdSetup?.installed
+              ? (rdSetup.platform === 'darwin' ? '启动码境工具箱' : '更新并启动码境工具箱')
+              : '安装码境工具箱'}
         </DialogTitle>
         <DialogContent>
-          <Typography variant="body2" sx={{ mb: rdSetupBusy || rdSetupErr ? 1.5 : 0 }}>
-            {rdSetup?.installed
-              ? rdSetup.platform === 'darwin'
-                ? '将在远端 Mac 已登录的桌面会话启动工具箱，首次连接需要在系统设置允许屏幕录制和辅助功能。'
-                : `主机“${rdSetup.alias}”已安装码境工具箱${rdSetup.installed_ver ? `（v${rdSetup.installed_ver}）` : ''}，但未运行或版本过旧。是否自动更新到最新版并打开远程桌面？`
-              : `主机“${rdSetup?.alias || ''}”尚未安装码境工具箱，是否自动安装最新版并打开远程桌面？`}
+          <Typography variant="body2" sx={{ mb: rdSetupBusy || rdSetupErr ? 1.5 : 0, lineHeight: 1.7 }}>
+            {rdSetup?.setup_kind === 'agent'
+              ? `主机“${rdSetup.alias}”尚未部署码境轻量远控组件。是否直接推送轻量远控后台与右下角控制浮窗并连接？（无需安装完整工具箱，${rdSetup.has_rd_cache ? '可复用已有内核缓存，约 5 MB 秒装' : '局域网离线直传，用完自动休眠'}）`
+              : rdSetup?.installed
+                ? rdSetup.platform === 'darwin'
+                  ? '将在远端 Mac 已登录的桌面会话启动工具箱，首次连接需要在系统设置允许屏幕录制和辅助功能。'
+                  : `主机“${rdSetup.alias}”已安装码境工具箱${rdSetup.installed_ver ? `（v${rdSetup.installed_ver}）` : ''}，但未运行或版本过旧。是否自动更新到最新版并打开远程桌面？`
+                : `主机“${rdSetup?.alias || ''}”尚未安装码境工具箱，是否自动安装最新版并打开远程桌面？`}
           </Typography>
           {rdSetupBusy && (
             <Box sx={{ mt: 1 }}>
@@ -1644,7 +1659,11 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
         <DialogActions sx={{ px: 3, pb: 2 }}>
           <Button onClick={() => setRdSetup(null)} sx={rounded} disabled={rdSetupBusy}>取消</Button>
           <Button variant="contained" onClick={runRemoteSetup} sx={rounded} disabled={rdSetupBusy}>
-            {rdSetupBusy ? '处理中…' : (rdSetup?.installed ? (rdSetup.platform === 'darwin' ? '启动并连接' : '更新并连接') : '安装并连接')}
+            {rdSetupBusy
+              ? '处理中…'
+              : rdSetup?.setup_kind === 'agent'
+                ? '部署并连接'
+                : (rdSetup?.installed ? (rdSetup.platform === 'darwin' ? '启动并连接' : '更新并连接') : '安装并连接')}
           </Button>
         </DialogActions>
       </Dialog>

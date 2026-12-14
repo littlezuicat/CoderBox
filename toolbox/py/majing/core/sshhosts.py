@@ -1998,7 +1998,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None):
         has_desk = "DESK=1" in (dout or "")
         has_rd = "RD=1" in (dout or "")
         if not has_desk:
-            return {"ok": False, "error": "未检测到该 Linux 主机的图形桌面环境"}
+            return {"ok": False, "no_desktop": True, "error": "未检测到远程桌面"}
         if not has_rd:
             return {"ok": False, "error": "检测到图形桌面环境，但对方尚未安装 RustDesk"}
         if not rdesk.available():

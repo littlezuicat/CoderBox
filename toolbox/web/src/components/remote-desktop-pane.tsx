@@ -1,16 +1,25 @@
 // 内嵌远程桌面视图：直接替换主机右侧红框区域（文件树 + 编辑器 + 终端），不再额外弹窗。
 // 使用自编译 RustDesk 1.5.5 无头核心（majing_rdesk_core）直出 WebCodecs 硬件解码 Canvas。
-import BoltRounded from '@mui/icons-material/BoltRounded'
 import ErrorOutline from '@mui/icons-material/ErrorOutline'
-import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import FullscreenExitRounded from '@mui/icons-material/FullscreenExitRounded'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
-import { Box, Button, CircularProgress, Divider, Tooltip, Typography } from '@mui/material'
+import { alpha, Box, Button, CircularProgress, Divider, Tooltip, Typography, useTheme } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
 import { RdeskGlRenderer, type GlRenderMode } from './rdesk-gl'
+
+// 动感极速闪电图标（前倾锐角 + 左侧速度流线，体现局域网高速直连感）
+export function FastBoltIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ display: 'block', flexShrink: 0 }}>
+      <path d="M2.2 8.2H7.0" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity="0.6" />
+      <path d="M1.0 13.4H5.0" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity="0.38" />
+      <path d="M15.8 2.0L6.6 13.1H12.2L10.1 22.0L20.8 10.0H14.9L15.8 2.0Z" fill="currentColor" />
+    </svg>
+  )
+}
 
 export type EmbeddedDesktopSession = {
   alias: string
@@ -99,6 +108,10 @@ function detectCodecSpec(codecId: number, payload: Uint8Array, isKey: boolean): 
 }
 
 export default function RemoteDesktopPane({ alias, session, active, fullscreen = false, onExitFullscreen, onBackToIde, onReconnect, onClose, onMeta }: Props) {
+  const theme = useTheme()
+  const canvasBg = theme.palette.background.paper
+  const canvasBgRef = useRef(canvasBg)
+  canvasBgRef.current = canvasBg
   const rdWrapRef = useRef<HTMLDivElement>(null)
   const rdCanvasRef = useRef<HTMLCanvasElement>(null)
   const rdWsRef = useRef<WebSocket | null>(null)
@@ -120,6 +133,14 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
       glRef.current?.redraw(next)
     }
   }, [session.mode])
+
+  // 主题亮暗切换时同步更新适应比例填充底色（与工具箱同色）并即时重绘
+  useEffect(() => {
+    const gl = glRef.current
+    if (!gl) return
+    gl.setBackground(canvasBg)
+    gl.redraw(renderModeRef.current)
+  }, [canvasBg])
 
   // 监听容器尺寸/全屏/DPI 变化，立即按物理像素重绘 GPU 纹理（无需等待下一视频帧）
   useEffect(() => {
@@ -233,7 +254,7 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
       if (glRef.current) return glRef.current
       const cv = rdCanvasRef.current
       if (!cv) return null
-      glRef.current = new RdeskGlRenderer(cv)
+      glRef.current = new RdeskGlRenderer(cv, canvasBgRef.current)
       return glRef.current
     }
 
@@ -596,7 +617,7 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
         inset: 0,
         display: active ? 'flex' : 'none',
         flexDirection: 'column',
-        bgcolor: '#0f172a',
+        bgcolor: canvasBg,
         zIndex: fsActive ? 13000 : 5,
       }}
     >
@@ -637,10 +658,10 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
             <Typography sx={{ fontSize: 13, fontWeight: 700, color: '#fff', flexShrink: 0 }}>{alias}</Typography>
             <Tooltip title={connLabel}>
               <Box sx={{
-                display: 'inline-flex', alignItems: 'center', gap: 0.35, minWidth: 0,
-                color: isLan ? '#4ade80' : isRelay ? '#fbbf24' : '#60a5fa',
+                display: 'inline-flex', alignItems: 'center', gap: 0.4, minWidth: 0,
+                color: isLan ? '#38bdf8' : isRelay ? '#fbbf24' : '#60a5fa',
               }}>
-                {isRelay ? <ErrorOutline sx={{ fontSize: 15, flexShrink: 0 }} /> : <BoltRounded sx={{ fontSize: 16, flexShrink: 0 }} />}
+                {isRelay ? <ErrorOutline sx={{ fontSize: 15, flexShrink: 0 }} /> : <FastBoltIcon size={16} />}
                 <Typography variant="caption" noWrap sx={{ fontWeight: 600, color: 'inherit', maxWidth: 360 }}>
                   {connLabel}
                 </Typography>
@@ -657,14 +678,6 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
             </Button>
             <Button
               size="small"
-              startIcon={<FolderOpenOutlined sx={{ fontSize: 15 }} />}
-              onClick={() => { onExitFullscreen?.(); onBackToIde() }}
-              sx={{ color: '#cbd5e1', fontWeight: 600, fontSize: 12.5, px: 1, py: 0.25, borderRadius: 1.5, textTransform: 'none', flexShrink: 0, '&:hover': { bgcolor: 'rgba(255,255,255,0.12)', color: '#fff' } }}
-            >
-              返回文件
-            </Button>
-            <Button
-              size="small"
               startIcon={<PowerSettingsNewRounded sx={{ fontSize: 15 }} />}
               onClick={() => { onExitFullscreen?.(); onClose(false) }}
               sx={{ color: '#fca5a5', fontWeight: 600, fontSize: 12.5, px: 1, py: 0.25, borderRadius: 1.5, textTransform: 'none', flexShrink: 0, '&:hover': { bgcolor: 'rgba(239,68,68,0.2)', color: '#fecaca' } }}
@@ -675,8 +688,8 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
         </>
       )}
 
-      {/* 桌面画布区域（100% 占满红框区域 / 全屏整屏） */}
-      <Box sx={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden', bgcolor: '#0f172a' }}>
+      {/* 桌面画布区域（100% 占满红框区域 / 全屏整屏，留边与工具箱同色） */}
+      <Box sx={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden', bgcolor: canvasBg }}>
         <div
           ref={rdWrapRef}
           tabIndex={0}
@@ -703,9 +716,9 @@ export default function RemoteDesktopPane({ alias, session, active, fullscreen =
         {status !== 'connected' && (
           <Box sx={{
             position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-            gap: 1.5, bgcolor: 'rgba(15, 23, 42, 0.86)', color: '#e2e8f0', zIndex: 2, p: 2, textAlign: 'center',
+            gap: 1.5, bgcolor: alpha(canvasBg, 0.92), color: 'text.primary', zIndex: 2, p: 2, textAlign: 'center',
           }}>
-            {status === 'connecting' && <CircularProgress size={28} sx={{ color: '#60a5fa' }} />}
+            {status === 'connecting' && <CircularProgress size={28} color="primary" />}
             <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{statusMsg || '正在连接远程桌面…'}</Typography>
             {status !== 'connecting' && (
               <Box sx={{ display: 'flex', gap: 1 }}>

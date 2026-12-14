@@ -44,7 +44,7 @@ import { Switch } from '../components/base-switch'
 import { HostDialogLayout, InfoTip, rounded, Row, Segment } from '../components/common'
 import { EnhancedCard } from '../components/enhanced-card'
 import { GpuBars, GpuBoard, GpuMini, TrainingSetup, useGpu } from '../components/gpu-board'
-import RemoteDesktopPane, { type EmbeddedDesktopSession } from '../components/remote-desktop-pane'
+import RemoteDesktopPane, { FastBoltIcon, type EmbeddedDesktopSession } from '../components/remote-desktop-pane'
 import SysInfoBar, { SysInfoBadge, type SysInfo } from '../components/sysinfo-bar'
 import { CUR_DIR } from '../ide/explorer'
 import IdePane from '../ide/ide-pane'
@@ -1605,13 +1605,15 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                   ].filter(Boolean).join(' · ')
                   return (
                     <Tooltip title={isRelay ? `${label}${detail ? `（${detail}）` : ''}` : detail || label}>
-                      <Box sx={{
-                        display: 'inline-flex', alignItems: 'center', gap: 0.4, minWidth: 0,
-                        color: isLan ? 'success.main' : isRelay ? 'warning.main' : 'primary.main',
-                      }}>
+                      <Box sx={(th) => ({
+                        display: 'inline-flex', alignItems: 'center', gap: 0.45, minWidth: 0,
+                        px: 0.85, py: 0.2, borderRadius: 999,
+                        color: isRelay ? 'warning.main' : 'primary.main',
+                        bgcolor: alpha(isRelay ? th.palette.warning.main : th.palette.primary.main, dark ? 0.16 : 0.09),
+                      })}>
                         {isRelay
                           ? <ErrorOutline sx={{ fontSize: 15, flexShrink: 0 }} />
-                          : <BoltRounded sx={{ fontSize: 16, flexShrink: 0 }} />}
+                          : <FastBoltIcon size={16} />}
                         <Typography variant="caption" noWrap sx={{ fontWeight: 600, color: 'inherit', minWidth: 0 }}>
                           {label}
                         </Typography>

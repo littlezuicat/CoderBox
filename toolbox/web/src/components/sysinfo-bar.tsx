@@ -105,14 +105,15 @@ export function statEntries(info: SysInfo | null): Entry[] {
 }
 
 // 底栏里的一行：图标 + 名称 + 数字，不画占用条；悬停看详情
-export function StatStrip({ info }: { info: SysInfo | null }) {
+export function StatStrip({ info, stacked = false }: { info: SysInfo | null; stacked?: boolean }) {
   const es = statEntries(info)
   if (!es.length) return null
   return (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 2.2, flexShrink: 0 }}>
+    <Box sx={{ display: 'flex', alignItems: stacked ? 'flex-start' : 'center', gap: stacked ? 0.45 : 2.2,
+      flexDirection: stacked ? 'column' : 'row', flexShrink: 0 }}>
       {es.map((e) => {
         const body = <span style={{ whiteSpace: 'nowrap', cursor: 'default' }}>{e.icon}{e.label} {e.text}</span>
-        return e.lines.length || e.table?.length ? <Tooltip key={e.id} placement="top-end" slotProps={{ tooltip: { sx: { maxWidth: 'none' } } }} title={<CopyLines lines={e.lines} table={e.table} />}>{body}</Tooltip> : <span key={e.id}>{body}</span>
+        return !stacked && (e.lines.length || e.table?.length) ? <Tooltip key={e.id} placement="top-end" slotProps={{ tooltip: { sx: { maxWidth: 'none' } } }} title={<CopyLines lines={e.lines} table={e.table} />}>{body}</Tooltip> : <span key={e.id}>{body}</span>
       })}
     </Box>
   )

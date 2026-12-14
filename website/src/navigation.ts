@@ -3,10 +3,10 @@ import { getPermalink } from './utils/permalinks';
 const REPO = 'https://github.com/littlezuicat/CoderBox';
 
 export const headerData = {
+  position: 'left',
   links: [
-    { text: '演示', href: getPermalink('/#demo') },
+    { text: 'SSH 演示', href: getPermalink('/#demo') },
     { text: '功能', href: getPermalink('/#features') },
-    { text: '命令行', href: getPermalink('/#cli') },
     { text: '常见问题', href: getPermalink('/#faq') },
     { text: '下载', href: getPermalink('/download') },
   ],
@@ -18,9 +18,8 @@ export const footerData = {
     {
       title: '产品',
       links: [
-        { text: '在线演示', href: getPermalink('/#demo') },
+        { text: 'SSH 演示', href: getPermalink('/#demo') },
         { text: '功能一览', href: getPermalink('/#features') },
-        { text: '命令行 coderland', href: getPermalink('/#cli') },
         { text: '下载', href: getPermalink('/download') },
       ],
     },
@@ -41,6 +40,7 @@ export const footerData = {
       ],
     },
   ],
+  secondaryLinks: [],
   socialLinks: [{ ariaLabel: 'GitHub', icon: 'tabler:brand-github', href: REPO }],
   footNote: `
     码境工具箱 CoderBox · 以 <a class="underline" href="${REPO}/blob/main/LICENSE">GPL-3.0</a> 开源 · © 2026 zuicat.cn

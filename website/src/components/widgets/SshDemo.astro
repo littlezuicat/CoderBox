@@ -1,0 +1,52 @@
+---
+import { getPermalink } from '~/utils/permalinks';
+
+const src = getPermalink('/demo/index.html?preview=windows&nosplash=1');
+---
+
+<figure id="demo" class="m-0 min-w-0 scroll-mt-24">
+  <ssh-demo
+    class="block overflow-hidden rounded-[clamp(14px,1.25vw,32px)] border border-slate-300/70 bg-slate-100 shadow-[0_24px_72px_-30px_rgba(23,43,76,.42)] dark:border-slate-700 dark:bg-slate-800"
+  >
+    <div class="overflow-x-auto">
+      <iframe
+        title="码境工具箱 SSH 管理交互演示"
+        src={src}
+        width="1000"
+        height="650"
+        class="block aspect-[1000/650] h-auto max-h-[var(--ssh-demo-max-height,none)] w-full min-w-[720px] border-0"
+      ></iframe>
+    </div>
+  </ssh-demo>
+  <figcaption class="mt-3 text-sm text-muted min-[762px]:hidden">左右滑动浏览完整工作区</figcaption>
+</figure>
+
+<script>
+  class SshDemo extends HTMLElement {
+    #cleanup?: () => void;
+
+    connectedCallback() {
+      const frame = this.querySelector('iframe');
+      if (!frame) return;
+
+      const syncTheme = () => {
+        const url = new URL(frame.src);
+        const dark = document.documentElement.classList.contains('dark');
+        if (url.searchParams.has('dark') === dark) return;
+        if (dark) url.searchParams.set('dark', '1');
+        else url.searchParams.delete('dark');
+        frame.src = url.href;
+      };
+      const theme = new MutationObserver(syncTheme);
+      syncTheme();
+      theme.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      this.#cleanup = () => theme.disconnect();
+    }
+
+    disconnectedCallback() {
+      this.#cleanup?.();
+    }
+  }
+
+  customElements.define('ssh-demo', SshDemo);
+</script>

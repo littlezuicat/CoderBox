@@ -126,6 +126,13 @@ cd web; npx tsc --noEmit -p .                                           # 类型
 - 自动更新下载完后只等**本机自己的任务**（`api.busy_text(share=False)`：PPT/转换/PDF/传文件等），别人连着这台电脑（被控、SSH、远程桌面）不再等，直接重启（用户要求）。
 - 内置终端掉线自动重连（`ssh.tsx` 的 `TermSession`）：后端 `term_open` 的 on_close 多带一个 `exited`——收到真实退出码（`chan.exit_status != -1`）或连接仍活着 = shell 自己结束（敲 exit），**不**重连；否则是掉线，前端按 1/2/3/5/5… 秒重试最多 5 分钟，右上角黄色角标显示第几次，连上后在终端里写「[已重新连接]」。**坑**：paramiko 掉线时也会置 `status_event`，所以不能用它判断；掉线时先唤醒通道、后把连接标记失效，所以没有退出码时等 0.5 秒再看 `is_active()`。重连是新 shell，原来跑着的命令没了。mock 里 `window.__termFail=N` + `window.__mockEmit('term:close',{id:window.__tid,exited:false})` 可在浏览器里模拟。本地假 SSH 服务器测 4 种断开×3 轮全对；**没在真实被控端重启时验证**。
 
+## 远程桌面延迟优先：显卡硬编 + 按网络分档封顶码率（2026-12-15）
+- **原来延迟高的原因**（读 622 的 RustDesk 服务端日志查到）：① 我们登录时指定了 VP9 + 4:4:4，被控端明明有 NVENC 也只能用 CPU 软编 VP9 4:4:4；② 前端“画面一停就发 refresh_video”的机制，10 分钟里让被控端重建采集+编码器 133 次（每次卡约 0.35 秒还补一个大关键帧）。
+- **现在**：核心（`rdesk_core/src/main.rs`）`decoding(h265)` 声明 H.264/H.265 优先、4:2:0、**不声明 AV1**（没显卡时 AV1 软编太慢）；被控端没有可用硬编（独显 NVENC 或核显 QSV/AMF）时 RustDesk 自动退回 VP9（内存 ≤4G 时 VP8）。码率上限用 RustDesk 的自定义画质：倍数 b = 码率 / `base_bitrate(宽,高)`（和 RustDesk 1.5.5 同一张表），`custom_image_quality = round(b*50)<<8`；登录时先按 1080p 算，拿到 PeerInfo / SwitchDisplay 的真实分辨率后用 `quality_message` 再发一次。这是上限，被控端检测到延迟升高会自己往下降。
+- **档位**（`rdesk.link_tier`，以 `--max-kbps/--fps` 传给核心）：公网（P2P/中转）1200 kbps / 30 帧（用户给 1.5 Mbps，留两成给突发帧和开销）；同一路由器（对端与本机同一 /24 且是 192.168/172.16）50 Mbps / 60 帧；其它内网直连（BUU 校园网、反向内网桥）30 Mbps / 60 帧。
+- 前端：公网下 `VideoDecoder.isConfigSupported(H.265, prefer-hardware)` 通过就发 `{type:'codec',prefer:'h265'}`（同码率画质更好），H.265 解码出错发 `prefer:'h264'` 退回一次。静止残留方块交给 RustDesk 自带的 `static_refresh`（画面一停就把最后一帧原地重复编码 20～80 次补清晰，不重建管线）；前端只留兜底：画面静止 3 秒且这 3 秒没有鼠标键盘输入才发一次 refresh_video，两次至少隔 20 秒。用户最初就是因为“静止时方块误差不更新”才加的一停就刷新，**别删兜底**；如果还看到方块不消失，再考虑缩短静止时间。
+- **实测（622，2026-12-15）**：校园网内网 → 被控端 `encoder: VRAM ... H264 quality 14.48`，码率稳在约 30 Mbps，往返 2～18 ms，没有 switch to refresh；强制中转 → 切到 H.265，动的时候 1.1～1.4 Mbps、静止约 16 kbps，往返约 13 ms。测试脚本在会话 scratchpad（直接调 `sshhosts.open_remote_desktop` + websocket 收帧统计），没入库。**没验证**：路由器内网 50M 档、没有独显的被控端（核显/软编）、真界面里的观感和静止兜底刷新。读 622 日志：`coderland exec 622 -- powershell -NoProfile -EncodedCommand <UTF-16LE base64>`（622 的默认 shell 是 cmd，管道要放在 PowerShell 里），日志在 `C:\Users\lenovo\AppData\Local\MajingRdeskAgent\rd_home\AppData\Roaming\RustDesk\log\server\`。
+
 ## 主机密码明文保存（2026-12-14，2.0.202，用户明确要求）
 - 主机密码存 `%APPDATA%\MajingToolbox\hosts_pw.json`（**明文**，用户要求编辑主机时点小眼睛能反复看到）；旧版 DPAPI 加密的 `hosts.bin` 第一次读时自动迁过来并删掉（`sshhosts._load_pw`）。编辑框打开时 `api.ssh_password(alias)` 读出已存密码填进密码框；清空密码框保存 = 删掉密码（`clear_password`）。编辑框里「私钥文件（可选）」栏已去掉（用户要求；已有的 IdentityFile 保存时原样保留）。
 

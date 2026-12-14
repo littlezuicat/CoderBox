@@ -314,6 +314,15 @@ fn create_symmetric_key_msg(their_pk_b: [u8; 32]) -> (Bytes, Bytes, secretbox::K
     (Vec::from(our_pk_b.0).into(), sealed_key.into(), key)
 }
 
+/// 中控的中转线路满了（每人同时只能一条公网中转）时会在握手阶段直接断开；标成 relay_busy 让界面提示、不再反复重试
+fn relay_busy_err(e: anyhow::Error) -> anyhow::Error {
+    if e.to_string().contains("reset during handshake") {
+        anyhow!("relay_busy：公网中转线路被占用（{e}）")
+    } else {
+        e
+    }
+}
+
 async fn secure_peer_connection(
     peer_id: &str,
     signed_id_pk: &[u8],
@@ -505,7 +514,7 @@ async fn connect_rustdesk(cfg: &Config) -> Result<(RdStream, &'static str, Strin
                 rr.relay_server
             };
             let mut conn = create_relay(&cfg.target, rr.uuid, relay_srv.clone(), &cfg.server_key).await?;
-            secure_peer_connection(&cfg.target, &signed_pk, &cfg.server_key, &mut conn).await?;
+            secure_peer_connection(&cfg.target, &signed_pk, &cfg.server_key, &mut conn).await.map_err(relay_busy_err)?;
             Ok((conn, "relay", relay_srv))
         }
         Some(rendezvous_message::Union::PunchHoleResponse(ph)) => {
@@ -544,7 +553,7 @@ async fn connect_rustdesk(cfg: &Config) -> Result<(RdStream, &'static str, Strin
 
             // Fallback cleanly to hbbr relay
             let mut conn = request_relay_via_hbbs(&cfg.target, relay_srv.clone(), &cfg.server, &cfg.server_key).await?;
-            secure_peer_connection(&cfg.target, &signed_pk, &cfg.server_key, &mut conn).await?;
+            secure_peer_connection(&cfg.target, &signed_pk, &cfg.server_key, &mut conn).await.map_err(relay_busy_err)?;
             Ok((conn, "relay", relay_srv))
         }
         _ => bail!("unexpected response from rendezvous server"),

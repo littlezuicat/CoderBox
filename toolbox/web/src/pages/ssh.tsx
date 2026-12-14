@@ -1806,7 +1806,14 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     setRdProg((m) => ({ ...m, [alias]: { pct: 5, text: '正在准备远程桌面…' } }))
     try {
       const r = await api.rdesk_open(alias)
-      if (r?.ok) {
+      // 公网（P2P/中转）远控每人同时只能一条：已经开着一台公网远控时不再连第二台，直接提示
+      const pubOther = r?.ok && r.embed && r.mode && r.mode !== 'lan'
+        ? Object.entries(deskSessions).find(([a, s]: [string, any]) => a !== alias && s && s.mode && s.mode !== 'lan')
+        : undefined
+      if (pubOther) {
+        api.rdesk_close(alias, false).catch(() => {})
+        setRdToast(`公网远控每人同时只能连一台：请先关闭「${pubOther[0]}」的远程桌面，再连 ${alias}`)
+      } else if (r?.ok) {
         if (activateEmbeddedDesktop(alias, r)) {
           setNote('')
         } else {

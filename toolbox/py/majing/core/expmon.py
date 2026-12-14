@@ -190,12 +190,14 @@ def build_groups(info, now):
         key = (p["user"], p["cwd"], _norm_cmd(cmd))
         g = groups.get(key)
         if not g:
-            g = groups[key] = {"user": p["user"], "cwd": p["cwd"], "cmd": _norm_cmd(cmd), "pids": [], "etimes": 0, "gpus": set(), "mem": 0, "pcmd": p["pcmd"], "outs": []}
+            g = groups[key] = {"user": p["user"], "cwd": p["cwd"], "cmd": _norm_cmd(cmd), "pids": [], "etimes": 0, "gpus": set(), "mem": 0, "pcmd": p["pcmd"], "outs": [], "raw_fds": []}
         g["pids"].append(p["pid"])
         if p["etimes"] >= g["etimes"]:
             g["etimes"] = p["etimes"]
             g["pcmd"] = p["pcmd"]
         for o in (p["out1"], p["out2"]):
+            if o and o not in g["raw_fds"]:
+                g["raw_fds"].append(o)
             if _is_file_target(o) and o not in g["outs"]:
                 g["outs"].append(o)
         for uu, mem in info["apps"].get(p["pid"], []):
@@ -232,26 +234,40 @@ def build_groups(info, now):
 
 
 def _round2_script(reqs):
-    """reqs: [{key, files:[路径], dirs:[目录], cfg:[配置文件], head:bool}] → 一条 sh 脚本，输出带标记的头尾片段。"""
+    """reqs: [{key, files:[路径], dirs:[目录], cfg:[配置文件], head:bool, raw_fds:[fd], pid:int, code:str}] → 一条 sh 脚本，输出带标记的头尾片段。"""
     s = ["export LC_ALL=C",
+         "TMUX_PANES=$(command -v tmux >/dev/null 2>&1 && tmux list-panes -a -F '#{pane_tty}|#{pane_id}' 2>/dev/null || true)",
          "dump(){ f=$1; hb=$2; tb=$3; [ -f \"$f\" ] || return; echo \"@@MJ#F $f\"; echo \"@@MJ#S $(stat -c '%s %Y' \"$f\" 2>/dev/null)\"; echo '@@MJ#H'; [ \"$hb\" -gt 0 ] && head -c $hb \"$f\" 2>/dev/null; echo; echo '@@MJ#T'; tail -c $tb \"$f\" 2>/dev/null; echo; echo '@@MJ#E'; }",
+         "dumppipe(){ inode=$1; hb=$2; tb=$3; [ -n \"$inode\" ] || return; for pfd in /proc/[0-9]*/fd/0; do [ -L \"$pfd\" ] || continue; [ \"$(readlink \"$pfd\" 2>/dev/null)\" = \"$inode\" ] || continue; rpid=${pfd#/proc/}; rpid=${rpid%%/fd/*}; for ofd in /proc/$rpid/fd/*; do ot=$(readlink \"$ofd\" 2>/dev/null); case \"$ot\" in /*) case \"$ot\" in /dev/*|/proc/*|/sys/*|*\" (deleted)\") continue;; esac; [ -f \"$ot\" ] && dump \"$ot\" \"$hb\" \"$tb\" && return;; esac; done; done; }",
+         "dumptty(){ tty=$1; [ -n \"$tty\" ] && [ -n \"$TMUX_PANES\" ] || return; pane=$(printf '%s\\n' \"$TMUX_PANES\" | awk -F'|' -v t=\"$tty\" '$1==t{print $2; exit}'); [ -n \"$pane\" ] || return; echo \"@@MJ#F tmux:$pane\"; echo \"@@MJ#S 0 $(date +%s)\"; echo '@@MJ#H'; echo; echo '@@MJ#T'; tmux capture-pane -p -t \"$pane\" -S -400 2>/dev/null; echo; echo '@@MJ#E'; }",
          "cfgdump(){ f=$1; [ -f \"$f\" ] || return; echo \"@@MJ#C $f\"; head -c 40000 \"$f\" 2>/dev/null; echo; echo '@@MJ#E'; }",
+         "codedump(){ f=$1; [ -f \"$f\" ] || return; echo \"@@MJ#CODE $f\"; head -c 65536 \"$f\" 2>/dev/null; echo; echo '@@MJ#E'; bd=$(dirname \"$f\"); for cf in \"$bd/config.py\" \"$bd/options.py\" \"$bd/opts.py\"; do [ -f \"$cf\" ] && [ \"$cf\" != \"$f\" ] && { echo \"@@MJ#CODE $cf\"; head -c 32768 \"$cf\" 2>/dev/null; echo; echo '@@MJ#E'; }; done; }",
+         "envdump(){ p=$1; [ -r \"/proc/$p/environ\" ] || return; ev=$(tr '\\0' '\\n' <\"/proc/$p/environ\" 2>/dev/null | grep -iE '^(EPOCHS?|NUM_EPOCHS?|MAX_EPOCHS?|TOTAL_EPOCHS?|TRAIN_EPOCHS?|N_EPOCHS?|TOTAL_STEPS?|MAX_STEPS?|NUM_STEPS?|TOTAL_ITERS?|MAX_ITERS?|NUM_ITERS?)=[0-9]+$' | head -10); [ -n \"$ev\" ] && { echo '@@MJ#ENV'; printf '%s\\n' \"$ev\"; echo '@@MJ#E'; }; }",
          "disc(){ for d in \"$@\"; do [ -d \"$d\" ] && timeout 6 find \"$d\" -maxdepth 4 \\( -name '.*' -o -name node_modules -o -name __pycache__ -o -name datasets -o -name site-packages \\) -prune -o -type f \\( -name '*.log' -o -name '*.out' -o -name '*.err' -o -name '*.txt' -o -name 'nohup*' -o -name 'log*' \\) -mmin -240 -size +0 -printf '%T@ %p\\n' 2>/dev/null; done | sort -rn | head -4 | cut -d' ' -f2-; }"]
     for r in reqs:
         s.append("echo '@@MJ#X %s'" % r["key"])
         hb = HEAD_BYTES if r.get("head") else 0
         for f in r.get("files") or []:
             s.append("dump %s %d %d" % (shlex.quote(f), hb, TAIL_BYTES))
+        for fd in r.get("raw_fds") or []:
+            if fd.startswith("pipe:["):
+                s.append("dumppipe %s %d %d" % (shlex.quote(fd), hb, TAIL_BYTES))
+            elif fd.startswith("/dev/pts/"):
+                s.append("dumptty %s" % shlex.quote(fd))
         if r.get("dirs"):
             s.append("disc %s | while IFS= read -r f; do dump \"$f\" %d %d; done" % (" ".join(shlex.quote(d) for d in r["dirs"]), HEAD_BYTES, 80000))
         for f in r.get("cfg") or []:
             s.append("cfgdump %s" % shlex.quote(f))
+        if r.get("env_pid"):
+            s.append("envdump %d" % int(r["env_pid"]))
+        if r.get("code"):
+            s.append("codedump %s" % shlex.quote(r["code"]))
     s.append("echo '@@MJ#END'")
     return "\n".join(s)
 
 
 def parse_round2(out):
-    """→ {key: {"files": [{path,size,mtime,head,tail}], "cfg": "配置文本"}}。"""
+    """→ {key: {"files": [{path,size,mtime,head,tail}], "cfg": "配置文本", "code": "代码文本", "env": "环境变量"}}。"""
     res = {}
     cur = None
     mode = None
@@ -262,7 +278,7 @@ def parse_round2(out):
         if ln.startswith("@@MJ#"):
             tag = ln[5:]
             if tag.startswith("X "):
-                cur = res.setdefault(tag[2:].strip(), {"files": [], "cfg": ""})
+                cur = res.setdefault(tag[2:].strip(), {"files": [], "cfg": "", "code": "", "env": ""})
                 mode = None
                 continue
             if cur is None:
@@ -283,12 +299,20 @@ def parse_round2(out):
                 mode, buf = "T", []
             elif tag.startswith("C "):
                 mode, buf, cfgpath = "C", [], tag[2:]
+            elif tag.startswith("CODE "):
+                mode, buf = "CODE", []
+            elif tag == "ENV":
+                mode, buf = "ENV", []
             elif tag == "E":
                 if mode == "T" and f is not None:
                     f["tail"] = "\n".join(buf)
                 elif mode == "C":
                     cur["cfg"] += "\n".join(buf) + "\n"
                     cur.setdefault("cfgs", {})[cfgpath] = "\n".join(buf)
+                elif mode == "CODE":
+                    cur["code"] += "\n".join(buf) + "\n"
+                elif mode == "ENV":
+                    cur["env"] += "\n".join(buf) + "\n"
                 mode, buf = None, []
             continue
         if mode:
@@ -489,14 +513,16 @@ class Monitor:
 
     def _req_for(self, rec, g, now):
         mem = self._mem.setdefault(rec["id"], {})
-        r = {"key": rec["id"], "files": [], "dirs": [], "cfg": [], "head": False}
+        r = {"key": rec["id"], "files": [], "dirs": [], "cfg": [], "head": False, "raw_fds": [], "env_pid": 0, "code": ""}
         if g and g["outs"]:
             r["files"] = list(g["outs"])[:2]
-        elif rec.get("log") and rec.get("log_ok"):
+        elif rec.get("log") and rec.get("log_ok") and not rec["log"].startswith("tmux:"):
             r["files"] = [rec["log"]]
         else:
-            if not r["files"] and rec.get("log"):
+            if not r["files"] and rec.get("log") and not rec["log"].startswith("tmux:"):
                 r["files"] = [rec["log"]]
+            if g and g.get("raw_fds"):
+                r["raw_fds"] = [x for x in g["raw_fds"] if x.startswith(("pipe:[", "/dev/pts/"))][:2]
             if now - mem.get("looked", 0) > RELOOK:
                 r["dirs"] = _dirs_of(rec["cmd"], rec["cwd"])
                 mem["looked"] = now
@@ -506,8 +532,18 @@ class Monitor:
         if "total" not in mem:
             r["cfg"] = _cfg_paths(rec["cmd"], rec["cwd"])
             r["head"] = True
+            if g and g.get("pid"):
+                r["env_pid"] = g["pid"]
         elif not mem.get("head"):
             r["head"] = True
+        # 最后兜底：仅当上一轮识别到当前轮次却拿不到总数时，首次静态读入口训练脚本（每个实验最多读 1 次）
+        if mem.get("need_code") and not mem.get("code_fetched"):
+            m_py = re.search(r"(\S+\.py)\b", rec["cmd"] or "")
+            if m_py:
+                sp = _abs(m_py.group(1), rec["cwd"])
+                if sp:
+                    r["code"] = sp
+                    mem["code_fetched"] = True
         return r
 
     def _update_running(self, rec, g, d, now):
@@ -525,13 +561,19 @@ class Monitor:
             m = re.search(r"(?m)^name:\s*['\"]?([\w.\-]{2,60})", d["cfg"])           # BasicSR 一类的 yml 里有 name:，比文件名更像实验名
             if m:
                 rec["name"] = m.group(1)
+        if d.get("env"):
+            mem["env"] = d["env"]
+        if d.get("code"):
+            mem["code"] = d["code"]
         cfg = mem.get("cfg", "")
+        code_txt = mem.get("code", "")
+        env_txt = mem.get("env", "")
         best = None
         for f in files:
             if f.get("head"):
                 mem.setdefault("heads", {})[f["path"]] = f["head"]
             head = mem.get("heads", {}).get(f["path"], "")
-            a = logprog.analyze(head, f["tail"], rec["cmd"], cfg, now=now, mtime=f["mtime"] or None, started=rec["start"])
+            a = logprog.analyze(head, f["tail"], rec["cmd"], cfg, now=now, mtime=f["mtime"] or None, started=rec["start"], code_text=code_txt, env_text=env_txt)
             score = (1 if f["path"].startswith(rec["cwd"].rstrip("/") + "/") else 0, 1 if a["frac"] is not None else 0, 1 if a["label"] else 0, f["mtime"])
             if best is None or score > best[0]:
                 best = (score, f, a)
@@ -550,6 +592,8 @@ class Monitor:
             rec["log"] = f["path"]
             if a["frac"] is not None or a["label"]:
                 rec["log_ok"] = True
+            if a["frac"] is None and a["label"] and not mem.get("code_fetched"):
+                mem["need_code"] = True
             mem["head"] = bool(mem.get("heads", {}).get(f["path"]))
             self._apply(rec, a, now)
         else:

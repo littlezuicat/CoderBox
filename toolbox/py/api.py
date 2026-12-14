@@ -172,6 +172,7 @@ class Api:
             pass
         self._share.stop("工具箱已退出")
         rdesk.stop_local_rpc()
+        rdesk.stop_host()
         rdesk.stop_all_bridges()
         rdesk.close_all_embedded()
         self._agent.stop()

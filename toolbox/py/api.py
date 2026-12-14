@@ -158,8 +158,13 @@ class Api:
             self._share._changed()
 
     def _warmup_rdesk(self):
-        """启动 12 秒后在后台静默预解压内置远程桌面组件（仅首次运行，不驻留后台进程），避免第一次远控时等待 15-25 秒解压。"""
-        time.sleep(12)
+        """启动后先预热网络路由/公网 IP/头像缓存（2 秒），再在 12 秒后静默预解压内置远程桌面组件（仅首次运行），避免首次远控等待。"""
+        time.sleep(2)
+        try:
+            sshhosts.warmup_remote_desktop()
+        except Exception:                                    # noqa: BLE001
+            pass
+        time.sleep(10)
         try:
             if rdesk.available() and not rdesk.is_unpacked():
                 rdesk.ensure_binary()

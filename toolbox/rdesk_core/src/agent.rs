@@ -8,7 +8,7 @@
 //!   - Built-in async Reverse LAN Bridge (`rev_connector`) for 60–100+ Mbps cross-router campus LAN
 //!   - Automatic screen keep-awake during active sessions + 60s idle auto-stop & password wipe
 
-pub const AGENT_VERSION: &str = "1.0.1";
+pub const AGENT_VERSION: &str = "1.0.2";
 
 #[cfg(windows)]
 mod win_agent {
@@ -614,6 +614,22 @@ mod win_agent {
     }
 
     fn read_rd_id(exe: &Path) -> String {
+        // Fast path: read id = '...' directly from RustDesk.toml (~0.1ms, avoids spawning rustdesk.exe --get-id)
+        let cfg1 = rd_cfg_dir().join("RustDesk.toml");
+        if let Ok(txt) = fs::read_to_string(&cfg1) {
+            for line in txt.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("id") {
+                    let rest = rest.trim();
+                    if let Some(val) = rest.strip_prefix('=') {
+                        let clean = val.trim().trim_matches('\'').trim_matches('"');
+                        if clean.len() >= 6 && clean.chars().all(|c| c.is_ascii_digit()) {
+                            return clean.to_string();
+                        }
+                    }
+                }
+            }
+        }
         if let Ok(out) = Command::new(exe)
             .arg("--get-id")
             .envs(rd_env())
@@ -628,22 +644,6 @@ mod win_agent {
                 let s = line.trim();
                 if s.len() >= 6 && s.chars().all(|c| c.is_ascii_digit()) {
                     return s.to_string();
-                }
-            }
-        }
-        // Fallback: parse id = '...' from RustDesk.toml
-        let cfg1 = rd_cfg_dir().join("RustDesk.toml");
-        if let Ok(txt) = fs::read_to_string(cfg1) {
-            for line in txt.lines() {
-                let t = line.trim();
-                if let Some(rest) = t.strip_prefix("id") {
-                    let rest = rest.trim();
-                    if let Some(val) = rest.strip_prefix('=') {
-                        let clean = val.trim().trim_matches('\'').trim_matches('"');
-                        if clean.len() >= 6 && clean.chars().all(|c| c.is_ascii_digit()) {
-                            return clean.to_string();
-                        }
-                    }
                 }
             }
         }
@@ -883,9 +883,9 @@ mod win_agent {
                         } else if empty_since.is_none() {
                             empty_since = Some(last_prep);
                         }
-                        // Idle auto-stop: 60s after disconnect (or 180s if never connected) -> stop --server & wipe password
+                        // Idle auto-stop: 300s (5m) after disconnect (keep warm for rapid reconnects) -> stop --server & wipe password
                         if let Some(t0) = empty_since {
-                            let limit = if ever_connected { 60 } else { 180 };
+                            let limit = if ever_connected { 300 } else { 180 };
                             if t0.elapsed() >= Duration::from_secs(limit)
                                 && last_prep.elapsed() >= Duration::from_secs(limit)
                             {
@@ -923,17 +923,40 @@ mod win_agent {
         tokio::spawn(async move {
             let mut hit_ip = String::new();
             let mut first_sock = None;
-            for ip in &ips {
-                let addr = format!("{ip}:{rev_port}");
+            if ips.len() == 1 {
+                let addr = format!("{}:{rev_port}", ips[0]);
                 if let Ok(Ok(mut s)) =
                     timeout(Duration::from_millis(1000), TcpStream::connect(&addr)).await
                 {
                     let _ = s.set_nodelay(true);
                     if s.write_all(rev_token.as_bytes()).await.is_ok() {
-                        hit_ip = ip.clone();
+                        hit_ip = ips[0].clone();
                         first_sock = Some(s);
-                        break;
                     }
+                }
+            } else {
+                // Race all candidate caller LAN IPs concurrently so unreachable NICs never waste 1000ms
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, TcpStream)>(ips.len());
+                for ip in &ips {
+                    let ip_c = ip.clone();
+                    let tok_c = rev_token.clone();
+                    let tx_c = tx.clone();
+                    tokio::spawn(async move {
+                        let addr = format!("{ip_c}:{rev_port}");
+                        if let Ok(Ok(mut s)) =
+                            timeout(Duration::from_millis(1000), TcpStream::connect(&addr)).await
+                        {
+                            let _ = s.set_nodelay(true);
+                            if s.write_all(tok_c.as_bytes()).await.is_ok() {
+                                let _ = tx_c.send((ip_c, s)).await;
+                            }
+                        }
+                    });
+                }
+                drop(tx);
+                if let Some((ip, s)) = rx.recv().await {
+                    hit_ip = ip;
+                    first_sock = Some(s);
                 }
             }
             let Some(mut cur) = first_sock else {
@@ -1066,9 +1089,36 @@ mod win_agent {
             );
         }
 
+        // Kick off public IP detection concurrently if cache expired so it never blocks LAN/RevBridge /prep
+        let cached_pub = {
+            let st = state.lock().unwrap();
+            match st.pub_ts {
+                Some(ts) if ts.elapsed() < Duration::from_secs(300) && !st.pub_ip.is_empty() => {
+                    Some(st.pub_ip.clone())
+                }
+                _ => None,
+            }
+        };
+        let pub_task = if cached_pub.is_none() {
+            let srv_for_pub = srv_ip.clone();
+            let st_for_pub = state.clone();
+            Some(tokio::spawn(async move {
+                let ip = detect_public_ip(&srv_for_pub).await;
+                if !ip.is_empty() {
+                    let mut st = st_for_pub.lock().unwrap();
+                    st.pub_ip = ip.clone();
+                    st.pub_ts = Some(Instant::now());
+                }
+                ip
+            }))
+        } else {
+            None
+        };
+
         // Blocking unpack/spawn inside spawn_blocking so Tokio runtime stays responsive
         let st_block = state.clone();
         let rotate = req.rotate_pw;
+        let has_caller_lan = !req.caller_lan_ips.is_empty() && req.rev_port > 0;
         let srv_ip_b = srv_ip.clone();
         let srv_key_b = srv_key.clone();
         let prep_res = tokio::task::spawn_blocking(move || -> Result<(String, String, Vec<String>)> {
@@ -1102,7 +1152,7 @@ mod win_agent {
                     kill_stale_isolated_rustdesk(None);
                     let wait_free = Instant::now() + Duration::from_millis(1500);
                     while Instant::now() < wait_free && port_open_local(DIRECT_PORT) {
-                        std::thread::sleep(Duration::from_millis(100));
+                        std::thread::sleep(Duration::from_millis(60));
                     }
                 }
                 let child = Command::new(&exe)
@@ -1124,10 +1174,10 @@ mod win_agent {
                         break;
                     }
                     if port_open_local(DIRECT_PORT) {
-                        std::thread::sleep(Duration::from_millis(500));
+                        std::thread::sleep(Duration::from_millis(if has_caller_lan { 150 } else { 350 }));
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(120));
+                    std::thread::sleep(Duration::from_millis(40));
                 }
                 if !st_block.lock().unwrap().host_alive() {
                     return Err(anyhow!("便携远程桌面内核未能正常启动"));
@@ -1150,26 +1200,18 @@ mod win_agent {
             false
         };
 
-        let cached_pub = {
-            let st = state.lock().unwrap();
-            match st.pub_ts {
-                Some(ts) if ts.elapsed() < Duration::from_secs(180) && !st.pub_ip.is_empty() => {
-                    Some(st.pub_ip.clone())
-                }
-                _ => None,
-            }
-        };
         let pub_ip = match cached_pub {
             Some(ip) => ip,
-            None => {
-                let ip = detect_public_ip(&srv_ip).await;
-                if !ip.is_empty() {
-                    let mut st = state.lock().unwrap();
-                    st.pub_ip = ip.clone();
-                    st.pub_ts = Some(Instant::now());
+            None => match pub_task {
+                Some(t) => {
+                    let wait_ms = if rev_started { 120 } else { 1200 };
+                    match timeout(Duration::from_millis(wait_ms), t).await {
+                        Ok(Ok(ip)) => ip,
+                        _ => state.lock().unwrap().pub_ip.clone(),
+                    }
                 }
-                ip
-            }
+                None => String::new(),
+            },
         };
 
         json!({

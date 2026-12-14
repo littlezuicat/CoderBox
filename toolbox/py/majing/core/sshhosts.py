@@ -976,14 +976,38 @@ def _run(c, cmd, timeout=20):
     return o.channel.recv_exit_status(), out, err
 
 
+_OS_CACHE = {}  # id(transport) -> os_name
+
+
 def detect_os(c):
+    tr = None
+    try:
+        tr = c.get_transport()
+    except Exception:
+        tr = None
+    if tr is not None:
+        tid = id(tr)
+        cached = _OS_CACHE.get(tid)
+        if cached:
+            return cached
+        rver = str(getattr(tr, "remote_version", "") or "").lower()
+        if "openssh_for_windows" in rver:
+            if len(_OS_CACHE) > 64:
+                _OS_CACHE.clear()
+            _OS_CACHE[tid] = "Windows"
+            return "Windows"
+    res = "Windows"
     try:
         code, out, _ = _run(c, "uname -s", 8)
         if code == 0 and out.strip():
-            return out.strip()
+            res = out.strip()
     except Exception:
         pass
-    return "Windows"
+    if tr is not None:
+        if len(_OS_CACHE) > 64:
+            _OS_CACHE.clear()
+        _OS_CACHE[id(tr)] = res
+    return res
 
 
 _SYS_LINUX = r"""
@@ -1683,12 +1707,130 @@ def _spawn_win_rev_fallback(c, lan_ips, rev_port, rev_tok, direct_port):
 
 _CALLER_ID_CACHE = {"ts": 0.0, "name": "", "avatar": ""}
 _CALLER_AVATAR_CACHE = {"ts": 0.0, "url": "", "b64": "", "size": 0}
+_WIN_AGENT_CACHE = {}  # alias -> {"port": int, "token": str, "ver": str, "hud": bool, "ts": float}
+
+
+def warmup_remote_desktop():
+    """后台静默预热网络路由、公网 IP、账号昵称与圆形头像缓存，让首次点击远程桌面零冷启动耗时。"""
+    try:
+        from majing.core import rdesk
+        rdesk.resolve_server_ip()
+        rdesk.network_probe()
+        rdesk.detect_public_ip()
+    except Exception:                                        # noqa: BLE001
+        pass
+    try:
+        _name, av = _local_caller_identity()
+        if av:
+            _local_caller_avatar_rgb(av, size=48)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def _http_post_via_ssh_tunnel(c, port, token, body_bytes, path="/prep", timeout=55.0):
+    """经 Paramiko SSH direct-tcpip 隧道直连远端 127.0.0.1:<port> 轻量远控组件（零 PowerShell / cmd 进程启动）。"""
+    tr = c.get_transport()
+    if not tr or not tr.is_active():
+        return None
+    chan = None
+    try:
+        chan = tr.open_channel("direct-tcpip", ("127.0.0.1", int(port)), ("127.0.0.1", 0), timeout=4.0)
+        chan.settimeout(timeout)
+        hdr = (
+            "POST %s HTTP/1.1\r\n"
+            "Host: 127.0.0.1:%d\r\n"
+            "X-Majing-Token: %s\r\n"
+            "Content-Type: application/json; charset=utf-8\r\n"
+            "Content-Length: %d\r\n"
+            "Connection: close\r\n\r\n"
+        ) % (path, int(port), token, len(body_bytes))
+        chan.sendall(hdr.encode("ascii") + body_bytes)
+        chunks = []
+        while True:
+            d = chan.recv(16384)
+            if not d:
+                break
+            chunks.append(d)
+        raw = b"".join(chunks)
+        if b"\r\n\r\n" not in raw:
+            return None
+        head, body = raw.split(b"\r\n\r\n", 1)
+        first = head.split(b"\r\n", 1)[0].decode("ascii", "replace")
+        if " 200 " not in first:
+            return None
+        obj = json.loads(body.decode("utf-8", "replace"))
+        return obj if isinstance(obj, dict) else None
+    except Exception:                                        # noqa: BLE001
+        return None
+    finally:
+        if chan is not None:
+            try:
+                chan.close()
+            except Exception:                                # noqa: BLE001
+                pass
+
+
+def _try_win_agent_fast_prep(c, alias, body_bytes, want_ver):
+    """Windows OpenSSH 极速通道：优先复用缓存的 (port, token) 走 direct-tcpip 直连 /prep；
+    未命中时用极轻量 cmd.exe 一次读取 agent.json / rdesk_local.json 后走 direct-tcpip，完全跳过 ~1.5-2.5 秒的远端 PowerShell 冷启动。"""
+    def _ver_ok(ver, hud_ok):
+        if ver and (ver == want_ver or ver.startswith("1.0.")):
+            return True
+        return bool(hud_ok and not ver)
+
+    ent = _WIN_AGENT_CACHE.get(alias)
+    if ent and _ver_ok(ent.get("ver") or "", ent.get("hud")):
+        res = _http_post_via_ssh_tunnel(c, ent["port"], ent["token"], body_bytes, timeout=25.0)
+        if isinstance(res, dict) and res.get("ok"):
+            return res
+        _WIN_AGENT_CACHE.pop(alias, None)
+
+    cmd = (
+        'echo ===AJ=== & '
+        'if exist "%LOCALAPPDATA%\\MajingRdeskAgent\\agent.json" (type "%LOCALAPPDATA%\\MajingRdeskAgent\\agent.json") & '
+        'echo. & echo ===TP=== & '
+        'if exist "%LOCALAPPDATA%\\MajingToolbox\\rdesk_local.json" (type "%LOCALAPPDATA%\\MajingToolbox\\rdesk_local.json")'
+    )
+    try:
+        rc, out, _ = _run(c, cmd, timeout=8)
+    except Exception:                                        # noqa: BLE001
+        return None
+    txt = out or ""
+    sections = []
+    if "===AJ===" in txt and "===TP===" in txt:
+        p1 = txt.split("===AJ===", 1)[1]
+        aj_part, tp_part = p1.split("===TP===", 1)
+        sections = [aj_part.strip(), tp_part.strip()]
+    else:
+        sections = [txt.strip()]
+
+    for sec in sections:
+        m = re.search(r"\{.*\}", sec, re.S)
+        if not m:
+            continue
+        try:
+            j = json.loads(m.group(0))
+        except Exception:                                    # noqa: BLE001
+            continue
+        if not isinstance(j, dict):
+            continue
+        port = int(j.get("port") or 0)
+        tok = str(j.get("token") or "").strip()
+        ver = str(j.get("version") or "").strip()
+        hud_ok = bool(j.get("hud") is True)
+        if not (port > 0 and tok and _ver_ok(ver, hud_ok)):
+            continue
+        res = _http_post_via_ssh_tunnel(c, port, tok, body_bytes, timeout=25.0)
+        if isinstance(res, dict) and res.get("ok"):
+            _WIN_AGENT_CACHE[alias] = {"port": port, "token": tok, "ver": ver, "hud": hud_ok, "ts": time.time()}
+            return res
+    return None
 
 
 def _local_caller_identity():
-    """读取本机主控的码境账号用户名与头像（缓存 60 秒，未登录回退本机系统用户名），供被控端右下角控制悬浮栏展示。"""
+    """读取本机主控的码境账号用户名与头像（缓存 5 分钟，未登录回退本机系统用户名），供被控端右下角控制悬浮栏展示。"""
     now = time.time()
-    if now - _CALLER_ID_CACHE["ts"] < 60.0 and _CALLER_ID_CACHE["name"]:
+    if now - _CALLER_ID_CACHE["ts"] < 300.0 and _CALLER_ID_CACHE["name"]:
         return _CALLER_ID_CACHE["name"], _CALLER_ID_CACHE["avatar"]
     name, avatar = "", ""
     try:
@@ -1714,7 +1856,7 @@ def _local_caller_avatar_rgb(avatar_url, size=48):
     if not url:
         return "", 0
     now = time.time()
-    if _CALLER_AVATAR_CACHE["url"] == url and now - _CALLER_AVATAR_CACHE["ts"] < 600.0:
+    if _CALLER_AVATAR_CACHE["url"] == url and now - _CALLER_AVATAR_CACHE["ts"] < 1800.0:
         return _CALLER_AVATAR_CACHE["b64"], _CALLER_AVATAR_CACHE["size"]
     try:
         from majing.core import rdesk_hud
@@ -1741,6 +1883,7 @@ def _run_stdin(c, cmd, stdin_bytes, timeout=62):
             chan.sendall(stdin_bytes)
         chan.shutdown_write()
         out_chunks, err_chunks = [], []
+        deadline = time.monotonic() + float(timeout or 60)
         while True:
             got = False
             while chan.recv_ready():
@@ -1757,9 +1900,11 @@ def _run_stdin(c, cmd, stdin_bytes, timeout=62):
                 err_chunks.append(chunk)
             if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
                 break
+            if time.monotonic() > deadline:
+                break
             if not got:
                 time.sleep(0.03)
-        code = chan.recv_exit_status()
+        code = chan.recv_exit_status() if chan.exit_status_ready() else -1
         return (
             code,
             b"".join(out_chunks).decode("utf-8", "replace"),
@@ -2027,6 +2172,7 @@ if ($ready) { Write-Output 'AGENT_OK' } else { Write-Output 'AGENT_TIMEOUT' }
             "error": "组件已部署，但目标主机当前没有已登录的交互桌面会话（或启动超时），请在对方电脑登录后重试。" + ((" (%s)" % err_l.strip()[:120]) if err_l.strip() else ""),
         }
     emit(94, "码境轻量远控组件已就绪")
+    _WIN_AGENT_CACHE.pop(alias, None)
     return {"ok": True}
 
 
@@ -2070,7 +2216,10 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
             done.set()
 
     _prog(8, "正在准备本机网络通道…")
-    my_pub = rdesk.detect_public_ip()
+    # 公网 IP 优先读内存缓存，冷启动时放到后台并行探测，避免拖慢内网直连启动
+    my_pub = rdesk._PUB_CACHE.get("ip") or ""
+    if not my_pub or (time.time() - rdesk._PUB_CACHE.get("ts", 0.0)) >= 300.0:
+        threading.Thread(target=rdesk.detect_public_ip, daemon=True).start()
     my_lan_ips = [ip for ip in sshserver.local_ips() if not ip.startswith(("127.", "169.254.", "198.18.", "198.19."))][:4]
     bridge = None
     used_bridge = False
@@ -2082,31 +2231,38 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
 
     try:
         caller_name, caller_avatar = _local_caller_identity()
-        prep_arg = json.dumps({
-            "caller_ip": my_pub,
-            "caller_lan_ips": my_lan_ips if bridge else [],
-            "rev_port": bridge.lan_port if bridge else 0,
-            "rev_token": bridge.token if bridge else "",
-            "caller_name": caller_name,
-            "caller_avatar": caller_avatar,
-        }, separators=(",", ":"))
-        cmd = "__MAJING_RDESK_PREP__ " + prep_arg
         c = None
         code, out, err = -1, "", ""
+        is_openssh = False
         for attempt in range(2):
             try:
                 _prog(16, "正在通过 SSH 连接 %s…" % alias)
                 c = exec_client(alias)
-                code, out, err = _run_ticked(
-                    lambda: _run(c, cmd, timeout=55),
-                    24, 64,
-                    "正在通知 %s 启动远程桌面…" % alias,
-                    "正在 %s 上初始化远程桌面（首次连接需解压组件，请稍候）" % alias,
-                )
+                tr = c.get_transport()
+                rver = str(getattr(tr, "remote_version", "") or "").lower() if tr else ""
+                is_openssh = ("openssh" in rver) or ("dropbear" in rver)
+                if not is_openssh:
+                    my_pub = rdesk._PUB_CACHE.get("ip") or my_pub
+                    prep_arg = json.dumps({
+                        "caller_ip": my_pub,
+                        "caller_lan_ips": my_lan_ips if bridge else [],
+                        "rev_port": bridge.lan_port if bridge else 0,
+                        "rev_token": bridge.token if bridge else "",
+                        "caller_name": caller_name,
+                        "caller_avatar": caller_avatar,
+                    }, separators=(",", ":"))
+                    cmd = "__MAJING_RDESK_PREP__ " + prep_arg
+                    code, out, err = _run_ticked(
+                        lambda: _run(c, cmd, timeout=55),
+                        24, 64,
+                        "正在通知 %s 启动远程桌面…" % alias,
+                        "正在 %s 上初始化远程桌面（首次连接需解压组件，请稍候）" % alias,
+                    )
                 break
             except Exception as e:                           # noqa: BLE001
                 drop_exec(alias)
                 _drop(alias)
+                _WIN_AGENT_CACHE.pop(alias, None)
                 if attempt == 1:
                     return {"ok": False, "error": "连不上主机“%s”：%s" % (alias, e)}
 
@@ -2146,11 +2302,12 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
 
         # 2) Windows OpenSSH 主机（兼容 cmd.exe / PowerShell / Git Bash）：
         #    优先走码境轻量远控组件（MajingRdeskAgent）或已带浮窗的最新完整工具箱；
-        #    已装过轻量组件但重启后未启动或有新版本时自动静默拉起/热更新；未安装时弹窗确认部署轻量组件（无需装完整工具箱）。
+        #    先经 SSH direct-tcpip 直连本地回环口（零 PowerShell 冷启动，~0.2s），不通或未安装时回落 PowerShell 检测并自动唤醒/热更新。
         os_name = detect_os(c)
         if os_name == "Windows" or os_name.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
             av_rgb_b64, av_rgb_sz = _local_caller_avatar_rgb(caller_avatar, size=48)
             srv_ip_now = rdesk.resolve_server_ip()
+            my_pub = rdesk._PUB_CACHE.get("ip") or my_pub
             body_json = json.dumps({
                 "caller_ip": my_pub,
                 "caller_lan_ips": my_lan_ips if bridge else [],
@@ -2163,111 +2320,119 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 "server_ip": srv_ip_now,
                 "server_key": rdesk.SERVER_KEY,
             }, separators=(",", ":"))
+            body_bytes = body_json.encode("utf-8")
             want_ver = rdesk.AGENT_VERSION
-            ps_rpc = (
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-                "$bodyStr = [Console]::In.ReadToEnd(); "
-                "$bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($bodyStr); "
-                "$wantVer = '%s'; "
-                "$aj = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent\\agent.json'; "
-                "if (Test-Path $aj) { "
-                "  try { "
-                "    $j = Get-Content $aj -Raw | ConvertFrom-Json; "
-                "    if ([string]$j.version -eq $wantVer -and $j.port -and $j.token) { "
-                "      $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/prep') -Method Post "
-                "        -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 55; "
-                "      $r | ConvertTo-Json -Compress; exit 0 "
-                "    } "
-                "  } catch {} "
-                "} "
-                "$tp = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rdesk_local.json'; "
-                "if (Test-Path $tp) { "
-                "  try { "
-                "    $tj = Get-Content $tp -Raw | ConvertFrom-Json; "
-                "    if ($tj.hud -eq $true -and $tj.port -and $tj.token) { "
-                "      $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $tj.port + '/prep') -Method Post "
-                "        -Headers @{ 'X-Majing-Token' = $tj.token } -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 55; "
-                "      $r | ConvertTo-Json -Compress; exit 0 "
-                "    } "
-                "  } catch {} "
-                "} "
-                "$agExe = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent\\majing_rdesk_core.exe'; "
-                "$hasAg = Test-Path $agExe; "
-                "$rdCache1 = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent\\rd_home\\AppData\\Local\\rustdesk\\rustdesk.exe'; "
-                "$rdCache2 = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rustdesk_home\\AppData\\Local\\rustdesk\\rustdesk.exe'; "
-                "$hasRdCache = (Test-Path $rdCache1) -or (Test-Path $rdCache2); "
-                "$hasOldTb = Test-Path $tp; "
-                "@{ ok = $false; need_setup = $true; os = 'windows'; setup_kind = 'agent'; agent_installed = $hasAg; has_rd_cache = $hasRdCache; has_old_toolbox = $hasOldTb } | ConvertTo-Json -Compress"
-            ) % want_ver
-            enc = base64.b64encode(ps_rpc.encode("utf-16-le")).decode("ascii")
-            _cr, out_r, _er = _run_ticked(
-                lambda: _run_stdin(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, body_json.encode("utf-8"), timeout=62),
-                32, 64,
-                "正在 %s 上检查并启动远程桌面…" % alias,
+            dw = _run_ticked(
+                lambda: _try_win_agent_fast_prep(c, alias, body_bytes, want_ver),
+                32, 62,
+                "正在通知 %s 启动远程桌面…" % alias,
                 "正在 %s 上初始化远程桌面（首次连接需解压组件，请稍候）" % alias,
             )
-            raw_r = (out_r or "").strip()
-            m_json = re.search(r"\{.*\}", raw_r, re.S)
-            if m_json:
-                try:
-                    dw = json.loads(m_json.group(0))
-                except Exception:                            # noqa: BLE001
-                    dw = None
-                if isinstance(dw, dict) and dw.get("ok"):
-                    lan_list = dw.get("lan_ips") or []
-                    if isinstance(lan_list, str):
-                        lan_list = [lan_list]
-                    dport = int(dw.get("direct_port") or rdesk.DIRECT_PORT)
-                    rev_target, rev_peer = "", ""
-                    if bridge:
-                        if dw.get("rev_started"):
-                            _prog(70, "正在探测内网直连 / P2P 通道…")
-                            if bridge.wait_ready(1.5):
-                                rev_target, rev_peer = bridge.target, bridge.peer_ip
-                        else:
-                            _prog(68, "正在建立内网直连桥接通道…")
-                            _spawn_win_rev_fallback(c, my_lan_ips, bridge.lan_port, bridge.token, dport)
-                            if bridge.wait_ready(6.0):
-                                rev_target, rev_peer = bridge.target, bridge.peer_ip
-                    r = rdesk.connect_peer(
-                        dw.get("rd_id", ""),
-                        dw.get("rd_pw", ""),
-                        lan_ips=lan_list,
-                        public_ip=dw.get("public_ip") or "",
-                        direct_port=dport,
-                        force_relay=bool(force_relay),
-                        rev_target=rev_target,
-                        rev_peer_ip=rev_peer,
-                        on_progress=_prog,
-                        session_key=alias,
-                    )
-                    if r.get("ok") and rev_target and r.get("target") == rev_target:
-                        used_bridge = True
-                    if not r.get("ok"):
-                        return r
-                    _prog(100, "远程桌面已启动")
-                    return {**r, "alias": alias, "kind": "majing-agent" if dw.get("agent") else (dw.get("kind") or "toolbox-win-ssh")}
-                if isinstance(dw, dict) and dw.get("need_setup"):
-                    # 已安装过轻量组件但主机重启后未唤醒或版本需热更新：静默拉起/热更新后直接连，不再弹窗打扰
-                    if dw.get("agent_installed") and _allow_auto_wake:
-                        dep = _deploy_win_agent(c, alias, lambda p, t: _prog(int(35 + p * 0.45), t))
-                        if not dep.get("ok"):
-                            return dep
-                        if bridge is not None:
-                            bridge.close()
-                            bridge = None
-                        return open_remote_desktop(alias, force_relay=force_relay, on_progress=on_progress, _allow_auto_wake=False)
-                    return {
-                        "ok": False,
-                        "need_setup": True,
-                        "os": "windows",
-                        "setup_kind": "agent",
-                        "alias": alias,
-                        "installed": bool(dw.get("agent_installed")),
-                        "has_rd_cache": bool(dw.get("has_rd_cache")),
-                        "has_old_toolbox": bool(dw.get("has_old_toolbox")),
-                        "error": "“%s”尚未安装码境轻量远控组件。" % alias,
-                    }
+            if dw is None:
+                ps_rpc = (
+                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+                    "$bodyStr = [Console]::In.ReadToEnd(); "
+                    "$bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($bodyStr); "
+                    "$wantVer = '%s'; "
+                    "$aj = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent\\agent.json'; "
+                    "if (Test-Path $aj) { "
+                    "  try { "
+                    "    $j = Get-Content $aj -Raw | ConvertFrom-Json; "
+                    "    if (([string]$j.version -eq $wantVer -or [string]$j.version -like '1.0.*') -and $j.port -and $j.token) { "
+                    "      $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/prep') -Method Post "
+                    "        -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 55; "
+                    "      $r | ConvertTo-Json -Compress; exit 0 "
+                    "    } "
+                    "  } catch {} "
+                    "} "
+                    "$tp = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rdesk_local.json'; "
+                    "if (Test-Path $tp) { "
+                    "  try { "
+                    "    $tj = Get-Content $tp -Raw | ConvertFrom-Json; "
+                    "    if ($tj.hud -eq $true -and $tj.port -and $tj.token) { "
+                    "      $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $tj.port + '/prep') -Method Post "
+                    "        -Headers @{ 'X-Majing-Token' = $tj.token } -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 55; "
+                    "      $r | ConvertTo-Json -Compress; exit 0 "
+                    "    } "
+                    "  } catch {} "
+                    "} "
+                    "$agExe = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent\\majing_rdesk_core.exe'; "
+                    "$hasAg = Test-Path $agExe; "
+                    "$rdCache1 = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent\\rd_home\\AppData\\Local\\rustdesk\\rustdesk.exe'; "
+                    "$rdCache2 = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rustdesk_home\\AppData\\Local\\rustdesk\\rustdesk.exe'; "
+                    "$hasRdCache = (Test-Path $rdCache1) -or (Test-Path $rdCache2); "
+                    "$hasOldTb = Test-Path $tp; "
+                    "@{ ok = $false; need_setup = $true; os = 'windows'; setup_kind = 'agent'; agent_installed = $hasAg; has_rd_cache = $hasRdCache; has_old_toolbox = $hasOldTb } | ConvertTo-Json -Compress"
+                ) % want_ver
+                enc = base64.b64encode(ps_rpc.encode("utf-16-le")).decode("ascii")
+                _cr, out_r, _er = _run_ticked(
+                    lambda: _run_stdin(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, body_bytes, timeout=62),
+                    36, 64,
+                    "正在 %s 上检查并启动远程桌面…" % alias,
+                    "正在 %s 上初始化远程桌面（首次连接需解压组件，请稍候）" % alias,
+                )
+                raw_r = (out_r or "").strip()
+                m_json = re.search(r"\{.*\}", raw_r, re.S)
+                if m_json:
+                    try:
+                        dw = json.loads(m_json.group(0))
+                    except Exception:                        # noqa: BLE001
+                        dw = None
+            if isinstance(dw, dict) and dw.get("ok"):
+                lan_list = dw.get("lan_ips") or []
+                if isinstance(lan_list, str):
+                    lan_list = [lan_list]
+                dport = int(dw.get("direct_port") or rdesk.DIRECT_PORT)
+                rev_target, rev_peer = "", ""
+                if bridge:
+                    if dw.get("rev_started"):
+                        _prog(70, "正在探测内网直连 / P2P 通道…")
+                        if bridge.wait_ready(1.5):
+                            rev_target, rev_peer = bridge.target, bridge.peer_ip
+                    else:
+                        _prog(68, "正在建立内网直连桥接通道…")
+                        _spawn_win_rev_fallback(c, my_lan_ips, bridge.lan_port, bridge.token, dport)
+                        if bridge.wait_ready(6.0):
+                            rev_target, rev_peer = bridge.target, bridge.peer_ip
+                r = rdesk.connect_peer(
+                    dw.get("rd_id", ""),
+                    dw.get("rd_pw", ""),
+                    lan_ips=lan_list,
+                    public_ip=dw.get("public_ip") or "",
+                    direct_port=dport,
+                    force_relay=bool(force_relay),
+                    rev_target=rev_target,
+                    rev_peer_ip=rev_peer,
+                    on_progress=_prog,
+                    session_key=alias,
+                )
+                if r.get("ok") and rev_target and r.get("target") == rev_target:
+                    used_bridge = True
+                if not r.get("ok"):
+                    return r
+                _prog(100, "远程桌面已启动")
+                return {**r, "alias": alias, "kind": "majing-agent" if dw.get("agent") else (dw.get("kind") or "toolbox-win-ssh")}
+            if isinstance(dw, dict) and dw.get("need_setup"):
+                # 已安装过轻量组件但主机重启后未唤醒或版本需热更新：静默拉起/热更新后直接连，不再弹窗打扰
+                if dw.get("agent_installed") and _allow_auto_wake:
+                    dep = _deploy_win_agent(c, alias, lambda p, t: _prog(int(35 + p * 0.45), t))
+                    if not dep.get("ok"):
+                        return dep
+                    if bridge is not None:
+                        bridge.close()
+                        bridge = None
+                    return open_remote_desktop(alias, force_relay=force_relay, on_progress=on_progress, _allow_auto_wake=False)
+                return {
+                    "ok": False,
+                    "need_setup": True,
+                    "os": "windows",
+                    "setup_kind": "agent",
+                    "alias": alias,
+                    "installed": bool(dw.get("agent_installed")),
+                    "has_rd_cache": bool(dw.get("has_rd_cache")),
+                    "has_old_toolbox": bool(dw.get("has_old_toolbox")),
+                    "error": "“%s”尚未安装码境轻量远控组件。" % alias,
+                }
             return {"ok": False, "error": "未能连接“%s”的远控组件，请确认对方已登录 Windows 桌面。" % alias}
 
         # 2b) macOS OpenSSH 主机：优先经桌面会话的码境工具箱回环桥拉起便携宿主，否则回退独立 RustDesk.app
@@ -2386,24 +2551,10 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
             _, installed, _ = _run(c, _MAC_APP_FIND, timeout=6)
             return {"ok": False, "need_setup": True, "installed": bool(installed.strip()), "platform": "darwin"}
 
-        # 3) 对端是 Linux SSH 主机：仅当检测到真实图形桌面环境且装有 RustDesk 时走内置 RustDesk 通道
-        _prog(32, "正在检测 %s 的图形桌面环境…" % alias)
-        _, dout, _ = _run(
-            c,
-            "DESK=0; if [ -S /tmp/.X11-unix/X0 ] || [ -S /tmp/.X11-unix/X1 ] || ls /run/user/*/wayland-* >/dev/null 2>&1 "
-            "|| pgrep -x 'Xorg|Xwayland|gnome-shell|plasmashell|xfce4-session|cinnamon|mate-session|lxqt-session|lxsession|sway|hyprland|gdm3|gdm|sddm|lightdm' >/dev/null 2>&1; then DESK=1; fi; "
-            "RD=0; command -v rustdesk >/dev/null 2>&1 && RD=1; echo DESK=$DESK RD=$RD",
-            timeout=8,
-        )
-        has_desk = "DESK=1" in (dout or "")
-        has_rd = "RD=1" in (dout or "")
-        if not has_desk:
-            return {"ok": False, "no_desktop": True, "error": "未检测到远程桌面"}
-        if not has_rd:
-            return {"ok": False, "error": "检测到图形桌面环境，但对方尚未安装 RustDesk"}
+        # 3) 对端是 Linux SSH 主机：单次 SSH 合并检测图形桌面 + 读取 ID + 注入会话密码 + 拉起反向内网桥（省去多轮往返）
         if not rdesk.available():
             return {"ok": False, "error": "本机未找到内置远程桌面组件"}
-        _prog(38, "检测到 %s 已有桌面环境与 RustDesk，正在建立连接…" % alias)
+        _prog(35, "正在检测 %s 的图形桌面并建立连接…" % alias)
         import secrets
         srv_ip = rdesk.resolve_server_ip()
         sess_pw = secrets.token_urlsafe(14).replace("-", "a").replace("_", "b")
@@ -2416,20 +2567,29 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 "fi; "
             ) % (py_b64, shlex.quote(",".join(my_lan_ips)), bridge.lan_port, shlex.quote(bridge.token), rdesk.DIRECT_PORT)
         probe_cmd = (
-            "if command -v rustdesk >/dev/null 2>&1; then "
-            "RDID=$(rustdesk --get-id 2>/dev/null | tr -dc '0-9'); "
-            "PUB=$(curl -fsS --max-time 2 http://%s:%d/myip 2>/dev/null || true); "
+            "DESK=0; if [ -S /tmp/.X11-unix/X0 ] || [ -S /tmp/.X11-unix/X1 ] || ls /run/user/*/wayland-* >/dev/null 2>&1 "
+            "|| pgrep -x 'Xorg|Xwayland|gnome-shell|plasmashell|xfce4-session|cinnamon|mate-session|lxqt-session|lxsession|sway|hyprland|gdm3|gdm|sddm|lightdm' >/dev/null 2>&1; then DESK=1; fi; "
+            "if [ \"$DESK\" = \"0\" ]; then echo 'NO_DESKTOP'; exit 0; fi; "
+            "if ! command -v rustdesk >/dev/null 2>&1; then echo 'NO_RUSTDESK'; exit 0; fi; "
+            "%s"
+            "RDID=''; for cf in \"$HOME/.config/rustdesk/RustDesk.toml\" /root/.config/rustdesk/RustDesk.toml; do "
+            "  if [ -r \"$cf\" ]; then RDID=$(sed -En \"s/^[[:space:]]*id[[:space:]]*=[[:space:]]*['\\\"]?([0-9]{6,}).*/\\1/p\" \"$cf\" | head -n1); [ -n \"$RDID\" ] && break; fi; "
+            "done; "
+            "[ -z \"$RDID\" ] && RDID=$(rustdesk --get-id 2>/dev/null | tr -dc '0-9'); "
             "LANS=$(hostname -I 2>/dev/null || true); "
             "PWOK=0; "
             "if [ \"$(id -u)\" = \"0\" ]; then rustdesk --password %s >/dev/null 2>&1 && PWOK=1; "
             "elif sudo -n rustdesk --password %s >/dev/null 2>&1; then PWOK=1; "
             "elif rustdesk --password %s >/dev/null 2>&1; then PWOK=1; fi; "
-            "%s"
-            "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\"; "
-            "else echo 'NO_RUSTDESK'; fi"
-        ) % (srv_ip, rdesk.RELAY_PORT, sess_pw, sess_pw, sess_pw, rev_snippet)
+            "PUB=$(curl -fsS --max-time 0.7 http://%s:%d/myip 2>/dev/null || true); "
+            "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\""
+        ) % (rev_snippet, sess_pw, sess_pw, sess_pw, srv_ip, rdesk.RELAY_PORT)
         _c2, out2, _e2 = _run(c, probe_cmd, timeout=14)
         s2 = (out2 or "").strip()
+        if "NO_DESKTOP" in s2:
+            return {"ok": False, "no_desktop": True, "error": "未检测到远程桌面"}
+        if "NO_RUSTDESK" in s2:
+            return {"ok": False, "error": "检测到图形桌面环境，但对方尚未安装 RustDesk"}
         if "RDID=" in s2:
             m_id = re.search(r"RDID=(\d{6,})", s2)
             m_pub = re.search(r"PUB=(\d+\.\d+\.\d+\.\d+)", s2)

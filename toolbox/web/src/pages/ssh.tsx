@@ -1638,12 +1638,9 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                     </span></Tooltip>
                   </>
                 ) : (
-                  <>
-                    <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
-                      <Button size="small" color="inherit" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}>{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</Button>
-                    </span></Tooltip>
-                    <Tooltip title="在系统终端里打开"><IconButton size="small" onClick={() => api.open_terminal(cur.alias, CUR_DIR[cur.alias] || '')}><TerminalOutlined fontSize="small" /></IconButton></Tooltip>
-                  </>
+                  <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
+                    <Button size="small" color="inherit" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none' }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}>{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</Button>
+                  </span></Tooltip>
                 )}
               </Box>
               {rdBusy[cur.alias] && (
@@ -1715,7 +1712,6 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                   {Boolean(deskSessions[cur.alias] || rdBusy[cur.alias] || (sysInfo?.ok && (!sysInfo.alias || sysInfo.alias === cur.alias) && (sysInfo.hasDesktop === true || sysInfo.family === 'windows' || sysInfo.family === 'macos'))) && (
                     <Tooltip title="打开内置远程桌面"><span><IconButton size="small" disabled={!!rdBusy[cur.alias]} onClick={() => openDesktop(cur.alias)}>{rdBusy[cur.alias] ? <CircularProgress size={16} /> : <DesktopWindowsOutlined fontSize="small" />}</IconButton></span></Tooltip>
                   )}
-                  <Tooltip title="在系统终端里打开"><IconButton size="small" onClick={() => api.open_terminal(cur.alias, CUR_DIR[cur.alias] || '')}><TerminalOutlined fontSize="small" /></IconButton></Tooltip>
                 </>}
               </Box>
               {rdBusy[cur.alias] && (

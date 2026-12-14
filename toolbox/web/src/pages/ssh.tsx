@@ -1598,7 +1598,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
                       ? '公网直连（速度慢，请将两台设备处于同一局域网下可以显著提升速度）'
                       : '公网 P2P 直连'
                   const detail = [
-                    isLan ? '局域网内网直连' : isRelay ? '公网中转连接' : '公网 P2P 直连',
+                    isLan ? '局域网源头高清（Best 码率 · 物理像素渲染）' : isRelay ? '公网中转 · AMD FSR 1.0 实时超分锐化' : '公网 P2P · AMD FSR 1.0 实时超分锐化',
                     ds.peer_ip,
                     ds.codec,
                     ds.res,

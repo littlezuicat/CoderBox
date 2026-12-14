@@ -12,10 +12,10 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use base::protos::message::{
-    message, misc, option_message, supported_decoding, video_frame, Clipboard, ClipboardFormat,
-    ControlKey, EncodedVideoFrames, Hash, ImageQuality, KeyEvent, KeyboardMode, LoginRequest,
-    Message, Misc, MouseEvent, OptionMessage, PublicKey, SupportedDecoding, SwitchDisplay,
-    TestDelay,
+    message, misc, option_message, supported_decoding, video_frame, Chroma, Clipboard,
+    ClipboardFormat, CodecAbility, ControlKey, EncodedVideoFrames, Hash, ImageQuality, KeyEvent,
+    KeyboardMode, LoginRequest, Message, Misc, MouseEvent, OptionMessage, PublicKey,
+    SupportedDecoding, SwitchDisplay, TestDelay,
 };
 use base64::Engine as _;
 use bytes::Bytes;
@@ -429,7 +429,7 @@ async fn connect_rustdesk(cfg: &Config) -> Result<(RdStream, &'static str, Strin
     }
 }
 
-fn build_login_request(cfg: &Config, hash: &Hash) -> Message {
+fn build_login_request(cfg: &Config, hash: &Hash, is_lan: bool) -> Message {
     let pw_bytes = if cfg.password.is_empty() {
         Vec::new()
     } else {
@@ -443,17 +443,41 @@ fn build_login_request(cfg: &Config, hash: &Hash) -> Message {
         h2.finalize().to_vec()
     };
 
-    let dec = SupportedDecoding {
-        ability_vp9: 1,
-        ability_vp8: 1,
-        ability_h264: 1,
-        ability_av1: 1,
-        ability_h265: 0,
-        prefer: supported_decoding::PreferCodec::VP9.into(),
-        ..Default::default()
+    let dec = if is_lan {
+        SupportedDecoding {
+            ability_vp9: 1,
+            ability_vp8: 1,
+            ability_h264: 1,
+            ability_av1: 1,
+            ability_h265: 0,
+            prefer: supported_decoding::PreferCodec::VP9.into(),
+            i444: MessageField::some(CodecAbility {
+                vp9: true,
+                av1: true,
+                ..Default::default()
+            }),
+            prefer_chroma: Chroma::I444.into(),
+            ..Default::default()
+        }
+    } else {
+        SupportedDecoding {
+            ability_vp9: 1,
+            ability_vp8: 1,
+            ability_h264: 1,
+            ability_av1: 1,
+            ability_h265: 0,
+            prefer: supported_decoding::PreferCodec::VP9.into(),
+            prefer_chroma: Chroma::I420.into(),
+            ..Default::default()
+        }
     };
     let opt = OptionMessage {
-        image_quality: ImageQuality::Balanced.into(),
+        image_quality: if is_lan {
+            ImageQuality::Best.into()
+        } else {
+            ImageQuality::Balanced.into()
+        },
+        custom_fps: if is_lan { 60 } else { 0 },
         show_remote_cursor: option_message::BoolOption::Yes.into(),
         disable_audio: option_message::BoolOption::Yes.into(),
         disable_clipboard: option_message::BoolOption::No.into(),
@@ -524,6 +548,8 @@ enum ClientCmd {
     CtrlAltDel,
     #[serde(rename = "quality")]
     Quality { level: String },
+    #[serde(rename = "chroma")]
+    Chroma { chroma: String },
 }
 
 fn cmd_to_rd_message(cmd: ClientCmd) -> Message {
@@ -629,6 +655,38 @@ fn cmd_to_rd_message(cmd: ClientCmd) -> Message {
             });
             msg.set_misc(m);
         }
+        ClientCmd::Chroma { chroma } => {
+            let use_444 = chroma.eq_ignore_ascii_case("i444");
+            let dec = SupportedDecoding {
+                ability_vp9: 1,
+                ability_vp8: 1,
+                ability_h264: 1,
+                ability_av1: 1,
+                ability_h265: 0,
+                prefer: supported_decoding::PreferCodec::VP9.into(),
+                i444: if use_444 {
+                    MessageField::some(CodecAbility {
+                        vp9: true,
+                        av1: true,
+                        ..Default::default()
+                    })
+                } else {
+                    MessageField::none()
+                },
+                prefer_chroma: if use_444 {
+                    Chroma::I444.into()
+                } else {
+                    Chroma::I420.into()
+                },
+                ..Default::default()
+            };
+            let mut m = Misc::new();
+            m.set_option(OptionMessage {
+                supported_decoding: MessageField::some(dec),
+                ..Default::default()
+            });
+            msg.set_misc(m);
+        }
     }
     msg
 }
@@ -714,7 +772,7 @@ async fn handle_ws_session(
                 let Ok(msg) = Message::parse_from_bytes(&bytes) else { continue; };
                 match msg.union {
                     Some(message::Union::Hash(h)) => {
-                        let lr = build_login_request(&cfg, &h);
+                        let lr = build_login_request(&cfg, &h, mode == "lan");
                         if let Err(e) = rd.send(&lr).await {
                             let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":format!("发送登录认证失败：{e}")}).to_string().into())).await;
                             break;

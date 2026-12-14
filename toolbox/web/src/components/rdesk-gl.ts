@@ -284,6 +284,20 @@ function linkProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string): 
   return prog
 }
 
+function parseHexRgb(hex: string): [number, number, number] {
+  const s = (hex || '').trim().replace(/^#/, '')
+  if (s.length === 6) {
+    const n = parseInt(s, 16)
+    if (!Number.isNaN(n)) return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]
+  } else if (s.length === 3) {
+    const r = parseInt(s[0] + s[0], 16)
+    const g = parseInt(s[1] + s[1], 16)
+    const b = parseInt(s[2] + s[2], 16)
+    if (!Number.isNaN(r + g + b)) return [r / 255, g / 255, b / 255]
+  }
+  return [0.9608, 0.9608, 0.9608]
+}
+
 export class RdeskGlRenderer {
   private gl: WebGL2RenderingContext | null = null
   private ctx2d: CanvasRenderingContext2D | null = null
@@ -295,6 +309,8 @@ export class RdeskGlRenderer {
   private easuH = 0
   private srcW = 0
   private srcH = 0
+  private bgHex = '#F5F5F5'
+  private bgRgb: [number, number, number] = [0.9608, 0.9608, 0.9608]
 
   private progLan: WebGLProgram | null = null
   private uLanSrc: WebGLUniformLocation | null = null
@@ -313,8 +329,10 @@ export class RdeskGlRenderer {
   public readonly canvas: HTMLCanvasElement
   public readonly isWebGL2: boolean
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, bgHex = '#F5F5F5') {
     this.canvas = canvas
+    this.bgHex = bgHex
+    this.bgRgb = parseHexRgb(bgHex)
     let gl: WebGL2RenderingContext | null = null
     try {
       gl = canvas.getContext('webgl2', {
@@ -414,6 +432,12 @@ export class RdeskGlRenderer {
     return { vx, vy, vw, vh }
   }
 
+  public setBackground(hex: string) {
+    if (!hex || hex === this.bgHex) return
+    this.bgHex = hex
+    this.bgRgb = parseHexRgb(hex)
+  }
+
   public uploadAndDraw(frame: any, fw: number, fh: number, mode: GlRenderMode) {
     this.srcW = fw
     this.srcH = fh
@@ -423,7 +447,7 @@ export class RdeskGlRenderer {
     if (!this.gl) {
       const ctx = this.ctx2d
       if (!ctx) return
-      ctx.fillStyle = '#0f172a'
+      ctx.fillStyle = this.bgHex
       ctx.fillRect(0, 0, cw, ch)
       ctx.imageSmoothingEnabled = true
       ctx.imageSmoothingQuality = 'high'
@@ -444,13 +468,14 @@ export class RdeskGlRenderer {
     if (!gl || !this.srcW || !this.srcH || !this.vao) return
     const { cw, ch } = this.syncCanvasSize()
     const { vx, vy, vw, vh } = this.computeViewport(cw, ch, this.srcW, this.srcH)
+    const [br, bg, bb] = this.bgRgb
 
     gl.bindVertexArray(this.vao)
 
     if (mode === 'lan') {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, cw, ch)
-      gl.clearColor(0.0588, 0.0902, 0.1647, 1.0)
+      gl.clearColor(br, bg, bb, 1.0)
       gl.clear(gl.COLOR_BUFFER_BIT)
       gl.viewport(vx, vy, vw, vh)
       gl.useProgram(this.progLan)
@@ -476,7 +501,7 @@ export class RdeskGlRenderer {
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.viewport(0, 0, cw, ch)
-    gl.clearColor(0.0588, 0.0902, 0.1647, 1.0)
+    gl.clearColor(br, bg, bb, 1.0)
     gl.clear(gl.COLOR_BUFFER_BIT)
     gl.viewport(vx, vy, vw, vh)
     gl.useProgram(this.progRcas)

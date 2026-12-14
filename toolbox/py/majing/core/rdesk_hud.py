@@ -10,7 +10,6 @@ import ctypes
 import io
 import json
 import os
-import signal
 import struct
 import subprocess
 import sys
@@ -1224,7 +1223,7 @@ def _hide_mac_hud():
         try:
             pid = int(open(pid_path).read().strip())
             if pid > 0:
-                os.kill(pid, signal.SIGTERM)
+                os.kill(pid, 15)  # SIGTERM
         except Exception:
             pass
 

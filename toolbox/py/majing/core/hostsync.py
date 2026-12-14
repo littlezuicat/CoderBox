@@ -565,6 +565,7 @@ class Monitor:
         self._error = ""
         self._count = 0
         self._lock = threading.Lock()
+        self._run_lock = threading.Lock()
         self._debounce = None
 
     def start(self, emit):
@@ -625,40 +626,43 @@ class Monitor:
         except Exception:                                    # noqa: BLE001
             pass
 
-    def _run_once(self):
+    def _run_once(self, wait=False):
         if not account.token():
             return None
-        with self._lock:
-            if self._busy:
-                return None
-            self._busy = True
-        self._emit_status()
+        if not self._run_lock.acquire(blocking=wait):
+            return None
         try:
-            r = _sync_once()
             with self._lock:
-                self._error = ""
-                self._count = int(r.get("count") or 0)
-            if r.get("changed") or r.get("key_changed"):
-                try:
-                    self._emit("hosts:synced", {
-                        "count": r.get("count", 0),
-                        "rev": r.get("rev", 0),
-                        "last_ok": r.get("last_ok", 0),
-                        "key_changed": bool(r.get("key_changed")),
-                    })
-                except Exception:                            # noqa: BLE001
-                    pass
-            return r
-        except Exception as e:                               # noqa: BLE001
-            msg = str(e)
-            log.info("自动同步 SSH 设备失败：%s", msg)
-            with self._lock:
-                self._error = msg
-            return {"ok": False, "error": msg}
-        finally:
-            with self._lock:
-                self._busy = False
+                self._busy = True
             self._emit_status()
+            try:
+                r = _sync_once()
+                with self._lock:
+                    self._error = ""
+                    self._count = int(r.get("count") or 0)
+                if r.get("changed") or r.get("key_changed"):
+                    try:
+                        self._emit("hosts:synced", {
+                            "count": r.get("count", 0),
+                            "rev": r.get("rev", 0),
+                            "last_ok": r.get("last_ok", 0),
+                            "key_changed": bool(r.get("key_changed")),
+                        })
+                    except Exception:                        # noqa: BLE001
+                        pass
+                return r
+            except Exception as e:                           # noqa: BLE001
+                msg = str(e)
+                log.info("自动同步 SSH 设备失败：%s", msg)
+                with self._lock:
+                    self._error = msg
+                return {"ok": False, "error": msg}
+            finally:
+                with self._lock:
+                    self._busy = False
+                self._emit_status()
+        finally:
+            self._run_lock.release()
 
     def _loop(self):
         time.sleep(3)
@@ -690,7 +694,7 @@ def enable(password="", confirm=None):
 
 
 def sync_now():
-    r = monitor._run_once()
+    r = monitor._run_once(wait=True)
     if r and r.get("ok"):
         return {"ok": True, "count": r.get("count", 0), "last_ok": r.get("last_ok", 0), "message": "同步完成（共 %d 台主机）" % r.get("count", 0)}
     raise HostSyncError((r or {}).get("error") or "请先登录码境账号。")

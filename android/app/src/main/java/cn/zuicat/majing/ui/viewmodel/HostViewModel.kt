@@ -53,10 +53,10 @@ class HostViewModel : ViewModel() {
     }
 
     fun probeAll() {
-        val list = _uiState.value.hosts
-        if (list.isEmpty()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isProbing = true) }
+            HostRepository.syncAuto()
+            val list = HostRepository.getAll()
             list.map { h ->
                 async { probeOneInternal(h) }
             }.awaitAll()

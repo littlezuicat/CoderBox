@@ -1321,7 +1321,14 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
     if (addr) setChk((c) => ({ ...c, [alias]: { st: 'ok', via: addr.via ?? c[alias]?.via, ms: c[alias]?.ms, internal: !!addr.internal, addr: { host: addr.host, port: addr.port }, t: Date.now() / 1000 } }))      // 文件页连上了就直接标绿，并显示实际在用的地址（内网超时自动走了公网）
     else if (cur?.st !== 'ok' && cur?.st !== 'checking') checkOne(alias)
   }
-  const refresh = async () => { const l = await load(); if (l) checkAll(l) }          // 只有点刷新按钮才会全量测试连通性
+  const refresh = async () => {
+    if (refreshing) return
+    setRefreshing(true)
+    try { await api.host_sync_now() } catch { /* 未登录或离线时照常刷新本地列表 */ }
+    const l = await load()
+    if (l) checkAll(l)
+    else setRefreshing(false)
+  }          // 点刷新按钮：主动触发一次云同步，再全量测试连通性
   const hostsRef = useRef(hosts); hostsRef.current = hosts
   // 进入页面就测一遍；停留期间每 45 秒静默复测一次，状态变了点会自己变色
   useEffect(() => {
@@ -1411,7 +1418,7 @@ export default function SshPage({ active, ide }: { active?: boolean; ide?: boole
   sortedRef.current = sorted
   const cur = hosts.find((h) => h.alias === sel)
 
-  const hostActions = <Box sx={{ display: 'flex' }}>{ide && <><Tooltip title="共享设备"><IconButton size="small" onClick={() => setShareOpen(true)}><PeopleBadge n={people}><ShareOutlined fontSize="small" color={share.on ? 'success' : 'inherit'} /></PeopleBadge></IconButton></Tooltip><Tooltip title="添加主机"><IconButton size="small" onClick={() => setDlg({ host: null })}><AddRounded fontSize="small" /></IconButton></Tooltip></>}<Tooltip title="测试连接"><span><IconButton size="small" disabled={refreshing} onClick={refresh}><RefreshRounded fontSize="small" /></IconButton></span></Tooltip></Box>
+  const hostActions = <Box sx={{ display: 'flex' }}>{ide && <><Tooltip title="共享设备"><IconButton size="small" onClick={() => setShareOpen(true)}><PeopleBadge n={people}><ShareOutlined fontSize="small" color={share.on ? 'success' : 'inherit'} /></PeopleBadge></IconButton></Tooltip><Tooltip title="添加主机"><IconButton size="small" onClick={() => setDlg({ host: null })}><AddRounded fontSize="small" /></IconButton></Tooltip></>}<Tooltip title="同步并测试连接"><span><IconButton size="small" disabled={refreshing} onClick={refresh}><RefreshRounded fontSize="small" sx={refreshing ? { animation: 'mj-spin 0.9s linear infinite', '@keyframes mj-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } } : undefined} /></IconButton></span></Tooltip></Box>
   const hostBody = (
           <>
             {hosts.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', py: 2 }}>还没有主机</Typography>}

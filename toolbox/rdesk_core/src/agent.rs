@@ -8,7 +8,7 @@
 //!   - Built-in async Reverse LAN Bridge (`rev_connector`) for 60–100+ Mbps cross-router campus LAN
 //!   - Automatic screen keep-awake during active sessions + 60s idle auto-stop & password wipe
 
-pub const AGENT_VERSION: &str = "1.1.1";
+pub const AGENT_VERSION: &str = "1.1.2";
 
 /// 给 --hud-demo 用：和代理一样设成每显示器 DPI 感知（否则悬浮窗按 1 倍画）
 pub fn init_process_for_demo() {

@@ -11,6 +11,7 @@
 //! genuine RustDesk protobuf `Message` frames.
 
 mod agent;
+mod brand_vec;
 mod h264sps;
 mod hud;
 
@@ -1509,6 +1510,12 @@ async fn main() -> Result<()> {
     }
     if args.iter().any(|a| a == "--agent") {
         return agent::run_agent().await;
+    }
+    // 工具箱进程显示被控端悬浮窗：标准输入收指令、标准输出报「断开」（见 hud::serve_stdin）
+    if args.iter().any(|a| a == "--hud-serve") {
+        agent::init_process_for_demo();
+        hud::serve_stdin();
+        return Ok(());
     }
     // 测试用：弹出被控端悬浮窗几秒看样子（--hud-demo [秒数] [用户名]），不连任何东西
     if let Some(i) = args.iter().position(|a| a == "--hud-demo") {

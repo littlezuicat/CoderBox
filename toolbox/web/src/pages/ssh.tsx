@@ -1786,7 +1786,24 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     }
     const hostObj = hostsRef.current.find((h) => h.alias === alias)
     const displayName = hostObj?.remark || alias
-    // 桌面端在独立新窗口中弹出远程桌面（带码境图标），主窗口保留主机列表/文件/终端
+    // 桌面端在独立新窗口中弹出远程桌面（带码境图标），主窗口保留主机列表/文件/终端；
+    // 若新窗口因环境异常创建失败，给出精确报错并自动回退到主窗口内嵌远控，绝不阻断使用
+    const openEmbeddedFallback = () => {
+      setDeskClosing((m) => (m[alias] ? { ...m, [alias]: false } : m))
+      setDeskSessions((m) => ({
+        ...m,
+        [alias]: {
+          alias,
+          proto: 'rustdesk',
+          kind: r.kind,
+          mode: r.mode,
+          ws_url: r.ws_url,
+          peer_ip: r.peer_ip || '',
+          tempShare: false,
+        },
+      }))
+      setDeskView((m) => ({ ...m, [alias]: true }))
+    }
     if ((window as any).pywebview?.api) {
       setDeskPopWins((m) => ({ ...m, [alias]: true }))
       api.rdesk_open_window(alias, {
@@ -1800,30 +1817,19 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
       }).then((wr: any) => {
         if (wr && wr.ok === false) {
           setDeskPopWins((m) => { const n = { ...m }; delete n[alias]; return n })
-          setRdToast(wr.error || '弹出远程桌面窗口失败')
+          setRdToast(`${wr.error || '弹出远程桌面窗口失败'}（已自动回退内嵌显示）`)
           api.log_js('error', `[rdesk] rdesk_open_window failed: ${JSON.stringify(wr)}`).catch(() => {})
+          openEmbeddedFallback()
         }
       }).catch((e: any) => {
         setDeskPopWins((m) => { const n = { ...m }; delete n[alias]; return n })
-        setRdToast(e?.message || '弹出远程桌面窗口失败')
+        setRdToast(`${e?.message || '弹出远程桌面窗口失败'}（已自动回退内嵌显示）`)
         api.log_js('error', `[rdesk] rdesk_open_window threw: ${String(e)}`).catch(() => {})
+        openEmbeddedFallback()
       })
       return true
     }
-    setDeskClosing((m) => (m[alias] ? { ...m, [alias]: false } : m))
-    setDeskSessions((m) => ({
-      ...m,
-      [alias]: {
-        alias,
-        proto: 'rustdesk',
-        kind: r.kind,
-        mode: r.mode,
-        ws_url: r.ws_url,
-        peer_ip: r.peer_ip || '',
-        tempShare: false,
-      },
-    }))
-    setDeskView((m) => ({ ...m, [alias]: true }))
+    openEmbeddedFallback()
     return true
   }
   // 一键打开/聚焦这台主机的独立远程桌面窗口（也可双击左侧主机卡片触发）

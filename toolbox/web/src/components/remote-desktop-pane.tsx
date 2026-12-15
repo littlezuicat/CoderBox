@@ -418,6 +418,7 @@ export default function RemoteDesktopPane({
   const clipWritingRef = useRef(0)
   const keyQRef = useRef<Promise<void>>(Promise.resolve())
   const rdDisplayRef = useRef<DisplayMeta>({ idx: 0, x: 0, y: 0, width: 1920, height: 1080 })
+  const hasDisplayMetaRef = useRef(false)
   const srcSizeRef = useRef({ w: 1920, h: 1080 })
   const glRef = useRef<RdeskGlRenderer | null>(null)
   const renderModeRef = useRef<GlRenderMode>(session.mode === 'lan' ? 'lan' : 'fsr')
@@ -757,6 +758,7 @@ export default function RemoteDesktopPane({
       sendJson({ type: 'codec', prefer: 'h264' })
     }
     let waitingKey = true
+    hasDisplayMetaRef.current = false
     let lastKeyframeReq = 0
     let syntheticPts = 0
     let lastRes = ''
@@ -875,8 +877,12 @@ export default function RemoteDesktopPane({
     const ensureDecoder = (codecId: number, payload: Uint8Array, isKey: boolean) => {
       const info = detectCodecSpec(codecId, payload, isKey)
       if (!info) return false
-      // H.265 要把真实尺寸写进配置（见 hevcSpsSize），尺寸变了也要重配
-      const hevcSize = codecId === 5 && isKey ? hevcSpsSize(payload) : null
+      // H.265 要把真实尺寸写进配置（见 hevcSpsSize），SPS 未解析出时回落到远端显示器尺寸，避免低分辨率/非标屏被 Edge 默认裁成 1280×720
+      const hevcSize = codecId === 5 && isKey
+        ? (hevcSpsSize(payload) || (hasDisplayMetaRef.current && rdDisplayRef.current.width > 0 && rdDisplayRef.current.height > 0
+            ? { w: rdDisplayRef.current.width, h: rdDisplayRef.current.height }
+            : null))
+        : null
       const key = `${codecId}:${info.codec}${hevcSize ? `:${hevcSize.w}x${hevcSize.h}` : ''}`
       if (decoder && decoder.state === 'configured' && (curCodecKey === key || (!isKey && curCodecKey.startsWith(`${codecId}:`)))) {
         return true
@@ -901,18 +907,34 @@ export default function RemoteDesktopPane({
               const dms = Math.max(0, Math.min(200, outNow - tStart))
               decodeAvgMs = decodeAvgMs <= 0 ? dms : (decodeAvgMs * 0.75 + dms * 0.25)
             }
-            const fw = frame.displayWidth || frame.codedWidth || 1920
-            const fh = frame.displayHeight || frame.codedHeight || 1080
+            const vr = frame.visibleRect
+            const visW = vr && vr.width > 0 ? vr.width : 0
+            const visH = vr && vr.height > 0 ? vr.height : 0
+            const fw = visW || frame.displayWidth || frame.codedWidth || 1920
+            const fh = visH || frame.displayHeight || frame.codedHeight || 1080
             if (srcSizeRef.current.w !== fw || srcSizeRef.current.h !== fh) {
               srcSizeRef.current = { w: fw, h: fh }
-              rdDisplayRef.current = { ...rdDisplayRef.current, width: fw, height: fh }
+              // 仅在尚未收到 PeerInfo/SwitchDisplay 权威坐标系时兜底，绝不用对齐/缩放后的视频帧尺寸覆盖远端桌面真实逻辑分辨率
+              if (!hasDisplayMetaRef.current) {
+                rdDisplayRef.current = { ...rdDisplayRef.current, width: fw, height: fh }
+              }
             }
             const gl = ensureGl()
             if (gl) {
               // 上传失败（如 GPU 上下文刚丢失）也要继续往下走、把帧释放掉，否则解码器帧池被占满会卡住
-              try { gl.uploadAndDraw(frame, fw, fh, renderModeRef.current) } catch { /* */ }
+              try {
+                gl.uploadAndDraw(
+                  frame,
+                  fw,
+                  fh,
+                  renderModeRef.current,
+                  visW && visH ? { x: vr.x || 0, y: vr.y || 0, width: visW, height: visH } : null,
+                )
+              } catch { /* */ }
             }
-            const resTag = `${fw}×${fh}`
+            const metaW = hasDisplayMetaRef.current && rdDisplayRef.current.width > 0 ? rdDisplayRef.current.width : fw
+            const metaH = hasDisplayMetaRef.current && rdDisplayRef.current.height > 0 ? rdDisplayRef.current.height : fh
+            const resTag = `${metaW}×${metaH}`
             if (resTag !== lastRes) {
               lastRes = resTag
               onMetaRef.current?.({ codec: info.name, res: resTag })
@@ -936,7 +958,16 @@ export default function RemoteDesktopPane({
             }
           },
         })
-        decoder.configure({ codec: info.codec, optimizeForLatency: true, ...(hevcSize ? { codedWidth: hevcSize.w, codedHeight: hevcSize.h } : {}) })
+        decoder.configure({
+          codec: info.codec,
+          optimizeForLatency: true,
+          ...(hevcSize ? {
+            codedWidth: hevcSize.w,
+            codedHeight: hevcSize.h,
+            displayAspectWidth: hevcSize.w,
+            displayAspectHeight: hevcSize.h,
+          } : {}),
+        })
         curCodecKey = key
         curCodecName = info.name
         curIs444 = !!info.is444
@@ -1053,7 +1084,10 @@ export default function RemoteDesktopPane({
           const curIdx = typeof msg.current_display === 'number' ? msg.current_display : 0
           const curD = displays[curIdx] || displays[0] || { idx: 0, x: 0, y: 0, width: 1920, height: 1080 }
           rdDisplayRef.current = curD
-          if (curD.width && curD.height) srcSizeRef.current = { w: curD.width, h: curD.height }
+          if (curD.width > 0 && curD.height > 0) {
+            hasDisplayMetaRef.current = true
+            if (!everConnectedRef.current) srcSizeRef.current = { w: curD.width, h: curD.height }
+          }
           if (msg.mode) renderModeRef.current = msg.mode === 'lan' ? 'lan' : 'fsr'
           onMetaRef.current?.({
             ...(msg.mode ? { mode: msg.mode } : {}),
@@ -1085,15 +1119,31 @@ export default function RemoteDesktopPane({
             if (bin.length >= msg.width * msg.height * 4) {
               const arr = new Uint8ClampedArray(msg.width * msg.height * 4)
               for (let i = 0; i < arr.length; i++) arr[i] = bin.charCodeAt(i)
-              const off = document.createElement('canvas')
-              off.width = msg.width
-              off.height = msg.height
-              const octx = off.getContext('2d')
-              if (octx) {
-                octx.putImageData(new ImageData(arr, msg.width, msg.height), 0, 0)
-                const hx = Math.max(0, Math.min(msg.width - 1, Number(msg.hotx) || 0))
-                const hy = Math.max(0, Math.min(msg.height - 1, Number(msg.hoty) || 0))
-                const css = `url(${off.toDataURL('image/png')}) ${hx} ${hy}, auto`
+              const rawOff = document.createElement('canvas')
+              rawOff.width = msg.width
+              rawOff.height = msg.height
+              const rctx = rawOff.getContext('2d')
+              if (rctx) {
+                rctx.putImageData(new ImageData(arr, msg.width, msg.height), 0, 0)
+                // 高分屏远端常发 48/64/96px 指针；Windows WebView2 对超大 CSS 光标会缩放或丢弃，等比归到 ≤32px 并同步缩放热点避免指尖错位
+                const maxDim = Math.max(msg.width, msg.height)
+                const scale = maxDim > 32 ? 32 / maxDim : 1
+                let outCanvas = rawOff
+                if (scale < 1) {
+                  const sc = document.createElement('canvas')
+                  sc.width = Math.max(1, Math.round(msg.width * scale))
+                  sc.height = Math.max(1, Math.round(msg.height * scale))
+                  const sctx = sc.getContext('2d')
+                  if (sctx) {
+                    sctx.imageSmoothingEnabled = true
+                    sctx.imageSmoothingQuality = 'high'
+                    sctx.drawImage(rawOff, 0, 0, sc.width, sc.height)
+                    outCanvas = sc
+                  }
+                }
+                const hx = Math.max(0, Math.min(outCanvas.width - 1, Math.round((Number(msg.hotx) || 0) * scale)))
+                const hy = Math.max(0, Math.min(outCanvas.height - 1, Math.round((Number(msg.hoty) || 0) * scale)))
+                const css = `url(${outCanvas.toDataURL('image/png')}) ${hx} ${hy}, auto`
                 cursorCacheRef.current[String(msg.id)] = css
                 setRdCursorCss(css)
               }
@@ -1105,6 +1155,7 @@ export default function RemoteDesktopPane({
         } else if (msg.type === 'switch_display') {
           const d: DisplayMeta = { idx: msg.display || 0, x: msg.x || 0, y: msg.y || 0, width: msg.width || 1920, height: msg.height || 1080 }
           rdDisplayRef.current = d
+          if (d.width > 0 && d.height > 0) hasDisplayMetaRef.current = true
           waitingKey = true
           onMetaRef.current?.({ res: `${d.width}×${d.height}` })
         } else if (msg.type === 'clipboard') {
@@ -1135,15 +1186,12 @@ export default function RemoteDesktopPane({
           }
         } else if (msg.type === 'error') {
           if (!closingRef.current) {
-            // 公网中转每人同时只能一条：线路被占用时中控在握手阶段直接断开。
-            // 还没连上过就遇到这种情况，提示原因、不再反复重试（掉线重连时照常重试，旧会话释放需要几秒）
+            // 中转总线路已满时提示原因、不再反复重试（掉线重连时照常重试，旧会话释放需要几秒）
             if (!everConnectedRef.current && /relay_busy|relay_full/.test(String(msg.message || ''))) {
               stopRecovery()
               relayBusy = true
               setStatus('error')
-              setStatusMsg(/relay_full/.test(String(msg.message || ''))
-                ? '公网中转线路已满（同时在用的人太多），请稍后再点「重新连接」。'
-                : '这台电脑已有一条公网远控在用：每人同时只能连一条公网线路。请先关掉另一台公网远控，再点「重新连接」。')
+              setStatusMsg('公网中转线路已满（同时在用的人太多），请稍后再点「重新连接」。')
               return
             }
             beginRecovery(msg.message || '远程桌面连接异常，正在尝试恢复…')
@@ -1191,32 +1239,49 @@ export default function RemoteDesktopPane({
     return () => clearTimeout(t)
   }, [active])
 
-  // RustDesk 鼠标坐标换算（与 WebGL2 等比居中视口完全一致，兼容任意 DPI 与多屏偏移）
+  // RustDesk 鼠标坐标换算：严格复用 WebGL2/Canvas2D 实际渲染视口，并映射到 PeerInfo/SwitchDisplay 权威远端逻辑坐标系，
+  // 彻底消除低分辨率、非标准宽高比（1366×768/1280×800/1440×900/2560×1600 等）、小数 DPI（125%/150%/175%）和视频对齐填充下的点击错位
   const rdPoint = (e: React.MouseEvent<HTMLCanvasElement>): { x: number; y: number } | null => {
     const cv = rdCanvasRef.current
     const src = srcSizeRef.current
-    if (!cv || !src.w || !src.h) return null
+    const d = rdDisplayRef.current
+    const dw = d.width > 0 ? d.width : src.w
+    const dh = d.height > 0 ? d.height : src.h
+    if (!cv || !dw || !dh) return null
     const rect = cv.getBoundingClientRect()
     if (!rect.width || !rect.height) return null
-    let relX = e.clientX - rect.left
-    let relY = e.clientY - rect.top
-    let drawW = rect.width
-    let drawH = rect.height
-    const ca = src.w / src.h
-    const ra = rect.width / rect.height
-    if (ra > ca) {
-      drawW = rect.height * ca
-      relX -= (rect.width - drawW) / 2
+    const vp = glRef.current?.getViewportCss()
+    let relX: number
+    let relY: number
+    let drawW: number
+    let drawH: number
+    if (vp && vp.w > 0 && vp.h > 0) {
+      relX = e.clientX - rect.left - vp.x
+      relY = e.clientY - rect.top - vp.y
+      drawW = vp.w
+      drawH = vp.h
     } else {
-      drawH = rect.width / ca
-      relY -= (rect.height - drawH) / 2
+      relX = e.clientX - rect.left
+      relY = e.clientY - rect.top
+      drawW = rect.width
+      drawH = rect.height
+      const fw = src.w || dw
+      const fh = src.h || dh
+      const ca = fw / fh
+      const ra = rect.width / rect.height
+      if (ra > ca) {
+        drawW = rect.height * ca
+        relX -= (rect.width - drawW) / 2
+      } else {
+        drawH = rect.width / ca
+        relY -= (rect.height - drawH) / 2
+      }
     }
     const nx = Math.max(0, Math.min(1, relX / drawW))
     const ny = Math.max(0, Math.min(1, relY / drawH))
-    const d = rdDisplayRef.current
     return {
-      x: Math.round(d.x + nx * src.w),
-      y: Math.round(d.y + ny * src.h),
+      x: Math.round(d.x + nx * Math.max(0, dw - 1)),
+      y: Math.round(d.y + ny * Math.max(0, dh - 1)),
     }
   }
 

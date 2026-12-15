@@ -50,7 +50,7 @@ import { Switch } from '../components/base-switch'
 import { HostDialogLayout, InfoTip, rounded, Row, Segment } from '../components/common'
 import { EnhancedCard } from '../components/enhanced-card'
 import { GpuBars, GpuBoard, GpuMini, TrainingSetup, useGpu } from '../components/gpu-board'
-import RemoteDesktopPane, { ActiveRdeskIcon, FastBoltIcon, LiveStreamStatsBar, publishDeskStats, type EmbeddedDesktopSession } from '../components/remote-desktop-pane'
+import RemoteDesktopPane, { ActiveRdeskIcon, FastBoltIcon, LiveStreamStatsTooltip, publishDeskStats, type EmbeddedDesktopSession } from '../components/remote-desktop-pane'
 import SysInfoBar, { SysInfoBadge, type SysInfo } from '../components/sysinfo-bar'
 import { CUR_DIR } from '../ide/explorer'
 import IdePane from '../ide/ide-pane'
@@ -2395,109 +2395,136 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
       },
     } : {}
     const addrOf = (h: Host) => target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
-    // 开启远控后隐藏左侧主机列表（用 display:none 保留滚动位置），让顶部操作条和远程桌面画面向左顶满整个工作区；关闭远控或返回文件后自动恢复
+    // 开启远控后隐藏左侧主机列表和下方 50px 二级工具栏，把远控信息与操作按钮移入顶部标题栏右侧，最大化远程桌面可视区域
     const hideHostSidebar = Boolean(cur && deskView[cur.alias] && deskSessions[cur.alias] && !deskClosing[cur.alias])
+    const titleSlot = typeof document !== 'undefined' ? document.getElementById('mj-titlebar-rdesk-slot') : null
+    const titleRdeskBar = (() => {
+      if (!active || !hideHostSidebar || !cur || !titleSlot) return null
+      const ds = deskSessions[cur.alias]
+      if (!ds) return null
+      const rc = deskReconn[cur.alias]
+      const isLan = ds.mode === 'lan'
+      const isRelay = ds.mode === 'relay'
+      const isTempCur = Boolean(cur.temp_share || ds.tempShare)
+      const connTitle = (() => {
+        if (rc?.active) {
+          const mm = String(Math.floor(Math.max(0, rc.remainingSec) / 60)).padStart(2, '0')
+          const ss = String(Math.max(0, rc.remainingSec) % 60).padStart(2, '0')
+          return `正在恢复连接 · ${mm}:${ss}（被控端已掉线，5 分钟内未恢复将自动断开）`
+        }
+        const modeLabel = isLan
+          ? '内网直连'
+          : isRelay
+            ? '公网直连（速度慢，请将两台设备处于同一局域网下可以显著提升速度）'
+            : '公网 P2P 直连'
+        const detail = [
+          isLan ? '源头高清（Best 码率 · 物理像素渲染）' : isRelay ? '公网中转 · AMD FSR 1.0 实时超分锐化' : '公网 P2P · AMD FSR 1.0 实时超分锐化',
+          ds.peer_ip,
+          ds.codec,
+          ds.res,
+        ].filter(Boolean).join(' · ')
+        return isRelay
+          ? `${modeLabel}${detail ? `（${detail}）` : ''}`
+          : detail ? `${modeLabel} · ${detail}` : modeLabel
+      })()
+      const btnSx = {
+        ...rounded,
+        flexShrink: 0,
+        whiteSpace: 'nowrap',
+        minWidth: 'max-content',
+        fontWeight: 600,
+        fontSize: 12.5,
+        height: 28,
+        px: 1.05,
+        py: 0,
+        textTransform: 'none',
+        ...previewToolbar,
+      }
+      return createPortal(
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, height: 32 }}>
+          <Typography noWrap sx={{ fontWeight: 700, fontSize: 13.5, maxWidth: 160, color: 'text.primary' }}>
+            {cur.remark || cur.alias}
+          </Typography>
+          <SysInfoBadge
+            info={sysInfo}
+            addr={addrOf(cur)}
+            placement="bottom"
+            extra={isLan ? <LiveStreamStatsTooltip statsKey={`host:${cur.alias}`} /> : undefined}
+          />
+          <Tooltip title={connTitle} placement="bottom">
+            <Box sx={(th) => {
+              const warn = Boolean(rc?.active || isRelay)
+              const col = warn ? th.palette.warning.main : th.palette.primary.main
+              return {
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 24,
+                height: 24,
+                borderRadius: 999,
+                flexShrink: 0,
+                cursor: 'default',
+                color: col,
+                bgcolor: alpha(col, dark ? 0.18 : 0.1),
+              }
+            }}>
+              {rc?.active
+                ? <CircularProgress size={12} thickness={5} color="warning" />
+                : isRelay
+                  ? <ErrorOutline sx={{ fontSize: 15, flexShrink: 0 }} />
+                  : <FastBoltIcon size={15} />}
+            </Box>
+          </Tooltip>
+          <Divider orientation="vertical" flexItem sx={{ my: 0.75, mx: 0.15 }} />
+          <Tooltip title="切回文件管理器与终端（保持桌面在线）"><span>
+            <Button size="small" variant="contained" color="primary" aria-label="返回文件" startIcon={<FolderOpenOutlined sx={{ fontSize: 15 }} />} sx={btnSx} disabled={!!deskClosing[cur.alias]} onClick={() => openDesktop(cur.alias)}>
+              <span className="host-action-label">返回文件</span>
+            </Button>
+          </span></Tooltip>
+          <Tooltip title="全屏显示远程桌面（鼠标滑到屏幕顶部可调出退出工具栏）"><span>
+            <Button size="small" color="inherit" disabled={!!deskClosing[cur.alias]} startIcon={<FullscreenRounded sx={{ fontSize: 16 }} />} sx={btnSx} onClick={() => setDeskFs(cur.alias)}>
+              <span className="host-action-label">全屏</span>
+            </Button>
+          </span></Tooltip>
+          <Tooltip title={isTempCur ? '断开临时连接（关闭桌面与 SSH，移除主机与临时密钥）' : '关闭并断开当前远程桌面连接'}><span>
+            <Button size="small" color="error" disabled={!!deskClosing[cur.alias]} startIcon={<PowerSettingsNewRounded sx={{ fontSize: 15 }} />} sx={btnSx} onClick={() => closeDesktop(cur.alias, false)}>
+              <span className="host-action-label">{isTempCur ? '断开连接' : '关闭远控'}</span>
+            </Button>
+          </span></Tooltip>
+          <Divider orientation="vertical" flexItem sx={{ my: 0.75, ml: 0.25 }} />
+        </Box>,
+        titleSlot,
+      )
+    })()
     return (
       <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
+        {titleRdeskBar}
         <Box sx={{ width: preview ? 204 : 244, flexShrink: 0, minHeight: 0, p: 0.8, display: hideHostSidebar ? 'none' : 'flex', flexDirection: 'column', bgcolor: 'background.default' }}>{hostCard}</Box>
         <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', borderLeft: hideHostSidebar ? 0 : 1, borderColor: 'divider' }}>
           {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
           {!cur ? <Typography color="text.secondary" sx={{ textAlign: 'center', pt: 10 }}>{hosts.length ? '从左边选一台主机开始' : '添加一个主机开始'}</Typography> : (
             <>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, height: 50, flex: '0 0 auto', borderBottom: 1, borderColor: 'divider' }}>
-                <Typography sx={{ fontWeight: 700, fontSize: 14.5 }}>{cur.remark || cur.alias}</Typography>
-                <SysInfoBadge info={sysInfo} addr={addrOf(cur)} />
-                {(() => {
-                  const ds = deskView[cur.alias] ? deskSessions[cur.alias] : null
-                  if (!ds) return null
-                  const rc = deskReconn[cur.alias]
-                  if (rc?.active) {
-                    const mm = String(Math.floor(Math.max(0, rc.remainingSec) / 60)).padStart(2, '0')
-                    const ss = String(Math.max(0, rc.remainingSec) % 60).padStart(2, '0')
-                    return (
-                      <Tooltip title="被控端已掉线，正在自动尝试恢复连接，5 分钟内未恢复将自动断开">
-                        <Box sx={(th) => ({
-                          display: 'inline-flex', alignItems: 'center', gap: 0.55, minWidth: 0,
-                          px: 0.9, py: 0.2, borderRadius: 999,
-                          color: 'warning.main',
-                          bgcolor: alpha(th.palette.warning.main, dark ? 0.18 : 0.1),
-                        })}>
-                          <CircularProgress size={11} thickness={5} color="warning" />
-                          <Typography variant="caption" noWrap sx={{ fontWeight: 600, color: 'inherit', fontFamily: 'Consolas, monospace', minWidth: 0 }}>
-                            正在恢复连接 · {mm}:{ss}
-                          </Typography>
-                        </Box>
-                      </Tooltip>
-                    )
-                  }
-                  const isLan = ds.mode === 'lan'
-                  const isRelay = ds.mode === 'relay'
-                  const label = isLan
-                    ? '内网直连'
-                    : isRelay
-                      ? '公网直连（速度慢，请将两台设备处于同一局域网下可以显著提升速度）'
-                      : '公网 P2P 直连'
-                  const detail = [
-                    isLan ? '内网直连源头高清（Best 码率 · 物理像素渲染）' : isRelay ? '公网中转 · AMD FSR 1.0 实时超分锐化' : '公网 P2P · AMD FSR 1.0 实时超分锐化',
-                    ds.peer_ip,
-                    ds.codec,
-                    ds.res,
-                  ].filter(Boolean).join(' · ')
-                  return (
-                    <>
-                      <Tooltip title={isRelay ? `${label}${detail ? `（${detail}）` : ''}` : detail || label}>
-                        <Box sx={(th) => ({
-                          display: 'inline-flex', alignItems: 'center', gap: 0.45, minWidth: 0, flexShrink: isLan ? 0 : 1,
-                          px: 0.85, py: 0.2, borderRadius: 999,
-                          color: isRelay ? 'warning.main' : 'primary.main',
-                          bgcolor: alpha(isRelay ? th.palette.warning.main : th.palette.primary.main, dark ? 0.16 : 0.09),
-                        })}>
-                          {isRelay
-                            ? <ErrorOutline sx={{ fontSize: 15, flexShrink: 0 }} />
-                            : <FastBoltIcon size={16} />}
-                          <Typography variant="caption" noWrap sx={{ fontWeight: 600, color: 'inherit', minWidth: 0 }}>
-                            {label}
-                          </Typography>
-                        </Box>
-                      </Tooltip>
-                      {isLan && <LiveStreamStatsBar statsKey={`host:${cur.alias}`} darkSurface={dark} />}
-                    </>
-                  )
-                })()}
-                {!deskView[cur.alias] && note && <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0 }}>· {note}</Typography>}
-                {vscNote[cur.alias] && <Typography variant="caption" color="text.disabled" noWrap sx={{ minWidth: 0 }}>· {vscNote[cur.alias]}</Typography>}
-                <Box sx={{ flex: 1, minWidth: 8 }} />
-                <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
-                <Tooltip title={deskView[cur.alias] ? '切回文件管理器与终端（保持桌面在线）' : deskSessions[cur.alias] ? '切回已打开的内嵌远程桌面' : '在右侧区域内嵌打开远程桌面'}><span>
-                  <Button size="small" variant={deskView[cur.alias] ? 'contained' : 'text'} color={deskView[cur.alias] ? 'primary' : deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} aria-label="远程桌面" startIcon={rdBusy[cur.alias] || (!deskView[cur.alias] && deskReconn[cur.alias]?.active) ? <CircularProgress size={14} color={deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} /> : deskView[cur.alias] ? <FolderOpenOutlined sx={{ fontSize: 16 }} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias] || !!deskClosing[cur.alias]} onClick={() => openDesktop(cur.alias)}><span className="host-action-label">{rdBusy[cur.alias] ? '准备桌面…' : deskView[cur.alias] ? '返回文件' : deskReconn[cur.alias]?.active ? '重连中…' : deskSessions[cur.alias] ? '切回桌面' : '远程桌面'}</span></Button>
-                </span></Tooltip>
-                {deskView[cur.alias] && deskSessions[cur.alias] ? (
-                  <>
-                    <Tooltip title="全屏显示远程桌面（鼠标滑到屏幕顶部可调出退出工具栏）"><span>
-                      <Button size="small" color="inherit" disabled={!!deskClosing[cur.alias]} startIcon={<FullscreenRounded sx={{ fontSize: 17 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => setDeskFs(cur.alias)}><span className="host-action-label">全屏</span></Button>
+              <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
+              {!hideHostSidebar && (
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, height: 50, flex: '0 0 auto', borderBottom: 1, borderColor: 'divider' }}>
+                  <Typography sx={{ fontWeight: 700, fontSize: 14.5 }}>{cur.remark || cur.alias}</Typography>
+                  <SysInfoBadge info={sysInfo} addr={addrOf(cur)} />
+                  {!deskView[cur.alias] && note && <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0 }}>· {note}</Typography>}
+                  {vscNote[cur.alias] && <Typography variant="caption" color="text.disabled" noWrap sx={{ minWidth: 0 }}>· {vscNote[cur.alias]}</Typography>}
+                  <Box sx={{ flex: 1, minWidth: 8 }} />
+                  <Tooltip title={deskSessions[cur.alias] ? '切回已打开的内嵌远程桌面' : '在右侧区域内嵌打开远程桌面'}><span>
+                    <Button size="small" variant="text" color={deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} aria-label="远程桌面" startIcon={rdBusy[cur.alias] || deskReconn[cur.alias]?.active ? <CircularProgress size={14} color={deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias] || !!deskClosing[cur.alias]} onClick={() => openDesktop(cur.alias)}><span className="host-action-label">{rdBusy[cur.alias] ? '准备桌面…' : deskReconn[cur.alias]?.active ? '重连中…' : deskSessions[cur.alias] ? '切回桌面' : '远程桌面'}</span></Button>
+                  </span></Tooltip>
+                  <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
+                    <Button size="small" color="inherit" aria-label="在 VSCode 打开" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}><span className="host-action-label">{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</span></Button>
+                  </span></Tooltip>
+                  {(cur.temp_share || deskSessions[cur.alias]?.tempShare) && (
+                    <Tooltip title="断开临时连接（关闭桌面与 SSH，移除主机与临时密钥）"><span>
+                      <Button size="small" color="error" disabled={!!deskClosing[cur.alias]} startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">断开连接</span></Button>
                     </span></Tooltip>
-                    {(() => {
-                      const isTempCur = Boolean(cur.temp_share || deskSessions[cur.alias]?.tempShare)
-                      return (
-                        <Tooltip title={isTempCur ? '断开临时连接（关闭桌面与 SSH，移除主机与临时密钥）' : '关闭并断开当前远程桌面连接'}><span>
-                          <Button size="small" color="error" disabled={!!deskClosing[cur.alias]} startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">{isTempCur ? '断开连接' : '关闭远控'}</span></Button>
-                        </span></Tooltip>
-                      )
-                    })()}
-                  </>
-                ) : (
-                  <>
-                    <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
-                      <Button size="small" color="inherit" aria-label="在 VSCode 打开" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}><span className="host-action-label">{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</span></Button>
-                    </span></Tooltip>
-                    {(cur.temp_share || deskSessions[cur.alias]?.tempShare) && (
-                      <Tooltip title="断开临时连接（关闭桌面与 SSH，移除主机与临时密钥）"><span>
-                        <Button size="small" color="error" disabled={!!deskClosing[cur.alias]} startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">断开连接</span></Button>
-                      </span></Tooltip>
-                    )}
-                  </>
-                )}
-              </Box>
+                  )}
+                </Box>
+              )}
               {rdBusy[cur.alias] && (
                 <Box sx={{ px: 1.5, py: 0.75, borderBottom: 1, borderColor: 'divider', bgcolor: 'action.hover', flex: '0 0 auto' }}>
                   <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.45 }}>

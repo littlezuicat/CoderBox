@@ -120,6 +120,25 @@ export function LiveStreamStatsBar({ statsKey, darkSurface = false, compact = fa
   return st ? <StreamStatsBar stats={st} darkSurface={darkSurface} compact={compact} /> : null
 }
 
+// 供顶栏 (i) 悬停浮窗复用的实时串流指标块：仅在鼠标悬停展开 Tooltip 时才挂载订阅，平时零重渲染
+export function LiveStreamStatsTooltip({ statsKey }: { statsKey: string }) {
+  const st = useSyncExternalStore(subscribeDeskStats, () => deskStatsMap.get(statsKey) ?? null)
+  if (!st) return null
+  const bitrateText = st.bitrateMbps >= 0.05
+    ? `${st.bitrateMbps.toFixed(1)} Mbps`
+    : st.bitrateMbps > 0
+      ? `${Math.round(st.bitrateMbps * 1000)} Kbps`
+      : '0.0 Mbps'
+  return (
+    <Box sx={{ mt: 0.7, pt: 0.7, borderTop: '1px solid rgba(255,255,255,0.16)', fontSize: 12, lineHeight: 1.7, fontVariantNumeric: 'tabular-nums' }}>
+      <Box sx={{ whiteSpace: 'pre' }}>{`画面  ${st.res || '--'}${st.codec ? ` · ${st.codec}` : ''}`}</Box>
+      <Box sx={{ whiteSpace: 'pre' }}>{`帧率  ${st.fps} fps${st.low1Fps !== null ? ` · 1% 低帧 ${st.low1Fps} fps` : ''}`}</Box>
+      <Box sx={{ whiteSpace: 'pre' }}>{`延迟  ${st.latencyMs !== null ? `${st.latencyMs} ms` : '--'} · 丢帧 ${st.dropPct.toFixed(1)}% · 码率 ${bitrateText}`}</Box>
+      <Box sx={{ whiteSpace: 'pre' }}>{`时长  ${formatDurationHms(st.elapsedSec)}`}</Box>
+    </Box>
+  )
+}
+
 export function StreamStatsBar({ stats, darkSurface = false, compact = false }: { stats: StreamStats; darkSurface?: boolean; compact?: boolean }) {
   const mono = {
     fontFamily: 'Consolas, "JetBrains Mono", ui-monospace, monospace',

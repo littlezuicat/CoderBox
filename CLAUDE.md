@@ -142,10 +142,12 @@ cd web; npx tsc --noEmit -p .                                           # 类型
 - **远程桌面改回内嵌（2026-12-15，用户要求）**：另一个会话做的独立弹出窗口（`remote-desktop-window.tsx`、`api.rdesk_open_window`）代码还在，`ssh.tsx` 的 `RD_POPUP_WINDOW = false` 关掉；改成 true 就恢复弹窗。
 - **公网远控每人一条 + 中转配对竞态（2026-12-15）**：中控 jing 上的 `relay-guard.py`（源码 `deploy\rustdesk-relay\`，部署/回滚见那里的 README）改成每人（设备 ID）同时一条、总数 3 条；核心 `--who <设备ID>` 把 `mj1:<ID>` 放进 RequestRelay.token，中转握手失败后 `relay_err` 问中控 `GET /relaycheck?uuid=`，只有确认被拒（busy_person / full）才报 `relay_busy` / `relay_full`，前端显示对应提示且不再自动重连（掉线重连照常）；界面里已开一台公网远控时再开第二台直接提示。**之前“握手被断就当占线”是错的**：用户那次连不上其实是 hbbr 的竞态——两条腿毫秒级同时到达时 hbbr 两边都记成 New relay request、永远配不上，被控端 18 秒后超时；guard 现在让第二条腿晚 0.15 秒接 hbbr。中转连着但 15 秒没数据算残留，同一人再连或满了时清掉。jing 要用 `~/.ssh/jing_ed25519` 登录（通用密钥不行）。
 
-## 被控端悬浮窗品牌栏（2026-12-15，2.0.241）
-- 被控端右下角悬浮窗展开态上方加 34px 品牌栏：官网深色 LOGO（`py\majing\assets\brand_logo_dark.png`，360×80 透明底，来自 zuicat.cn）+「工具箱」+ 右侧灰字 zuicat.cn，副标题改「正在远控 · 计时」。三处实现要一起改：Python `rdesk_hud.py`（Windows 自绘 + macOS JXA `MAC_HUD_VER` + Linux GTK `LINUX_HUD_VER`，改了脚本要加版本号）、Rust `rdesk_core\src\hud.rs`（远控代理用，`include_bytes!` 同一个 PNG；改了要加 `AGENT_VERSION`）。Gemini 起的头，Claude 补完验证。
-- 看样子：`majing_rdesk_core.exe --hud-demo 6 测试用户`（弹 6 秒自动关，和代理一样设每显示器 DPI）；Python 版直接 `rdesk_hud.show_hud("x")`（测试进程要先设 DPI 感知）。截图用 PrintWindow 抓自己进程的窗口。Windows 两版 150% 缩放下截图一致且清晰；**macOS/Linux 版没验证**。
-- Python 版缩放取 `GetDpiForSystem()`（主屏 DPI），不跟随所在显示器。
+## 被控端悬浮窗（2026-12-15 重做：3B 白卡，Windows 只剩 Rust 一份）
+- **样式 3B**（用户从 8 款里挑的）：白色圆角卡片 + 柔和投影；左上「码境 LOGO + 远控」（悬浮窗这里叫「码境远控」，别处不改），右上浅灰圆角收起按钮（›）；下面 40 DIP 头像 + 绿点、名字、「正在远控 · 计时」、右侧红色「断开」。收起 = 贴右边的小耳朵（‹ + 32 头像），可上下拖。
+- **Windows 只有一份画法**：`rdesk_core/src/hud.rs`。远控代理（622 这类只装了代理的机器）直接调；工具箱进程里 `rdesk_hud.show_hud/hide_hud` 启动 `majing_rdesk_core.exe --hud-serve` 子进程（`_CoreHud`），标准输入每行一条 JSON（`{"op":"show","name","rgb"(base64 RGB24),"size"}` / `{"op":"hide"}` / 测试用 `{"op":"state","collapsed","hover"}`），点「断开」时子进程往标准输出写 `{"ev":"disconnect"}`；关闭 = 发 hide 并关掉标准输入，子进程自己退出。只有头像 URL 时 Python 下载并做成 128px 圆形 RGB 再发。改样子只改 hud.rs，改完 `cargo build --release` 拷到 `py\majing\bin\`，并把 `AGENT_VERSION`（rdesk.py 和 agent.rs 两处）加一。
+- **清晰度**：分层窗口（`WS_EX_LAYERED` + `UpdateLayeredWindow` 逐像素透明度）画圆角和投影，不再用 `SetWindowRgn`（1 位裁切，有锯齿）；形状用有符号距离场抗锯齿，投影是 erf 近似的高斯边；文字 GDI ClearType（卡片不透明，所以可以）。主控发 128px 头像（`AVATAR_SEND_SIZE`），被控端按显示尺寸重采样 + 抗锯齿圆形蒙版（往里收 0.6 像素切掉预混的暗边）。**LOGO 是矢量**：`tools/gen_brand_vec.py` 把 `brand/SVG-02.svg`（M 标 + 「码境」，别用 SVG-05 那个 CODERLAND）展平成多边形写进 `rdesk_core/src/brand_vec.rs`，运行时按实际像素高度用非零环绕扫描线（每像素 16 条子扫描线）直接画，任何缩放都清晰；改了 LOGO 重跑脚本。
+- 看样子/测试：`majing_rdesk_core.exe --hud-demo 6 测试用户`；或者起 `--hud-serve` 发上面的 JSON，用 `state` 切悬停/收起，`ImageGrab` 抓窗口矩形（分层窗口用 PrintWindow 抓不到）。150% 缩放下截图验证过展开/悬停收起按钮/小耳朵/小耳朵悬停/无头像首字母，工具箱路径验证过显示、改名、点断开回调、关闭后子进程退出、再开换新进程。
+- **macOS（JXA，`MAC_HUD_VER`）和 Linux（GTK，`LINUX_HUD_VER`）还是旧的深色双层样式**（用 `brand_logo_dark.png`），没改；缩放取主屏 DPI（`GetDpiForSystem`），不跟随所在显示器。**没在 622 这类只装了代理的真机上看过新样子**（代理 1.1.2 会随下次远控自动更新）。
 
 ## 主机密码明文保存（2026-12-14，2.0.202，用户明确要求）
 - 主机密码存 `%APPDATA%\MajingToolbox\hosts_pw.json`（**明文**，用户要求编辑主机时点小眼睛能反复看到）；旧版 DPAPI 加密的 `hosts.bin` 第一次读时自动迁过来并删掉（`sshhosts._load_pw`）。编辑框打开时 `api.ssh_password(alias)` 读出已存密码填进密码框；清空密码框保存 = 删掉密码（`clear_password`）。编辑框里「私钥文件（可选）」栏已去掉（用户要求；已有的 IdentityFile 保存时原样保留）。

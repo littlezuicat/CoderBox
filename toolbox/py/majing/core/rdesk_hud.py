@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""被控端右下角悬浮控制栏（类 ToDesk / 向日葵）：
-· 替代 RustDesk 原生 --cm 弹窗（由 rdesk.py 自动隐藏其窗口），在被控 Windows 屏幕右下角展示
-  「码境工具箱」风格深色圆角悬浮条：主控头像（支持远程头像 URL 或首字母渐变圆标）+ 用户名 + 实时连接计时 + 断开按钮 + 收回贴边耳。
-· 点击「收回 ›」贴紧屏幕右边缘收缩为紧凑小耳朵（显示 ‹ + 迷你头像 + 在线绿点），点击小耳朵可随时展开；支持上下拖动调整停靠高度。
-· 纯 Win32 GDI + PIL.Image（复用运行时已有依赖，不增加任何新第三方模块，runtime.txt 不变）。
+"""被控端右下角悬浮控制栏（类 ToDesk / 向日葵）。
+· Windows：由自编译核心 majing_rdesk_core.exe --hud-serve 画（rdesk_core/src/hud.rs，和远控代理共用同一份），
+  本模块只负责启动它、经标准输入发「显示/更新/关闭」、从标准输出收「断开」。
+· macOS：osascript JXA 原生悬浮栏；Linux：GTK/Cairo 脚本（下方 MAC_HUD_SCRIPT / LINUX_HUD_SCRIPT）。
+· 另提供头像工具：build_circle_rgb（主控把头像做成 128px 圆形 RGB 发给被控端）、rgb_to_bmp_bytes 等。
 """
 import base64
 import ctypes
@@ -17,59 +17,34 @@ import threading
 import time
 import urllib.request
 
-if sys.platform == "win32":
-    from ctypes import wintypes
-else:
-    wintypes = None
-
-
-_CLASS = "MajingRdeskControlHud"
 _LOCK = threading.Lock()
 _HUD = None
 
-# 颜色常量（Win32 COLORREF = 0x00BBGGRR）
-_BG_CARD = 0x0030221E      # #1E2230 深岩蓝底
-_BG_HDR = 0x003D2B25       # #252B3D 品牌顶栏底
-_BG_BORDER = 0x004F3A34    # #343A4F 细边
-_BG_BTN_RED = 0x004444EF   # #EF4444 断开红
-_BG_BTN_RED_H = 0x002626DC # #DC2626 断开悬停红
-_BG_BTN_SUB = 0x00554133   # #334155 收回按钮
-_BG_BTN_SUB_H = 0x00695547 # #475569 收回悬停
-_ACCENT_BLUE = 0x00FF7A00  # #007AFF 码境主题蓝
-_DOT_GREEN = 0x005EC522    # #22C55E 在线绿点
-_TXT_WHITE = 0x00FFFFFF
-_TXT_BRAND = 0x00E1D5CB    # #CBD5E1 品牌副字标
-_TXT_SUB = 0x00B8A394      # #94A3B8 浅灰副标题
-_TXT_DOMAIN = 0x008B7464   # #64748B 官网域名灰
 
-_WM_APP_UPDATE = 0x8001
-_WM_APP_CLOSE = 0x8002
-_TIMER_TICK = 1
+_BRAND_PNG_CACHE = {}
 
 
-_BRAND_PNG_CACHE = None
-
-
-def load_brand_logo_png():
-    """读取内置的官网深色版码境品牌 LOGO PNG 字节（来自 zuicat.cn，360×80 透明底）。"""
-    global _BRAND_PNG_CACHE
-    if _BRAND_PNG_CACHE is not None:
-        return _BRAND_PNG_CACHE
+def load_brand_logo_png(name="brand_logo_dark.png"):
+    """读取内置的码境品牌 LOGO PNG 字节（来自 zuicat.cn，360×80 透明底）。
+    Mac/Linux 浮窗用；Windows 浮窗由核心程序按矢量路径直接画（rdesk_core/src/brand_vec.rs）。"""
+    if name in _BRAND_PNG_CACHE:
+        return _BRAND_PNG_CACHE[name]
     here = os.path.dirname(os.path.abspath(__file__))
-    cands = [os.path.join(here, "..", "assets", "brand_logo_dark.png")]
+    cands = [os.path.join(here, "..", "assets", name)]
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        cands.append(os.path.join(meipass, "majing", "assets", "brand_logo_dark.png"))
+        cands.append(os.path.join(meipass, "majing", "assets", name))
+    data = b""
     for p in cands:
         ap = os.path.abspath(p)
         if os.path.isfile(ap):
             try:
-                _BRAND_PNG_CACHE = open(ap, "rb").read()
-                return _BRAND_PNG_CACHE
+                data = open(ap, "rb").read()
+                break
             except OSError:
                 pass
-    _BRAND_PNG_CACHE = b""
-    return _BRAND_PNG_CACHE
+    _BRAND_PNG_CACHE[name] = data
+    return data
 
 
 def brand_logo_png_b64():
@@ -77,92 +52,63 @@ def brand_logo_png_b64():
     return base64.b64encode(raw).decode("ascii") if raw else ""
 
 
-def _build_brand_bgra(png_bytes, w, h, bg_rgb=(0x25, 0x2B, 0x3D)):
-    """将透明底品牌 LOGO PNG 按 LANCZOS 缩放到目标像素尺寸并混合到顶栏底色，返回 top-down BGRA 字节。"""
-    if not png_bytes or w <= 0 or h <= 0:
-        return None
+_SS = 4                    # 抗锯齿形状的超采样倍数（画 4 倍大再 BOX 缩小）
+
+
+def _pil():
+    from PIL import Image, ImageDraw
+    return Image, ImageDraw
+
+
+def _resample(name):
+    Image, _ = _pil()
+    return getattr(getattr(Image, "Resampling", Image), name)
+
+
+def _aa_circle_mask(d, inset=0.0):
+    """直径 d 像素的抗锯齿圆形蒙版（L 模式）；inset 为向内收的像素数（可为小数）。"""
+    Image, ImageDraw = _pil()
+    big = Image.new("L", (d * _SS, d * _SS), 0)
+    i = inset * _SS
+    ImageDraw.Draw(big).ellipse((i, i, d * _SS - 1 - i, d * _SS - 1 - i), fill=255)
+    return big.resize((d, d), _resample("BOX"))
+
+
+def _avatar_square(img_bytes, size=0, bg_rgb=(0x1E, 0x22, 0x30)):
+    """头像图片居中裁成正方形、透明部分垫上浮窗底色，返回 PIL RGB 图（size=0 保持原分辨率，最大 256）。"""
     try:
-        from PIL import Image
-        im = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
-        resamp = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
-        if im.size != (w, h):
-            im = im.resize((w, h), resamp)
-        bg = Image.new("RGBA", (w, h), (bg_rgb[0], bg_rgb[1], bg_rgb[2], 255))
-        bg.alpha_composite(im)
-        raw = bg.tobytes()
-        n = w * h
-        out = bytearray(n * 4)
-        for i in range(n):
-            out[i * 4] = raw[i * 4 + 2]
-            out[i * 4 + 1] = raw[i * 4 + 1]
-            out[i * 4 + 2] = raw[i * 4]
-            out[i * 4 + 3] = 255
-        return bytes(out)
-    except Exception:                                        # noqa: BLE001
-        return None
-
-
-def _rgb(r, g, b):
-    return (b << 16) | (g << 8) | r
-
-
-def _build_circle_bgra(img_bytes, size, bg_rgb=(0x1E, 0x22, 0x30)):
-    """把头像图片居中裁成正方形并抗锯齿圆形蒙版混合到底色，返回 top-down BGRA 字节（仅依赖 PIL.Image）。"""
-    rgb = build_circle_rgb(img_bytes, size, bg_rgb=bg_rgb)
-    if not rgb:
-        return None
-    n = size * size
-    out = bytearray(n * 4)
-    for i in range(n):
-        out[i * 4] = rgb[i * 3 + 2]
-        out[i * 4 + 1] = rgb[i * 3 + 1]
-        out[i * 4 + 2] = rgb[i * 3]
-        out[i * 4 + 3] = 255
-    return bytes(out)
-
-
-def build_circle_rgb(img_bytes, size=48, bg_rgb=(0x1E, 0x22, 0x30)):
-    """把头像图片居中裁成正方形并抗锯齿圆形蒙版混合到浮窗底色，返回 top-down RGB24 字节（供本机与远端轻量代理离线绘制）。"""
-    try:
-        from PIL import Image
+        Image, _ = _pil()
         im = Image.open(io.BytesIO(img_bytes)).convert("RGBA")
         w, h = im.size
         side = min(w, h)
         left = (w - side) // 2
         top = (h - side) // 2
         im = im.crop((left, top, left + side, top + side))
-        resamp = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
-        im = im.resize((size, size), resamp)
-        raw = im.tobytes()
+        tgt = size or min(side, 256)
+        if im.size != (tgt, tgt):
+            im = im.resize((tgt, tgt), _resample("LANCZOS"))
+        bg = Image.new("RGBA", (tgt, tgt), (bg_rgb[0], bg_rgb[1], bg_rgb[2], 255))
+        bg.alpha_composite(im)
+        return bg.convert("RGB")
     except Exception:                                        # noqa: BLE001
         return None
-    out = bytearray(size * size * 3)
-    r0, g0, b0 = bg_rgb
-    half = (size - 1) * 0.5
-    rad = size * 0.5 - 0.6
-    for y in range(size):
-        dy = y - half
-        dy2 = dy * dy
-        row_off4 = y * size * 4
-        row_off3 = y * size * 3
-        for x in range(size):
-            dx = x - half
-            dist = (dx * dx + dy2) ** 0.5
-            i4 = row_off4 + x * 4
-            i3 = row_off3 + x * 3
-            if dist >= rad + 0.8:
-                out[i3] = r0
-                out[i3 + 1] = g0
-                out[i3 + 2] = b0
-                continue
-            cov = 1.0 if dist <= rad - 0.8 else max(0.0, min(1.0, (rad + 0.8 - dist) / 1.6))
-            pr, pg, pb, pa = raw[i4], raw[i4 + 1], raw[i4 + 2], raw[i4 + 3]
-            a = cov * (pa / 255.0)
-            ia = 1.0 - a
-            out[i3] = int(pr * a + r0 * ia + 0.5)
-            out[i3 + 1] = int(pg * a + g0 * ia + 0.5)
-            out[i3 + 2] = int(pb * a + b0 * ia + 0.5)
-    return bytes(out)
+
+
+AVATAR_SEND_SIZE = 128     # 主控随 /prep 发给被控端的头像边长（足够 44 DIP × 250% 缩放下采样，base64 约 64 KB）
+
+
+def build_circle_rgb(img_bytes, size=AVATAR_SEND_SIZE, bg_rgb=(0x1E, 0x22, 0x30)):
+    """把头像图片居中裁成正方形并用 4 倍超采样的圆形蒙版混合到浮窗底色，返回 top-down RGB24 字节（供本机与远端轻量代理离线绘制）。"""
+    sq = _avatar_square(img_bytes, size, bg_rgb)
+    if sq is None:
+        return None
+    try:
+        Image, _ = _pil()
+        out = Image.new("RGB", (size, size), bg_rgb)
+        out.paste(sq, (0, 0), _aa_circle_mask(size))
+        return out.tobytes()
+    except Exception:                                        # noqa: BLE001
+        return None
 
 
 def fetch_avatar_bytes(url):
@@ -181,663 +127,6 @@ def _fetch_avatar_bytes(url):
     except Exception:                                        # noqa: BLE001
         return None
     return None
-
-
-class _BitmapInfoHeader(ctypes.Structure):
-    _fields_ = [
-        ("biSize", ctypes.c_uint32),
-        ("biWidth", ctypes.c_int32),
-        ("biHeight", ctypes.c_int32),
-        ("biPlanes", ctypes.c_uint16),
-        ("biBitCount", ctypes.c_uint16),
-        ("biCompression", ctypes.c_uint32),
-        ("biSizeImage", ctypes.c_uint32),
-        ("biXPelsPerMeter", ctypes.c_int32),
-        ("biYPelsPerMeter", ctypes.c_int32),
-        ("biClrUsed", ctypes.c_uint32),
-        ("biClrImportant", ctypes.c_uint32),
-    ]
-
-
-class _PaintStruct(ctypes.Structure):
-    _fields_ = [
-        ("hdc", ctypes.c_void_p),
-        ("fErase", ctypes.c_int),
-        ("rcPaint", ctypes.c_int32 * 4),
-        ("fRestore", ctypes.c_int),
-        ("fIncUpdate", ctypes.c_int),
-        ("rgbReserved", ctypes.c_ubyte * 32),
-    ]
-
-
-class _TME(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", ctypes.c_uint32),
-        ("dwFlags", ctypes.c_uint32),
-        ("hwndTrack", ctypes.c_void_p),
-        ("dwHoverTime", ctypes.c_uint32),
-    ]
-
-
-class _MonitorInfo(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", ctypes.c_uint32),
-        ("rcMonitor", ctypes.c_int32 * 4),
-        ("rcWork", ctypes.c_int32 * 4),
-        ("dwFlags", ctypes.c_uint32),
-    ]
-
-
-class _HudWindow:
-    def __init__(self, username, avatar_url, on_disconnect, avatar_rgb=None, avatar_size=0):
-        self.username = (username or "码境用户").strip()
-        self.avatar_url = (avatar_url or "").strip()
-        self.on_disconnect = on_disconnect
-        self.start_ts = time.time()
-        self.collapsed = False
-        self.hover = ""         # "" | "disc" | "fold" | "ear"
-        self.hwnd = None
-        self.tid = 0
-        self.scale = 1.0
-        self.y_pos = None       # 记住垂直位置，展开/收回保持同一高度
-        self._dragging = False
-        self._drag_moved = False
-        self._drag_origin = (0, 0)
-        self._win_origin = (0, 0)
-        self._avatar_big = None
-        self._avatar_small = None
-        self._avatar_raw = None
-        self._avatar_rgb = avatar_rgb
-        self._avatar_rgb_size = int(avatar_size or 0)
-        self._avatar_size_big = 0
-        self._avatar_size_small = 0
-        self._brand_bgra = None
-        self._brand_wh = (0, 0)
-        self._closed = False
-        self._ready = threading.Event()
-
-    def start(self):
-        threading.Thread(target=self._run, daemon=True, name="rdesk-hud").start()
-        self._ready.wait(timeout=2.0)
-        if self._avatar_rgb and self._avatar_rgb_size > 0:
-            self._apply_rgb_avatar(self._avatar_rgb, self._avatar_rgb_size)
-            self._post(_WM_APP_UPDATE)
-        elif self.avatar_url:
-            threading.Thread(target=self._load_avatar, args=(self.avatar_url,), daemon=True, name="rdesk-hud-avatar").start()
-
-    def _apply_rgb_avatar(self, rgb_bytes, src_sz):
-        try:
-            from PIL import Image
-            if len(rgb_bytes) != src_sz * src_sz * 3:
-                return
-            im = Image.frombytes("RGB", (src_sz, src_sz), rgb_bytes)
-            resamp = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
-            sb = max(32, int(round(44 * self.scale)))
-            ss = max(24, int(round(32 * self.scale)))
-
-            def _to_bgra(sz):
-                r_im = im if sz == src_sz else im.resize((sz, sz), resamp)
-                raw = r_im.tobytes()
-                out = bytearray(sz * sz * 4)
-                for i in range(sz * sz):
-                    out[i * 4] = raw[i * 3 + 2]
-                    out[i * 4 + 1] = raw[i * 3 + 1]
-                    out[i * 4 + 2] = raw[i * 3]
-                    out[i * 4 + 3] = 255
-                return bytes(out)
-
-            self._avatar_big = _to_bgra(sb)
-            self._avatar_size_big = sb
-            self._avatar_small = _to_bgra(ss)
-            self._avatar_size_small = ss
-        except Exception:                                    # noqa: BLE001
-            pass
-
-    def update(self, username, avatar_url, on_disconnect=None, avatar_rgb=None, avatar_size=0):
-        if username:
-            self.username = str(username).strip()
-        if on_disconnect is not None:
-            self.on_disconnect = on_disconnect
-        if avatar_rgb and int(avatar_size or 0) > 0:
-            self._avatar_rgb = avatar_rgb
-            self._avatar_rgb_size = int(avatar_size)
-            self._apply_rgb_avatar(avatar_rgb, self._avatar_rgb_size)
-        else:
-            new_av = (avatar_url or "").strip()
-            if new_av and new_av != self.avatar_url:
-                self.avatar_url = new_av
-                threading.Thread(target=self._load_avatar, args=(new_av,), daemon=True, name="rdesk-hud-avatar").start()
-        self._post(_WM_APP_UPDATE)
-
-    def close(self):
-        self._closed = True
-        self._post(_WM_APP_CLOSE)
-
-    def _post(self, msg):
-        if self.hwnd:
-            try:
-                u = ctypes.windll.user32
-                u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-                u.PostMessageW(self.hwnd, msg, 0, 0)
-            except Exception:                                # noqa: BLE001
-                pass
-
-    def _load_avatar(self, url):
-        data = _fetch_avatar_bytes(url)
-        if not data or self._closed:
-            return
-        self._avatar_raw = data
-        self._rebuild_avatars()
-        self._post(_WM_APP_UPDATE)
-
-    def _rebuild_avatars(self):
-        if not self._avatar_raw:
-            return
-        sb = max(32, int(round(44 * self.scale)))
-        ss = max(24, int(round(32 * self.scale)))
-        if sb != self._avatar_size_big:
-            self._avatar_big = _build_circle_bgra(self._avatar_raw, sb)
-            self._avatar_size_big = sb
-        if ss != self._avatar_size_small:
-            self._avatar_small = _build_circle_bgra(self._avatar_raw, ss)
-            self._avatar_size_small = ss
-
-    def _work_area(self):
-        u = ctypes.windll.user32
-        rc = (ctypes.c_int32 * 4)()
-        u.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
-        if u.SystemParametersInfoW(0x0030, 0, ctypes.byref(rc), 0):   # SPI_GETWORKAREA
-            return rc[0], rc[1], rc[2], rc[3]
-        return 0, 0, u.GetSystemMetrics(0), u.GetSystemMetrics(1)
-
-    def _get_scale(self):
-        try:
-            dpi = ctypes.windll.user32.GetDpiForSystem()
-            if 72 <= dpi <= 384:
-                return dpi / 96.0
-        except Exception:                                    # noqa: BLE001
-            pass
-        return 1.0
-
-    def _dims(self):
-        s = self.scale
-        if self.collapsed:
-            return int(round(64 * s)), int(round(62 * s))
-        return int(round(396 * s)), int(round(106 * s))
-
-    def _rects(self, w, h):
-        s = self.scale
-        if self.collapsed:
-            return {"ear": (0, 0, w, h)}
-        hdr_h = int(round(34 * s))
-        body_y = hdr_h + max(1, int(round(s)))
-        body_h = h - body_y
-        pad = int(round(14 * s))
-        fold_w = int(round(34 * s))
-        fold_h = int(round(38 * s))
-        disc_w = int(round(68 * s))
-        disc_h = int(round(38 * s))
-        gap = int(round(8 * s))
-        cy = body_y + (body_h - fold_h) // 2
-        fold_r = (w - pad - fold_w, cy, w - pad, cy + fold_h)
-        disc_r = (fold_r[0] - gap - disc_w, cy, fold_r[0] - gap, cy + disc_h)
-        return {"disc": disc_r, "fold": fold_r}
-
-    def _hit(self, x, y, w, h):
-        for name, (l, t, r, b) in self._rects(w, h).items():
-            if l <= x < r and t <= y < b:
-                return name
-        return ""
-
-    def _apply_region_and_pos(self, hwnd):
-        u = ctypes.windll.user32
-        g = ctypes.windll.gdi32
-        wl, wt, wr, wb = self._work_area()
-        w, h = self._dims()
-        s = self.scale
-        margin = int(round(20 * s))
-        if self.y_pos is None:
-            self.y_pos = wb - h - margin
-        y = max(wt + int(round(8 * s)), min(wb - h - int(round(8 * s)), int(self.y_pos)))
-        self.y_pos = y
-        x = (wr - w) if self.collapsed else (wr - w - margin)
-
-        u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
-        u.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, w, h, 0x0010 | 0x0040)  # HWND_TOPMOST | NOACTIVATE | SHOWWINDOW
-
-        # 精确圆角裁切（展开态四边圆角；收回贴边态左侧圆角、右侧平齐贴紧屏幕边缘）
-        rad = int(round((31 if self.collapsed else 18) * s))
-        g.CreateRoundRectRgn.restype = wintypes.HANDLE
-        g.CreateRoundRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-        u.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
-        if self.collapsed:
-            # 右侧多延出 rad 像素再裁，实现“左圆右直”的贴边小耳朵效果
-            rgn = g.CreateRoundRectRgn(0, 0, w + rad, h + 1, rad * 2, rad * 2)
-        else:
-            rgn = g.CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2)
-        if rgn:
-            u.SetWindowRgn(hwnd, rgn, True)
-        u.InvalidateRect(hwnd, None, False)
-
-    def _paint(self, hwnd):
-        u = ctypes.windll.user32
-        g = ctypes.windll.gdi32
-        ps = _PaintStruct()
-        u.BeginPaint.restype = wintypes.HDC
-        u.BeginPaint.argtypes = [wintypes.HWND, ctypes.POINTER(_PaintStruct)]
-        u.EndPaint.argtypes = [wintypes.HWND, ctypes.POINTER(_PaintStruct)]
-        hdc = u.BeginPaint(hwnd, ctypes.byref(ps))
-        if not hdc:
-            return
-        try:
-            cr = wintypes.RECT()
-            u.GetClientRect(hwnd, ctypes.byref(cr))
-            w, h = max(1, cr.right), max(1, cr.bottom)
-            s = self.scale
-
-            # 双缓冲防闪烁
-            g.CreateCompatibleDC.restype = wintypes.HDC
-            g.CreateCompatibleDC.argtypes = [wintypes.HDC]
-            g.CreateCompatibleBitmap.restype = wintypes.HBITMAP
-            g.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
-            g.SelectObject.restype = wintypes.HGDIOBJ
-            g.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
-            g.DeleteObject.argtypes = [wintypes.HGDIOBJ]
-            g.DeleteDC.argtypes = [wintypes.HDC]
-            g.BitBlt.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD]
-            g.CreateSolidBrush.restype = wintypes.HBRUSH
-            g.CreateSolidBrush.argtypes = [wintypes.DWORD]
-            g.CreatePen.restype = wintypes.HPEN
-            g.CreatePen.argtypes = [ctypes.c_int, ctypes.c_int, wintypes.DWORD]
-            g.RoundRect.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-            g.Ellipse.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-            g.SetBkMode.argtypes = [wintypes.HDC, ctypes.c_int]
-            g.SetTextColor.argtypes = [wintypes.HDC, wintypes.DWORD]
-            g.CreateFontW.restype = wintypes.HFONT
-            g.CreateFontW.argtypes = [
-                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
-                wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR,
-            ]
-            u.DrawTextW.argtypes = [wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(wintypes.RECT), wintypes.UINT]
-            u.FillRect.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.HBRUSH]
-
-            mdc = g.CreateCompatibleDC(hdc)
-            bmp = g.CreateCompatibleBitmap(hdc, w, h)
-            old_bmp = g.SelectObject(mdc, bmp)
-
-            # 背景填充 + 展开态顶部品牌栏 + 细描边
-            bg_br = g.CreateSolidBrush(_BG_CARD)
-            u.FillRect(mdc, ctypes.byref(cr), bg_br)
-            g.DeleteObject(bg_br)
-
-            hdr_h = int(round(34 * s))
-            div_h = max(1, int(round(s)))
-            if not self.collapsed:
-                hdr_rc = wintypes.RECT(0, 0, w, hdr_h)
-                hdr_br = g.CreateSolidBrush(_BG_HDR)
-                u.FillRect(mdc, ctypes.byref(hdr_rc), hdr_br)
-                g.DeleteObject(hdr_br)
-                div_rc = wintypes.RECT(0, hdr_h, w, hdr_h + div_h)
-                div_br = g.CreateSolidBrush(_BG_BORDER)
-                u.FillRect(mdc, ctypes.byref(div_rc), div_br)
-                g.DeleteObject(div_br)
-
-            pen_bd = g.CreatePen(0, max(1, int(round(s))), _BG_BORDER)
-            null_br = g.GetStockObject(5)   # NULL_BRUSH
-            old_p = g.SelectObject(mdc, pen_bd)
-            old_b = g.SelectObject(mdc, null_br)
-            rad = int(round((31 if self.collapsed else 18) * s))
-            if self.collapsed:
-                g.RoundRect(mdc, 0, 0, w + rad, h, rad * 2, rad * 2)
-            else:
-                g.RoundRect(mdc, 0, 0, w, h, rad * 2, rad * 2)
-            g.SelectObject(mdc, old_p)
-            g.SelectObject(mdc, old_b)
-            g.DeleteObject(pen_bd)
-
-            g.SetBkMode(mdc, 1)  # TRANSPARENT
-
-            def draw_round_box(rect, fill_col, r_px):
-                br = g.CreateSolidBrush(fill_col)
-                pn = g.CreatePen(5, 0, 0)  # PS_NULL
-                op = g.SelectObject(mdc, pn)
-                ob = g.SelectObject(mdc, br)
-                g.RoundRect(mdc, rect[0], rect[1], rect[2], rect[3], r_px * 2, r_px * 2)
-                g.SelectObject(mdc, op)
-                g.SelectObject(mdc, ob)
-                g.DeleteObject(br)
-                g.DeleteObject(pn)
-
-            def draw_avatar(ax, ay, sz, bgra_bytes):
-                if bgra_bytes:
-                    bih = _BitmapInfoHeader()
-                    bih.biSize = ctypes.sizeof(_BitmapInfoHeader)
-                    bih.biWidth = sz
-                    bih.biHeight = -sz      # top-down DIB
-                    bih.biPlanes = 1
-                    bih.biBitCount = 32
-                    bih.biCompression = 0   # BI_RGB
-                    g.SetDIBitsToDevice.argtypes = [
-                        wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD, wintypes.DWORD,
-                        ctypes.c_int, ctypes.c_int, wintypes.UINT, wintypes.UINT,
-                        ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
-                    ]
-                    g.SetDIBitsToDevice(mdc, ax, ay, sz, sz, 0, 0, 0, sz, bgra_bytes, ctypes.byref(bih), 0)
-                else:
-                    # 无头像时绘制码境蓝色圆形首字母标
-                    br = g.CreateSolidBrush(_ACCENT_BLUE)
-                    pn = g.CreatePen(5, 0, 0)
-                    op = g.SelectObject(mdc, pn)
-                    ob = g.SelectObject(mdc, br)
-                    g.Ellipse(mdc, ax, ay, ax + sz, ay + sz)
-                    g.SelectObject(mdc, op)
-                    g.SelectObject(mdc, ob)
-                    g.DeleteObject(br)
-                    g.DeleteObject(pn)
-                    ch = (self.username[:1] or "M").upper()
-                    ft = g.CreateFontW(-int(round(sz * 0.48)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
-                    of = g.SelectObject(mdc, ft)
-                    g.SetTextColor(mdc, _TXT_WHITE)
-                    tr = wintypes.RECT(ax, ay, ax + sz, ay + sz)
-                    u.DrawTextW(mdc, ch, -1, ctypes.byref(tr), 0x0001 | 0x0004 | 0x0020)  # CENTER | VCENTER | SINGLELINE
-                    g.SelectObject(mdc, of)
-                    g.DeleteObject(ft)
-                # 头像右下角绿色在线小圆点
-                ds = max(10, int(round(12 * s)))
-                dx = ax + sz - ds + int(round(1 * s))
-                dy = ay + sz - ds + int(round(1 * s))
-                pn_d = g.CreatePen(0, max(1, int(round(2.0 * s))), _BG_CARD)
-                br_d = g.CreateSolidBrush(_DOT_GREEN)
-                op = g.SelectObject(mdc, pn_d)
-                ob = g.SelectObject(mdc, br_d)
-                g.Ellipse(mdc, dx, dy, dx + ds, dy + ds)
-                g.SelectObject(mdc, op)
-                g.SelectObject(mdc, ob)
-                g.DeleteObject(pn_d)
-                g.DeleteObject(br_d)
-
-            if self.collapsed:
-                # 收回态：左圆右直贴边小耳朵（‹ + 迷你头像）
-                if self.hover == "ear":
-                    draw_round_box((2, 2, w + rad, h - 2), _BG_BTN_SUB, max(10, rad - 2))
-                ft_ch = g.CreateFontW(-int(round(20 * s)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
-                of = g.SelectObject(mdc, ft_ch)
-                g.SetTextColor(mdc, _TXT_SUB if self.hover != "ear" else _TXT_WHITE)
-                r_ch = wintypes.RECT(int(round(6 * s)), 0, int(round(24 * s)), h)
-                u.DrawTextW(mdc, "‹", -1, ctypes.byref(r_ch), 0x0001 | 0x0004 | 0x0020)
-                g.SelectObject(mdc, of)
-                g.DeleteObject(ft_ch)
-                ss = max(24, int(round(32 * s)))
-                draw_avatar(int(round(24 * s)), (h - ss) // 2, ss, self._avatar_small)
-            else:
-                # 顶部品牌栏：官网深色码境 LOGO + 「工具箱」 + 右侧官网域名 zuicat.cn
-                lw = max(72, int(round(90 * s)))
-                lh = max(16, int(round(20 * s)))
-                if self._brand_wh != (lw, lh):
-                    self._brand_bgra = _build_brand_bgra(load_brand_logo_png(), lw, lh)
-                    self._brand_wh = (lw, lh)
-                lx = int(round(14 * s))
-                ly = (hdr_h - lh) // 2
-                if self._brand_bgra:
-                    bih_b = _BitmapInfoHeader()
-                    bih_b.biSize = ctypes.sizeof(_BitmapInfoHeader)
-                    bih_b.biWidth = lw
-                    bih_b.biHeight = -lh
-                    bih_b.biPlanes = 1
-                    bih_b.biBitCount = 32
-                    bih_b.biCompression = 0
-                    g.SetDIBitsToDevice.argtypes = [
-                        wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD, wintypes.DWORD,
-                        ctypes.c_int, ctypes.c_int, wintypes.UINT, wintypes.UINT,
-                        ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
-                    ]
-                    g.SetDIBitsToDevice(mdc, lx, ly, lw, lh, 0, 0, 0, lh, self._brand_bgra, ctypes.byref(bih_b), 0)
-                    bx = lx + lw + int(round(6 * s))
-                    brand_suffix = "工具箱"
-                else:
-                    bx = lx
-                    brand_suffix = "码境工具箱"
-
-                ft_br = g.CreateFontW(-int(round(13 * s)), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
-                of = g.SelectObject(mdc, ft_br)
-                g.SetTextColor(mdc, _TXT_BRAND)
-                r_br = wintypes.RECT(bx, 0, w - int(round(92 * s)), hdr_h)
-                u.DrawTextW(mdc, brand_suffix, -1, ctypes.byref(r_br), 0x0004 | 0x0020 | 0x0800)  # VCENTER | SINGLELINE | NOPREFIX
-                g.SelectObject(mdc, of)
-                g.DeleteObject(ft_br)
-
-                ft_dom = g.CreateFontW(-int(round(11.5 * s)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
-                of = g.SelectObject(mdc, ft_dom)
-                g.SetTextColor(mdc, _TXT_DOMAIN)
-                r_dom = wintypes.RECT(w - int(round(108 * s)), 0, w - int(round(14 * s)), hdr_h)
-                u.DrawTextW(mdc, "zuicat.cn", -1, ctypes.byref(r_dom), 0x0002 | 0x0004 | 0x0020 | 0x0800)  # RIGHT | VCENTER | SINGLELINE
-                g.SelectObject(mdc, of)
-                g.DeleteObject(ft_dom)
-
-                # 下半区主控内容：头像 + 用户名 + 实时计时 + 断开 + 收回
-                body_y = hdr_h + div_h
-                body_h = h - body_y
-                sb = max(32, int(round(44 * s)))
-                ax = int(round(14 * s))
-                ay = body_y + (body_h - sb) // 2
-                draw_avatar(ax, ay, sb, self._avatar_big)
-
-                rects = self._rects(w, h)
-                disc_r = rects["disc"]
-                fold_r = rects["fold"]
-
-                # 用户名 + 正在远控计时
-                tx = ax + sb + int(round(13 * s))
-                tr_right = disc_r[0] - int(round(10 * s))
-                ft_name = g.CreateFontW(-int(round(17 * s)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
-                of = g.SelectObject(mdc, ft_name)
-                g.SetTextColor(mdc, _TXT_WHITE)
-                r_name = wintypes.RECT(tx, body_y + int(round(12 * s)), tr_right, body_y + int(round(36 * s)))
-                u.DrawTextW(mdc, self.username, -1, ctypes.byref(r_name), 0x0020 | 0x8000 | 0x0800)  # SINGLELINE | END_ELLIPSIS | NOPREFIX
-                g.SelectObject(mdc, of)
-                g.DeleteObject(ft_name)
-
-                el = max(0, int(time.time() - self.start_ts))
-                mm, ss_t = divmod(el, 60)
-                hh, mm = divmod(mm, 60)
-                ts_txt = ("%d:%02d:%02d" % (hh, mm, ss_t)) if hh else ("%02d:%02d" % (mm, ss_t))
-                sub_txt = "正在远控 · %s" % ts_txt
-                ft_sub = g.CreateFontW(-int(round(13.5 * s)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
-                of = g.SelectObject(mdc, ft_sub)
-                g.SetTextColor(mdc, _TXT_SUB)
-                r_sub = wintypes.RECT(tx, body_y + int(round(38 * s)), tr_right, body_y + int(round(58 * s)))
-                u.DrawTextW(mdc, sub_txt, -1, ctypes.byref(r_sub), 0x0020 | 0x8000)
-                g.SelectObject(mdc, of)
-                g.DeleteObject(ft_sub)
-
-                # 断开按钮
-                draw_round_box(disc_r, _BG_BTN_RED_H if self.hover == "disc" else _BG_BTN_RED, int(round(10 * s)))
-                ft_btn = g.CreateFontW(-int(round(15 * s)), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
-                of = g.SelectObject(mdc, ft_btn)
-                g.SetTextColor(mdc, _TXT_WHITE)
-                r_d = wintypes.RECT(*disc_r)
-                u.DrawTextW(mdc, "断开", -1, ctypes.byref(r_d), 0x0001 | 0x0004 | 0x0020)
-                g.SelectObject(mdc, of)
-                g.DeleteObject(ft_btn)
-
-                # 收回按钮（›）
-                draw_round_box(fold_r, _BG_BTN_SUB_H if self.hover == "fold" else _BG_BTN_SUB, int(round(10 * s)))
-                ft_f = g.CreateFontW(-int(round(21 * s)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
-                of = g.SelectObject(mdc, ft_f)
-                g.SetTextColor(mdc, _TXT_WHITE)
-                r_f = wintypes.RECT(fold_r[0], fold_r[1] - int(round(1 * s)), fold_r[2], fold_r[3])
-                u.DrawTextW(mdc, "›", -1, ctypes.byref(r_f), 0x0001 | 0x0004 | 0x0020)
-                g.SelectObject(mdc, of)
-                g.DeleteObject(ft_f)
-
-            g.BitBlt(hdc, 0, 0, w, h, mdc, 0, 0, 0x00CC0020)   # SRCCOPY
-            g.SelectObject(mdc, old_bmp)
-            g.DeleteObject(bmp)
-            g.DeleteDC(mdc)
-        finally:
-            u.EndPaint(hwnd, ctypes.byref(ps))
-
-    def _run(self):
-        from majing.tray import WNDCLASSW, WNDPROC
-        u = ctypes.windll.user32
-        k32 = ctypes.windll.kernel32
-        self.scale = self._get_scale()
-        self.tid = int(k32.GetCurrentThreadId())
-
-        u.DefWindowProcW.restype = ctypes.c_ssize_t
-        u.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-        u.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
-        u.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
-        u.SetCapture.argtypes = [wintypes.HWND]
-        u.ReleaseCapture.argtypes = []
-        u.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
-        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        u.InvalidateRect.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.BOOL]
-        u.TrackMouseEvent.argtypes = [ctypes.POINTER(_TME)]
-        u.LoadCursorW.restype = wintypes.HANDLE
-        u.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
-        u.SetCursor.argtypes = [wintypes.HANDLE]
-        u.DestroyWindow.argtypes = [wintypes.HWND]
-        u.PostQuitMessage.argtypes = [ctypes.c_int]
-        u.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
-        u.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
-        u.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
-        u.CreateWindowExW.restype = wintypes.HWND
-        u.CreateWindowExW.argtypes = [
-            wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
-            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-            wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, ctypes.c_void_p,
-        ]
-
-        h_hand = u.LoadCursorW(None, ctypes.c_void_p(32649))  # IDC_HAND
-        h_arrow = u.LoadCursorW(None, ctypes.c_void_p(32512)) # IDC_ARROW
-
-        def _proc(h, msg, wp, lp):
-            try:
-                if msg == 0x000F:                             # WM_PAINT
-                    self._paint(h)
-                    return 0
-                if msg == 0x0014:                             # WM_ERASEBKGND
-                    return 1
-                if msg == 0x0113 and wp == _TIMER_TICK:       # WM_TIMER
-                    if not self.collapsed:
-                        u.InvalidateRect(h, None, False)
-                    return 0
-                if msg == _WM_APP_UPDATE:
-                    u.InvalidateRect(h, None, False)
-                    return 0
-                if msg == _WM_APP_CLOSE:
-                    u.KillTimer(h, _TIMER_TICK)
-                    u.DestroyWindow(h)
-                    return 0
-                if msg == 0x0200:                             # WM_MOUSEMOVE
-                    x = ctypes.c_short(lp & 0xFFFF).value
-                    y = ctypes.c_short((lp >> 16) & 0xFFFF).value
-                    if self._dragging:
-                        pt = wintypes.POINT()
-                        u.GetCursorPos(ctypes.byref(pt))
-                        dy = pt.y - self._drag_origin[1]
-                        if abs(dy) > 4 or abs(pt.x - self._drag_origin[0]) > 4:
-                            self._drag_moved = True
-                        if self._drag_moved:
-                            wl, wt, wr, wb = self._work_area()
-                            ww, wh = self._dims()
-                            ny = max(wt + 6, min(wb - wh - 6, self._win_origin[1] + dy))
-                            self.y_pos = ny
-                            u.SetWindowPos(h, ctypes.c_void_p(-1), self._win_origin[0], ny, ww, wh, 0x0010 | 0x0001)
-                        return 0
-                    cr = wintypes.RECT()
-                    u.GetClientRect(h, ctypes.byref(cr))
-                    hit = self._hit(x, y, cr.right, cr.bottom)
-                    if hit != self.hover:
-                        self.hover = hit
-                        u.InvalidateRect(h, None, False)
-                    tme = _TME(ctypes.sizeof(_TME), 0x00000002, h, 0)  # TME_LEAVE
-                    u.TrackMouseEvent(ctypes.byref(tme))
-                    return 0
-                if msg == 0x0020:                             # WM_SETCURSOR
-                    u.SetCursor(h_hand if self.hover else h_arrow)
-                    return 1
-                if msg == 0x02A3:                             # WM_MOUSELEAVE
-                    if self.hover:
-                        self.hover = ""
-                        u.InvalidateRect(h, None, False)
-                    return 0
-                if msg == 0x0201:                             # WM_LBUTTONDOWN
-                    pt = wintypes.POINT()
-                    wr = wintypes.RECT()
-                    u.GetCursorPos(ctypes.byref(pt))
-                    u.GetWindowRect(h, ctypes.byref(wr))
-                    self._dragging = True
-                    self._drag_moved = False
-                    self._drag_origin = (pt.x, pt.y)
-                    self._win_origin = (wr.left, wr.top)
-                    u.SetCapture(h)
-                    return 0
-                if msg == 0x0202:                             # WM_LBUTTONUP
-                    if self._dragging:
-                        self._dragging = False
-                        u.ReleaseCapture()
-                        if not self._drag_moved:
-                            x = ctypes.c_short(lp & 0xFFFF).value
-                            y = ctypes.c_short((lp >> 16) & 0xFFFF).value
-                            cr = wintypes.RECT()
-                            u.GetClientRect(h, ctypes.byref(cr))
-                            hit = self._hit(x, y, cr.right, cr.bottom)
-                            if hit == "ear":
-                                self.collapsed = False
-                                self.hover = ""
-                                self._apply_region_and_pos(h)
-                            elif hit == "fold":
-                                self.collapsed = True
-                                self.hover = ""
-                                self._apply_region_and_pos(h)
-                            elif hit == "disc":
-                                cb = self.on_disconnect
-                                u.KillTimer(h, _TIMER_TICK)
-                                u.DestroyWindow(h)
-                                if cb:
-                                    threading.Thread(target=cb, daemon=True).start()
-                    return 0
-                if msg == 0x0002:                             # WM_DESTROY
-                    u.PostQuitMessage(0)
-                    return 0
-            except Exception:                                # noqa: BLE001
-                pass
-            return u.DefWindowProcW(h, msg, wp, lp)
-
-        cb = WNDPROC(_proc)
-        cls_name = "%s_%d" % (_CLASS, self.tid)
-        wc = WNDCLASSW()
-        wc.style = 0x0002 | 0x0001                            # CS_HREDRAW | CS_VREDRAW
-        wc.lpfnWndProc = cb
-        wc.lpszClassName = cls_name
-        u.RegisterClassW(ctypes.byref(wc))
-
-        w, h = self._dims()
-        # WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE ; WS_POPUP
-        hwnd = u.CreateWindowExW(
-            0x00000008 | 0x00000080 | 0x08000000,
-            cls_name,
-            "码境远程控制",
-            0x80000000,
-            0, 0, w, h,
-            None, None, None, None,
-        )
-        self.hwnd = hwnd
-        self._ready.set()
-        if not hwnd:
-            return
-        self._apply_region_and_pos(hwnd)
-        u.SetTimer(hwnd, _TIMER_TICK, 1000, None)
-
-        m = wintypes.MSG()
-        while u.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
-            u.TranslateMessage(ctypes.byref(m))
-            u.DispatchMessageW(ctypes.byref(m))
-        self.hwnd = None
 
 
 def rgb_to_bmp_bytes(rgb_bytes, size):
@@ -1379,8 +668,8 @@ def _show_mac_hud(username, avatar_url="", avatar_rgb=None, avatar_size=0, rpc_p
     if not avatar_rgb and avatar_url:
         raw = _fetch_avatar_bytes(avatar_url)
         if raw:
-            avatar_rgb = build_circle_rgb(raw, size=48)
-            avatar_size = 48 if avatar_rgb else 0
+            avatar_rgb = build_circle_rgb(raw, size=AVATAR_SEND_SIZE)
+            avatar_size = AVATAR_SEND_SIZE if avatar_rgb else 0
     if avatar_rgb and avatar_size > 0:
         bmp = rgb_to_bmp_bytes(avatar_rgb, int(avatar_size))
         if bmp:
@@ -1451,8 +740,121 @@ def _hide_mac_hud():
             pass
 
 
+class _CoreHud:
+    """Windows：用 majing_rdesk_core.exe --hud-serve 子进程显示悬浮窗（画法与远控代理同一份 Rust 代码）。"""
+
+    def __init__(self):
+        self.proc = None
+        self.on_disconnect = None
+        self.avatar_url = ""
+        self.gen = 0               # 每次显示/关闭 +1，晚到的远程头像不会贴到下一次的浮窗上
+
+    def _alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def _spawn(self):
+        from majing.core import rdesk
+        exe = rdesk.embedded_core_exe()
+        if not exe:
+            _log("hud: 找不到 majing_rdesk_core，悬浮窗不显示")
+            return False
+        try:
+            self.proc = subprocess.Popen(
+                [exe, "--hud-serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, creationflags=0x08000000)   # CREATE_NO_WINDOW
+        except Exception as e:                               # noqa: BLE001
+            _log("hud: 启动核心失败 %r" % (e,))
+            self.proc = None
+            return False
+        threading.Thread(target=self._reader, args=(self.proc,), daemon=True, name="rdesk-hud-ev").start()
+        return True
+
+    def _reader(self, proc):
+        try:
+            for line in proc.stdout:
+                try:
+                    ev = json.loads(line.decode("utf-8", "replace")).get("ev")
+                except Exception:                            # noqa: BLE001
+                    continue
+                if ev == "disconnect":
+                    cb = self.on_disconnect
+                    if cb is not None and proc is self.proc:
+                        threading.Thread(target=cb, daemon=True, name="rdesk-hud-disc").start()
+        except Exception:                                    # noqa: BLE001
+            pass
+
+    def _send(self, obj):
+        try:
+            self.proc.stdin.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+            self.proc.stdin.flush()
+            return True
+        except Exception:                                    # noqa: BLE001
+            return False
+
+    def show(self, username, avatar_url="", on_disconnect=None, avatar_rgb=None, avatar_size=0):
+        if on_disconnect is not None:
+            self.on_disconnect = on_disconnect
+        if not self._alive():
+            self.gen += 1
+            self.avatar_url = ""
+            if not self._spawn():
+                return
+        msg = {"op": "show", "name": str(username or "").strip()}
+        n = int(avatar_size or 0)
+        if avatar_rgb and n > 0 and len(avatar_rgb) == n * n * 3:
+            msg.update(rgb=base64.b64encode(bytes(avatar_rgb)).decode("ascii"), size=n)
+        if not self._send(msg):
+            return
+        url = (avatar_url or "").strip()
+        if "rgb" not in msg and url and url != self.avatar_url:
+            self.avatar_url = url
+            threading.Thread(target=self._load_avatar, args=(url, msg["name"], self.gen), daemon=True,
+                             name="rdesk-hud-avatar").start()
+
+    def _load_avatar(self, url, name, gen):
+        """只有头像地址时：本机下载做成圆形 RGB 再发给核心。"""
+        rgb = None
+        data = _fetch_avatar_bytes(url)
+        if data:
+            rgb = build_circle_rgb(data, size=AVATAR_SEND_SIZE)
+        with _LOCK:
+            if rgb and gen == self.gen and self._alive():
+                self._send({"op": "show", "name": name, "rgb": base64.b64encode(rgb).decode("ascii"),
+                            "size": AVATAR_SEND_SIZE})
+
+    def hide(self):
+        self.gen += 1
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        try:
+            proc.stdin.write(b'{"op":"hide"}\n')
+            proc.stdin.flush()
+            proc.stdin.close()                  # 核心读到结束就收起浮窗并退出
+        except Exception:                                    # noqa: BLE001
+            pass
+
+        def _reap():
+            try:
+                proc.wait(3)
+            except Exception:                                # noqa: BLE001
+                try:
+                    proc.kill()
+                except Exception:                            # noqa: BLE001
+                    pass
+        threading.Thread(target=_reap, daemon=True, name="rdesk-hud-reap").start()
+
+
+def _log(msg):
+    try:
+        import logging
+        logging.getLogger("majing.rdesk").info(msg)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
 def show_hud(username, avatar_url="", on_disconnect=None, avatar_rgb=None, avatar_size=0, rpc_port=0, rpc_token=""):
-    """在被控 Windows / macOS 右下角显示/更新码境工具箱远程控制悬浮栏。"""
+    """在被控 Windows / macOS 右下角显示/更新码境远控悬浮栏。"""
     global _HUD
     if sys.platform == "darwin":
         _show_mac_hud(username, avatar_url=avatar_url, avatar_rgb=avatar_rgb, avatar_size=avatar_size, rpc_port=rpc_port, rpc_token=rpc_token)
@@ -1460,25 +862,19 @@ def show_hud(username, avatar_url="", on_disconnect=None, avatar_rgb=None, avata
     if sys.platform != "win32":
         return
     with _LOCK:
-        if _HUD is not None and _HUD.hwnd and not _HUD._closed:
-            _HUD.update(username, avatar_url, on_disconnect=on_disconnect, avatar_rgb=avatar_rgb, avatar_size=avatar_size)
-            return
-        hud = _HudWindow(username, avatar_url, on_disconnect, avatar_rgb=avatar_rgb, avatar_size=avatar_size)
-        _HUD = hud
-    hud.start()
+        if _HUD is None:
+            _HUD = _CoreHud()
+        _HUD.show(username, avatar_url, on_disconnect=on_disconnect, avatar_rgb=avatar_rgb, avatar_size=avatar_size)
 
 
 def hide_hud():
     """关闭右下角悬浮控制栏。"""
-    global _HUD
     if sys.platform == "darwin":
         _hide_mac_hud()
         return
     with _LOCK:
-        hud = _HUD
-        _HUD = None
-    if hud is not None:
-        hud.close()
+        if _HUD is not None:
+            _HUD.hide()
 
 
 LINUX_HUD_VER = "3"

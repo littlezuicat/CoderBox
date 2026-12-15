@@ -360,19 +360,19 @@ mod win {
 
         fn dims(&self) -> (i32, i32) {
             if self.collapsed {
-                (self.sc(48.0), self.sc(48.0))
+                (self.sc(64.0), self.sc(62.0))
             } else {
-                (self.sc(302.0), self.sc(56.0))
+                (self.sc(388.0), self.sc(72.0))
             }
         }
 
         fn rects(&self, w: i32, h: i32) -> (RECT, RECT) {
-            let pad = self.sc(10.0);
-            let fold_w = self.sc(26.0);
-            let fold_h = self.sc(30.0);
-            let disc_w = self.sc(52.0);
-            let disc_h = self.sc(30.0);
-            let gap = self.sc(6.0);
+            let pad = self.sc(14.0);
+            let fold_w = self.sc(34.0);
+            let fold_h = self.sc(38.0);
+            let disc_w = self.sc(68.0);
+            let disc_h = self.sc(38.0);
+            let gap = self.sc(8.0);
             let cy = (h - fold_h) / 2;
             let fold = RECT {
                 left: w - pad - fold_w,
@@ -409,7 +409,7 @@ mod win {
         unsafe fn apply_region_and_pos(&mut self, hwnd: HWND) {
             let wa = work_area();
             let (w, h) = self.dims();
-            let margin = self.sc(16.0);
+            let margin = self.sc(20.0);
             let y0 = self.y_pos.unwrap_or(wa.bottom - h - margin);
             let y = y0
                 .max(wa.top + self.sc(8.0))
@@ -429,7 +429,7 @@ mod win {
                 h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
-            let rad = self.sc(if self.collapsed { 24.0 } else { 14.0 });
+            let rad = self.sc(if self.collapsed { 31.0 } else { 18.0 });
             let rgn = if self.collapsed {
                 CreateRoundRectRgn(0, 0, w + rad, h + 1, rad * 2, rad * 2)
             } else {
@@ -540,10 +540,10 @@ mod win {
             }
 
             // Green online status dot at bottom-right of avatar
-            let ds = self.sc(9.0).max(8);
+            let ds = self.sc(12.0).max(10);
             let dx = ax + sz - ds + self.sc(1.0);
             let dy = ay + sz - ds + self.sc(1.0);
-            let pn_d = CreatePen(PS_SOLID, self.sc(1.5).max(1), BG_CARD);
+            let pn_d = CreatePen(PS_SOLID, self.sc(2.0).max(1), BG_CARD);
             let br_d = CreateSolidBrush(DOT_GREEN);
             let op = SelectObject(mdc, pn_d);
             let ob = SelectObject(mdc, br_d);
@@ -577,7 +577,7 @@ mod win {
             let null_br = GetStockObject(NULL_BRUSH);
             let old_p = SelectObject(mdc, pen_bd);
             let old_b = SelectObject(mdc, null_br);
-            let rad = self.sc(if self.collapsed { 24.0 } else { 14.0 });
+            let rad = self.sc(if self.collapsed { 31.0 } else { 18.0 });
             if self.collapsed {
                 RoundRect(mdc, 0, 0, w + rad, h, rad * 2, rad * 2);
             } else {
@@ -604,10 +604,10 @@ mod win {
                             bottom: h - 2,
                         },
                         BG_BTN_SUB,
-                        (rad - 2).max(8),
+                        (rad - 2).max(10),
                     );
                 }
-                let ft_ch = Self::make_font(self.sc(15.0), 700);
+                let ft_ch = Self::make_font(self.sc(20.0), 700);
                 let of = SelectObject(mdc, ft_ch);
                 SetTextColor(
                     mdc,
@@ -618,9 +618,9 @@ mod win {
                     },
                 );
                 let mut r_ch = RECT {
-                    left: self.sc(4.0),
+                    left: self.sc(6.0),
                     top: 0,
-                    right: self.sc(18.0),
+                    right: self.sc(24.0),
                     bottom: h,
                 };
                 let arrow = wide("‹");
@@ -634,10 +634,10 @@ mod win {
                 SelectObject(mdc, of);
                 DeleteObject(ft_ch);
 
-                let ss = self.sc(24.0).max(20);
+                let ss = self.sc(32.0).max(24);
                 self.draw_avatar(
                     mdc,
-                    self.sc(18.0),
+                    self.sc(24.0),
                     (h - ss) / 2,
                     ss,
                     &username,
@@ -645,8 +645,8 @@ mod win {
                     avatar_sz,
                 );
             } else {
-                let sb = self.sc(34.0).max(24);
-                let ax = self.sc(11.0);
+                let sb = self.sc(44.0).max(32);
+                let ax = self.sc(14.0);
                 let ay = (h - sb) / 2;
                 self.draw_avatar(
                     mdc,
@@ -659,17 +659,17 @@ mod win {
                 );
 
                 let (disc_r, fold_r) = self.rects(w, h);
-                let tx = ax + sb + self.sc(10.0);
-                let tr_right = disc_r.left - self.sc(8.0);
+                let tx = ax + sb + self.sc(13.0);
+                let tr_right = disc_r.left - self.sc(10.0);
 
-                let ft_name = Self::make_font(self.sc(13.5), 700);
+                let ft_name = Self::make_font(self.sc(17.0), 700);
                 let of = SelectObject(mdc, ft_name);
                 SetTextColor(mdc, TXT_WHITE);
                 let mut r_name = RECT {
                     left: tx,
-                    top: self.sc(9.0),
+                    top: self.sc(13.0),
                     right: tr_right,
-                    bottom: self.sc(29.0),
+                    bottom: self.sc(37.0),
                 };
                 let wname = wide(&username);
                 DrawTextW(
@@ -691,14 +691,14 @@ mod win {
                     format!("{mm:02}:{ss_t:02}")
                 };
                 let sub = wide(&format!("码境远控 · {ts}"));
-                let ft_sub = Self::make_font(self.sc(11.0), 400);
+                let ft_sub = Self::make_font(self.sc(13.5), 400);
                 let of = SelectObject(mdc, ft_sub);
                 SetTextColor(mdc, TXT_SUB);
                 let mut r_sub = RECT {
                     left: tx,
-                    top: self.sc(30.0),
+                    top: self.sc(39.0),
                     right: tr_right,
-                    bottom: self.sc(47.0),
+                    bottom: self.sc(59.0),
                 };
                 DrawTextW(
                     mdc,
@@ -719,9 +719,9 @@ mod win {
                     } else {
                         BG_BTN_RED
                     },
-                    self.sc(8.0),
+                    self.sc(10.0),
                 );
-                let ft_btn = Self::make_font(self.sc(12.0), 600);
+                let ft_btn = Self::make_font(self.sc(15.0), 600);
                 let of = SelectObject(mdc, ft_btn);
                 SetTextColor(mdc, TXT_WHITE);
                 let mut r_d = disc_r;
@@ -745,9 +745,9 @@ mod win {
                     } else {
                         BG_BTN_SUB
                     },
-                    self.sc(8.0),
+                    self.sc(10.0),
                 );
-                let ft_f = Self::make_font(self.sc(16.0), 700);
+                let ft_f = Self::make_font(self.sc(21.0), 700);
                 let of = SelectObject(mdc, ft_f);
                 SetTextColor(mdc, TXT_WHITE);
                 let mut r_f = RECT {

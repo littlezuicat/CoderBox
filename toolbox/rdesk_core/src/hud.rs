@@ -53,6 +53,7 @@ mod win {
     const PS_NULL: i32 = 5;
     const NULL_BRUSH: i32 = 5;
     const DT_CENTER: u32 = 0x0001;
+    const DT_RIGHT: u32 = 0x0002;
     const DT_VCENTER: u32 = 0x0004;
     const DT_SINGLELINE: u32 = 0x0020;
     const DT_NOPREFIX: u32 = 0x0800;
@@ -60,6 +61,7 @@ mod win {
 
     // COLORREF = 0x00BBGGRR
     const BG_CARD: u32 = 0x0030_221E; // #1E2230
+    const BG_HDR: u32 = 0x003D_2B25; // #252B3D
     const BG_BORDER: u32 = 0x004F_3A34; // #343A4F
     const BG_BTN_RED: u32 = 0x0044_44EF; // #EF4444
     const BG_BTN_RED_H: u32 = 0x0026_26DC; // #DC2626
@@ -68,7 +70,54 @@ mod win {
     const ACCENT_BLUE: u32 = 0x00FF_7A00; // #007AFF
     const DOT_GREEN: u32 = 0x005E_C522; // #22C55E
     const TXT_WHITE: u32 = 0x00FF_FFFF;
+    const TXT_BRAND: u32 = 0x00E1_D5CB; // #CBD5E1
     const TXT_SUB: u32 = 0x00B8_A394; // #94A3B8
+    const TXT_DOMAIN: u32 = 0x008B_7464; // #64748B
+
+    const BRAND_LOGO_PNG: &[u8] = include_bytes!("../../py/majing/assets/brand_logo_dark.png");
+
+    fn brand_logo_bgra() -> Option<&'static (i32, i32, Vec<u8>)> {
+        static CACHE: OnceLock<Option<(i32, i32, Vec<u8>)>> = OnceLock::new();
+        CACHE
+            .get_or_init(|| {
+                let mut dec = png::Decoder::new(std::io::Cursor::new(BRAND_LOGO_PNG));
+                dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+                let mut reader = dec.read_info().ok()?;
+                let mut buf = vec![0u8; reader.output_buffer_size()];
+                let info = reader.next_frame(&mut buf).ok()?;
+                let w = info.width as usize;
+                let h = info.height as usize;
+                let bytes = &buf[..info.buffer_size()];
+                let (bg_r, bg_g, bg_b) = (0x25u32, 0x2Bu32, 0x3Du32);
+                let mut out = vec![0u8; w * h * 4];
+                match info.color_type {
+                    png::ColorType::Rgba => {
+                        for i in 0..(w * h) {
+                            let r = bytes[i * 4] as u32;
+                            let g = bytes[i * 4 + 1] as u32;
+                            let b = bytes[i * 4 + 2] as u32;
+                            let a = bytes[i * 4 + 3] as u32;
+                            let ia = 255 - a;
+                            out[i * 4] = ((b * a + bg_b * ia + 127) / 255) as u8;
+                            out[i * 4 + 1] = ((g * a + bg_g * ia + 127) / 255) as u8;
+                            out[i * 4 + 2] = ((r * a + bg_r * ia + 127) / 255) as u8;
+                            out[i * 4 + 3] = 255;
+                        }
+                    }
+                    png::ColorType::Rgb => {
+                        for i in 0..(w * h) {
+                            out[i * 4] = bytes[i * 3 + 2];
+                            out[i * 4 + 1] = bytes[i * 3 + 1];
+                            out[i * 4 + 2] = bytes[i * 3];
+                            out[i * 4 + 3] = 255;
+                        }
+                    }
+                    _ => return None,
+                }
+                Some((w as i32, h as i32, out))
+            })
+            .as_ref()
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -362,18 +411,21 @@ mod win {
             if self.collapsed {
                 (self.sc(64.0), self.sc(62.0))
             } else {
-                (self.sc(388.0), self.sc(72.0))
+                (self.sc(396.0), self.sc(106.0))
             }
         }
 
         fn rects(&self, w: i32, h: i32) -> (RECT, RECT) {
+            let hdr_h = self.sc(34.0);
+            let body_y = hdr_h + self.sc(1.0).max(1);
+            let body_h = h - body_y;
             let pad = self.sc(14.0);
             let fold_w = self.sc(34.0);
             let fold_h = self.sc(38.0);
             let disc_w = self.sc(68.0);
             let disc_h = self.sc(38.0);
             let gap = self.sc(8.0);
-            let cy = (h - fold_h) / 2;
+            let cy = body_y + (body_h - fold_h) / 2;
             let fold = RECT {
                 left: w - pad - fold_w,
                 top: cy,
@@ -573,6 +625,29 @@ mod win {
             FillRect(mdc, &cr, bg_br);
             DeleteObject(bg_br);
 
+            let hdr_h = self.sc(34.0);
+            let div_h = self.sc(1.0).max(1);
+            if !self.collapsed {
+                let hdr_rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: hdr_h,
+                };
+                let hdr_br = CreateSolidBrush(BG_HDR);
+                FillRect(mdc, &hdr_rc, hdr_br);
+                DeleteObject(hdr_br);
+                let div_rc = RECT {
+                    left: 0,
+                    top: hdr_h,
+                    right: w,
+                    bottom: hdr_h + div_h,
+                };
+                let div_br = CreateSolidBrush(BG_BORDER);
+                FillRect(mdc, &div_rc, div_br);
+                DeleteObject(div_br);
+            }
+
             let pen_bd = CreatePen(PS_SOLID, self.sc(1.0).max(1), BG_BORDER);
             let null_br = GetStockObject(NULL_BRUSH);
             let old_p = SelectObject(mdc, pen_bd);
@@ -645,9 +720,92 @@ mod win {
                     avatar_sz,
                 );
             } else {
+                // Brand header bar: official zuicat.cn logo + 工具箱 + zuicat.cn
+                let lw = self.sc(90.0).max(72);
+                let lh = self.sc(20.0).max(16);
+                let lx = self.sc(14.0);
+                let ly = (hdr_h - lh) / 2;
+                let (bx, brand_txt) = if let Some((bw, bh, bbytes)) = brand_logo_bgra() {
+                    let bih = BITMAPINFOHEADER {
+                        bi_size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        bi_width: *bw,
+                        bi_height: -(*bh),
+                        bi_planes: 1,
+                        bi_bit_count: 32,
+                        bi_compression: 0,
+                        bi_size_image: 0,
+                        bi_x_pels_per_meter: 0,
+                        bi_y_pels_per_meter: 0,
+                        bi_clr_used: 0,
+                        bi_clr_important: 0,
+                    };
+                    SetStretchBltMode(mdc, HALFTONE);
+                    SetBrushOrgEx(mdc, 0, 0, null_mut());
+                    StretchDIBits(
+                        mdc,
+                        lx,
+                        ly,
+                        lw,
+                        lh,
+                        0,
+                        0,
+                        *bw,
+                        *bh,
+                        bbytes.as_ptr() as *const c_void,
+                        &bih,
+                        0,
+                        SRCCOPY,
+                    );
+                    (lx + lw + self.sc(6.0), "工具箱")
+                } else {
+                    (lx, "码境工具箱")
+                };
+
+                let ft_br = Self::make_font(self.sc(13.0), 600);
+                let of = SelectObject(mdc, ft_br);
+                SetTextColor(mdc, TXT_BRAND);
+                let mut r_br = RECT {
+                    left: bx,
+                    top: 0,
+                    right: w - self.sc(92.0),
+                    bottom: hdr_h,
+                };
+                let wbr = wide(brand_txt);
+                DrawTextW(
+                    mdc,
+                    wbr.as_ptr(),
+                    -1,
+                    &mut r_br,
+                    DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                SelectObject(mdc, of);
+                DeleteObject(ft_br);
+
+                let ft_dom = Self::make_font(self.sc(11.5), 400);
+                let of = SelectObject(mdc, ft_dom);
+                SetTextColor(mdc, TXT_DOMAIN);
+                let mut r_dom = RECT {
+                    left: w - self.sc(108.0),
+                    top: 0,
+                    right: w - self.sc(14.0),
+                    bottom: hdr_h,
+                };
+                let wdom = wide("zuicat.cn");
+                DrawTextW(
+                    mdc,
+                    wdom.as_ptr(),
+                    -1,
+                    &mut r_dom,
+                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                SelectObject(mdc, of);
+                DeleteObject(ft_dom);
+
+                let body_y = hdr_h + div_h;
+                let body_h = h - body_y;
                 let sb = self.sc(44.0).max(32);
                 let ax = self.sc(14.0);
-                let ay = (h - sb) / 2;
+                let ay = body_y + (body_h - sb) / 2;
                 self.draw_avatar(
                     mdc,
                     ax,
@@ -667,9 +825,9 @@ mod win {
                 SetTextColor(mdc, TXT_WHITE);
                 let mut r_name = RECT {
                     left: tx,
-                    top: self.sc(13.0),
+                    top: body_y + self.sc(12.0),
                     right: tr_right,
-                    bottom: self.sc(37.0),
+                    bottom: body_y + self.sc(36.0),
                 };
                 let wname = wide(&username);
                 DrawTextW(
@@ -690,15 +848,15 @@ mod win {
                 } else {
                     format!("{mm:02}:{ss_t:02}")
                 };
-                let sub = wide(&format!("码境远控 · {ts}"));
+                let sub = wide(&format!("正在远控 · {ts}"));
                 let ft_sub = Self::make_font(self.sc(13.5), 400);
                 let of = SelectObject(mdc, ft_sub);
                 SetTextColor(mdc, TXT_SUB);
                 let mut r_sub = RECT {
                     left: tx,
-                    top: self.sc(39.0),
+                    top: body_y + self.sc(38.0),
                     right: tr_right,
-                    bottom: self.sc(59.0),
+                    bottom: body_y + self.sc(58.0),
                 };
                 DrawTextW(
                     mdc,

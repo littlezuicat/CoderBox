@@ -1510,6 +1510,16 @@ async fn main() -> Result<()> {
     if args.iter().any(|a| a == "--agent") {
         return agent::run_agent().await;
     }
+    // 测试用：弹出被控端悬浮窗几秒看样子（--hud-demo [秒数] [用户名]），不连任何东西
+    if let Some(i) = args.iter().position(|a| a == "--hud-demo") {
+        let secs: u64 = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(5);
+        let name = args.get(i + 2).cloned().unwrap_or_else(|| "码境用户".to_string());
+        agent::init_process_for_demo();
+        hud::show_hud(name, None, 0, std::sync::Arc::new(|| {}));
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        hud::hide_hud();
+        return Ok(());
+    }
 
     let _ = hbb_common::sodiumoxide::init();
     let cfg = parse_args()?;

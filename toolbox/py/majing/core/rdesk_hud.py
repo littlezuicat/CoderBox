@@ -29,6 +29,7 @@ _HUD = None
 
 # 颜色常量（Win32 COLORREF = 0x00BBGGRR）
 _BG_CARD = 0x0030221E      # #1E2230 深岩蓝底
+_BG_HDR = 0x003D2B25       # #252B3D 品牌顶栏底
 _BG_BORDER = 0x004F3A34    # #343A4F 细边
 _BG_BTN_RED = 0x004444EF   # #EF4444 断开红
 _BG_BTN_RED_H = 0x002626DC # #DC2626 断开悬停红
@@ -37,11 +38,68 @@ _BG_BTN_SUB_H = 0x00695547 # #475569 收回悬停
 _ACCENT_BLUE = 0x00FF7A00  # #007AFF 码境主题蓝
 _DOT_GREEN = 0x005EC522    # #22C55E 在线绿点
 _TXT_WHITE = 0x00FFFFFF
+_TXT_BRAND = 0x00E1D5CB    # #CBD5E1 品牌副字标
 _TXT_SUB = 0x00B8A394      # #94A3B8 浅灰副标题
+_TXT_DOMAIN = 0x008B7464   # #64748B 官网域名灰
 
 _WM_APP_UPDATE = 0x8001
 _WM_APP_CLOSE = 0x8002
 _TIMER_TICK = 1
+
+
+_BRAND_PNG_CACHE = None
+
+
+def load_brand_logo_png():
+    """读取内置的官网深色版码境品牌 LOGO PNG 字节（来自 zuicat.cn，360×80 透明底）。"""
+    global _BRAND_PNG_CACHE
+    if _BRAND_PNG_CACHE is not None:
+        return _BRAND_PNG_CACHE
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands = [os.path.join(here, "..", "assets", "brand_logo_dark.png")]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cands.append(os.path.join(meipass, "majing", "assets", "brand_logo_dark.png"))
+    for p in cands:
+        ap = os.path.abspath(p)
+        if os.path.isfile(ap):
+            try:
+                _BRAND_PNG_CACHE = open(ap, "rb").read()
+                return _BRAND_PNG_CACHE
+            except OSError:
+                pass
+    _BRAND_PNG_CACHE = b""
+    return _BRAND_PNG_CACHE
+
+
+def brand_logo_png_b64():
+    raw = load_brand_logo_png()
+    return base64.b64encode(raw).decode("ascii") if raw else ""
+
+
+def _build_brand_bgra(png_bytes, w, h, bg_rgb=(0x25, 0x2B, 0x3D)):
+    """将透明底品牌 LOGO PNG 按 LANCZOS 缩放到目标像素尺寸并混合到顶栏底色，返回 top-down BGRA 字节。"""
+    if not png_bytes or w <= 0 or h <= 0:
+        return None
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+        resamp = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
+        if im.size != (w, h):
+            im = im.resize((w, h), resamp)
+        bg = Image.new("RGBA", (w, h), (bg_rgb[0], bg_rgb[1], bg_rgb[2], 255))
+        bg.alpha_composite(im)
+        raw = bg.tobytes()
+        n = w * h
+        out = bytearray(n * 4)
+        for i in range(n):
+            out[i * 4] = raw[i * 4 + 2]
+            out[i * 4 + 1] = raw[i * 4 + 1]
+            out[i * 4 + 2] = raw[i * 4]
+            out[i * 4 + 3] = 255
+        return bytes(out)
+    except Exception:                                        # noqa: BLE001
+        return None
 
 
 def _rgb(r, g, b):
@@ -193,6 +251,8 @@ class _HudWindow:
         self._avatar_rgb_size = int(avatar_size or 0)
         self._avatar_size_big = 0
         self._avatar_size_small = 0
+        self._brand_bgra = None
+        self._brand_wh = (0, 0)
         self._closed = False
         self._ready = threading.Event()
 
@@ -303,19 +363,22 @@ class _HudWindow:
         s = self.scale
         if self.collapsed:
             return int(round(64 * s)), int(round(62 * s))
-        return int(round(388 * s)), int(round(72 * s))
+        return int(round(396 * s)), int(round(106 * s))
 
     def _rects(self, w, h):
         s = self.scale
         if self.collapsed:
             return {"ear": (0, 0, w, h)}
+        hdr_h = int(round(34 * s))
+        body_y = hdr_h + max(1, int(round(s)))
+        body_h = h - body_y
         pad = int(round(14 * s))
         fold_w = int(round(34 * s))
         fold_h = int(round(38 * s))
         disc_w = int(round(68 * s))
         disc_h = int(round(38 * s))
         gap = int(round(8 * s))
-        cy = (h - fold_h) // 2
+        cy = body_y + (body_h - fold_h) // 2
         fold_r = (w - pad - fold_w, cy, w - pad, cy + fold_h)
         disc_r = (fold_r[0] - gap - disc_w, cy, fold_r[0] - gap, cy + disc_h)
         return {"disc": disc_r, "fold": fold_r}
@@ -403,10 +466,22 @@ class _HudWindow:
             bmp = g.CreateCompatibleBitmap(hdc, w, h)
             old_bmp = g.SelectObject(mdc, bmp)
 
-            # 背景填充 + 细描边
+            # 背景填充 + 展开态顶部品牌栏 + 细描边
             bg_br = g.CreateSolidBrush(_BG_CARD)
             u.FillRect(mdc, ctypes.byref(cr), bg_br)
             g.DeleteObject(bg_br)
+
+            hdr_h = int(round(34 * s))
+            div_h = max(1, int(round(s)))
+            if not self.collapsed:
+                hdr_rc = wintypes.RECT(0, 0, w, hdr_h)
+                hdr_br = g.CreateSolidBrush(_BG_HDR)
+                u.FillRect(mdc, ctypes.byref(hdr_rc), hdr_br)
+                g.DeleteObject(hdr_br)
+                div_rc = wintypes.RECT(0, hdr_h, w, hdr_h + div_h)
+                div_br = g.CreateSolidBrush(_BG_BORDER)
+                u.FillRect(mdc, ctypes.byref(div_rc), div_br)
+                g.DeleteObject(div_br)
 
             pen_bd = g.CreatePen(0, max(1, int(round(s))), _BG_BORDER)
             null_br = g.GetStockObject(5)   # NULL_BRUSH
@@ -496,10 +571,56 @@ class _HudWindow:
                 ss = max(24, int(round(32 * s)))
                 draw_avatar(int(round(24 * s)), (h - ss) // 2, ss, self._avatar_small)
             else:
-                # 展开态：头像 + 用户名 + 实时计时 + 断开 + 收回
+                # 顶部品牌栏：官网深色码境 LOGO + 「工具箱」 + 右侧官网域名 zuicat.cn
+                lw = max(72, int(round(90 * s)))
+                lh = max(16, int(round(20 * s)))
+                if self._brand_wh != (lw, lh):
+                    self._brand_bgra = _build_brand_bgra(load_brand_logo_png(), lw, lh)
+                    self._brand_wh = (lw, lh)
+                lx = int(round(14 * s))
+                ly = (hdr_h - lh) // 2
+                if self._brand_bgra:
+                    bih_b = _BitmapInfoHeader()
+                    bih_b.biSize = ctypes.sizeof(_BitmapInfoHeader)
+                    bih_b.biWidth = lw
+                    bih_b.biHeight = -lh
+                    bih_b.biPlanes = 1
+                    bih_b.biBitCount = 32
+                    bih_b.biCompression = 0
+                    g.SetDIBitsToDevice.argtypes = [
+                        wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD, wintypes.DWORD,
+                        ctypes.c_int, ctypes.c_int, wintypes.UINT, wintypes.UINT,
+                        ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
+                    ]
+                    g.SetDIBitsToDevice(mdc, lx, ly, lw, lh, 0, 0, 0, lh, self._brand_bgra, ctypes.byref(bih_b), 0)
+                    bx = lx + lw + int(round(6 * s))
+                    brand_suffix = "工具箱"
+                else:
+                    bx = lx
+                    brand_suffix = "码境工具箱"
+
+                ft_br = g.CreateFontW(-int(round(13 * s)), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
+                of = g.SelectObject(mdc, ft_br)
+                g.SetTextColor(mdc, _TXT_BRAND)
+                r_br = wintypes.RECT(bx, 0, w - int(round(92 * s)), hdr_h)
+                u.DrawTextW(mdc, brand_suffix, -1, ctypes.byref(r_br), 0x0004 | 0x0020 | 0x0800)  # VCENTER | SINGLELINE | NOPREFIX
+                g.SelectObject(mdc, of)
+                g.DeleteObject(ft_br)
+
+                ft_dom = g.CreateFontW(-int(round(11.5 * s)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
+                of = g.SelectObject(mdc, ft_dom)
+                g.SetTextColor(mdc, _TXT_DOMAIN)
+                r_dom = wintypes.RECT(w - int(round(108 * s)), 0, w - int(round(14 * s)), hdr_h)
+                u.DrawTextW(mdc, "zuicat.cn", -1, ctypes.byref(r_dom), 0x0002 | 0x0004 | 0x0020 | 0x0800)  # RIGHT | VCENTER | SINGLELINE
+                g.SelectObject(mdc, of)
+                g.DeleteObject(ft_dom)
+
+                # 下半区主控内容：头像 + 用户名 + 实时计时 + 断开 + 收回
+                body_y = hdr_h + div_h
+                body_h = h - body_y
                 sb = max(32, int(round(44 * s)))
                 ax = int(round(14 * s))
-                ay = (h - sb) // 2
+                ay = body_y + (body_h - sb) // 2
                 draw_avatar(ax, ay, sb, self._avatar_big)
 
                 rects = self._rects(w, h)
@@ -512,7 +633,7 @@ class _HudWindow:
                 ft_name = g.CreateFontW(-int(round(17 * s)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
                 of = g.SelectObject(mdc, ft_name)
                 g.SetTextColor(mdc, _TXT_WHITE)
-                r_name = wintypes.RECT(tx, int(round(13 * s)), tr_right, int(round(37 * s)))
+                r_name = wintypes.RECT(tx, body_y + int(round(12 * s)), tr_right, body_y + int(round(36 * s)))
                 u.DrawTextW(mdc, self.username, -1, ctypes.byref(r_name), 0x0020 | 0x8000 | 0x0800)  # SINGLELINE | END_ELLIPSIS | NOPREFIX
                 g.SelectObject(mdc, of)
                 g.DeleteObject(ft_name)
@@ -525,7 +646,7 @@ class _HudWindow:
                 ft_sub = g.CreateFontW(-int(round(13.5 * s)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
                 of = g.SelectObject(mdc, ft_sub)
                 g.SetTextColor(mdc, _TXT_SUB)
-                r_sub = wintypes.RECT(tx, int(round(39 * s)), tr_right, int(round(59 * s)))
+                r_sub = wintypes.RECT(tx, body_y + int(round(38 * s)), tr_right, body_y + int(round(58 * s)))
                 u.DrawTextW(mdc, sub_txt, -1, ctypes.byref(r_sub), 0x0020 | 0x8000)
                 g.SelectObject(mdc, of)
                 g.DeleteObject(ft_sub)
@@ -744,13 +865,13 @@ def rgb_to_bmp_bytes(rgb_bytes, size):
     return bytes(out)
 
 
-MAC_HUD_VER = "2"
+MAC_HUD_VER = "3"
 
 # 自包含 macOS 原生 Cocoa/AppKit 悬浮控制栏（osascript -l JavaScript / JXA）：
 # 1) 零编译、零 PyObjC、零额外依赖，原生兼容 Apple Silicon (arm64) 与 Intel (x86_64)；
 # 2) 通过 NSRunningApplication.hide() 实时隐藏 RustDesk 原生 --cm 弹窗（无需辅助功能权限）；
-# 3) 在主屏右下角绘制与 Windows/Linux 1:1 一致的深色圆角 NSPanel 控制条（主控圆形头像、绿点、用户名、实时计时、断开、贴边小耳朵收回与拖动）。
-MAC_HUD_SCRIPT = r'''// MAJING_MAC_HUD_VER=2
+# 3) 在主屏右下角绘制与 Windows/Linux 1:1 一致的深色圆角 NSPanel 控制条（码境官网品牌 LOGO+工具箱+zuicat.cn、主控圆形头像、绿点、用户名、实时计时、断开、贴边小耳朵收回与拖动）。
+MAC_HUD_SCRIPT = r'''// MAJING_MAC_HUD_VER=3
 ObjC.import('Cocoa');
 ObjC.import('Foundation');
 
@@ -761,6 +882,7 @@ ObjC.import('Foundation');
   var pidFile = cacheDir + '/majing_rdesk_hud.pid';
   var infoFile = cacheDir + '/majing_rdesk_hud.json';
   var bmpFile = cacheDir + '/majing_rdesk_hud.bmp';
+  var brandFile = cacheDir + '/majing_rdesk_brand.png';
   fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(cacheDir), true, null, null);
 
   function runCmd(bin, args) {
@@ -846,7 +968,7 @@ ObjC.import('Foundation');
   var app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
 
-  var W_EXP = 388, H_EXP = 72, W_COL = 64, H_COL = 62;
+  var W_EXP = 396, H_EXP = 106, W_COL = 64, H_COL = 62;
   var state = {
     username: '码境用户',
     rpcPort: 0,
@@ -918,9 +1040,37 @@ ObjC.import('Foundation');
   root.layer.setMasksToBounds(true);
   panel.setContentView(root);
 
-  // 展开态子视图
+  // 展开态子视图（顶部 34px 品牌栏 + 下半区 71px 主控栏）
   var expView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, W_EXP, H_EXP));
   root.addSubview(expView);
+
+  var hdrView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 72, W_EXP, 34));
+  hdrView.setWantsLayer(true);
+  hdrView.layer.setBackgroundColor(nsColor(0x25, 0x2B, 0x3D, 1.0).CGColor);
+  expView.addSubview(hdrView);
+
+  var hdrDiv = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 71, W_EXP, 1));
+  hdrDiv.setWantsLayer(true);
+  hdrDiv.layer.setBackgroundColor(nsColor(0x34, 0x3A, 0x4F, 1.0).CGColor);
+  expView.addSubview(hdrDiv);
+
+  var brandImg = $.NSImageView.alloc.initWithFrame($.NSMakeRect(14, 7, 90, 20));
+  brandImg.setImageScaling($.NSImageScaleProportionallyUpOrDown);
+  brandImg.setHidden(true);
+  hdrView.addSubview(brandImg);
+
+  var brandLbl = $.NSTextField.labelWithString($('码境工具箱'));
+  brandLbl.setFrame($.NSMakeRect(14, 7, 150, 20));
+  brandLbl.setFont($.NSFont.systemFontOfSizeWeight(13.0, $.NSFontWeightSemibold));
+  brandLbl.setTextColor(nsColor(0xCB, 0xD5, 0xE1, 1.0));
+  hdrView.addSubview(brandLbl);
+
+  var domainLbl = $.NSTextField.labelWithString($('zuicat.cn'));
+  domainLbl.setFrame($.NSMakeRect(W_EXP - 106, 8, 92, 18));
+  domainLbl.setAlignment($.NSTextAlignmentRight);
+  domainLbl.setFont($.NSFont.systemFontOfSize(11.5));
+  domainLbl.setTextColor(nsColor(0x64, 0x74, 0x8B, 1.0));
+  hdrView.addSubview(domainLbl);
 
   var avBg = $.NSView.alloc.initWithFrame($.NSMakeRect(14, 14, 44, 44));
   avBg.setWantsLayer(true);
@@ -950,19 +1100,19 @@ ObjC.import('Foundation');
   expView.addSubview(dotExp);
 
   var nameLbl = $.NSTextField.labelWithString($(state.username));
-  nameLbl.setFrame($.NSMakeRect(71, 36, 183, 24));
+  nameLbl.setFrame($.NSMakeRect(71, 36, 191, 24));
   nameLbl.setFont($.NSFont.boldSystemFontOfSize(17.0));
   nameLbl.setTextColor(nsColor(255, 255, 255, 1.0));
   nameLbl.setLineBreakMode($.NSLineBreakByTruncatingTail);
   expView.addSubview(nameLbl);
 
-  var subLbl = $.NSTextField.labelWithString($('码境远控 · 00:00'));
-  subLbl.setFrame($.NSMakeRect(71, 14, 183, 20));
+  var subLbl = $.NSTextField.labelWithString($('正在远控 · 00:00'));
+  subLbl.setFrame($.NSMakeRect(71, 14, 191, 20));
   subLbl.setFont($.NSFont.monospacedDigitSystemFontOfSizeWeight(13.5, $.NSFontWeightRegular));
   subLbl.setTextColor(nsColor(0x94, 0xA3, 0xB8, 1.0));
   expView.addSubview(subLbl);
 
-  var discBtn = $.NSButton.alloc.initWithFrame($.NSMakeRect(264, 17, 68, 38));
+  var discBtn = $.NSButton.alloc.initWithFrame($.NSMakeRect(272, 17, 68, 38));
   discBtn.setBordered(false);
   discBtn.setWantsLayer(true);
   discBtn.layer.setBackgroundColor(nsColor(0xEF, 0x44, 0x44, 1.0).CGColor);
@@ -970,7 +1120,7 @@ ObjC.import('Foundation');
   discBtn.setAttributedTitle(makeAttrTitle('断开', 15.0, true, 255, 255, 255));
   expView.addSubview(discBtn);
 
-  var foldBtn = $.NSButton.alloc.initWithFrame($.NSMakeRect(340, 17, 34, 38));
+  var foldBtn = $.NSButton.alloc.initWithFrame($.NSMakeRect(348, 17, 34, 38));
   foldBtn.setBordered(false);
   foldBtn.setWantsLayer(true);
   foldBtn.layer.setBackgroundColor(nsColor(0x33, 0x41, 0x55, 1.0).CGColor);
@@ -1063,6 +1213,15 @@ ObjC.import('Foundation');
       var ch = (state.username.slice(0, 1) || 'M').toUpperCase();
       avInit.setStringValue($(ch));
       colAvInit.setStringValue($(ch));
+      if (fm.fileExistsAtPath($(brandFile))) {
+        var bimg = $.NSImage.alloc.initWithContentsOfFile($(brandFile));
+        if (bimg && !bimg.isNil()) {
+          brandImg.setImage(bimg);
+          brandImg.setHidden(false);
+          brandLbl.setStringValue($('工具箱'));
+          brandLbl.setFrame($.NSMakeRect(110, 7, 100, 20));
+        }
+      }
       if (fm.fileExistsAtPath($(bmpFile))) {
         var img = $.NSImage.alloc.initWithContentsOfFile($(bmpFile));
         if (img && !img.isNil()) {
@@ -1085,7 +1244,7 @@ ObjC.import('Foundation');
     mm = mm % 60;
     var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
     var ts = hh > 0 ? (hh + ':' + pad(mm) + ':' + pad(ss)) : (pad(mm) + ':' + pad(ss));
-    subLbl.setStringValue($('码境远控 · ' + ts));
+    subLbl.setStringValue($('正在远控 · ' + ts));
   }
 
   var tickCount = 0;
@@ -1206,7 +1365,17 @@ def _show_mac_hud(username, avatar_url="", avatar_rgb=None, avatar_size=0, rpc_p
     os.makedirs(cache_dir, exist_ok=True)
     info_path = os.path.join(cache_dir, "majing_rdesk_hud.json")
     bmp_path = os.path.join(cache_dir, "majing_rdesk_hud.bmp")
+    brand_path = os.path.join(cache_dir, "majing_rdesk_brand.png")
     script_path = os.path.join(cache_dir, "majing_rdesk_hud.js")
+    brand_raw = load_brand_logo_png()
+    if brand_raw:
+        try:
+            tmp_br = brand_path + ".tmp"
+            with open(tmp_br, "wb") as f:
+                f.write(brand_raw)
+            os.replace(tmp_br, brand_path)
+        except OSError:
+            pass
     if not avatar_rgb and avatar_url:
         raw = _fetch_avatar_bytes(avatar_url)
         if raw:
@@ -1312,17 +1481,18 @@ def hide_hud():
         hud.close()
 
 
-LINUX_HUD_VER = "2"
+LINUX_HUD_VER = "3"
 
 # 自包含 Linux X11 被控端悬浮控制栏（GTK3 + Cairo + PangoCairo + libX11）：
 # 1) 零额外安装包依赖（直接复用 Ubuntu/Debian/Fedora 桌面自带 python3-gi / cairo / libX11.so.6）；
 # 2) 自动识别图形会话的 DISPLAY / XAUTHORITY，隐藏 RustDesk 原生 --cm 弹窗（XWithdrawWindow）；
-# 3) 在右下角绘制与 Windows 端 1:1 一致的码境控制悬浮栏（主控圆形头像 + 用户名 + 实时计时 + 断开 + 贴边收回小耳朵 + 上下拖动）。
+# 3) 在右下角绘制与 Windows 端 1:1 一致的码境控制悬浮栏（官网品牌 LOGO+工具箱+zuicat.cn + 主控圆形头像 + 用户名 + 实时计时 + 断开 + 贴边收回小耳朵 + 上下拖动）。
 LINUX_HUD_SCRIPT = r'''# -*- coding: utf-8 -*-
-# MAJING_LINUX_HUD_VER=2
+# MAJING_LINUX_HUD_VER=3
 import base64
 import ctypes
 import glob
+import io
 import json
 import math
 import os
@@ -1540,8 +1710,9 @@ def _main():
     sup = _X11Suppressor()
 
     class HudApp:
-        W_EXP = 388
-        H_EXP = 72
+        W_EXP = 396
+        H_EXP = 106
+        HDR_H = 34
         W_COL = 64
         H_COL = 62
 
@@ -1550,6 +1721,7 @@ def _main():
             self.av_surf = None
             self.av_buf = None
             self.av_size = 0
+            self.brand_surf = None
             self.info_mtime = 0.0
             self.collapsed = False
             self.hover = ""
@@ -1635,6 +1807,12 @@ def _main():
                 name = str(d.get("name") or "").strip()
                 if name:
                     self.username = name
+                b_logo = str(d.get("brand_logo_png") or "").strip()
+                if b_logo and self.brand_surf is None:
+                    try:
+                        self.brand_surf = cairo.ImageSurface.create_from_png(io.BytesIO(base64.b64decode(b_logo)))
+                    except Exception:
+                        self.brand_surf = None
                 b64 = str(d.get("avatar_rgb") or "").strip()
                 sz = int(d.get("avatar_size") or 0)
                 if b64 and sz > 0:
@@ -1657,8 +1835,10 @@ def _main():
                 pass
 
         def _btn_rects(self, w, h):
+            body_y = self.HDR_H + 1
+            body_h = h - body_y
             bh = 38
-            by = (h - bh) / 2.0
+            by = body_y + (body_h - bh) / 2.0
             fold_w = 34
             fold_x = w - 14 - fold_w
             disc_w = 68
@@ -1750,17 +1930,44 @@ def _main():
                 self._draw_avatar(cr, 24, (h - 32) / 2.0, 32)
                 return False
 
-            self._draw_avatar(cr, 14, (h - 44) / 2.0, 44)
+            # 顶部 34px 品牌栏
+            cr.save()
+            _round_rect(cr, 1.0, 1.0, w - 2.0, h - 2.0, 17.5, 17.5, 17.5, 17.5)
+            cr.clip()
+            cr.set_source_rgb(0x25 / 255.0, 0x2B / 255.0, 0x3D / 255.0)
+            cr.rectangle(0, 0, w, self.HDR_H)
+            cr.fill()
+            cr.set_source_rgb(0x34 / 255.0, 0x3A / 255.0, 0x4F / 255.0)
+            cr.rectangle(0, self.HDR_H, w, 1.0)
+            cr.fill()
+            cr.restore()
+
+            if self.brand_surf is not None and self.brand_surf.get_width() > 0:
+                cr.save()
+                cr.translate(14.0, (self.HDR_H - 20.0) / 2.0)
+                cr.scale(90.0 / float(self.brand_surf.get_width()), 20.0 / float(self.brand_surf.get_height()))
+                cr.set_source_surface(self.brand_surf, 0, 0)
+                cr.get_source().set_filter(cairo.FILTER_GOOD)
+                cr.paint()
+                cr.restore()
+                self._draw_pango(cr, "工具箱", 110, 0, 100, 13.0, True, (0xCB / 255.0, 0xD5 / 255.0, 0xE1 / 255.0), h_box=self.HDR_H)
+            else:
+                self._draw_pango(cr, "码境工具箱", 14, 0, 150, 13.5, True, (1.0, 1.0, 1.0), h_box=self.HDR_H)
+            self._draw_pango(cr, "zuicat.cn", w - 92, 0, 78, 11.5, False, (0x64 / 255.0, 0x74 / 255.0, 0x8B / 255.0), h_box=self.HDR_H)
+
+            body_y = self.HDR_H + 1.0
+            body_h = h - body_y
+            self._draw_avatar(cr, 14, body_y + (body_h - 44.0) / 2.0, 44)
             dr, fr = self._btn_rects(w, h)
             tx = 71.0
             tw = max(40.0, dr[0] - tx - 10.0)
-            self._draw_pango(cr, self.username, tx, 13, tw, 17.0, True, (1.0, 1.0, 1.0))
+            self._draw_pango(cr, self.username, tx, body_y + 12, tw, 17.0, True, (1.0, 1.0, 1.0))
 
             el = max(0, int(time.monotonic() - self.start_ts))
             mm, ss = divmod(el, 60)
             hh, mm = divmod(mm, 60)
             ts = ("%d:%02d:%02d" % (hh, mm, ss)) if hh else ("%02d:%02d" % (mm, ss))
-            self._draw_pango(cr, "码境远控 · %s" % ts, tx, 39, tw, 13.5, False, (0x94 / 255.0, 0xA3 / 255.0, 0xB8 / 255.0))
+            self._draw_pango(cr, "正在远控 · %s" % ts, tx, body_y + 38, tw, 13.5, False, (0x94 / 255.0, 0xA3 / 255.0, 0xB8 / 255.0))
 
             # 断开按钮
             _round_rect(cr, dr[0], dr[1], dr[2], dr[3], 10.0, 10.0, 10.0, 10.0)

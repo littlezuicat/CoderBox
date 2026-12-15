@@ -973,9 +973,12 @@ def _load_key(path):
 
 def _key_candidates(p):
     """按顺序尝试的私钥文件：主机自己写的 IdentityFile，其次通用密钥。"""
-    out = []
+    out, seen = [], set()
     for c in (_expand(p.get("identity")), key_path()):
-        if c and os.path.isfile(c) and c not in out:
+        # “~/.ssh/x” 展开出来是正斜杠、通用密钥路径是反斜杠：按规范化路径去重，否则同一把钥会试两遍（多一次失败登录）
+        k = os.path.normcase(os.path.abspath(c)) if c else ""
+        if c and os.path.isfile(c) and k not in seen:
+            seen.add(k)
             out.append(c)
     return out
 
@@ -1358,7 +1361,16 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
     explicit_share_pw = bool(relay and allow_ask and (p.get("unattended_pw") or "").strip())
     if explicit_share_pw:
         attempts.append(("share_ask", None))
-    if use_key:
+    combo_pw = (not relay) and use_password and bool(p.get("password"))
+    if use_key and combo_pw:
+        # 有密码的普通主机：私钥和密码放在同一条连接里依次试（paramiko 支持）。原来每种方式各开一条连接，
+        # 私钥没配上的主机每次检测都多出一两次“认证失败就断开”，OpenSSH 9.8+ 的 PerSourcePenalties 会把来源 IP
+        # 拉黑一阵（直接回 “Not allowed at this time” 再断开 → banner 错误）。经跳板时所有主机共用跳板的 IP，
+        # 后台每 45 秒的检测很快就把它攒满（2026-12-15 msh2 连了一分钟才连上）
+        keys = _key_candidates(p)
+        if keys:
+            attempts.append(("key+password", keys))
+    elif use_key:
         for kp in _key_candidates(p):
             attempts.append(("key", kp))
     if relay and not explicit_share_pw:
@@ -1366,7 +1378,7 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
             attempts.append(("share_ask", None))
         elif use_password:
             attempts.append(("share_check", None))
-    elif not relay and use_password and p.get("password"):
+    elif not relay and use_password and p.get("password") and not attempts:
         attempts.append(("password", None))
     if not attempts:
         raise AuthError("这个主机还没有密码，也没有可用的私钥。")
@@ -1411,6 +1423,14 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                     kw["sock"] = chan
                 if via == "key":
                     kw["pkey"] = _load_key(kp)
+                elif via == "key+password":
+                    kw["password"] = p["password"]
+                    try:
+                        kw["pkey"] = _load_key(kp[0])
+                    except ValueError:
+                        pass                                       # 有密码短语的钥跳过，只用密码
+                    if len(kp) > 1:
+                        kw["key_filename"] = list(kp[1:])
                 elif via == "share_ask":
                     upw = (p.get("unattended_pw") or "").strip()
                     kw["password"] = (RELAY_ASK_PW_PREFIX + relay_tok + "\x00" + upw) if upw else (RELAY_ASK_PREFIX + relay_tok)
@@ -1435,6 +1455,8 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                     tr.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8 * 1024 * 1024)
                 except Exception:                                    # noqa: BLE001
                     pass
+                if via == "key+password":
+                    via = "key" if getattr(getattr(tr, "auth_handler", None), "auth_method", "") == "publickey" else "password"
                 return c, ("share" if via in ("share_ask", "share_check") else via)
             except Exception as e:
                 relay_banner = ""
@@ -1469,7 +1491,7 @@ def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                 transient = (isinstance(e, paramiko.SSHException) and ("banner" in msg or "negotiation" in msg)) or _winerr(e) in (10013, 10048, 10053, 10054)
                 # 握手被掐断这类偶发错误要留在“日志”档（排查“等一会儿/重启就好了”的问题靠它）：第几次尝试、经没经跳板、具体异常
                 log.log(logging.INFO if transient else logging.DEBUG, "  %s:%s %s登录%s失败（第%d次%s）：%s: %s", host, port, via,
-                        ("(%s)" % os.path.basename(kp)) if kp else "", tries + 1, "，经跳板 " + jump if jump else "", type(e).__name__, e)
+                        ("(%s)" % (",".join(os.path.basename(x) for x in kp) if isinstance(kp, list) else os.path.basename(kp))) if kp else "", tries + 1, "，经跳板 " + jump if jump else "", type(e).__name__, e)
                 if tries < max_tries - 1 and transient and (retry_slow or time.time() - t_try < min(1.0, bt * 0.5)):
                     # 中转（frp 等）或 sshd MaxStartups 偶尔在握手时掐掉连接；Windows 的 10013/10048 多半是防火墙/代理软件（TUN、aTrust…）或临时端口一时被占，隔一会儿再来
                     time.sleep((0.35 if not retry_slow else 0.8) * (tries + 1))

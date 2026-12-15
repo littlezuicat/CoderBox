@@ -142,6 +142,11 @@ cd web; npx tsc --noEmit -p .                                           # 类型
 - **远程桌面改回内嵌（2026-12-15，用户要求）**：另一个会话做的独立弹出窗口（`remote-desktop-window.tsx`、`api.rdesk_open_window`）代码还在，`ssh.tsx` 的 `RD_POPUP_WINDOW = false` 关掉；改成 true 就恢复弹窗。
 - **公网远控每人一条 + 中转配对竞态（2026-12-15）**：中控 jing 上的 `relay-guard.py`（源码 `deploy\rustdesk-relay\`，部署/回滚见那里的 README）改成每人（设备 ID）同时一条、总数 3 条；核心 `--who <设备ID>` 把 `mj1:<ID>` 放进 RequestRelay.token，中转握手失败后 `relay_err` 问中控 `GET /relaycheck?uuid=`，只有确认被拒（busy_person / full）才报 `relay_busy` / `relay_full`，前端显示对应提示且不再自动重连（掉线重连照常）；界面里已开一台公网远控时再开第二台直接提示。**之前“握手被断就当占线”是错的**：用户那次连不上其实是 hbbr 的竞态——两条腿毫秒级同时到达时 hbbr 两边都记成 New relay request、永远配不上，被控端 18 秒后超时；guard 现在让第二条腿晚 0.15 秒接 hbbr。中转连着但 15 秒没数据算残留，同一人再连或满了时清掉。jing 要用 `~/.ssh/jing_ed25519` 登录（通用密钥不行）。
 
+## 被控端悬浮窗品牌栏（2026-12-15，2.0.241）
+- 被控端右下角悬浮窗展开态上方加 34px 品牌栏：官网深色 LOGO（`py\majing\assets\brand_logo_dark.png`，360×80 透明底，来自 zuicat.cn）+「工具箱」+ 右侧灰字 zuicat.cn，副标题改「正在远控 · 计时」。三处实现要一起改：Python `rdesk_hud.py`（Windows 自绘 + macOS JXA `MAC_HUD_VER` + Linux GTK `LINUX_HUD_VER`，改了脚本要加版本号）、Rust `rdesk_core\src\hud.rs`（远控代理用，`include_bytes!` 同一个 PNG；改了要加 `AGENT_VERSION`）。Gemini 起的头，Claude 补完验证。
+- 看样子：`majing_rdesk_core.exe --hud-demo 6 测试用户`（弹 6 秒自动关，和代理一样设每显示器 DPI）；Python 版直接 `rdesk_hud.show_hud("x")`（测试进程要先设 DPI 感知）。截图用 PrintWindow 抓自己进程的窗口。Windows 两版 150% 缩放下截图一致且清晰；**macOS/Linux 版没验证**。
+- Python 版缩放取 `GetDpiForSystem()`（主屏 DPI），不跟随所在显示器。
+
 ## 主机密码明文保存（2026-12-14，2.0.202，用户明确要求）
 - 主机密码存 `%APPDATA%\MajingToolbox\hosts_pw.json`（**明文**，用户要求编辑主机时点小眼睛能反复看到）；旧版 DPAPI 加密的 `hosts.bin` 第一次读时自动迁过来并删掉（`sshhosts._load_pw`）。编辑框打开时 `api.ssh_password(alias)` 读出已存密码填进密码框；清空密码框保存 = 删掉密码（`clear_password`）。编辑框里「私钥文件（可选）」栏已去掉（用户要求；已有的 IdentityFile 保存时原样保留）。
 

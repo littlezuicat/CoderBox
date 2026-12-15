@@ -212,8 +212,8 @@ class _HudWindow:
                 return
             im = Image.frombytes("RGB", (src_sz, src_sz), rgb_bytes)
             resamp = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
-            sb = max(24, int(round(34 * self.scale)))
-            ss = max(20, int(round(24 * self.scale)))
+            sb = max(32, int(round(44 * self.scale)))
+            ss = max(24, int(round(32 * self.scale)))
 
             def _to_bgra(sz):
                 r_im = im if sz == src_sz else im.resize((sz, sz), resamp)
@@ -273,8 +273,8 @@ class _HudWindow:
     def _rebuild_avatars(self):
         if not self._avatar_raw:
             return
-        sb = max(24, int(round(34 * self.scale)))
-        ss = max(20, int(round(24 * self.scale)))
+        sb = max(32, int(round(44 * self.scale)))
+        ss = max(24, int(round(32 * self.scale)))
         if sb != self._avatar_size_big:
             self._avatar_big = _build_circle_bgra(self._avatar_raw, sb)
             self._avatar_size_big = sb
@@ -302,19 +302,19 @@ class _HudWindow:
     def _dims(self):
         s = self.scale
         if self.collapsed:
-            return int(round(48 * s)), int(round(48 * s))
-        return int(round(302 * s)), int(round(56 * s))
+            return int(round(64 * s)), int(round(62 * s))
+        return int(round(388 * s)), int(round(72 * s))
 
     def _rects(self, w, h):
         s = self.scale
         if self.collapsed:
             return {"ear": (0, 0, w, h)}
-        pad = int(round(10 * s))
-        fold_w = int(round(26 * s))
-        fold_h = int(round(30 * s))
-        disc_w = int(round(52 * s))
-        disc_h = int(round(30 * s))
-        gap = int(round(6 * s))
+        pad = int(round(14 * s))
+        fold_w = int(round(34 * s))
+        fold_h = int(round(38 * s))
+        disc_w = int(round(68 * s))
+        disc_h = int(round(38 * s))
+        gap = int(round(8 * s))
         cy = (h - fold_h) // 2
         fold_r = (w - pad - fold_w, cy, w - pad, cy + fold_h)
         disc_r = (fold_r[0] - gap - disc_w, cy, fold_r[0] - gap, cy + disc_h)
@@ -332,7 +332,7 @@ class _HudWindow:
         wl, wt, wr, wb = self._work_area()
         w, h = self._dims()
         s = self.scale
-        margin = int(round(16 * s))
+        margin = int(round(20 * s))
         if self.y_pos is None:
             self.y_pos = wb - h - margin
         y = max(wt + int(round(8 * s)), min(wb - h - int(round(8 * s)), int(self.y_pos)))
@@ -343,7 +343,7 @@ class _HudWindow:
         u.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, w, h, 0x0010 | 0x0040)  # HWND_TOPMOST | NOACTIVATE | SHOWWINDOW
 
         # 精确圆角裁切（展开态四边圆角；收回贴边态左侧圆角、右侧平齐贴紧屏幕边缘）
-        rad = int(round((24 if self.collapsed else 14) * s))
+        rad = int(round((31 if self.collapsed else 18) * s))
         g.CreateRoundRectRgn.restype = wintypes.HANDLE
         g.CreateRoundRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
         u.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
@@ -412,7 +412,7 @@ class _HudWindow:
             null_br = g.GetStockObject(5)   # NULL_BRUSH
             old_p = g.SelectObject(mdc, pen_bd)
             old_b = g.SelectObject(mdc, null_br)
-            rad = int(round((24 if self.collapsed else 14) * s))
+            rad = int(round((31 if self.collapsed else 18) * s))
             if self.collapsed:
                 g.RoundRect(mdc, 0, 0, w + rad, h, rad * 2, rad * 2)
             else:
@@ -469,10 +469,10 @@ class _HudWindow:
                     g.SelectObject(mdc, of)
                     g.DeleteObject(ft)
                 # 头像右下角绿色在线小圆点
-                ds = max(8, int(round(9 * s)))
+                ds = max(10, int(round(12 * s)))
                 dx = ax + sz - ds + int(round(1 * s))
                 dy = ay + sz - ds + int(round(1 * s))
-                pn_d = g.CreatePen(0, max(1, int(round(1.5 * s))), _BG_CARD)
+                pn_d = g.CreatePen(0, max(1, int(round(2.0 * s))), _BG_CARD)
                 br_d = g.CreateSolidBrush(_DOT_GREEN)
                 op = g.SelectObject(mdc, pn_d)
                 ob = g.SelectObject(mdc, br_d)
@@ -485,20 +485,20 @@ class _HudWindow:
             if self.collapsed:
                 # 收回态：左圆右直贴边小耳朵（‹ + 迷你头像）
                 if self.hover == "ear":
-                    draw_round_box((2, 2, w + rad, h - 2), _BG_BTN_SUB, max(8, rad - 2))
-                ft_ch = g.CreateFontW(-int(round(15 * s)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
+                    draw_round_box((2, 2, w + rad, h - 2), _BG_BTN_SUB, max(10, rad - 2))
+                ft_ch = g.CreateFontW(-int(round(20 * s)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
                 of = g.SelectObject(mdc, ft_ch)
                 g.SetTextColor(mdc, _TXT_SUB if self.hover != "ear" else _TXT_WHITE)
-                r_ch = wintypes.RECT(int(round(4 * s)), 0, int(round(18 * s)), h)
+                r_ch = wintypes.RECT(int(round(6 * s)), 0, int(round(24 * s)), h)
                 u.DrawTextW(mdc, "‹", -1, ctypes.byref(r_ch), 0x0001 | 0x0004 | 0x0020)
                 g.SelectObject(mdc, of)
                 g.DeleteObject(ft_ch)
-                ss = max(20, int(round(24 * s)))
-                draw_avatar(int(round(18 * s)), (h - ss) // 2, ss, self._avatar_small)
+                ss = max(24, int(round(32 * s)))
+                draw_avatar(int(round(24 * s)), (h - ss) // 2, ss, self._avatar_small)
             else:
                 # 展开态：头像 + 用户名 + 实时计时 + 断开 + 收回
-                sb = max(24, int(round(34 * s)))
-                ax = int(round(11 * s))
+                sb = max(32, int(round(44 * s)))
+                ax = int(round(14 * s))
                 ay = (h - sb) // 2
                 draw_avatar(ax, ay, sb, self._avatar_big)
 
@@ -507,12 +507,12 @@ class _HudWindow:
                 fold_r = rects["fold"]
 
                 # 用户名 + 正在远控计时
-                tx = ax + sb + int(round(10 * s))
-                tr_right = disc_r[0] - int(round(8 * s))
-                ft_name = g.CreateFontW(-int(round(13.5 * s)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
+                tx = ax + sb + int(round(13 * s))
+                tr_right = disc_r[0] - int(round(10 * s))
+                ft_name = g.CreateFontW(-int(round(17 * s)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
                 of = g.SelectObject(mdc, ft_name)
                 g.SetTextColor(mdc, _TXT_WHITE)
-                r_name = wintypes.RECT(tx, int(round(9 * s)), tr_right, int(round(29 * s)))
+                r_name = wintypes.RECT(tx, int(round(13 * s)), tr_right, int(round(37 * s)))
                 u.DrawTextW(mdc, self.username, -1, ctypes.byref(r_name), 0x0020 | 0x8000 | 0x0800)  # SINGLELINE | END_ELLIPSIS | NOPREFIX
                 g.SelectObject(mdc, of)
                 g.DeleteObject(ft_name)
@@ -522,17 +522,17 @@ class _HudWindow:
                 hh, mm = divmod(mm, 60)
                 ts_txt = ("%d:%02d:%02d" % (hh, mm, ss_t)) if hh else ("%02d:%02d" % (mm, ss_t))
                 sub_txt = "正在远控 · %s" % ts_txt
-                ft_sub = g.CreateFontW(-int(round(11 * s)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
+                ft_sub = g.CreateFontW(-int(round(13.5 * s)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
                 of = g.SelectObject(mdc, ft_sub)
                 g.SetTextColor(mdc, _TXT_SUB)
-                r_sub = wintypes.RECT(tx, int(round(30 * s)), tr_right, int(round(47 * s)))
+                r_sub = wintypes.RECT(tx, int(round(39 * s)), tr_right, int(round(59 * s)))
                 u.DrawTextW(mdc, sub_txt, -1, ctypes.byref(r_sub), 0x0020 | 0x8000)
                 g.SelectObject(mdc, of)
                 g.DeleteObject(ft_sub)
 
                 # 断开按钮
-                draw_round_box(disc_r, _BG_BTN_RED_H if self.hover == "disc" else _BG_BTN_RED, int(round(8 * s)))
-                ft_btn = g.CreateFontW(-int(round(12 * s)), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
+                draw_round_box(disc_r, _BG_BTN_RED_H if self.hover == "disc" else _BG_BTN_RED, int(round(10 * s)))
+                ft_btn = g.CreateFontW(-int(round(15 * s)), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
                 of = g.SelectObject(mdc, ft_btn)
                 g.SetTextColor(mdc, _TXT_WHITE)
                 r_d = wintypes.RECT(*disc_r)
@@ -541,8 +541,8 @@ class _HudWindow:
                 g.DeleteObject(ft_btn)
 
                 # 收回按钮（›）
-                draw_round_box(fold_r, _BG_BTN_SUB_H if self.hover == "fold" else _BG_BTN_SUB, int(round(8 * s)))
-                ft_f = g.CreateFontW(-int(round(16 * s)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
+                draw_round_box(fold_r, _BG_BTN_SUB_H if self.hover == "fold" else _BG_BTN_SUB, int(round(10 * s)))
+                ft_f = g.CreateFontW(-int(round(21 * s)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
                 of = g.SelectObject(mdc, ft_f)
                 g.SetTextColor(mdc, _TXT_WHITE)
                 r_f = wintypes.RECT(fold_r[0], fold_r[1] - int(round(1 * s)), fold_r[2], fold_r[3])
@@ -744,13 +744,13 @@ def rgb_to_bmp_bytes(rgb_bytes, size):
     return bytes(out)
 
 
-MAC_HUD_VER = "1"
+MAC_HUD_VER = "2"
 
 # 自包含 macOS 原生 Cocoa/AppKit 悬浮控制栏（osascript -l JavaScript / JXA）：
 # 1) 零编译、零 PyObjC、零额外依赖，原生兼容 Apple Silicon (arm64) 与 Intel (x86_64)；
 # 2) 通过 NSRunningApplication.hide() 实时隐藏 RustDesk 原生 --cm 弹窗（无需辅助功能权限）；
 # 3) 在主屏右下角绘制与 Windows/Linux 1:1 一致的深色圆角 NSPanel 控制条（主控圆形头像、绿点、用户名、实时计时、断开、贴边小耳朵收回与拖动）。
-MAC_HUD_SCRIPT = r'''// MAJING_MAC_HUD_VER=1
+MAC_HUD_SCRIPT = r'''// MAJING_MAC_HUD_VER=2
 ObjC.import('Cocoa');
 ObjC.import('Foundation');
 
@@ -846,7 +846,7 @@ ObjC.import('Foundation');
   var app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
 
-  var W_EXP = 308, H_EXP = 56, W_COL = 52, H_COL = 48;
+  var W_EXP = 388, H_EXP = 72, W_COL = 64, H_COL = 62;
   var state = {
     username: '码境用户',
     rpcPort: 0,
@@ -856,8 +856,39 @@ ObjC.import('Foundation');
     shown: false,
     startTs: Date.now(),
     lastActiveTs: Date.now(),
+    cmFirstSeenTs: 0,
+    cmEndedSince: 0,
+    lastKilledLogSig: '',
     yPos: null
   };
+
+  function cmLogEnded(cmStartMs) {
+    var cands = [
+      home + '/.local/share/MajingToolbox/rustdesk_home/Library/Logs/RustDesk/cm/rustdesk_rCURRENT.log',
+      home + '/Library/Logs/RustDesk/cm/rustdesk_rCURRENT.log'
+    ];
+    for (var i = 0; i < cands.length; i++) {
+      var p = cands[i];
+      if (!fm.fileExistsAtPath($(p))) continue;
+      try {
+        var attrs = fm.attributesOfItemAtPathError($(p), null);
+        if (!attrs || attrs.isNil()) continue;
+        var mod = attrs.objectForKey($.NSFileModificationDate);
+        var mt = mod ? mod.timeIntervalSince1970 : 0;
+        var sz = Number(attrs.objectForKey($.NSFileSize) || 0);
+        var sig = p + '|' + mt.toFixed(3) + '|' + sz;
+        if (sig === state.lastKilledLogSig) continue;
+        if (cmStartMs > 0 && mt * 1000 < cmStartMs - 1500) continue;
+        var txtObj = $.NSString.stringWithContentsOfFileEncodingError($(p), $.NSUTF8StringEncoding, null);
+        if (!txtObj || txtObj.isNil()) continue;
+        var txt = ObjC.unwrap(txtObj);
+        var b = (txt.match(/ipc task begin/g) || []).length;
+        var e = (txt.match(/ipc task end/g) || []).length;
+        if (b > 0 && e >= b) return sig;
+      } catch (err) {}
+    }
+    return '';
+  }
 
   var style = $.NSWindowStyleMaskBorderless | $.NSWindowStyleMaskNonactivatingPanel;
   var panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
@@ -883,7 +914,7 @@ ObjC.import('Foundation');
   root.layer.setBackgroundColor(nsColor(0x1E, 0x22, 0x30, 0.96).CGColor);
   root.layer.setBorderColor(nsColor(0x34, 0x3A, 0x4F, 1.0).CGColor);
   root.layer.setBorderWidth(1.0);
-  root.layer.setCornerRadius(14.0);
+  root.layer.setCornerRadius(18.0);
   root.layer.setMasksToBounds(true);
   panel.setContentView(root);
 
@@ -891,60 +922,60 @@ ObjC.import('Foundation');
   var expView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, W_EXP, H_EXP));
   root.addSubview(expView);
 
-  var avBg = $.NSView.alloc.initWithFrame($.NSMakeRect(11, 11, 34, 34));
+  var avBg = $.NSView.alloc.initWithFrame($.NSMakeRect(14, 14, 44, 44));
   avBg.setWantsLayer(true);
   avBg.layer.setBackgroundColor(nsColor(0x00, 0x7A, 0xFF, 1.0).CGColor);
-  avBg.layer.setCornerRadius(17.0);
+  avBg.layer.setCornerRadius(22.0);
   avBg.layer.setMasksToBounds(true);
   expView.addSubview(avBg);
 
   var avInit = $.NSTextField.labelWithString($('M'));
-  avInit.setFrame($.NSMakeRect(0, 7, 34, 20));
+  avInit.setFrame($.NSMakeRect(0, 9, 44, 26));
   avInit.setAlignment($.NSTextAlignmentCenter);
-  avInit.setFont($.NSFont.boldSystemFontOfSize(15.0));
+  avInit.setFont($.NSFont.boldSystemFontOfSize(20.0));
   avInit.setTextColor(nsColor(255, 255, 255, 1.0));
   avBg.addSubview(avInit);
 
-  var avImg = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 0, 34, 34));
+  var avImg = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 0, 44, 44));
   avImg.setImageScaling($.NSImageScaleProportionallyUpOrDown);
   avImg.setHidden(true);
   avBg.addSubview(avImg);
 
-  var dotExp = $.NSView.alloc.initWithFrame($.NSMakeRect(37, 10, 10, 10));
+  var dotExp = $.NSView.alloc.initWithFrame($.NSMakeRect(47, 13, 12, 12));
   dotExp.setWantsLayer(true);
   dotExp.layer.setBackgroundColor(nsColor(0x22, 0xC5, 0x5E, 1.0).CGColor);
   dotExp.layer.setBorderColor(nsColor(0x1E, 0x22, 0x30, 1.0).CGColor);
-  dotExp.layer.setBorderWidth(1.5);
-  dotExp.layer.setCornerRadius(5.0);
+  dotExp.layer.setBorderWidth(2.0);
+  dotExp.layer.setCornerRadius(6.0);
   expView.addSubview(dotExp);
 
   var nameLbl = $.NSTextField.labelWithString($(state.username));
-  nameLbl.setFrame($.NSMakeRect(55, 28, 156, 19));
-  nameLbl.setFont($.NSFont.boldSystemFontOfSize(13.5));
+  nameLbl.setFrame($.NSMakeRect(71, 36, 183, 24));
+  nameLbl.setFont($.NSFont.boldSystemFontOfSize(17.0));
   nameLbl.setTextColor(nsColor(255, 255, 255, 1.0));
   nameLbl.setLineBreakMode($.NSLineBreakByTruncatingTail);
   expView.addSubview(nameLbl);
 
   var subLbl = $.NSTextField.labelWithString($('码境远控 · 00:00'));
-  subLbl.setFrame($.NSMakeRect(55, 10, 156, 15));
-  subLbl.setFont($.NSFont.monospacedDigitSystemFontOfSizeWeight(11.0, $.NSFontWeightRegular));
+  subLbl.setFrame($.NSMakeRect(71, 14, 183, 20));
+  subLbl.setFont($.NSFont.monospacedDigitSystemFontOfSizeWeight(13.5, $.NSFontWeightRegular));
   subLbl.setTextColor(nsColor(0x94, 0xA3, 0xB8, 1.0));
   expView.addSubview(subLbl);
 
-  var discBtn = $.NSButton.alloc.initWithFrame($.NSMakeRect(218, 14, 50, 28));
+  var discBtn = $.NSButton.alloc.initWithFrame($.NSMakeRect(264, 17, 68, 38));
   discBtn.setBordered(false);
   discBtn.setWantsLayer(true);
   discBtn.layer.setBackgroundColor(nsColor(0xEF, 0x44, 0x44, 1.0).CGColor);
-  discBtn.layer.setCornerRadius(8.0);
-  discBtn.setAttributedTitle(makeAttrTitle('断开', 12.0, true, 255, 255, 255));
+  discBtn.layer.setCornerRadius(10.0);
+  discBtn.setAttributedTitle(makeAttrTitle('断开', 15.0, true, 255, 255, 255));
   expView.addSubview(discBtn);
 
-  var foldBtn = $.NSButton.alloc.initWithFrame($.NSMakeRect(274, 14, 24, 28));
+  var foldBtn = $.NSButton.alloc.initWithFrame($.NSMakeRect(340, 17, 34, 38));
   foldBtn.setBordered(false);
   foldBtn.setWantsLayer(true);
   foldBtn.layer.setBackgroundColor(nsColor(0x33, 0x41, 0x55, 1.0).CGColor);
-  foldBtn.layer.setCornerRadius(8.0);
-  foldBtn.setAttributedTitle(makeAttrTitle('›', 15.0, true, 255, 255, 255));
+  foldBtn.layer.setCornerRadius(10.0);
+  foldBtn.setAttributedTitle(makeAttrTitle('›', 20.0, true, 255, 255, 255));
   expView.addSubview(foldBtn);
 
   // 贴边收回小耳朵子视图
@@ -953,37 +984,37 @@ ObjC.import('Foundation');
   root.addSubview(colView);
 
   var earArrow = $.NSTextField.labelWithString($('‹'));
-  earArrow.setFrame($.NSMakeRect(4, 13, 14, 22));
+  earArrow.setFrame($.NSMakeRect(5, 17, 18, 28));
   earArrow.setAlignment($.NSTextAlignmentCenter);
-  earArrow.setFont($.NSFont.boldSystemFontOfSize(16.0));
+  earArrow.setFont($.NSFont.boldSystemFontOfSize(20.0));
   earArrow.setTextColor(nsColor(0x94, 0xA3, 0xB8, 1.0));
   colView.addSubview(earArrow);
 
-  var colAvBg = $.NSView.alloc.initWithFrame($.NSMakeRect(19, 12, 24, 24));
+  var colAvBg = $.NSView.alloc.initWithFrame($.NSMakeRect(24, 15, 32, 32));
   colAvBg.setWantsLayer(true);
   colAvBg.layer.setBackgroundColor(nsColor(0x00, 0x7A, 0xFF, 1.0).CGColor);
-  colAvBg.layer.setCornerRadius(12.0);
+  colAvBg.layer.setCornerRadius(16.0);
   colAvBg.layer.setMasksToBounds(true);
   colView.addSubview(colAvBg);
 
   var colAvInit = $.NSTextField.labelWithString($('M'));
-  colAvInit.setFrame($.NSMakeRect(0, 4, 24, 16));
+  colAvInit.setFrame($.NSMakeRect(0, 6, 32, 20));
   colAvInit.setAlignment($.NSTextAlignmentCenter);
-  colAvInit.setFont($.NSFont.boldSystemFontOfSize(11.5));
+  colAvInit.setFont($.NSFont.boldSystemFontOfSize(15.0));
   colAvInit.setTextColor(nsColor(255, 255, 255, 1.0));
   colAvBg.addSubview(colAvInit);
 
-  var colAvImg = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 0, 24, 24));
+  var colAvImg = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 0, 32, 32));
   colAvImg.setImageScaling($.NSImageScaleProportionallyUpOrDown);
   colAvImg.setHidden(true);
   colAvBg.addSubview(colAvImg);
 
-  var dotCol = $.NSView.alloc.initWithFrame($.NSMakeRect(36, 11, 8, 8));
+  var dotCol = $.NSView.alloc.initWithFrame($.NSMakeRect(46, 14, 10, 10));
   dotCol.setWantsLayer(true);
   dotCol.layer.setBackgroundColor(nsColor(0x22, 0xC5, 0x5E, 1.0).CGColor);
   dotCol.layer.setBorderColor(nsColor(0x1E, 0x22, 0x30, 1.0).CGColor);
-  dotCol.layer.setBorderWidth(1.2);
-  dotCol.layer.setCornerRadius(4.0);
+  dotCol.layer.setBorderWidth(1.5);
+  dotCol.layer.setCornerRadius(5.0);
   colView.addSubview(dotCol);
 
   var earBtn = $.NSButton.alloc.initWithFrame($.NSMakeRect(0, 0, W_COL, H_COL));
@@ -1006,10 +1037,10 @@ ObjC.import('Foundation');
     var maxY = vf.origin.y + vf.size.height - h - 12;
     if (state.yPos < minY) state.yPos = minY;
     if (state.yPos > maxY) state.yPos = maxY;
-    var x = state.collapsed ? (vf.origin.x + vf.size.width - w) : (vf.origin.x + vf.size.width - w - 16);
+    var x = state.collapsed ? (vf.origin.x + vf.size.width - w) : (vf.origin.x + vf.size.width - w - 20);
     panel.setFrameDisplay($.NSMakeRect(x, state.yPos, w, h), true);
     root.setFrame($.NSMakeRect(0, 0, w, h));
-    root.layer.setCornerRadius(state.collapsed ? 24.0 : 14.0);
+    root.layer.setCornerRadius(state.collapsed ? 31.0 : 18.0);
     expView.setHidden(state.collapsed);
     colView.setHidden(!state.collapsed);
   }
@@ -1069,6 +1100,27 @@ ObjC.import('Foundation');
           var cmPids = findRustDeskPids('--cm');
           if (cmPids.length > 0) {
             hideCmPids(cmPids);
+            if (!state.cmFirstSeenTs) state.cmFirstSeenTs = Date.now();
+            var endSig = cmLogEnded(state.cmFirstSeenTs);
+            if (endSig) {
+              if (!state.cmEndedSince) {
+                state.cmEndedSince = Date.now();
+              } else if (Date.now() - state.cmEndedSince >= 400) {
+                state.lastKilledLogSig = endSig;
+                state.cmEndedSince = 0;
+                state.cmFirstSeenTs = 0;
+                for (var k = 0; k < cmPids.length; k++) {
+                  runCmd('/bin/kill', ['-TERM', String(cmPids[k])]);
+                }
+                if (state.shown) {
+                  state.shown = false;
+                  panel.orderOut(null);
+                }
+                return;
+              }
+            } else {
+              state.cmEndedSince = 0;
+            }
             state.lastActiveTs = Date.now();
             if (!state.shown) {
               state.shown = true;
@@ -1081,6 +1133,8 @@ ObjC.import('Foundation');
               updateTimerLabel();
             }
           } else {
+            state.cmFirstSeenTs = 0;
+            state.cmEndedSince = 0;
             if (state.shown) {
               state.shown = false;
               panel.orderOut(null);
@@ -1258,14 +1312,14 @@ def hide_hud():
         hud.close()
 
 
-LINUX_HUD_VER = "1"
+LINUX_HUD_VER = "2"
 
 # 自包含 Linux X11 被控端悬浮控制栏（GTK3 + Cairo + PangoCairo + libX11）：
 # 1) 零额外安装包依赖（直接复用 Ubuntu/Debian/Fedora 桌面自带 python3-gi / cairo / libX11.so.6）；
 # 2) 自动识别图形会话的 DISPLAY / XAUTHORITY，隐藏 RustDesk 原生 --cm 弹窗（XWithdrawWindow）；
 # 3) 在右下角绘制与 Windows 端 1:1 一致的码境控制悬浮栏（主控圆形头像 + 用户名 + 实时计时 + 断开 + 贴边收回小耳朵 + 上下拖动）。
 LINUX_HUD_SCRIPT = r'''# -*- coding: utf-8 -*-
-# MAJING_LINUX_HUD_VER=1
+# MAJING_LINUX_HUD_VER=2
 import base64
 import ctypes
 import glob
@@ -1486,10 +1540,10 @@ def _main():
     sup = _X11Suppressor()
 
     class HudApp:
-        W_EXP = 308
-        H_EXP = 56
-        W_COL = 52
-        H_COL = 48
+        W_EXP = 388
+        H_EXP = 72
+        W_COL = 64
+        H_COL = 62
 
         def __init__(self):
             self.username = "码境用户"
@@ -1502,6 +1556,9 @@ def _main():
             self.shown = False
             self.start_ts = time.monotonic()
             self.last_active_ts = time.monotonic()
+            self.cm_first_seen = 0.0
+            self.cm_ended_since = 0.0
+            self.last_killed_sig = None
             self.drag_y_off = None
             self.drag_moved = False
             self.y_pos = None
@@ -1563,7 +1620,7 @@ def _main():
             if self.y_pos is None:
                 self.y_pos = wy + wh - h - 24
             self.y_pos = max(wy + 12, min(wy + wh - h - 12, self.y_pos))
-            x = (wx + ww - w) if self.collapsed else (wx + ww - w - 16)
+            x = (wx + ww - w) if self.collapsed else (wx + ww - w - 20)
             self.da.set_size_request(w, h)
             self.win.resize(w, h)
             self.win.move(int(x), int(self.y_pos))
@@ -1600,12 +1657,12 @@ def _main():
                 pass
 
         def _btn_rects(self, w, h):
-            bh = 28
+            bh = 38
             by = (h - bh) / 2.0
-            fold_w = 24
-            fold_x = w - 10 - fold_w
-            disc_w = 50
-            disc_x = fold_x - 6 - disc_w
+            fold_w = 34
+            fold_x = w - 14 - fold_w
+            disc_w = 68
+            disc_x = fold_x - 8 - disc_w
             return (disc_x, by, disc_w, bh), (fold_x, by, fold_w, bh)
 
         def _hit(self, x, y):
@@ -1657,9 +1714,9 @@ def _main():
                 self._draw_pango(cr, ch, ax, ay, sz, sz * 0.48, True, (1.0, 1.0, 1.0), align_center=True, h_box=sz)
             cr.restore()
             # 在线绿点
-            ds = 9.0
+            ds = 12.0
             dx, dy = ax + sz - ds / 2.0 - 1.0, ay + sz - ds / 2.0 - 1.0
-            cr.arc(dx, dy, ds / 2.0 + 1.2, 0, 2.0 * math.pi)
+            cr.arc(dx, dy, ds / 2.0 + 1.8, 0, 2.0 * math.pi)
             cr.set_source_rgb(0x1E / 255.0, 0x22 / 255.0, 0x30 / 255.0)
             cr.fill()
             cr.arc(dx, dy, ds / 2.0, 0, 2.0 * math.pi)
@@ -1674,9 +1731,9 @@ def _main():
             cr.set_operator(cairo.OPERATOR_OVER)
 
             if self.collapsed:
-                _round_rect(cr, 0.5, 0.5, w - 0.5, h - 1.0, 24.0, 0.0, 0.0, 24.0)
+                _round_rect(cr, 0.5, 0.5, w - 0.5, h - 1.0, 31.0, 0.0, 0.0, 31.0)
             else:
-                _round_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 14.0, 14.0, 14.0, 14.0)
+                _round_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 18.0, 18.0, 18.0, 18.0)
             cr.set_source_rgba(0x1E / 255.0, 0x22 / 255.0, 0x30 / 255.0, 0.96)
             cr.fill_preserve()
             cr.set_source_rgb(0x34 / 255.0, 0x3A / 255.0, 0x4F / 255.0)
@@ -1685,43 +1742,43 @@ def _main():
 
             if self.collapsed:
                 if self.hover == "ear":
-                    _round_rect(cr, 2.0, 2.0, w - 2.0, h - 4.0, 22.0, 0.0, 0.0, 22.0)
+                    _round_rect(cr, 2.0, 2.0, w - 2.0, h - 4.0, 29.0, 0.0, 0.0, 29.0)
                     cr.set_source_rgb(0x33 / 255.0, 0x41 / 255.0, 0x55 / 255.0)
                     cr.fill()
                 col = (1.0, 1.0, 1.0) if self.hover == "ear" else (0x94 / 255.0, 0xA3 / 255.0, 0xB8 / 255.0)
-                self._draw_pango(cr, "‹", 4, 0, 14, 16, True, col, align_center=True, h_box=h)
-                self._draw_avatar(cr, 19, (h - 24) / 2.0, 24)
+                self._draw_pango(cr, "‹", 6, 0, 18, 20, True, col, align_center=True, h_box=h)
+                self._draw_avatar(cr, 24, (h - 32) / 2.0, 32)
                 return False
 
-            self._draw_avatar(cr, 11, (h - 34) / 2.0, 34)
+            self._draw_avatar(cr, 14, (h - 44) / 2.0, 44)
             dr, fr = self._btn_rects(w, h)
-            tx = 55.0
-            tw = max(40.0, dr[0] - tx - 8.0)
-            self._draw_pango(cr, self.username, tx, 9, tw, 13.5, True, (1.0, 1.0, 1.0))
+            tx = 71.0
+            tw = max(40.0, dr[0] - tx - 10.0)
+            self._draw_pango(cr, self.username, tx, 13, tw, 17.0, True, (1.0, 1.0, 1.0))
 
             el = max(0, int(time.monotonic() - self.start_ts))
             mm, ss = divmod(el, 60)
             hh, mm = divmod(mm, 60)
             ts = ("%d:%02d:%02d" % (hh, mm, ss)) if hh else ("%02d:%02d" % (mm, ss))
-            self._draw_pango(cr, "码境远控 · %s" % ts, tx, 30, tw, 11.0, False, (0x94 / 255.0, 0xA3 / 255.0, 0xB8 / 255.0))
+            self._draw_pango(cr, "码境远控 · %s" % ts, tx, 39, tw, 13.5, False, (0x94 / 255.0, 0xA3 / 255.0, 0xB8 / 255.0))
 
             # 断开按钮
-            _round_rect(cr, dr[0], dr[1], dr[2], dr[3], 8.0, 8.0, 8.0, 8.0)
+            _round_rect(cr, dr[0], dr[1], dr[2], dr[3], 10.0, 10.0, 10.0, 10.0)
             if self.hover == "disc":
                 cr.set_source_rgb(0xDC / 255.0, 0x26 / 255.0, 0x26 / 255.0)
             else:
                 cr.set_source_rgb(0xEF / 255.0, 0x44 / 255.0, 0x44 / 255.0)
             cr.fill()
-            self._draw_pango(cr, "断开", dr[0], dr[1], dr[2], 12.0, True, (1.0, 1.0, 1.0), align_center=True, h_box=dr[3])
+            self._draw_pango(cr, "断开", dr[0], dr[1], dr[2], 15.0, True, (1.0, 1.0, 1.0), align_center=True, h_box=dr[3])
 
             # 收回按钮
-            _round_rect(cr, fr[0], fr[1], fr[2], fr[3], 8.0, 8.0, 8.0, 8.0)
+            _round_rect(cr, fr[0], fr[1], fr[2], fr[3], 10.0, 10.0, 10.0, 10.0)
             if self.hover == "fold":
                 cr.set_source_rgb(0x47 / 255.0, 0x55 / 255.0, 0x69 / 255.0)
             else:
                 cr.set_source_rgb(0x33 / 255.0, 0x41 / 255.0, 0x55 / 255.0)
             cr.fill()
-            self._draw_pango(cr, "›", fr[0], fr[1] - 1, fr[2], 16.0, True, (1.0, 1.0, 1.0), align_center=True, h_box=fr[3])
+            self._draw_pango(cr, "›", fr[0], fr[1] - 1, fr[2], 21.0, True, (1.0, 1.0, 1.0), align_center=True, h_box=fr[3])
             return False
 
         def _on_motion(self, _w, ev):
@@ -1793,11 +1850,57 @@ def _main():
                 self.da.queue_draw()
             return True
 
+        def _cm_log_ended(self):
+            for p in (
+                os.path.expanduser("~/.local/share/logs/RustDesk/cm/rustdesk_rCURRENT.log"),
+                os.path.expanduser("~/.local/share/MajingToolbox/rustdesk_home/.local/share/logs/RustDesk/cm/rustdesk_rCURRENT.log"),
+            ):
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                sig = (p, int(st.st_mtime_ns), int(st.st_size))
+                if sig == self.last_killed_sig:
+                    continue
+                if self.cm_first_seen > 0 and st.st_mtime < (self.cm_first_seen - 1.5):
+                    continue
+                try:
+                    txt = open(p, encoding="utf-8", errors="ignore").read()
+                except OSError:
+                    continue
+                b = txt.count("ipc task begin")
+                e = txt.count("ipc task end")
+                if b > 0 and e >= b:
+                    return sig
+            return None
+
         def _poll_cm(self):
             self._reload_info()
             cm_pids = _find_rustdesk_pids("--cm")
             if cm_pids:
                 sup.hide_pids(cm_pids)
+                if not self.cm_first_seen:
+                    self.cm_first_seen = time.time()
+                end_sig = self._cm_log_ended()
+                if end_sig is not None:
+                    now_m = time.monotonic()
+                    if not self.cm_ended_since:
+                        self.cm_ended_since = now_m
+                    elif (now_m - self.cm_ended_since) >= 0.4:
+                        self.last_killed_sig = end_sig
+                        self.cm_ended_since = 0.0
+                        self.cm_first_seen = 0.0
+                        for pid in cm_pids:
+                            try:
+                                os.kill(pid, signal.SIGTERM)
+                            except Exception:
+                                pass
+                        if self.shown:
+                            self.shown = False
+                            self.win.hide()
+                        return True
+                else:
+                    self.cm_ended_since = 0.0
                 self.last_active_ts = time.monotonic()
                 if not self.shown:
                     self.shown = True
@@ -1808,6 +1911,8 @@ def _main():
                     self.win.set_keep_above(True)
                     self.da.queue_draw()
             else:
+                self.cm_first_seen = 0.0
+                self.cm_ended_since = 0.0
                 if self.shown:
                     self.shown = False
                     self.win.hide()

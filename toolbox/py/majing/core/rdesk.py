@@ -38,7 +38,7 @@ SERVER_FALLBACK_IP = os.environ.get("MAJING_RDESK_IP") or "82.157.113.47"
 SERVER_KEY = os.environ.get("MAJING_RDESK_KEY") or "a3XCxhoRzH6kK6lXtD6gjES6xLYHENECSK7s5ES3JL0="
 RUSTDESK_VER = "1.5.5"
 RUSTDESK_BIN_NAME = "rustdesk-1.5.5-x86_64.exe"
-AGENT_VERSION = "1.0.2"
+AGENT_VERSION = "1.1.0"
 DIRECT_PORT = 21118
 RELAY_PORT = 21117
 REND_PORT = 21116
@@ -1853,12 +1853,83 @@ def start_rev_connector(caller_lan_ips, rev_port, rev_token, direct_port=DIRECT_
     return True
 
 
+def _pid_cmdline_win(pid):
+    """通过 ntdll!NtQueryInformationProcess(ProcessCommandLineInformation=60) 读取 Windows 进程命令行（小写）。"""
+    if not pid or sys.platform != "win32":
+        return ""
+    try:
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        nt = ctypes.windll.ntdll
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        nt.NtQueryInformationProcess.restype = ctypes.c_long
+        nt.NtQueryInformationProcess.argtypes = [
+            wintypes.HANDLE, wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG),
+        ]
+        hp = k32.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not hp:
+            return ""
+        try:
+            buf = ctypes.create_string_buffer(4096)
+            ret_len = wintypes.ULONG(0)
+            st = nt.NtQueryInformationProcess(hp, 60, buf, 4096, ctypes.byref(ret_len))
+            ptr_sz = ctypes.sizeof(ctypes.c_void_p)
+            hdr_sz = 16 if ptr_sz == 8 else 8
+            if st != 0 or ret_len.value < hdr_sz:
+                return ""
+            if ptr_sz == 8:
+                length, _max_len, _pad, ptr = struct.unpack_from("<HHIQ", buf.raw, 0)
+            else:
+                length, _max_len, ptr = struct.unpack_from("<HHI", buf.raw, 0)
+            if not ptr or not length:
+                return ""
+            return ctypes.wstring_at(ptr, length // 2).lower()
+        finally:
+            k32.CloseHandle(hp)
+    except Exception:                                        # noqa: BLE001
+        return ""
+
+
+def _pid_start_ts_win(pid):
+    """读取 Windows 进程创建时间戳（Unix 秒），失败返回 0.0。"""
+    if not pid or sys.platform != "win32":
+        return 0.0
+    try:
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.GetProcessTimes.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64),
+        ]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        hp = k32.OpenProcess(0x1000, False, int(pid))
+        if not hp:
+            return 0.0
+        try:
+            c_ft = ctypes.c_uint64(0)
+            e_ft = ctypes.c_uint64(0)
+            k_ft = ctypes.c_uint64(0)
+            u_ft = ctypes.c_uint64(0)
+            if k32.GetProcessTimes(hp, ctypes.byref(c_ft), ctypes.byref(e_ft), ctypes.byref(k_ft), ctypes.byref(u_ft)):
+                if c_ft.value > 116444736000000000:
+                    return (c_ft.value - 116444736000000000) / 1e7
+        finally:
+            k32.CloseHandle(hp)
+    except Exception:                                        # noqa: BLE001
+        pass
+    return 0.0
+
+
 def _pid_is_our_rustdesk(pid, home_low):
-    """判断指定 Windows PID 是否是本工具箱隔离目录内的 rustdesk 可执行进程。"""
+    """判断指定 Windows PID 是否是本工具箱隔离目录内的 rustdesk --cm 会话进程（排除 --tray / --server）。"""
     if not pid or sys.platform != "win32":
         return False
     try:
-        import ctypes
         from ctypes import wintypes
         k32 = ctypes.windll.kernel32
         k32.OpenProcess.restype = wintypes.HANDLE
@@ -1871,14 +1942,52 @@ def _pid_is_our_rustdesk(pid, home_low):
         try:
             buf = ctypes.create_unicode_buffer(512)
             sz = wintypes.DWORD(512)
-            if k32.QueryFullProcessImageNameW(hp, 0, buf, ctypes.byref(sz)):
-                p = buf.value.lower().replace("/", "\\")
-                return home_low in p and "rustdesk" in os.path.basename(p)
+            if not k32.QueryFullProcessImageNameW(hp, 0, buf, ctypes.byref(sz)):
+                return False
+            p = buf.value.lower().replace("/", "\\")
+            if not (home_low in p and "rustdesk" in os.path.basename(p)):
+                return False
         finally:
             k32.CloseHandle(hp)
+        cl = _pid_cmdline_win(pid)
+        if cl:
+            return ("--cm" in cl) and ("--tray" not in cl) and ("--server" not in cl)
+        return True
     except Exception:                                        # noqa: BLE001
         pass
     return False
+
+
+def _cm_log_session_state(cm_log_path, cm_start_ts, last_killed_sig):
+    """解析隔离 RustDesk --cm 当前日志，判断远控会话是否已全部断开。
+    返回 (state, sig)：state 为 'ended' | 'active' | 'starting'；sig 为 (mtime_ns, size)。
+    RustDesk --cm 在主控断开后会记录 `ipc task end` 但隐藏窗常驻进程不退出，需主动识别并清理。"""
+    try:
+        st = os.stat(cm_log_path)
+    except OSError:
+        return "starting", None
+    sig = (int(st.st_mtime_ns), int(st.st_size))
+    if last_killed_sig is not None and sig == last_killed_sig:
+        return "starting", sig
+    mtime_s = st.st_mtime
+    if cm_start_ts > 0 and mtime_s < (cm_start_ts - 0.5):
+        return "starting", sig
+    try:
+        with open(cm_log_path, "rb") as f:
+            if st.st_size > 65536:
+                f.seek(st.st_size - 65536)
+            txt = f.read().decode("utf-8", "ignore")
+    except OSError:
+        return "starting", sig
+    begins = txt.count("ipc task begin")
+    ends = txt.count("ipc task end")
+    if begins > 0 and ends >= begins:
+        return "ended", sig
+    if begins > ends:
+        return "active", sig
+    if "Started ipc_cm server" in txt and cm_start_ts > 0 and (time.time() - cm_start_ts) >= 8.0:
+        return "ended", sig
+    return "starting", sig
 
 
 def _pid_alive_win(pid):
@@ -1956,8 +2065,12 @@ def _start_cm_watcher():
         u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
 
         home_low = os.path.abspath(home_dir()).lower().replace("/", "\\")
+        cm_log_path = os.path.join(home_dir(), "AppData", "Roaming", "RustDesk", "log", "cm", "rustdesk_rCURRENT.log")
         pid_cache = {}
+        cm_start_map = {}
         hud_shown = False
+        cm_ended_since = 0.0
+        last_killed_sig = None
         cls_buf = ctypes.create_unicode_buffer(128)
 
         try:
@@ -1980,8 +2093,8 @@ def _start_cm_watcher():
                     vis = bool(u.IsWindowVisible(hwnd))
                     n = u.GetClassNameW(hwnd, cls_buf, 128)
                     cls = cls_buf.value[:n] if n > 0 else ""
-                    # 排除长期常驻后台的 --tray 隐藏 Flutter 窗；仅识别实际弹出可见的 --cm 窗口（或已跟踪的 --cm PID）
-                    if vis or pid in _CM_PIDS:
+                    # 仅跟踪隔离目录内 --cm 窗口（已在 _pid_is_our_rustdesk 中排除 --tray / --server）
+                    if vis or cls == "FLUTTER_RUNNER_WIN32_WINDOW" or pid in _CM_PIDS:
                         found_cm.add(pid)
                         if vis:
                             ex = u.GetWindowLongPtrW(hwnd, -20)       # GWL_EXSTYLE
@@ -1996,14 +2109,38 @@ def _start_cm_watcher():
                 except Exception:                            # noqa: BLE001
                     pass
 
+                now_ts = time.time()
                 for pid in found_cm:
-                    _CM_PIDS.add(pid)
+                    if pid not in _CM_PIDS:
+                        _CM_PIDS.add(pid)
+                        cm_start_map[pid] = _pid_start_ts_win(pid) or now_ts
                 for pid in list(_CM_PIDS):
                     if not _pid_alive_win(pid):
                         _CM_PIDS.discard(pid)
+                        cm_start_map.pop(pid, None)
                         pid_cache.pop(pid, None)
                 if len(pid_cache) > 128:
                     pid_cache.clear()
+
+                # 检测 RustDesk --cm 所有远控会话是否均已断开（主控断开后 --cm 隐藏窗会常驻，需主动终结并收起悬浮窗）
+                if _CM_PIDS:
+                    cm_t0 = min((cm_start_map.get(p, 0.0) for p in _CM_PIDS), default=0.0)
+                    cm_st, cm_sig = _cm_log_session_state(cm_log_path, cm_t0, last_killed_sig)
+                    if cm_st == "ended":
+                        if not cm_ended_since:
+                            cm_ended_since = now_ts
+                        elif (now_ts - cm_ended_since) >= 0.35:
+                            log.info("检测到主控已断开全部远程会话，清理残留 --cm 进程并收起悬浮窗")
+                            last_killed_sig = cm_sig
+                            cm_ended_since = 0.0
+                            for pid in list(_CM_PIDS):
+                                cm_start_map.pop(pid, None)
+                                pid_cache.pop(pid, None)
+                            _kill_our_cm_pids()
+                    else:
+                        cm_ended_since = 0.0
+                else:
+                    cm_ended_since = 0.0
 
                 if _CM_PIDS:
                     if not hud_shown:

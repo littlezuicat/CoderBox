@@ -1210,6 +1210,49 @@ def _extract_mac_dmg(dmg_path):
     return _unpacked_exe()
 
 
+def _ensure_win_ipc_isolated(exe):
+    """隔离便携版 RustDesk 的 Windows 命名管道（\\query -> \\mjbox），避免与本机已安装的系统 RustDesk 服务冲突导致 1 秒自退。"""
+    if sys.platform != "win32" or not exe:
+        return False
+    dll_path = os.path.join(os.path.dirname(os.path.abspath(exe)), "librustdesk.dll")
+    if not os.path.isfile(dll_path):
+        return False
+    marker = os.path.join(os.path.dirname(dll_path), ".ipc_isolated")
+    try:
+        st = os.stat(dll_path)
+        stamp = "%d:%d:mjbox" % (st.st_size, int(st.st_mtime))
+        try:
+            with open(marker, encoding="ascii") as f:
+                if f.read().strip() == stamp:
+                    return True
+        except OSError:
+            pass
+        with open(dll_path, "rb") as f:
+            data = f.read()
+        old = b"\\\\.\\pipe\\\\query"
+        new = b"\\\\.\\pipe\\\\mjbox"
+        if old in data:
+            patched = data.replace(old, new)
+            tmp = dll_path + ".mjtmp"
+            with open(tmp, "wb") as f:
+                f.write(patched)
+            os.replace(tmp, dll_path)
+            st = os.stat(dll_path)
+            stamp = "%d:%d:mjbox" % (st.st_size, int(st.st_mtime))
+            log.info("已为便携远程桌面隔离 Windows IPC 管道（\\mjbox），避免与系统 RustDesk 冲突")
+        elif new not in data:
+            return False
+        try:
+            with open(marker, "w", encoding="ascii") as f:
+                f.write(stamp)
+        except OSError:
+            pass
+        return True
+    except OSError as e:
+        log.warning("隔离便携远程桌面 Windows IPC 管道失败：%s", e)
+        return False
+
+
 def ensure_binary():
     """确保内置 RustDesk 1.5.5 已解压到独立目录，返回可执行文件路径。"""
     if sys.platform not in ("win32", "darwin"):
@@ -1224,6 +1267,8 @@ def ensure_binary():
         except OSError:
             pass
         if os.path.isfile(exe) and have_ver == RUSTDESK_VER:
+            if sys.platform == "win32":
+                _ensure_win_ipc_isolated(exe)
             return exe
         src = bundled_installer()
         if sys.platform == "darwin":
@@ -1257,6 +1302,7 @@ def ensure_binary():
             return exe
         if not src:
             if os.path.isfile(exe):
+                _ensure_win_ipc_isolated(exe)
                 return exe
             raise RuntimeError("未找到内置远程桌面组件（%s）" % RUSTDESK_BIN_NAME)
         log.info("首次初始化内置远程桌面组件（v%s）…", RUSTDESK_VER)
@@ -1270,6 +1316,7 @@ def ensure_binary():
             alt_dir = os.path.join(home_dir(), "AppData", "Local", "rustdesk")
             os.makedirs(alt_dir, exist_ok=True)
             shutil.copy2(src, exe)
+        _ensure_win_ipc_isolated(exe)
         try:
             with open(marker, "w", encoding="ascii") as f:
                 f.write(RUSTDESK_VER)
@@ -1683,12 +1730,38 @@ def stop_all_bridges():
         b.close()
 
 
+def _route_via_fake_tun(dst_ip, port):
+    """快速检查到目标内网 IP 的路由出口是否落在 Clash/Mihomo TUN（198.18.0.0/15），防止 TUN 假 ACK 误判为内网连通。"""
+    u = None
+    try:
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.connect((dst_ip, int(port) or 1))
+        src_ip = u.getsockname()[0]
+        return _is_fake_ip(src_ip)
+    except OSError:
+        return False
+    finally:
+        if u is not None:
+            try:
+                u.close()
+            except OSError:
+                pass
+
+
 def start_rev_connector(caller_lan_ips, rev_port, rev_token, direct_port=DIRECT_PORT):
     """被控端反向连接主控内网端口，收到 0x01 后把流量直连到本机 127.0.0.1:21118（校园网/跨路由内网 60+ Mbps 直连）。"""
-    ips = [str(ip or "").strip() for ip in (caller_lan_ips or []) if IPV4_RE.match(str(ip or "").strip()) and not _is_fake_ip(str(ip or "").strip())]
     port = int(rev_port or 0)
     tok = str(rev_token or "").strip()
-    if not ips or not (1 <= port <= 65535) or len(tok) != 32:
+    if not (1 <= port <= 65535) or len(tok) != 32:
+        return False
+    ips = [
+        str(ip or "").strip()
+        for ip in (caller_lan_ips or [])
+        if IPV4_RE.match(str(ip or "").strip())
+        and not _is_fake_ip(str(ip or "").strip())
+        and not _route_via_fake_tun(str(ip or "").strip(), port)
+    ]
+    if not ips:
         return False
 
     def _worker():

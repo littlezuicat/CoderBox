@@ -1639,7 +1639,8 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const [vscBusy, setVscBusy] = useState<Record<string, boolean>>({})      // 正在“准备环境并用 VS Code 打开”的主机
   const [rdBusy, setRdBusy] = useState<Record<string, boolean>>({})        // 正在拉起内置远程桌面的主机
   const [rdProg, setRdProg] = useState<Record<string, { pct: number; text: string }>>({})   // 拉起远程桌面的实时进度
-  const [deskSessions, setDeskSessions] = useState<Record<string, EmbeddedDesktopSession>>({})   // 内嵌在右侧红框里的远程桌面会话（按主机独立保活）
+  const [deskSessions, setDeskSessions] = useState<Record<string, EmbeddedDesktopSession>>({})   // 内嵌远程桌面会话（仅非独立窗口兜底）
+  const [deskPopWins, setDeskPopWins] = useState<Record<string, boolean>>({})                      // 已在独立原生窗口打开远程桌面的主机
   const [deskView, setDeskView] = useState<Record<string, boolean>>({})                          // 当前主机右侧红框是否显示远程桌面
   const [deskClosing, setDeskClosing] = useState<Record<string, boolean>>({})                    // 主动关闭远控时的过渡退场动画态
   const [deskReconn, setDeskReconn] = useState<Record<string, { active: boolean; remainingSec: number; attempt: number }>>({})
@@ -1657,6 +1658,12 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     if (!e?.alias) return
     if (e.done) setRdProg((m) => { const n = { ...m }; delete n[e.alias]; return n })
     else if (typeof e.pct === 'number') setRdProg((m) => ({ ...m, [e.alias]: { pct: e.pct, text: e.text || '' } }))
+  })
+  useEvent('rdesk:win-closed', (e: any) => {
+    const al = e?.alias
+    if (!al) return
+    setDeskPopWins((m) => { if (!m[al]) return m; const n = { ...m }; delete n[al]; return n })
+    setDeskReconn((m) => { if (!m[al]) return m; const n = { ...m }; delete n[al]; return n })
   })
   useEvent('rdesk:setup', (e: any) => {
     if (e && typeof e.pct === 'number') setRdSetupProg({ pct: e.pct, text: e.text || '' })
@@ -1771,15 +1778,28 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     const r = await api.open_vscode(alias, CUR_DIR[alias] || '')       // 先在后台修复/确认服务器环境，没问题才启动 VS Code；结束时收到 vsc:open
     if (!r?.ok) { setVscBusy((m) => ({ ...m, [alias]: false })); setNote(`${alias}：${r?.error || '没能打开 VS Code'}`) }
   }
-  const activateEmbeddedDesktop = (alias: string, r: any, tempShareOverride?: boolean): boolean => {
+  const activateEmbeddedDesktop = (alias: string, r: any): boolean => {
     if (!r?.ok || !r.embed || !r.ws_url) return false
     if (closeTimersRef.current[alias]) {
       window.clearTimeout(closeTimersRef.current[alias])
       delete closeTimersRef.current[alias]
     }
-    const isTemp = tempShareOverride !== undefined
-      ? tempShareOverride
-      : Boolean(r.temp_share || r.share_mode === 'temp' || hostsRef.current.find((h) => h.alias === alias)?.temp_share)
+    const hostObj = hostsRef.current.find((h) => h.alias === alias)
+    const displayName = hostObj?.remark || alias
+    // 桌面端在独立新窗口中弹出远程桌面（带码境图标），主窗口保留主机列表/文件/终端
+    if ((window as any).pywebview?.api) {
+      setDeskPopWins((m) => ({ ...m, [alias]: true }))
+      api.rdesk_open_window(alias, {
+        alias,
+        display_name: displayName,
+        proto: 'rustdesk',
+        kind: r.kind,
+        mode: r.mode,
+        ws_url: r.ws_url,
+        peer_ip: r.peer_ip || '',
+      }).catch(() => {})
+      return true
+    }
     setDeskClosing((m) => (m[alias] ? { ...m, [alias]: false } : m))
     setDeskSessions((m) => ({
       ...m,
@@ -1790,18 +1810,23 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
         mode: r.mode,
         ws_url: r.ws_url,
         peer_ip: r.peer_ip || '',
-        tempShare: isTemp,
+        tempShare: false,
       },
     }))
     setDeskView((m) => ({ ...m, [alias]: true }))
     return true
   }
-  // 一键打开/切换这台主机的内嵌远程桌面（自编译 RustDesk 无头核心直出红框）
+  // 一键打开/聚焦这台主机的独立远程桌面窗口（也可双击左侧主机卡片触发）
   const openDesktop = async (alias: string, forceReconnect = false) => {
+    if (!forceReconnect && deskPopWins[alias]) {
+      api.rdesk_open_window(alias).catch(() => {})
+      return
+    }
     if (!forceReconnect && deskSessions[alias]) {
       setDeskView((m) => ({ ...m, [alias]: !m[alias] }))
       return
     }
+    if (rdBusy[alias]) return
     setRdBusy((m) => ({ ...m, [alias]: true })); setNote('')
     setRdProg((m) => ({ ...m, [alias]: { pct: 5, text: '正在准备远程桌面…' } }))
     try {
@@ -1863,28 +1888,18 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   }
   const closeDesktop = (alias: string, stopRemote = false, toastMsg?: string) => {
     if (deskClosingRef.current[alias]) return
-    const isTemp = Boolean(deskSessions[alias]?.tempShare || hostsRef.current.find((h) => h.alias === alias)?.temp_share)
     setDeskFs((f) => (f === alias ? '' : f))
     setDeskReconn((m) => { if (!m[alias]) return m; const n = { ...m }; delete n[alias]; return n })
+    setDeskPopWins((m) => { if (!m[alias]) return m; const n = { ...m }; delete n[alias]; return n })
     publishDeskStats(`host:${alias}`, null)
     if (toastMsg) setRdToast(toastMsg)
-    // 立即通知后端释放远控进程（临时会话同时断开 SSH/终端/文件、撤销远端临时密钥并移除主机），不阻塞前台退场动画
-    const closePromise = api.rdesk_close(alias, stopRemote, isTemp).catch(() => {})
+    // 仅关闭远控窗口与会话，保留主机在左侧列表与 SSH 连接
+    api.rdesk_close(alias, stopRemote, false).catch(() => {})
     const finalize = () => {
       delete closeTimersRef.current[alias]
       setDeskView((m) => { const n = { ...m }; delete n[alias]; return n })
       setDeskSessions((m) => { const n = { ...m }; delete n[alias]; return n })
       setDeskClosing((m) => { if (!m[alias]) return m; const n = { ...m }; delete n[alias]; return n })
-      if (isTemp) {
-        setIdeHosts((l) => l.filter((x) => x !== alias))
-        setFileHosts((l) => l.filter((x) => x !== alias))
-        setTermHosts((l) => l.filter((x) => x !== alias))
-        setHosts((l) => l.filter((h) => h.alias !== alias))
-        setChk((c) => { const n = { ...c }; delete n[alias]; return n })
-        setSel((curSel) => (curSel === alias ? '' : curSel))
-        setNote('')
-        void closePromise.then(() => load())
-      }
     }
     if (deskViewRef.current[alias] && selRef.current === alias) {
       setDeskClosing((m) => ({ ...m, [alias]: true }))
@@ -2072,7 +2087,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                   <Box
                     key={h.alias}
                     onClick={() => (multiMode ? toggleMulti(h.alias) : choose(h.alias))}
-                    onDoubleClick={() => { if (!multiMode) openTerm(h.alias) }}
+                    onDoubleClick={() => { if (!multiMode) { choose(h.alias); void openDesktop(h.alias) } }}
                     onContextMenu={(e) => {
                       e.preventDefault()
                       e.stopPropagation()
@@ -2096,8 +2111,8 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                         sx={{ p: 0.2, mr: 0.25, ml: -0.35, flexShrink: 0 }}
                       />
                     )}
-                    {deskSessions[h.alias] ? (
-                      <Tooltip title={deskReconn[h.alias]?.active ? '远程桌面重连中…' : '正在远程桌面控制'}>
+                    {(deskPopWins[h.alias] || deskSessions[h.alias]) ? (
+                      <Tooltip title={deskReconn[h.alias]?.active ? '远程桌面重连中…' : '正在远程桌面控制（双击聚焦窗口）'}>
                         <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center' }}>
                           <ActiveRdeskIcon reconnecting={!!deskReconn[h.alias]?.active} />
                         </Box>
@@ -2178,7 +2193,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const dialogs = (
     <>
       <HostDialog open={!!dlg} host={dlg?.host || null} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} />
-      <ShareDialog open={shareOpen} st={share} hosts={hosts} onClose={() => setShareOpen(false)} onConnected={(h, n, rd) => { onSaved(h, n); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd, Boolean(rd.temp_share || rd.share_mode === 'temp' || h.temp_share)) }} />
+      <ShareDialog open={shareOpen} st={share} hosts={hosts} onClose={() => setShareOpen(false)} onConnected={(h, n, rd) => { onSaved(h, n); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
       <Dialog open={!!rdSetup} onClose={() => !rdSetupBusy && setRdSetup(null)} PaperProps={{ sx: { borderRadius: 3, width: 440 } }}>
         <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>
           {rdSetup?.setup_kind === 'agent'
@@ -2512,17 +2527,17 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                   {!deskView[cur.alias] && note && <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0 }}>· {note}</Typography>}
                   {vscNote[cur.alias] && <Typography variant="caption" color="text.disabled" noWrap sx={{ minWidth: 0 }}>· {vscNote[cur.alias]}</Typography>}
                   <Box sx={{ flex: 1, minWidth: 8 }} />
-                  <Tooltip title={deskSessions[cur.alias] ? '切回已打开的内嵌远程桌面' : '在右侧区域内嵌打开远程桌面'}><span>
-                    <Button size="small" variant="text" color={deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} aria-label="远程桌面" startIcon={rdBusy[cur.alias] || deskReconn[cur.alias]?.active ? <CircularProgress size={14} color={deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias] || !!deskClosing[cur.alias]} onClick={() => openDesktop(cur.alias)}><span className="host-action-label">{rdBusy[cur.alias] ? '准备桌面…' : deskReconn[cur.alias]?.active ? '重连中…' : deskSessions[cur.alias] ? '切回桌面' : '远程桌面'}</span></Button>
+                  <Tooltip title={(deskPopWins[cur.alias] || deskSessions[cur.alias]) ? '切换到已打开的远程桌面窗口' : '在新窗口打开远程桌面（也可双击左侧主机卡片）'}><span>
+                    <Button size="small" variant="text" color={deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} aria-label="远程桌面" startIcon={rdBusy[cur.alias] || deskReconn[cur.alias]?.active ? <CircularProgress size={14} color={deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias] || !!deskClosing[cur.alias]} onClick={() => openDesktop(cur.alias)}><span className="host-action-label">{rdBusy[cur.alias] ? '准备桌面…' : deskReconn[cur.alias]?.active ? '重连中…' : (deskPopWins[cur.alias] || deskSessions[cur.alias]) ? '切回桌面' : '远程桌面'}</span></Button>
                   </span></Tooltip>
+                  {deskPopWins[cur.alias] && (
+                    <Tooltip title="关闭该主机的远程桌面窗口"><span>
+                      <Button size="small" color="error" disabled={!!deskClosing[cur.alias]} startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">关闭远控</span></Button>
+                    </span></Tooltip>
+                  )}
                   <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
                     <Button size="small" color="inherit" aria-label="在 VSCode 打开" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}><span className="host-action-label">{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</span></Button>
                   </span></Tooltip>
-                  {(cur.temp_share || deskSessions[cur.alias]?.tempShare) && (
-                    <Tooltip title="断开临时连接（关闭桌面与 SSH，移除主机与临时密钥）"><span>
-                      <Button size="small" color="error" disabled={!!deskClosing[cur.alias]} startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">断开连接</span></Button>
-                    </span></Tooltip>
-                  )}
                 </Box>
               )}
               {rdBusy[cur.alias] && (

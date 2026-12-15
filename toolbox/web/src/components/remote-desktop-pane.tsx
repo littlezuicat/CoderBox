@@ -779,6 +779,11 @@ export default function RemoteDesktopPane({
     let waitingKey = true
     hasDisplayMetaRef.current = false
     let lastKeyframeReq = 0
+    let configuredAt = 0
+    let lastDecodeFeedAt = 0
+    let lastDecodedAt = 0
+    let fedSinceDecode = 0
+    let decodedSinceConfig = 0
     let syntheticPts = 0
     let lastRes = ''
     let curCodecName = ''
@@ -850,7 +855,27 @@ export default function RemoteDesktopPane({
       publishDeskStats(paneStatsKey, next)
       onStatsRef.current?.(next)
     }
-    const statsTimer = window.setInterval(pushStats, 500)
+    const checkDecoderStall = () => {
+      if (disposed || !isConnected || !decoder || decoder.state !== 'configured') return
+      const now = performance.now()
+      const qSz = typeof decoder.decodeQueueSize === 'number' ? decoder.decodeQueueSize : 0
+      const activeFeed = fedSinceDecode >= 6 && (now - lastDecodeFeedAt) < 2000
+      const stuckNoFirst = activeFeed && decodedSinceConfig === 0 && (now - configuredAt) > 2000
+      const stuckMid = activeFeed && decodedSinceConfig > 0 && (now - lastDecodedAt) > 3000
+      const queueBacklog = qSz >= 16 && (now - lastDecodedAt) > 1500
+      if (!stuckNoFirst && !stuckMid && !queueBacklog) return
+      if (curCodecName === 'H.265') h265Fallback()
+      closeDecoder()
+      const nowMs = Date.now()
+      if (nowMs - lastKeyframeReq > 1000) {
+        lastKeyframeReq = nowMs
+        sendJson({ type: 'refresh_video' })
+      }
+    }
+    const statsTimer = window.setInterval(() => {
+      checkDecoderStall()
+      pushStats()
+    }, 500)
 
     const clearSettleTimer = () => {
       if (settleTimer !== null) {
@@ -881,6 +906,9 @@ export default function RemoteDesktopPane({
       curCodecKey = ''
       curIs444 = false
       waitingKey = true
+      fedSinceDecode = 0
+      decodedSinceConfig = 0
+      configuredAt = 0
     }
 
     const ws = new WebSocket(session.ws_url)
@@ -919,6 +947,9 @@ export default function RemoteDesktopPane({
           output: (frame: any) => {
             if (disposed) { try { frame.close() } catch { /* */ } return }
             const outNow = performance.now()
+            lastDecodedAt = outNow
+            fedSinceDecode = 0
+            decodedSinceConfig++
             frameTs.push(outNow)
             const tStart = decodeStartMap.get(frame.timestamp)
             if (tStart !== undefined) {
@@ -980,17 +1011,16 @@ export default function RemoteDesktopPane({
         decoder.configure({
           codec: info.codec,
           optimizeForLatency: true,
-          ...(hevcSize ? {
-            codedWidth: hevcSize.w,
-            codedHeight: hevcSize.h,
-            displayAspectWidth: hevcSize.w,
-            displayAspectHeight: hevcSize.h,
-          } : {}),
+          ...(hevcSize ? { codedWidth: hevcSize.w, codedHeight: hevcSize.h } : {}),
         })
         curCodecKey = key
         curCodecName = info.name
         curIs444 = !!info.is444
         waitingKey = true
+        configuredAt = performance.now()
+        lastDecodedAt = configuredAt
+        fedSinceDecode = 0
+        decodedSinceConfig = 0
         onMetaRef.current?.({ codec: info.name })
         return true
       } catch {
@@ -1076,7 +1106,10 @@ export default function RemoteDesktopPane({
             data: payload,
           })
           if (decodeStartMap.size > 64) decodeStartMap.clear()
-          decodeStartMap.set(tsUs, performance.now())
+          const feedNow = performance.now()
+          decodeStartMap.set(tsUs, feedNow)
+          lastDecodeFeedAt = feedNow
+          fedSinceDecode++
           decoder.decode(chunk)
         } catch {
           if (pktLog.length) pktLog[pktLog.length - 1].dropped = true

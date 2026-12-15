@@ -430,7 +430,6 @@ export default function App() {
                 ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
               })}
             >
-              <SystemUpdateAltRounded sx={{ fontSize: 14 }} />
               <span>{version ? `v${version} · ` : ''}有新版 v{upd.version}</span>
             </Box>
           ) : upd.state === 'busy' ? (
@@ -465,7 +464,7 @@ export default function App() {
                 ? <SyncRounded sx={{ fontSize: 13.5, animation: 'mj-upd-spin 0.9s linear infinite', '@keyframes mj-upd-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } }} />
                 : upd.state === 'err'
                   ? <ErrorOutline sx={{ fontSize: 13.5 }} />
-                  : <SystemUpdateAltRounded sx={{ fontSize: 13.5, opacity: 0.78 }} />}
+                  : null}
               <span style={{ fontFamily: 'Consolas, monospace' }}>{version ? `v${version}` : ''}</span>
               <span style={{ opacity: 0.72 }}>{updCheckMsg || (upd.state === 'err' ? '检查失败' : '检查更新')}</span>
             </Box>

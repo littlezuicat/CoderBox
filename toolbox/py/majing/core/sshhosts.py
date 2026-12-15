@@ -2477,7 +2477,7 @@ def warmup_remote_desktop():
     try:
         _name, av = _local_caller_identity()
         if av:
-            _local_caller_avatar_rgb(av, size=48)
+            _local_caller_avatar_rgb(av)
     except Exception:                                        # noqa: BLE001
         pass
 
@@ -2661,7 +2661,7 @@ def _launch_linux_rdesk_hud(c, caller_name, caller_avatar):
     """在远端 Linux X11 桌面后台拉起码境控制悬浮栏并隐藏 RustDesk 原生 --cm 弹窗（零额外安装包、不阻塞连接启动）。"""
     try:
         from majing.core import rdesk_hud
-        av_b64, av_sz = _local_caller_avatar_rgb(caller_avatar, size=48)
+        av_b64, av_sz = _local_caller_avatar_rgb(caller_avatar)
         payload = json.dumps({
             "ver": rdesk_hud.LINUX_HUD_VER,
             "info": {
@@ -2699,7 +2699,7 @@ def _launch_mac_rdesk_hud(c, caller_name, caller_avatar):
     """在远端 macOS 图形会话后台拉起码境原生 Cocoa 悬浮控制栏并隐藏 RustDesk 原生 --cm 弹窗（纯系统自带 sh + base64 + osascript，无需 Xcode/Python）。"""
     try:
         from majing.core import rdesk_hud
-        av_b64, av_sz = _local_caller_avatar_rgb(caller_avatar, size=48)
+        av_b64, av_sz = _local_caller_avatar_rgb(caller_avatar)
         bmp_b64 = ""
         if av_b64 and av_sz > 0:
             try:
@@ -2745,13 +2745,17 @@ def _launch_mac_rdesk_hud(c, caller_name, caller_avatar):
         pass
 
 
-def _local_caller_avatar_rgb(avatar_url, size=48):
-    """预先在本机下载并渲染圆形抗锯齿头像（48×48 RGB24，约 9 KB），随 /prep 直接发给远端轻量组件，即使远端断网也能显示真实头像。"""
+def _local_caller_avatar_rgb(avatar_url, size=0):
+    """预先在本机下载并渲染圆形抗锯齿头像（默认 128×128 RGB24，约 48 KB，被控端按自己的缩放下采样才清晰），
+    随 /prep 直接发给远端轻量组件，即使远端断网也能显示真实头像。"""
     url = str(avatar_url or "").strip()
     if not url:
         return "", 0
+    from majing.core import rdesk_hud
+    size = int(size or rdesk_hud.AVATAR_SEND_SIZE)
     now = time.time()
-    if _CALLER_AVATAR_CACHE["url"] == url and now - _CALLER_AVATAR_CACHE["ts"] < 1800.0:
+    if (_CALLER_AVATAR_CACHE["url"] == url and _CALLER_AVATAR_CACHE.get("want") == size
+            and now - _CALLER_AVATAR_CACHE["ts"] < 1800.0):
         return _CALLER_AVATAR_CACHE["b64"], _CALLER_AVATAR_CACHE["size"]
     try:
         from majing.core import rdesk_hud
@@ -2760,11 +2764,11 @@ def _local_caller_avatar_rgb(avatar_url, size=48):
             rgb = rdesk_hud.build_circle_rgb(raw, size=size)
             if rgb:
                 b64 = base64.b64encode(rgb).decode("ascii")
-                _CALLER_AVATAR_CACHE.update({"ts": now, "url": url, "b64": b64, "size": size})
+                _CALLER_AVATAR_CACHE.update({"ts": now, "url": url, "b64": b64, "size": size, "want": size})
                 return b64, size
     except Exception:                                        # noqa: BLE001
         pass
-    _CALLER_AVATAR_CACHE.update({"ts": now, "url": url, "b64": "", "size": 0})
+    _CALLER_AVATAR_CACHE.update({"ts": now, "url": url, "b64": "", "size": 0, "want": size})
     return "", 0
 
 
@@ -3245,7 +3249,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
         if _lb_rem is not None:
             return _lb_rem
         if os_name == "Windows" or os_name.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
-            av_rgb_b64, av_rgb_sz = _local_caller_avatar_rgb(caller_avatar, size=48)
+            av_rgb_b64, av_rgb_sz = _local_caller_avatar_rgb(caller_avatar)
             srv_ip_now = rdesk.resolve_server_ip()
             my_pub = rdesk._PUB_CACHE.get("ip") or my_pub
             body_json = json.dumps({
@@ -3391,7 +3395,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
         if os_name == "Darwin":
             import secrets
             srv_ip = rdesk.resolve_server_ip()
-            av_rgb_b64, av_rgb_sz = _local_caller_avatar_rgb(caller_avatar, size=48)
+            av_rgb_b64, av_rgb_sz = _local_caller_avatar_rgb(caller_avatar)
             body_json = json.dumps({
                 "caller_ip": my_pub,
                 "caller_lan_ips": my_lan_ips if bridge else [],

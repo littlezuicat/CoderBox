@@ -715,6 +715,9 @@ enum ClientCmd {
     Chroma { chroma: String },
     #[serde(rename = "codec")]
     Codec { prefer: String },
+    /// 界面解码跟不上时临时降帧率（0 = 恢复默认）；核心按当前分辨率重发画质消息
+    #[serde(rename = "fps")]
+    Fps { fps: u32 },
 }
 
 fn peer_supports_multi_clip(version: &str, platform: &str) -> bool {
@@ -1007,6 +1010,7 @@ fn cmd_to_rd_message(cmd: ClientCmd, peer_platform: &str, peer_multi_clip: bool)
             });
             msg.set_misc(m);
         }
+        ClientCmd::Fps { .. } => {}
         ClientCmd::Chroma { .. } | ClientCmd::Codec { .. } => {
             // chroma：旧前端的 4:4:4 回退请求，现在一律 4:2:0；codec：公网下本机能硬解 H.265 时切过去
             let h265 = matches!(&cmd, ClientCmd::Codec { prefer } if prefer.eq_ignore_ascii_case("h265"));
@@ -1186,11 +1190,17 @@ async fn handle_ws_session(
     let mut last_rd_rx = std::time::Instant::now();
     let mut hb_tick = tokio::time::interval(Duration::from_secs(2));
     hb_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // 每 0.3 秒给界面发一次本机时间：它和视频帧走同一条 WebSocket、按顺序到，界面据此算出自己积压了多久
+    let mut lag_tick = tokio::time::interval(Duration::from_millis(300));
+    lag_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut hb_seq: i64 = 1;
     let mut logged_in = false;
     let mut ping_inflight: Option<(i64, std::time::Instant)> = None;
     let mut peer_platform = String::new();
     let (link_kbps, link_fps) = link_limits(&cfg, mode == "lan");
+    // 当前生效的帧率（界面解码跟不上时会临时调低）和远端屏幕尺寸，切屏/重发画质时沿用
+    let mut cur_fps = link_fps;
+    let (mut cur_w, mut cur_h) = (0i32, 0i32);
     let mut peer_multi_clip = true;
     loop {
         let bytes = if !pending.is_empty() {
@@ -1218,6 +1228,15 @@ async fn handle_ws_session(
                     match ws_item {
                         Some(Ok(WsMsg::Text(txt))) => {
                             if let Ok(cmd) = serde_json::from_str::<ClientCmd>(&txt) {
+                                if let ClientCmd::Fps { fps } = cmd {
+                                    cur_fps = if fps == 0 { link_fps } else { fps.clamp(5, link_fps.max(5)) };
+                                    if cur_w > 0 && cur_h > 0 {
+                                        if rd.send(&quality_message(link_kbps, cur_fps, cur_w, cur_h)).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    continue;
+                                }
                                 let msg = cmd_to_rd_message(cmd, &peer_platform, peer_multi_clip);
                                 if rd.send(&msg).await.is_err() {
                                     let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端连接已中断"}).to_string().into())).await;
@@ -1230,6 +1249,18 @@ async fn handle_ws_session(
                         Some(Err(_)) => break,
                         _ => continue,
                     }
+                }
+                _ = lag_tick.tick() => {
+                    if logged_in {
+                        let t = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        if ws_tx.send(WsMsg::Text(json!({"type":"tick","t":t}).to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    continue;
                 }
                 _ = hb_tick.tick() => {
                     let idle = last_rd_rx.elapsed();
@@ -1304,7 +1335,10 @@ async fn handle_ws_session(
                         // 按当前屏幕的真实分辨率重算码率上限
                         let cur = pi.displays.get(pi.current_display.max(0) as usize);
                         let (dw, dh) = cur.map(|d| (d.width, d.height)).unwrap_or((0, 0));
-                        let _ = rd.send(&quality_message(link_kbps, link_fps, dw, dh)).await;
+                        if dw > 0 && dh > 0 {
+                            (cur_w, cur_h) = (dw, dh);
+                        }
+                        let _ = rd.send(&quality_message(link_kbps, cur_fps, dw, dh)).await;
                         // 建连后立即发一次延迟探测，避免等待首个心跳周期
                         hb_seq = hb_seq.wrapping_add(1);
                         let mut ping = Message::new();
@@ -1357,7 +1391,8 @@ async fn handle_ws_session(
                 let cur = pi.displays.get(pi.current_display.max(0) as usize);
                 let (dw, dh) = cur.map(|d| (d.width, d.height)).unwrap_or((0, 0));
                 if dw > 0 && dh > 0 {
-                    let _ = rd.send(&quality_message(link_kbps, link_fps, dw, dh)).await;
+                    (cur_w, cur_h) = (dw, dh);
+                    let _ = rd.send(&quality_message(link_kbps, cur_fps, dw, dh)).await;
                 }
             }
             Some(message::Union::VideoFrame(vf)) => {
@@ -1440,7 +1475,8 @@ async fn handle_ws_session(
                             "height": sd.height,
                             "cursor_embedded": sd.cursor_embedded,
                         }).to_string().into())).await;
-                        let _ = rd.send(&quality_message(link_kbps, link_fps, sd.width, sd.height)).await;
+                        (cur_w, cur_h) = (sd.width, sd.height);
+                        let _ = rd.send(&quality_message(link_kbps, cur_fps, sd.width, sd.height)).await;
                     }
                     Some(misc::Union::CloseReason(reason)) => {
                         let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":reason}).to_string().into())).await;

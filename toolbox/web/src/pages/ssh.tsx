@@ -1621,6 +1621,9 @@ function ShareDialog({ open, st, hosts, onClose, onConnected }: { open: boolean;
 }
 
 // ----------------------------------------------------------------------------------- 页面
+// 远程桌面用独立窗口打开（false = 内嵌在主窗口右侧，2026-12-15 用户要求改回内嵌）
+const RD_POPUP_WINDOW = false
+
 export default function SshPage({ active, ide, initialHost = '', initialFile }: { active?: boolean; ide?: boolean; initialHost?: string; initialFile?: string }) {
   const dark = useTheme().palette.mode === 'dark'
   const preview = Boolean(initialFile)
@@ -1804,7 +1807,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
       }))
       setDeskView((m) => ({ ...m, [alias]: true }))
     }
-    if ((window as any).pywebview?.api) {
+    if (RD_POPUP_WINDOW && (window as any).pywebview?.api) {
       setDeskPopWins((m) => ({ ...m, [alias]: true }))
       api.rdesk_open_window(alias, {
         alias,
@@ -2543,7 +2546,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                   {!deskView[cur.alias] && note && <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0 }}>· {note}</Typography>}
                   {vscNote[cur.alias] && <Typography variant="caption" color="text.disabled" noWrap sx={{ minWidth: 0 }}>· {vscNote[cur.alias]}</Typography>}
                   <Box sx={{ flex: 1, minWidth: 8 }} />
-                  <Tooltip title={(deskPopWins[cur.alias] || deskSessions[cur.alias]) ? '切换到已打开的远程桌面窗口' : '在新窗口打开远程桌面（也可双击左侧主机卡片）'}><span>
+                  <Tooltip title={(deskPopWins[cur.alias] || deskSessions[cur.alias]) ? '切回已打开的远程桌面' : '在右侧打开远程桌面（也可双击左侧主机卡片）'}><span>
                     <Button size="small" variant="text" color={deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} aria-label="远程桌面" startIcon={rdBusy[cur.alias] || deskReconn[cur.alias]?.active ? <CircularProgress size={14} color={deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias] || !!deskClosing[cur.alias]} onClick={() => openDesktop(cur.alias)}><span className="host-action-label">{rdBusy[cur.alias] ? '准备桌面…' : deskReconn[cur.alias]?.active ? '重连中…' : (deskPopWins[cur.alias] || deskSessions[cur.alias]) ? '切回桌面' : '远程桌面'}</span></Button>
                   </span></Tooltip>
                   {deskPopWins[cur.alias] && (

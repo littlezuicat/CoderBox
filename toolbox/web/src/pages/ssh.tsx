@@ -1797,7 +1797,17 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
         mode: r.mode,
         ws_url: r.ws_url,
         peer_ip: r.peer_ip || '',
-      }).catch(() => {})
+      }).then((wr: any) => {
+        if (wr && wr.ok === false) {
+          setDeskPopWins((m) => { const n = { ...m }; delete n[alias]; return n })
+          setRdToast(wr.error || '弹出远程桌面窗口失败')
+          api.log_js('error', `[rdesk] rdesk_open_window failed: ${JSON.stringify(wr)}`).catch(() => {})
+        }
+      }).catch((e: any) => {
+        setDeskPopWins((m) => { const n = { ...m }; delete n[alias]; return n })
+        setRdToast(e?.message || '弹出远程桌面窗口失败')
+        api.log_js('error', `[rdesk] rdesk_open_window threw: ${String(e)}`).catch(() => {})
+      })
       return true
     }
     setDeskClosing((m) => (m[alias] ? { ...m, [alias]: false } : m))

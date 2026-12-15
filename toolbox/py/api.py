@@ -2722,18 +2722,41 @@ class Api:
     def _focus_rdesk_win(self, rec):
         w = rec.get("win")
         hwnd = int(rec.get("hwnd") or 0)
-        if sys.platform == "win32" and hwnd:
+        if sys.platform == "win32":
             try:
-                import ctypes
-                u = ctypes.windll.user32
-                if u.IsIconic(hwnd):
-                    u.ShowWindow(hwnd, 9)                    # SW_RESTORE
-                else:
-                    u.ShowWindow(hwnd, 5)                    # SW_SHOW
-                u.SetForegroundWindow(hwnd)
-                return
+                from System import Action
+                form = getattr(w, "native", None) if w is not None else None
+                if form is not None and form.IsHandleCreated:
+                    if not hwnd:
+                        hwnd = int(form.Handle.ToInt64())
+                        rec["hwnd"] = hwnd
+
+                    def _bring():
+                        try:
+                            form.Show()
+                            form.BringToFront()
+                            form.Activate()
+                        except Exception:                    # noqa: BLE001
+                            pass
+                    form.Invoke(Action(_bring))
             except Exception:                                # noqa: BLE001
                 pass
+            if hwnd:
+                try:
+                    import ctypes
+                    u = ctypes.windll.user32
+                    if u.IsIconic(hwnd):
+                        u.ShowWindow(hwnd, 9)                # SW_RESTORE
+                    else:
+                        u.ShowWindow(hwnd, 5)                # SW_SHOW
+                    # 临时置顶再取消置顶，可靠穿透最大化主窗口与关闭弹窗后的焦点回抢
+                    SWP = 0x0001 | 0x0002 | 0x0040           # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
+                    u.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, SWP)
+                    u.SetWindowPos(hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, SWP)
+                    u.SetForegroundWindow(hwnd)
+                    return
+                except Exception:                            # noqa: BLE001
+                    pass
         try:
             if w is not None:
                 w.restore()
@@ -2741,16 +2764,23 @@ class Api:
             pass
 
     def _rdesk_base_url(self):
-        cur = ""
+        # 优先读 pywebview 主窗口已启动的内置 HTTP 地址（零跨线程开销，且绝不把 ?query 拼到 file:// 本地路径上）
+        for cand in (
+            getattr(self._window, "real_url", None) if self._window is not None else None,
+            getattr(getattr(self._window, "_server", None), "address", None) if self._window is not None else None,
+        ):
+            s = str(cand or "").strip()
+            if s.startswith("http://") or s.startswith("https://"):
+                if s.endswith("/"):
+                    return s + "index.html"
+                return s.split("#", 1)[0].split("?", 1)[0]
         try:
             if self._window is not None:
-                cur = str(self._window.get_current_url() or "")
+                cur = str(self._window.get_current_url() or "").strip()
+                if cur.startswith("http://") or cur.startswith("https://"):
+                    return cur.split("#", 1)[0].split("?", 1)[0]
         except Exception:                                    # noqa: BLE001
-            cur = ""
-        if cur.startswith("http://") or cur.startswith("https://"):
-            return cur.split("#", 1)[0].split("?", 1)[0]
-        if callable(self._web_index):
-            return self._web_index()
+            pass
         return ""
 
     def rdesk_open_window(self, alias, session_info=None):
@@ -2782,16 +2812,19 @@ class Api:
             return {"ok": True, "reused": True}
 
         base_url = self._rdesk_base_url()
-        if not base_url:
-            return {"ok": False, "error": "无法定位界面入口"}
-        sep = "&" if "?" in base_url else "?"
         enc_alias = "".join(
             ch if (ch.isascii() and (ch.isalnum() or ch in "-_.~")) else "".join("%%%02X" % b for b in ch.encode("utf-8"))
             for ch in alias
         )
-        url = "%s%srdesk_win=1&alias=%s&t=%s&nosplash=1" % (
-            base_url, sep, enc_alias, "dark" if dark else "light",
-        )
+        qs = "rdesk_win=1&alias=%s&t=%s&nosplash=1" % (enc_alias, "dark" if dark else "light")
+        if base_url:
+            sep = "&" if "?" in base_url else "?"
+            url = "%s%s%s" % (base_url, sep, qs)
+        elif callable(self._web_index):
+            # 兜底：若主窗口还没拿到 http 地址，走本地入口并用 hash/resolve 避免 file:// 把 ? 转义成 %3F
+            url = self._web_index()
+        else:
+            return {"ok": False, "error": "无法定位界面入口"}
         win_w, win_h = 1280, 800
         if sys.platform == "win32":
             try:
@@ -2815,6 +2848,7 @@ class Api:
             w = webview.create_window(
                 title, url, js_api=self, width=int(win_w), height=int(win_h),
                 min_size=(680, 440), resizable=True, background_color=bg_hex, text_select=True,
+                focus=True,
             )
         except Exception as e:                               # noqa: BLE001
             with self._rdesk_win_lock:
@@ -2843,16 +2877,24 @@ class Api:
             hwnd = self._apply_rdesk_win_chrome(w, dark)
             if hwnd:
                 rec["hwnd"] = hwnd
-            # WebView2 CoreWebView2 异步初始化完成后补挂一次剪贴板权限放行
-            time.sleep(0.6)
+            self._focus_rdesk_win(rec)
+            # WebView2 CoreWebView2 异步初始化完成后补挂一次剪贴板权限放行并确保在主窗口最前
+            time.sleep(0.5)
             hwnd2 = self._apply_rdesk_win_chrome(w, dark)
             if hwnd2:
                 rec["hwnd"] = hwnd2
+            self._focus_rdesk_win(rec)
 
         def _on_loaded():
             hwnd = self._apply_rdesk_win_chrome(w, dark)
             if hwnd:
                 rec["hwnd"] = hwnd
+            if not base_url:
+                try:
+                    w.evaluate_js("location.hash = %s" % json.dumps("#" + qs))
+                except Exception:                            # noqa: BLE001
+                    pass
+            self._focus_rdesk_win(rec)
 
         def _on_closed():
             with self._rdesk_win_lock:

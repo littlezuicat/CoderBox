@@ -2668,6 +2668,7 @@ def _launch_linux_rdesk_hud(c, caller_name, caller_avatar):
                 "name": str(caller_name or "码境用户").strip() or "码境用户",
                 "avatar_rgb": av_b64,
                 "avatar_size": av_sz,
+                "brand_logo_png": rdesk_hud.brand_logo_png_b64(),
                 "ts": time.time(),
             },
             "script": rdesk_hud.LINUX_HUD_SCRIPT,
@@ -2707,6 +2708,7 @@ def _launch_mac_rdesk_hud(c, caller_name, caller_avatar):
                     bmp_b64 = base64.b64encode(bmp).decode("ascii")
             except Exception:                                # noqa: BLE001
                 bmp_b64 = ""
+        brand_b64 = rdesk_hud.brand_logo_png_b64()
         info_b64 = base64.b64encode(json.dumps({
             "name": str(caller_name or "码境用户").strip() or "码境用户",
             "ts": time.time(),
@@ -2716,9 +2718,10 @@ def _launch_mac_rdesk_hud(c, caller_name, caller_avatar):
         sh = (
             "set -e; "
             "CD=\"$HOME/.cache\"; /bin/mkdir -p \"$CD\"; "
-            "IP=\"$CD/majing_rdesk_hud.json\"; BP=\"$CD/majing_rdesk_hud.bmp\"; SP=\"$CD/majing_rdesk_hud.js\"; PP=\"$CD/majing_rdesk_hud.pid\"; "
+            "IP=\"$CD/majing_rdesk_hud.json\"; BP=\"$CD/majing_rdesk_hud.bmp\"; BRP=\"$CD/majing_rdesk_brand.png\"; SP=\"$CD/majing_rdesk_hud.js\"; PP=\"$CD/majing_rdesk_hud.pid\"; "
             "printf '%s' %s | /usr/bin/base64 -D > \"$IP.tmp\" && /bin/mv -f \"$IP.tmp\" \"$IP\"; "
             "if [ -n %s ]; then printf '%s' %s | /usr/bin/base64 -D > \"$BP.tmp\" && /bin/mv -f \"$BP.tmp\" \"$BP\"; fi; "
+            "if [ -n %s ]; then printf '%s' %s | /usr/bin/base64 -D > \"$BRP.tmp\" && /bin/mv -f \"$BRP.tmp\" \"$BRP\"; fi; "
             "NEED=1; if [ -f \"$SP\" ] && /usr/bin/grep -qF %s \"$SP\" 2>/dev/null; then NEED=0; fi; "
             "if [ \"$NEED\" = \"1\" ]; then printf '%s' %s | /usr/bin/base64 -D > \"$SP.tmp\" && /bin/mv -f \"$SP.tmp\" \"$SP\"; fi; "
             "ALIVE=0; if [ \"$NEED\" = \"0\" ] && [ -f \"$PP\" ]; then PID=$(/bin/cat \"$PP\" 2>/dev/null || true); [ -n \"$PID\" ] && /bin/kill -0 \"$PID\" 2>/dev/null && ALIVE=1; fi; "
@@ -2733,6 +2736,7 @@ def _launch_mac_rdesk_hud(c, caller_name, caller_avatar):
         ) % (
             shlex.quote(info_b64),
             shlex.quote(bmp_b64), shlex.quote(bmp_b64),
+            shlex.quote(brand_b64), shlex.quote(brand_b64),
             shlex.quote(tag),
             shlex.quote(script_b64),
         )

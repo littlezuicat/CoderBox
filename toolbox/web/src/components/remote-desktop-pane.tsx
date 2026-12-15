@@ -316,10 +316,14 @@ type CodecSpec = { name: string; codec: string; is444?: boolean }
 const SETTLE_QUIET_MS = 3000
 // 解码积压上限：送进解码器还没出画面的帧超过这么多、或最老的一帧等了这么久，就丢到下一个关键帧，
 // 否则解码慢于来帧时画面会越积越晚（实测出现过十几秒），而鼠标键盘照常，看起来“控制正常画面很慢”
+// 轻度积压（在途 ≥6 帧 / 最老一帧等了 450ms / 页面落后核心 500ms）：只让被控端降帧率；
+// 重度积压（在途 ≥15 帧 / 落后 1.5 秒）才丢帧等关键帧——关键帧本身很大（2K 画面在 1.2M 线路上要传约 1 秒），
+// 老电脑上一积压就丢会反复要关键帧，反而更卡（2026-12-15 renbjb：i3 M330 软解 2560×1600 每帧 150ms+）
 const BACKLOG_FRAMES = 6
 const BACKLOG_MS = 450
-// 页面处理视频消息落后核心超过这么久（主线程忙、画布绘制慢等）：同样丢到下一个关键帧
 const WS_LAG_MS = 500
+const DROP_FRAMES = 15
+const DROP_MS = 1500
 const SETTLE_COOLDOWN_MS = 20000
 // 公网下想用 H.265（同码率画质更好）前先确认本机能硬解
 const H265_CODEC = 'hvc1.1.6.L153.B0'
@@ -819,6 +823,7 @@ export default function RemoteDesktopPane({
     // 解码跟不上：记一次，短时间内反复出现就让被控端降帧率；软解也跟不上就换回硬解
     const noteBacklog = (inflight: number, ageMs: number) => {
       const now = performance.now()
+      if (now - lastBacklogAt < 1000) return   // 每秒最多记一次（否则每个包都算一次）
       lastBacklogAt = now
       backlogTimes.push(now)
       while (backlogTimes.length && now - backlogTimes[0] > 20000) backlogTimes.shift()
@@ -835,7 +840,7 @@ export default function RemoteDesktopPane({
       }
       if (backlogTimes.length >= 2 && now - lastFpsChange > 4000) {
         const cur = fpsCap || defaultFps
-        const next = cur > 30 ? 30 : cur > 20 ? 20 : cur > 15 ? 15 : 10
+        const next = cur > 30 ? 30 : cur > 20 ? 20 : cur > 15 ? 15 : cur > 10 ? 10 : 5
         if (next < cur) setFpsCap(next, `backlog x${backlogTimes.length}`)
       }
     }
@@ -963,7 +968,7 @@ export default function RemoteDesktopPane({
       if (fpsCap && isConnected) {
         const now = performance.now()
         if (now - lastBacklogAt > 60000 && now - lastFpsChange > 60000) {
-          setFpsCap(fpsCap >= 20 ? (fpsCap >= 30 ? defaultFps : 30) : fpsCap + 5, 'recovered')
+          setFpsCap(fpsCap >= 20 ? (fpsCap >= 30 ? defaultFps : 30) : fpsCap >= 10 ? fpsCap + 5 : 10, 'recovered')
         }
       }
       checkDecoderStall()
@@ -1188,8 +1193,9 @@ export default function RemoteDesktopPane({
           const inflight = decodeStartMap.size
           // 用“最老在途帧 → 最近一次送帧”的间隔，画面静止时解码器留着一帧不算积压
           const age = lastDecodeFeedAt - oldest
-          if (inflight >= BACKLOG_FRAMES || age > BACKLOG_MS) {
-            noteBacklog(inflight, age)
+          if (inflight >= BACKLOG_FRAMES || age > BACKLOG_MS) noteBacklog(inflight, age)
+          if (inflight >= DROP_FRAMES || age > DROP_MS) {
+            api.log_js('warn', `[rdesk] decode backlog drop: inflight=${inflight} age=${Math.round(age)}ms key=${isKey}`).catch(() => {})
             if (!isKey) {
               pktLog.push({ t: pktNow, bytes: buf.byteLength, dropped: true })
               waitingKey = true
@@ -1266,7 +1272,7 @@ export default function RemoteDesktopPane({
           wsLagMs = lag
           if (lag > WS_LAG_MS && lag < 600000) {
             noteBacklog(-1, lag)
-            if (!waitingKey) {
+            if (lag > DROP_MS && !waitingKey) {
               waitingKey = true
               const now = Date.now()
               if (now - lastKeyframeReq > 1000) {

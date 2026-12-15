@@ -373,6 +373,19 @@ export default function App() {
             {upd.state === 'busy' ? <SyncRounded sx={{ fontSize: 16 }} color="primary" /> : upd.state === 'err' ? <ErrorOutline sx={{ fontSize: 16 }} color="error" /> : null}
             {upd.text}
           </Box>}
+          {/* 远程桌面进行中时由主机页通过 Portal 挂入顶栏右侧，省去下方 50px 二级工具栏 */}
+          <Box
+            id="mj-titlebar-rdesk-slot"
+            onMouseDown={(e) => e.stopPropagation()}
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              flexShrink: 0,
+              '&:empty': { display: 'none' },
+              mr: showWinBtns ? 1 : 0,
+              ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
+            }}
+          />
           {showWinBtns && (
             <Box className="btns" aria-hidden={windowsPreview || undefined} sx={{ display: 'flex', alignSelf: 'stretch', flexShrink: 0 }}>
               {[

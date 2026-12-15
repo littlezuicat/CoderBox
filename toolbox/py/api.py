@@ -2845,16 +2845,22 @@ class Api:
         with self._rdesk_win_lock:
             self._rdesk_wins[alias] = rec
         try:
+            # 预先写入码境图标到 pywebview 全局状态：不仅创建瞬间即带码境图标，还能绕过 pywebview
+            # 在 64 位 Windows 上对 ExtractIconW 返回句柄做 Int32(...) 强转可能抛 OverflowError 的坑
+            ico_path = self._rdesk_app_icon_path()
+            if ico_path and isinstance(getattr(webview, "_state", None), dict):
+                webview._state["icon"] = ico_path
             w = webview.create_window(
                 title, url, js_api=self, width=int(win_w), height=int(win_h),
                 min_size=(680, 440), resizable=True, background_color=bg_hex, text_select=True,
                 focus=True,
             )
         except Exception as e:                               # noqa: BLE001
+            logging.getLogger("majing.rdesk").exception("rdesk_open_window 创建窗口异常: alias=%s url=%s", alias, url)
             with self._rdesk_win_lock:
                 if self._rdesk_wins.get(alias) is rec:
                     self._rdesk_wins.pop(alias, None)
-            return {"ok": False, "error": "创建远程桌面窗口失败：%s" % e}
+            return {"ok": False, "error": "创建远程桌面窗口失败：%s: %s" % (type(e).__name__, e)}
         if w is None:
             with self._rdesk_win_lock:
                 if self._rdesk_wins.get(alias) is rec:

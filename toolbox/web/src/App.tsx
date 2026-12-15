@@ -50,13 +50,29 @@ export default function App() {
   const [updatePrompt, setUpdatePrompt] = useState<{ version: string; current: string; notes: string; mode: string; size: number; can_install: boolean } | null>(null)
   const [updBusy, setUpdBusy] = useState(false)
   const [updErr, setUpdErr] = useState('')
+  const [updCheckMsg, setUpdCheckMsg] = useState('')
+  const manualUpdCheckRef = useRef(false)
+  const updMsgTimerRef = useRef<number | null>(null)
   const [macRelease, setMacRelease] = useState<{ text: string; url: string } | null>(null)
   const [version, setVersion] = useState('')
   const [platform, setPlatform] = useState('')
   const [appMode, setAppMode] = useState<'app' | 'installer' | 'uninstaller'>('app')
-  const rdeskWinAlias = useMemo(() => {
+  const [rdeskWinAlias, setRdeskWinAlias] = useState(() => {
     const q = new URLSearchParams(location.search)
-    return q.get('rdesk_win') === '1' ? (q.get('alias') || '').trim() : ''
+    if (q.get('rdesk_win') === '1') return (q.get('alias') || '').trim()
+    const h = new URLSearchParams(location.hash.replace(/^#/, ''))
+    return h.get('rdesk_win') === '1' ? (h.get('alias') || '').trim() : ''
+  })
+  useEffect(() => {
+    const onHash = () => {
+      const h = new URLSearchParams(location.hash.replace(/^#/, ''))
+      if (h.get('rdesk_win') === '1') {
+        const al = (h.get('alias') || '').trim()
+        if (al) setRdeskWinAlias(al)
+      }
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
   }, [])
   const isRdeskWin = Boolean(rdeskWinAlias)
   const windowsPreview = !isReal() && new URLSearchParams(location.search).get('preview') === 'windows'
@@ -156,7 +172,34 @@ export default function App() {
     if (d?.state === 'busy') { setUpdBusy(true); setUpdErr('') }
     else if (d?.state === 'err') { setUpdBusy(false); setUpdErr(d?.text || '更新失败，请稍后重试') }
     else if (d?.state === 'ok') { setUpdBusy(false); setUpdErr('') }
+    if (manualUpdCheckRef.current && d?.state !== 'busy') {
+      manualUpdCheckRef.current = false
+      if (updMsgTimerRef.current !== null) window.clearTimeout(updMsgTimerRef.current)
+      if (d?.state === 'ok') {
+        setUpdCheckMsg('已是最新')
+        updMsgTimerRef.current = window.setTimeout(() => setUpdCheckMsg(''), 3000)
+      } else if (d?.state === 'err') {
+        setUpdCheckMsg('检查失败')
+        updMsgTimerRef.current = window.setTimeout(() => setUpdCheckMsg(''), 3500)
+      } else {
+        setUpdCheckMsg('')
+      }
+    }
   })
+  const triggerManualCheck = () => {
+    if (updBusy) return
+    if (updMsgTimerRef.current !== null) {
+      window.clearTimeout(updMsgTimerRef.current)
+      updMsgTimerRef.current = null
+    }
+    manualUpdCheckRef.current = true
+    setUpdCheckMsg('检查中…')
+    api.update_check().catch(() => {
+      manualUpdCheckRef.current = false
+      setUpdCheckMsg('检查失败')
+      updMsgTimerRef.current = window.setTimeout(() => setUpdCheckMsg(''), 3500)
+    })
+  }
   useEvent('update:prompt', (d: any) => {
     if (!d?.version) return
     setUpdErr('')
@@ -352,36 +395,6 @@ export default function App() {
             </Box>
           ))}
           <Box ref={blankRef} sx={{ flex: 1, alignSelf: 'stretch', ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
-          {/* 正常（已是最新）时不显示版本号；有新版时显示可点击的更新提示，更新中/出错时显示状态 */}
-          {upd.state === 'available' && upd.version && (
-            <Box
-              onClick={() => setUpdatePrompt({
-                version: String(upd.version),
-                current: String(upd.current || version || ''),
-                notes: String(upd.notes || ''),
-                mode: String(upd.mode || 'payload'),
-                size: Number(upd.size || 0),
-                can_install: upd.can_install !== false,
-              })}
-              title={`点击查看并更新到 v${upd.version}`}
-              sx={({ palette }) => ({
-                display: 'flex', alignItems: 'center', gap: 0.55, px: 1, height: 24, borderRadius: 999,
-                cursor: 'pointer', flexShrink: 0, mr: showWinBtns ? 1.5 : 0, fontSize: 12, fontWeight: 600,
-                color: palette.primary.main,
-                bgcolor: alpha(palette.primary.main, mode === 'dark' ? 0.18 : 0.1),
-                '&:hover': { bgcolor: alpha(palette.primary.main, mode === 'dark' ? 0.28 : 0.16) },
-                '@media (max-width: 940px)': { display: 'none' },
-                ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
-              })}
-            >
-              <SystemUpdateAltRounded sx={{ fontSize: 14 }} />
-              有新版 v{upd.version}
-            </Box>
-          )}
-          {upd.state !== 'ok' && upd.state !== 'available' && <Box title={upd.text} sx={{ display: 'flex', alignItems: 'center', gap: 0.7, color: 'text.secondary', fontSize: 12, flexShrink: 0, mr: showWinBtns ? 1.5 : 0, '@media (max-width: 940px)': { display: 'none' }, ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }}>
-            {upd.state === 'busy' ? <SyncRounded sx={{ fontSize: 16 }} color="primary" /> : upd.state === 'err' ? <ErrorOutline sx={{ fontSize: 16 }} color="error" /> : null}
-            {upd.text}
-          </Box>}
           {/* 远程桌面进行中时由主机页通过 Portal 挂入顶栏右侧，省去下方 50px 二级工具栏 */}
           <Box
             id="mj-titlebar-rdesk-slot"
@@ -391,10 +404,72 @@ export default function App() {
               alignItems: 'center',
               flexShrink: 0,
               '&:empty': { display: 'none' },
-              mr: showWinBtns ? 1 : 0,
+              mr: 1,
               ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
             }}
           />
+          {/* 顶栏右上角：常驻当前版本号 + 检查更新入口；有新版时高亮提示，点击弹出更新窗口 */}
+          {upd.state === 'available' && upd.version ? (
+            <Box
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => setUpdatePrompt({
+                version: String(upd.version),
+                current: String(upd.current || version || ''),
+                notes: String(upd.notes || ''),
+                mode: String(upd.mode || 'payload'),
+                size: Number(upd.size || 0),
+                can_install: upd.can_install !== false,
+              })}
+              title={`当前 v${version} · 点击查看并更新到 v${upd.version}`}
+              sx={({ palette }) => ({
+                display: 'flex', alignItems: 'center', gap: 0.55, px: 1, height: 25, borderRadius: 999,
+                cursor: 'pointer', flexShrink: 0, mr: showWinBtns ? 1.2 : 0.6, fontSize: 12, fontWeight: 600,
+                color: palette.primary.main,
+                bgcolor: alpha(palette.primary.main, mode === 'dark' ? 0.18 : 0.1),
+                '&:hover': { bgcolor: alpha(palette.primary.main, mode === 'dark' ? 0.28 : 0.16) },
+                ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
+              })}
+            >
+              <SystemUpdateAltRounded sx={{ fontSize: 14 }} />
+              <span>{version ? `v${version} · ` : ''}有新版 v{upd.version}</span>
+            </Box>
+          ) : upd.state === 'busy' ? (
+            <Box
+              onMouseDown={(e) => e.stopPropagation()}
+              title={upd.text}
+              sx={{
+                display: 'flex', alignItems: 'center', gap: 0.6, px: 1, height: 25, borderRadius: 999,
+                color: 'primary.main', bgcolor: 'action.hover', fontSize: 12, fontWeight: 600, flexShrink: 0,
+                mr: showWinBtns ? 1.2 : 0.6,
+                ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
+              }}
+            >
+              <SyncRounded sx={{ fontSize: 14, animation: 'mj-upd-spin 0.9s linear infinite', '@keyframes mj-upd-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } }} />
+              <span>{upd.text || '正在更新…'}</span>
+            </Box>
+          ) : (
+            <Box
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={triggerManualCheck}
+              title={`当前版本 v${version}，点击检查更新`}
+              sx={{
+                display: 'flex', alignItems: 'center', gap: 0.55, px: 1, height: 25, borderRadius: 999,
+                cursor: 'pointer', flexShrink: 0, mr: showWinBtns ? 1.2 : 0.6, fontSize: 12, fontWeight: 600,
+                color: upd.state === 'err' ? 'error.main' : 'text.secondary',
+                bgcolor: 'transparent',
+                '&:hover': { bgcolor: 'action.hover', color: upd.state === 'err' ? 'error.main' : 'text.primary' },
+                ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
+              }}
+            >
+              {updCheckMsg === '检查中…'
+                ? <SyncRounded sx={{ fontSize: 13.5, animation: 'mj-upd-spin 0.9s linear infinite', '@keyframes mj-upd-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } }} />
+                : upd.state === 'err'
+                  ? <ErrorOutline sx={{ fontSize: 13.5 }} />
+                  : <SystemUpdateAltRounded sx={{ fontSize: 13.5, opacity: 0.78 }} />}
+              <span style={{ fontFamily: 'Consolas, monospace' }}>{version ? `v${version}` : ''}</span>
+              <span style={{ opacity: 0.72 }}>{updCheckMsg || (upd.state === 'err' ? '检查失败' : '检查更新')}</span>
+            </Box>
+          )}
           {showWinBtns && (
             <Box className="btns" aria-hidden={windowsPreview || undefined} sx={{ display: 'flex', alignSelf: 'stretch', flexShrink: 0 }}>
               {[

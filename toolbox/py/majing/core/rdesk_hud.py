@@ -575,9 +575,9 @@ class _HudWindow:
         u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         u.InvalidateRect.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.BOOL]
         u.TrackMouseEvent.argtypes = [ctypes.POINTER(_TME)]
-        u.LoadCursorW.restype = wintypes.HCURSOR
+        u.LoadCursorW.restype = wintypes.HANDLE
         u.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
-        u.SetCursor.argtypes = [wintypes.HCURSOR]
+        u.SetCursor.argtypes = [wintypes.HANDLE]
         u.DestroyWindow.argtypes = [wintypes.HWND]
         u.PostQuitMessage.argtypes = [ctypes.c_int]
         u.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]

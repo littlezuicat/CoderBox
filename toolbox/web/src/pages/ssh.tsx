@@ -1806,14 +1806,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     setRdProg((m) => ({ ...m, [alias]: { pct: 5, text: '正在准备远程桌面…' } }))
     try {
       const r = await api.rdesk_open(alias)
-      // 公网（P2P/中转）远控每人同时只能一条：已经开着一台公网远控时不再连第二台，直接提示
-      const pubOther = r?.ok && r.embed && r.mode && r.mode !== 'lan'
-        ? Object.entries(deskSessions).find(([a, s]: [string, any]) => a !== alias && s && s.mode && s.mode !== 'lan')
-        : undefined
-      if (pubOther) {
-        api.rdesk_close(alias, false).catch(() => {})
-        setRdToast(`公网远控每人同时只能连一台：请先关闭「${pubOther[0]}」的远程桌面，再连 ${alias}`)
-      } else if (r?.ok) {
+      if (r?.ok) {
         if (activateEmbeddedDesktop(alias, r)) {
           setNote('')
         } else {
@@ -2402,10 +2395,12 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
       },
     } : {}
     const addrOf = (h: Host) => target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
+    // 开启远控后隐藏左侧主机列表（用 display:none 保留滚动位置），让顶部操作条和远程桌面画面向左顶满整个工作区；关闭远控或返回文件后自动恢复
+    const hideHostSidebar = Boolean(cur && deskView[cur.alias] && deskSessions[cur.alias] && !deskClosing[cur.alias])
     return (
       <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
-        <Box sx={{ width: preview ? 204 : 244, flexShrink: 0, minHeight: 0, p: 0.8, display: 'flex', flexDirection: 'column', bgcolor: 'background.default' }}>{hostCard}</Box>
-        <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', borderLeft: 1, borderColor: 'divider' }}>
+        <Box sx={{ width: preview ? 204 : 244, flexShrink: 0, minHeight: 0, p: 0.8, display: hideHostSidebar ? 'none' : 'flex', flexDirection: 'column', bgcolor: 'background.default' }}>{hostCard}</Box>
+        <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', borderLeft: hideHostSidebar ? 0 : 1, borderColor: 'divider' }}>
           {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
           {!cur ? <Typography color="text.secondary" sx={{ textAlign: 'center', pt: 10 }}>{hosts.length ? '从左边选一台主机开始' : '添加一个主机开始'}</Typography> : (
             <>

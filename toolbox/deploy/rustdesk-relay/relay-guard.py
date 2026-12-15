@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
-"""RustDesk hbbr 中转守门程序：每人一条、总数封顶（jing：/opt/rustdesk-server/relay-guard.py）。
+"""RustDesk hbbr 中转守门程序：总数封顶、不限制单人并发（jing：/opt/rustdesk-server/relay-guard.py）。
 
 监听 TCP :21117，转发到 <非回环地址>:21127 的 hbbr（hbbr 把 127.0.0.1 当内部管理口，所以上游必须走内网地址）。
-- 每人同时一条中转：码境工具箱的核心在 RequestRelay.token 里带 "mj1:<设备ID>"；同一人已有一条活着的中转时，
-  新的拒绝（记进 rejects，核心握手失败后用 GET /relaycheck?uuid= 问原因，界面提示“你已有一条”）。
-  没带标识的（旧版工具箱 / 官方客户端）合在一起算一个人 "anon"。
-- 总数封顶 MAX_RELAY_SESSIONS（服务器出口 5 Mbps，公网档每条 1.2 Mbps）。
-- 残留：中转连着但 IDLE_DEAD 秒没有任何数据（RustDesk 会话每秒都有视频/心跳），同一人再连时直接清掉旧的。
+- 不限制单人同时连接条数，仅保留总数封顶 MAX_RELAY_SESSIONS（服务器出口 5 Mbps，公网档每条 1.2 Mbps）。
+- 残留：中转连着但 IDLE_DEAD 秒没有任何数据（RustDesk 会话每秒都有视频/心跳），线路满时自动清掉。
 - hbbr 配对竞态：两条腿几乎同时（毫秒级）到达 hbbr 时，它两边都当“新请求”、永远配不上（2026-12-15 实测）。
   所以第二条腿等第一条腿的上游连好、首包送达、再等 PAIR_GAP 秒后才接上游。
 - hbbs（21115/21116）不经过这里：P2P / 内网直连不受限。
@@ -197,10 +194,6 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             reject(uid, "extra_leg", peer_str, writer)
             return
         pwho = who or ent["who"] or "anon"
-        if person_busy(uid, pwho):
-            reject(uid, "busy_person", peer_str, writer)
-            drop_session(uid, close=True)   # 先到的那条腿也断掉，别占着名额
-            return
         ent["who"] = pwho
         ent["conns"] += 1
         ent["paired"] = True
@@ -215,9 +208,6 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             pass
         await asyncio.sleep(PAIR_GAP)
     else:
-        if who and person_busy(uid, who):
-            reject(uid, "busy_person", peer_str, writer)
-            return
         if len(sessions) >= MAX_SESSIONS:
             evict_idle()
         if len(sessions) >= MAX_SESSIONS:
@@ -288,7 +278,7 @@ async def handle_stats(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
 async def main():
     srv = await asyncio.start_server(handle_client, LISTEN_HOST, LISTEN_PORT, reuse_address=True)
     stat_srv = await asyncio.start_server(handle_stats, "127.0.0.1", STATS_PORT, reuse_address=True)
-    log.info("relay-guard listening on %s:%d -> %s:%d (MAX_RELAY_SESSIONS=%d, per-person=1)",
+    log.info("relay-guard listening on %s:%d -> %s:%d (MAX_RELAY_SESSIONS=%d, per-person=unlimited)",
              LISTEN_HOST, LISTEN_PORT, UPSTREAM_HOST, UPSTREAM_PORT, MAX_SESSIONS)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

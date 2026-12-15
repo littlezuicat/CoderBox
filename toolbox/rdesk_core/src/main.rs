@@ -1319,6 +1319,47 @@ async fn handle_ws_session(
                     _ => {}
                 }
             }
+            Some(message::Union::PeerInfo(pi)) => {
+                // 远端分辨率/显示器布局动态变更时 RustDesk 会发独立的 Message::PeerInfo，同步转发给前端更新鼠标映射坐标系
+                if !pi.platform.is_empty() {
+                    peer_platform = pi.platform.clone();
+                }
+                if !pi.version.is_empty() {
+                    peer_multi_clip = peer_supports_multi_clip(&pi.version, &peer_platform);
+                }
+                let displays: Vec<_> = pi.displays.iter().enumerate().map(|(idx, d)| {
+                    json!({
+                        "idx": idx,
+                        "x": d.x,
+                        "y": d.y,
+                        "width": d.width,
+                        "height": d.height,
+                        "name": d.name,
+                        "online": d.online,
+                        "cursor_embedded": d.cursor_embedded,
+                        "scale": d.scale,
+                    })
+                }).collect();
+                let payload = json!({
+                    "type": "peer_info",
+                    "hostname": pi.hostname,
+                    "username": pi.username,
+                    "platform": pi.platform,
+                    "version": pi.version,
+                    "current_display": pi.current_display,
+                    "displays": displays,
+                    "mode": mode,
+                    "peer_ip": peer_ip,
+                });
+                if ws_tx.send(WsMsg::Text(payload.to_string().into())).await.is_err() {
+                    break;
+                }
+                let cur = pi.displays.get(pi.current_display.max(0) as usize);
+                let (dw, dh) = cur.map(|d| (d.width, d.height)).unwrap_or((0, 0));
+                if dw > 0 && dh > 0 {
+                    let _ = rd.send(&quality_message(link_kbps, link_fps, dw, dh)).await;
+                }
+            }
             Some(message::Union::VideoFrame(vf)) => {
                 let disp = vf.display;
                 let packets = match vf.union {

@@ -22,6 +22,7 @@ precision highp float;
 uniform sampler2D uSrc;
 uniform vec2 uSrcSize;
 uniform vec2 uOutSize;
+uniform vec4 uVisibleRect;
 in vec2 vUv;
 out vec4 fragColor;
 
@@ -38,18 +39,26 @@ vec4 cubicWeights(float x) {
 
 void main() {
   vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
-  // 1:1 物理像素匹配：直接原样取点，保留 4:4:4 原始锐度
-  if (abs(uSrcSize.x - uOutSize.x) < 0.5 && abs(uSrcSize.y - uOutSize.y) < 0.5) {
-    ivec2 ip = clamp(ivec2(floor(uv * uSrcSize)), ivec2(0), ivec2(uSrcSize) - ivec2(1));
+  vec2 texSz = vec2(textureSize(uSrc, 0));
+  // 兼容 ANGLE/D3D11 上传未裁剪 codedWidth×codedHeight 与已裁剪 visibleRect 两种情况，消除非 16 对齐分辨率（如 1366×768/1440×900）的右侧/底部填充挤压
+  bool uncropped = (uVisibleRect.z > 0.5 && uVisibleRect.w > 0.5) &&
+                   (texSz.x > uVisibleRect.z + 0.5 || texSz.y > uVisibleRect.w + 0.5);
+  vec2 visOrg = uncropped ? uVisibleRect.xy : vec2(0.0);
+  vec2 visSz = uncropped ? min(uVisibleRect.zw, texSz - visOrg) : texSz;
+  vec2 maxP = visOrg + visSz - 1.0;
+
+  // 1:1 物理像素匹配：直接原样取点，保留原始锐度
+  if (abs(visSz.x - uOutSize.x) < 0.5 && abs(visSz.y - uOutSize.y) < 0.5) {
+    ivec2 ip = clamp(ivec2(floor(visOrg + uv * visSz)), ivec2(visOrg), ivec2(maxP));
     fragColor = vec4(texelFetch(uSrc, ip, 0).rgb, 1.0);
     return;
   }
-  vec2 tc = uv * uSrcSize - 0.5;
+  vec2 tc = visOrg + uv * visSz - 0.5;
   vec2 f = fract(tc);
   vec2 base = floor(tc);
   vec4 wx = cubicWeights(f.x);
   vec4 wy = cubicWeights(f.y);
-  vec2 inv = 1.0 / uSrcSize;
+  vec2 inv = 1.0 / texSz;
 
   vec3 col = vec3(0.0);
   vec3 cMin = vec3(1e9);
@@ -59,7 +68,7 @@ void main() {
     vec3 row = vec3(0.0);
     for (int i = -1; i <= 2; i++) {
       float wi = (i == -1) ? wx.x : (i == 0 ? wx.y : (i == 1 ? wx.z : wx.w));
-      vec2 sp = (clamp(base + vec2(float(i), float(j)), vec2(0.0), uSrcSize - 1.0) + 0.5) * inv;
+      vec2 sp = (clamp(base + vec2(float(i), float(j)), visOrg, maxP) + 0.5) * inv;
       vec3 s = texture(uSrc, sp).rgb;
       if (i >= 0 && i <= 1 && j >= 0 && j <= 1) {
         cMin = min(cMin, s);
@@ -80,6 +89,7 @@ const FS_FSR_EASU = `#version 300 es
 precision highp float;
 uniform sampler2D uSrc;
 uniform vec2 uSrcSize;
+uniform vec4 uVisibleRect;
 in vec2 vUv;
 out vec4 fragColor;
 
@@ -87,8 +97,8 @@ float luma(vec3 c) {
   return c.g * 0.5 + (c.r * 0.25 + c.b * 0.25);
 }
 
-vec3 fetchClamp(vec2 p, vec2 invSize) {
-  vec2 q = clamp(p, vec2(0.0), uSrcSize - 1.0);
+vec3 fetchClamp(vec2 p, vec2 minP, vec2 maxP, vec2 invSize) {
+  vec2 q = clamp(p, minP, maxP);
   return texture(uSrc, (q + 0.5) * invSize).rgb;
 }
 
@@ -140,28 +150,35 @@ void easuTap(inout vec3 aC, inout float aW, vec2 off, vec2 dir, vec2 len, float 
 void main() {
   // 源纹理顶部为 y=0（VideoFrame 上传方向），输出到 FBO 保持顶部 y=1 以供 RCAS 正常采样
   vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
-  vec2 pp = uv * uSrcSize - 0.5;
+  vec2 texSz = vec2(textureSize(uSrc, 0));
+  bool uncropped = (uVisibleRect.z > 0.5 && uVisibleRect.w > 0.5) &&
+                   (texSz.x > uVisibleRect.z + 0.5 || texSz.y > uVisibleRect.w + 0.5);
+  vec2 visOrg = uncropped ? uVisibleRect.xy : vec2(0.0);
+  vec2 visSz = uncropped ? min(uVisibleRect.zw, texSz - visOrg) : texSz;
+  vec2 maxP = visOrg + visSz - 1.0;
+
+  vec2 pp = visOrg + uv * visSz - 0.5;
   vec2 fp = floor(pp);
   vec2 f = pp - fp;
-  vec2 inv = 1.0 / uSrcSize;
+  vec2 inv = 1.0 / texSz;
 
   // 12-tap 十字邻域：
   //     b c
   //   e f g h
   //   i j k l
   //     n o
-  vec3 b = fetchClamp(fp + vec2( 0.0, -1.0), inv);
-  vec3 c = fetchClamp(fp + vec2( 1.0, -1.0), inv);
-  vec3 e = fetchClamp(fp + vec2(-1.0,  0.0), inv);
-  vec3 F = fetchClamp(fp + vec2( 0.0,  0.0), inv);
-  vec3 g = fetchClamp(fp + vec2( 1.0,  0.0), inv);
-  vec3 h = fetchClamp(fp + vec2( 2.0,  0.0), inv);
-  vec3 i = fetchClamp(fp + vec2(-1.0,  1.0), inv);
-  vec3 j = fetchClamp(fp + vec2( 0.0,  1.0), inv);
-  vec3 k = fetchClamp(fp + vec2( 1.0,  1.0), inv);
-  vec3 l = fetchClamp(fp + vec2( 2.0,  1.0), inv);
-  vec3 n = fetchClamp(fp + vec2( 0.0,  2.0), inv);
-  vec3 o = fetchClamp(fp + vec2( 1.0,  2.0), inv);
+  vec3 b = fetchClamp(fp + vec2( 0.0, -1.0), visOrg, maxP, inv);
+  vec3 c = fetchClamp(fp + vec2( 1.0, -1.0), visOrg, maxP, inv);
+  vec3 e = fetchClamp(fp + vec2(-1.0,  0.0), visOrg, maxP, inv);
+  vec3 F = fetchClamp(fp + vec2( 0.0,  0.0), visOrg, maxP, inv);
+  vec3 g = fetchClamp(fp + vec2( 1.0,  0.0), visOrg, maxP, inv);
+  vec3 h = fetchClamp(fp + vec2( 2.0,  0.0), visOrg, maxP, inv);
+  vec3 i = fetchClamp(fp + vec2(-1.0,  1.0), visOrg, maxP, inv);
+  vec3 j = fetchClamp(fp + vec2( 0.0,  1.0), visOrg, maxP, inv);
+  vec3 k = fetchClamp(fp + vec2( 1.0,  1.0), visOrg, maxP, inv);
+  vec3 l = fetchClamp(fp + vec2( 2.0,  1.0), visOrg, maxP, inv);
+  vec3 n = fetchClamp(fp + vec2( 0.0,  2.0), visOrg, maxP, inv);
+  vec3 o = fetchClamp(fp + vec2( 1.0,  2.0), visOrg, maxP, inv);
 
   float lb = luma(b), lc = luma(c), le = luma(e), lf = luma(F), lg = luma(g), lh = luma(h);
   float li = luma(i), lj = luma(j), lk = luma(k), ll = luma(l), ln = luma(n), lo = luma(o);
@@ -306,6 +323,8 @@ export class RdeskGlRenderer {
   private easuH = 0
   private srcW = 0
   private srcH = 0
+  private visRect: [number, number, number, number] = [0, 0, 0, 0]
+  private lastVp: { cw: number; ch: number; vx: number; vy: number; vw: number; vh: number; glBottomUp: boolean } | null = null
   private bgHex = '#F5F5F5'
   private bgRgb: [number, number, number] = [0.9608, 0.9608, 0.9608]
   private divHex = '#D4D4D8'
@@ -315,10 +334,12 @@ export class RdeskGlRenderer {
   private uLanSrc: WebGLUniformLocation | null = null
   private uLanSrcSize: WebGLUniformLocation | null = null
   private uLanOutSize: WebGLUniformLocation | null = null
+  private uLanVisRect: WebGLUniformLocation | null = null
 
   private progEasu: WebGLProgram | null = null
   private uEasuSrc: WebGLUniformLocation | null = null
   private uEasuSrcSize: WebGLUniformLocation | null = null
+  private uEasuVisRect: WebGLUniformLocation | null = null
 
   private progRcas: WebGLProgram | null = null
   private uRcasTex: WebGLUniformLocation | null = null
@@ -376,10 +397,12 @@ export class RdeskGlRenderer {
         this.uLanSrc = gl.getUniformLocation(this.progLan, 'uSrc')
         this.uLanSrcSize = gl.getUniformLocation(this.progLan, 'uSrcSize')
         this.uLanOutSize = gl.getUniformLocation(this.progLan, 'uOutSize')
+        this.uLanVisRect = gl.getUniformLocation(this.progLan, 'uVisibleRect')
 
         this.progEasu = linkProgram(gl, VS_FULLSCREEN, FS_FSR_EASU)
         this.uEasuSrc = gl.getUniformLocation(this.progEasu, 'uSrc')
         this.uEasuSrcSize = gl.getUniformLocation(this.progEasu, 'uSrcSize')
+        this.uEasuVisRect = gl.getUniformLocation(this.progEasu, 'uVisibleRect')
 
         this.progRcas = linkProgram(gl, VS_FULLSCREEN, FS_FSR_RCAS)
         this.uRcasTex = gl.getUniformLocation(this.progRcas, 'uEasu')
@@ -474,13 +497,45 @@ export class RdeskGlRenderer {
     gl.disable(gl.SCISSOR_TEST)
   }
 
-  public uploadAndDraw(frame: any, fw: number, fh: number, mode: GlRenderMode) {
+  /** 返回当前实际绘制在画布上的画面矩形（相对 canvas 左上角的 CSS 像素），供鼠标坐标映射严格对齐（消除任意非标准分辨率/小数 DPI 错位） */
+  public getViewportCss(): { x: number; y: number; w: number; h: number } | null {
+    const rect = this.canvas.getBoundingClientRect()
+    if (!rect.width || !rect.height) return null
+    const dpr = Math.max(1, window.devicePixelRatio || 1)
+    const liveCw = Math.max(2, Math.round(rect.width * dpr))
+    const liveCh = Math.max(2, Math.round(rect.height * dpr))
+    let vp = this.lastVp
+    if (!vp || vp.cw !== liveCw || vp.ch !== liveCh) {
+      if (!this.srcW || !this.srcH) return null
+      const c = this.computeViewport(liveCw, liveCh, this.srcW, this.srcH)
+      vp = { cw: liveCw, ch: liveCh, ...c, glBottomUp: Boolean(this.gl) }
+    }
+    const topPx = vp.glBottomUp ? (vp.ch - vp.vy - vp.vh) : vp.vy
+    return {
+      x: (vp.vx / vp.cw) * rect.width,
+      y: (topPx / vp.ch) * rect.height,
+      w: (vp.vw / vp.cw) * rect.width,
+      h: (vp.vh / vp.ch) * rect.height,
+    }
+  }
+
+  public uploadAndDraw(
+    frame: any,
+    fw: number,
+    fh: number,
+    mode: GlRenderMode,
+    visRect?: { x: number; y: number; width: number; height: number } | null,
+  ) {
     this.srcW = fw
     this.srcH = fh
+    this.visRect = visRect && visRect.width > 0 && visRect.height > 0
+      ? [visRect.x || 0, visRect.y || 0, visRect.width, visRect.height]
+      : [0, 0, fw, fh]
     const { cw, ch } = this.syncCanvasSize()
     const { vx, vy, vw, vh } = this.computeViewport(cw, ch, fw, fh)
 
     if (!this.gl) {
+      this.lastVp = { cw, ch, vx, vy, vw, vh, glBottomUp: false }
       const ctx = this.ctx2d
       if (!ctx) return
       ctx.fillStyle = this.bgHex
@@ -515,6 +570,7 @@ export class RdeskGlRenderer {
     if (!gl || !this.srcW || !this.srcH || !this.vao) return
     const { cw, ch } = this.syncCanvasSize()
     const { vx, vy, vw, vh } = this.computeViewport(cw, ch, this.srcW, this.srcH)
+    this.lastVp = { cw, ch, vx, vy, vw, vh, glBottomUp: true }
     const [br, bg, bb] = this.bgRgb
 
     gl.bindVertexArray(this.vao)
@@ -532,6 +588,7 @@ export class RdeskGlRenderer {
       gl.uniform1i(this.uLanSrc, 0)
       gl.uniform2f(this.uLanSrcSize, this.srcW, this.srcH)
       gl.uniform2f(this.uLanOutSize, vw, vh)
+      gl.uniform4f(this.uLanVisRect, this.visRect[0], this.visRect[1], this.visRect[2], this.visRect[3])
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     } else {
       gl.useProgram(this.progEasu)
@@ -539,6 +596,7 @@ export class RdeskGlRenderer {
       gl.bindTexture(gl.TEXTURE_2D, this.srcTex)
       gl.uniform1i(this.uEasuSrc, 0)
       gl.uniform2f(this.uEasuSrcSize, this.srcW, this.srcH)
+      gl.uniform4f(this.uEasuVisRect, this.visRect[0], this.visRect[1], this.visRect[2], this.visRect[3])
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
 

@@ -314,6 +314,12 @@ type CodecSpec = { name: string; codec: string; is444?: boolean }
 
 // 静止兜底刷新：静止且无操作满这么久才补关键帧；两次之间的最短间隔
 const SETTLE_QUIET_MS = 3000
+// 解码积压上限：送进解码器还没出画面的帧超过这么多、或最老的一帧等了这么久，就丢到下一个关键帧，
+// 否则解码慢于来帧时画面会越积越晚（实测出现过十几秒），而鼠标键盘照常，看起来“控制正常画面很慢”
+const BACKLOG_FRAMES = 6
+const BACKLOG_MS = 450
+// 页面处理视频消息落后核心超过这么久（主线程忙、画布绘制慢等）：同样丢到下一个关键帧
+const WS_LAG_MS = 500
 const SETTLE_COOLDOWN_MS = 20000
 // 公网下想用 H.265（同码率画质更好）前先确认本机能硬解
 const H265_CODEC = 'hvc1.1.6.L153.B0'
@@ -794,7 +800,45 @@ export default function RemoteDesktopPane({
     let h265Asked = false
     let h265Failed = false
     let preferSwDecode = false
+    let swTooSlow = false          // 软解也跟不上：之后不再切软解
     let glDrawFailCount = 0
+    const stallTimes: number[] = []     // 硬解“卡住”的时间点（连着卡才切软解）
+    const backlogTimes: number[] = []   // 解码积压丢帧的时间点
+    const defaultFps = session.mode === 'lan' ? 60 : 30
+    let fpsCap = 0                      // 0 = 默认帧率；跟不上时临时降低
+    let lastFpsChange = 0
+    let lastBacklogAt = 0
+    let lastBacklogLog = 0
+    let wsLagMs = 0
+    const setFpsCap = (fps: number, why: string) => {
+      fpsCap = fps >= defaultFps ? 0 : fps
+      lastFpsChange = performance.now()
+      sendJson({ type: 'fps', fps: fpsCap })
+      api.log_js('info', `[rdesk] fps cap -> ${fpsCap || defaultFps} (${why})`).catch(() => {})
+    }
+    // 解码跟不上：记一次，短时间内反复出现就让被控端降帧率；软解也跟不上就换回硬解
+    const noteBacklog = (inflight: number, ageMs: number) => {
+      const now = performance.now()
+      lastBacklogAt = now
+      backlogTimes.push(now)
+      while (backlogTimes.length && now - backlogTimes[0] > 20000) backlogTimes.shift()
+      if (now - lastBacklogLog > 5000) {
+        lastBacklogLog = now
+        api.log_js('warn', `[rdesk] decode backlog: codec=${curCodecName} sw=${preferSwDecode} inflight=${inflight} age=${Math.round(ageMs)}ms decAvg=${Math.round(decodeAvgMs)}ms wsLag=${wsLagMs}ms n20s=${backlogTimes.length}`).catch(() => {})
+      }
+      if (preferSwDecode && backlogTimes.length >= 2) {
+        preferSwDecode = false
+        swTooSlow = true
+        backlogTimes.length = 0
+        api.log_js('warn', '[rdesk] software decode too slow, back to hardware').catch(() => {})
+        return
+      }
+      if (backlogTimes.length >= 2 && now - lastFpsChange > 4000) {
+        const cur = fpsCap || defaultFps
+        const next = cur > 30 ? 30 : cur > 20 ? 20 : cur > 15 ? 15 : 10
+        if (next < cur) setFpsCap(next, `backlog x${backlogTimes.length}`)
+      }
+    }
     // H.265 解不了 → 让被控端退回 H.264（只退一次）
     const h265Fallback = () => {
       if (h265Failed) return
@@ -899,9 +943,12 @@ export default function RemoteDesktopPane({
       const stuckMid = fedSinceDecode >= 3 && decodedSinceConfig > 0 && (now - lastDecodedAt) > 2500
       const queueBacklog = qSz >= 12 && (now - lastDecodedAt) > 1500
       if (!stuckNoFirst && !stuckMid && !queueBacklog) return
+      stallTimes.push(now)
+      while (stallTimes.length && now - stallTimes[0] > 60000) stallTimes.shift()
       if (curCodecName === 'H.265') {
         h265Fallback()
-      } else if (!preferSwDecode) {
+      } else if (!preferSwDecode && !swTooSlow && stallTimes.length >= 3) {
+        // 硬解 60 秒内卡住 3 次才换软解（软解 2K/4K 很吃 CPU，笔记本上会越积越慢）
         preferSwDecode = true
       }
       api.log_js('warn', `[rdesk] decoder stall: codec=${curCodecName} sw=${preferSwDecode} fed=${fedSinceDecode} out=${decodedSinceConfig} q=${qSz}`).catch(() => {})
@@ -913,6 +960,12 @@ export default function RemoteDesktopPane({
       }
     }
     const statsTimer = window.setInterval(() => {
+      if (fpsCap && isConnected) {
+        const now = performance.now()
+        if (now - lastBacklogAt > 60000 && now - lastFpsChange > 60000) {
+          setFpsCap(fpsCap >= 20 ? (fpsCap >= 30 ? defaultFps : 30) : fpsCap + 5, 'recovered')
+        }
+      }
       checkDecoderStall()
       pushStats()
     }, 500)
@@ -950,6 +1003,7 @@ export default function RemoteDesktopPane({
       curCodecKey = ''
       curIs444 = false
       waitingKey = true
+      decodeStartMap.clear()
       fedSinceDecode = 0
       decodedSinceConfig = 0
       configuredAt = 0
@@ -1127,6 +1181,32 @@ export default function RemoteDesktopPane({
           }
           return
         }
+        // 解码积压：丢掉这一帧（增量帧）直到下一个关键帧；关键帧到了还积压就重建解码器把旧的全扔掉
+        if (decoder && decodeStartMap.size > 0) {
+          let oldest = Infinity
+          for (const t of decodeStartMap.values()) if (t < oldest) oldest = t
+          const inflight = decodeStartMap.size
+          // 用“最老在途帧 → 最近一次送帧”的间隔，画面静止时解码器留着一帧不算积压
+          const age = lastDecodeFeedAt - oldest
+          if (inflight >= BACKLOG_FRAMES || age > BACKLOG_MS) {
+            noteBacklog(inflight, age)
+            if (!isKey) {
+              pktLog.push({ t: pktNow, bytes: buf.byteLength, dropped: true })
+              waitingKey = true
+              const now = Date.now()
+              if (now - lastKeyframeReq > 1000) {
+                lastKeyframeReq = now
+                sendJson({ type: 'refresh_video' })
+              }
+              return
+            }
+            closeDecoder()
+            if (!ensureDecoder(codecId, payload, true)) {
+              pktLog.push({ t: pktNow, bytes: buf.byteLength, dropped: true })
+              return
+            }
+          }
+        }
         waitingKey = false
         pktLog.push({ t: pktNow, bytes: buf.byteLength, dropped: false })
         // 静止兜底：RustDesk 被控端画面一停就会把最后一帧原地重复编码几十次把方块修干净（static_refresh），
@@ -1180,6 +1260,23 @@ export default function RemoteDesktopPane({
         let msg: any = null
         try { msg = JSON.parse(ev.data) } catch { return }
         const pickPeerIp = (incoming?: string) => (incoming && !incoming.startsWith('127.') ? incoming : undefined)
+        if (msg.type === 'tick') {
+          // 核心（同一台电脑）发出这条消息的时间：现在才处理到它，说明页面里积压了这么久的视频消息
+          const lag = Date.now() - Number(msg.t || 0)
+          wsLagMs = lag
+          if (lag > WS_LAG_MS && lag < 600000) {
+            noteBacklog(-1, lag)
+            if (!waitingKey) {
+              waitingKey = true
+              const now = Date.now()
+              if (now - lastKeyframeReq > 1000) {
+                lastKeyframeReq = now
+                sendJson({ type: 'refresh_video' })
+              }
+            }
+          }
+          return
+        }
         if (msg.type === 'status') {
           if (msg.text) setStatusMsg(msg.text)
           if (msg.mode) {

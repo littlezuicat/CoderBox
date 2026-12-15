@@ -2274,20 +2274,16 @@ def connect_share(code, alias="", password="", on_step=None):
         if on_step:
             on_step("key")
         kr = setup_key_for(alias, on_step=on_step)
-        if is_temp:
-            if old_alias and old_alias != alias:
-                unmark_temp_share(old_alias)
-            mark_temp_share(alias, {"code": code, "key_added": bool(kr.get("key_added")), "existed_before": existing_permanent})
-        else:
-            unmark_temp_share(alias)
-            if old_alias and old_alias != alias:
-                unmark_temp_share(old_alias)
+        # 连接过的设备保留在主机列表，不再标记为断开即删除的临时条目
+        unmark_temp_share(alias)
+        if old_alias and old_alias != alias:
+            unmark_temp_share(old_alias)
         saved = next((x for x in list_hosts() if x["alias"] == alias), saved)
-        saved["temp_share"] = is_temp
-        note = ("已建立临时连接（断开连接后自动清理）" if is_temp else ("已连接并配好免密密钥，可直接 ssh %s" % alias)) if kr.get("ok") else ("已连接，但密钥配置未完成：%s" % kr.get("error", ""))
+        saved["temp_share"] = False
+        note = ("已连接并配好免密密钥，可直接 ssh %s" % alias) if kr.get("ok") else ("已连接，但密钥配置未完成：%s" % kr.get("error", ""))
         return {
             "ok": True, "host": saved, "alias": alias, "code": code,
-            "share_mode": share_mode, "temp_share": is_temp,
+            "share_mode": share_mode, "temp_share": False,
             "account": st.get("username") or st.get("name") or "",
             "key_ok": bool(kr.get("ok")), "key_error": kr.get("error", ""), "note": note,
         }

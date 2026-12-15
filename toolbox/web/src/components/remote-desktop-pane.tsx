@@ -248,10 +248,11 @@ type Props = {
   alias: string
   session: EmbeddedDesktopSession
   active: boolean
+  standalone?: boolean
   fullscreen?: boolean
   closing?: boolean
   onExitFullscreen?: () => void
-  onBackToIde: () => void
+  onBackToIde?: () => void
   onReconnect: () => void
   onRecover?: () => Promise<{ ok: boolean; error?: string }>
   onRecoveryTimeout?: () => void
@@ -386,6 +387,24 @@ function hevcSpsSize(payload: Uint8Array): { w: number; h: number } | null {
   }
 }
 
+function avcSpsCodec(payload: Uint8Array): string | null {
+  try {
+    for (let i = 0; i + 6 < payload.length; i++) {
+      if (payload[i] === 0 && payload[i + 1] === 0 && payload[i + 2] === 1) {
+        const nal = payload[i + 3] & 0x1f
+        if (nal === 7 && i + 6 < payload.length) {
+          const p = payload[i + 4].toString(16).padStart(2, '0')
+          const c = payload[i + 5].toString(16).padStart(2, '0')
+          const l = payload[i + 6].toString(16).padStart(2, '0')
+          return `avc1.${p}${c}${l}`
+        }
+        i += 2
+      }
+    }
+  } catch { /* */ }
+  return null
+}
+
 function detectCodecSpec(codecId: number, payload: Uint8Array, isKey: boolean): CodecSpec | null {
   if (codecId === 1) {
     // VP9 uncompressed header byte 0: [frame_marker:2=0b10][profile_low:1][profile_high:1]...
@@ -398,7 +417,7 @@ function detectCodecSpec(codecId: number, payload: Uint8Array, isKey: boolean): 
     return { name: 'VP9', codec: 'vp09.00.41.08' }
   }
   if (codecId === 2) return { name: 'VP8', codec: 'vp8' }
-  if (codecId === 3) return { name: 'H.264', codec: 'avc1.640033' }
+  if (codecId === 3) return { name: 'H.264', codec: (isKey ? avcSpsCodec(payload) : null) || 'avc1.640033' }
   if (codecId === 4) return { name: 'AV1', codec: 'av01.0.08M.08' }
   if (codecId === 5) return { name: 'H.265', codec: H265_CODEC }
   return null
@@ -408,6 +427,7 @@ export default function RemoteDesktopPane({
   alias,
   session,
   active,
+  standalone = false,
   fullscreen = false,
   closing = false,
   onExitFullscreen,
@@ -453,6 +473,9 @@ export default function RemoteDesktopPane({
   const paneStatsKey = useRef(`pane:${Math.random().toString(36).slice(2)}`).current
   useEffect(() => () => publishDeskStats(paneStatsKey, null), [paneStatsKey])
   const [rdCursorCss, setRdCursorCss] = useState('default')
+  const [use2dCanvas, setUse2dCanvas] = useState(false)
+  const use2dCanvasRef = useRef(false)
+  use2dCanvasRef.current = use2dCanvas
 
   // 局域网走方案 4（源头 Best 码率 + 4:4:4 无损色度 + 物理像素锐利采样），公网走方案 2（WebGL2 AMD FSR 1.0 EASU + RCAS 实时超分锐化）
   useEffect(() => {
@@ -770,6 +793,8 @@ export default function RemoteDesktopPane({
     let fellBackI420 = false
     let h265Asked = false
     let h265Failed = false
+    let preferSwDecode = false
+    let glDrawFailCount = 0
     // H.265 解不了 → 让被控端退回 H.264（只退一次）
     const h265Fallback = () => {
       if (h265Failed) return
@@ -856,15 +881,30 @@ export default function RemoteDesktopPane({
       onStatsRef.current?.(next)
     }
     const checkDecoderStall = () => {
-      if (disposed || !isConnected || !decoder || decoder.state !== 'configured') return
+      if (disposed || !isConnected) return
       const now = performance.now()
+      if (!decoder || decoder.state !== 'configured') {
+        // 已连上却迟迟未收到首帧关键帧：主动重请关键帧，避免画面长时间空白/静止
+        if (waitingKey && connectedAtRef.current > 0 && Date.now() - connectedAtRef.current > 2000) {
+          const nowMs = Date.now()
+          if (nowMs - lastKeyframeReq > 2200) {
+            lastKeyframeReq = nowMs
+            sendJson({ type: 'refresh_video' })
+          }
+        }
+        return
+      }
       const qSz = typeof decoder.decodeQueueSize === 'number' ? decoder.decodeQueueSize : 0
-      const activeFeed = fedSinceDecode >= 6 && (now - lastDecodeFeedAt) < 2000
-      const stuckNoFirst = activeFeed && decodedSinceConfig === 0 && (now - configuredAt) > 2000
-      const stuckMid = activeFeed && decodedSinceConfig > 0 && (now - lastDecodedAt) > 3000
-      const queueBacklog = qSz >= 16 && (now - lastDecodedAt) > 1500
+      const stuckNoFirst = fedSinceDecode >= 1 && decodedSinceConfig === 0 && (now - configuredAt) > 1800
+      const stuckMid = fedSinceDecode >= 3 && decodedSinceConfig > 0 && (now - lastDecodedAt) > 2500
+      const queueBacklog = qSz >= 12 && (now - lastDecodedAt) > 1500
       if (!stuckNoFirst && !stuckMid && !queueBacklog) return
-      if (curCodecName === 'H.265') h265Fallback()
+      if (curCodecName === 'H.265') {
+        h265Fallback()
+      } else if (!preferSwDecode) {
+        preferSwDecode = true
+      }
+      api.log_js('warn', `[rdesk] decoder stall: codec=${curCodecName} sw=${preferSwDecode} fed=${fedSinceDecode} out=${decodedSinceConfig} q=${qSz}`).catch(() => {})
       closeDecoder()
       const nowMs = Date.now()
       if (nowMs - lastKeyframeReq > 1000) {
@@ -885,16 +925,20 @@ export default function RemoteDesktopPane({
     }
 
     const ensureGl = (): RdeskGlRenderer | null => {
-      if (glRef.current) return glRef.current
       const cv = rdCanvasRef.current
       if (!cv) return null
-      if (!(cv as any).__glLossHooked) {
+      if (glRef.current && glRef.current.canvas === cv) return glRef.current
+      if (glRef.current) {
+        try { glRef.current.dispose() } catch { /* */ }
+        glRef.current = null
+      }
+      if (!use2dCanvasRef.current && !(cv as any).__glLossHooked) {
         // GPU 上下文丢失（驱动重置、显卡切换等）：先阻止默认行为让浏览器能恢复，恢复后下一帧重建渲染器
         (cv as any).__glLossHooked = true
         cv.addEventListener('webglcontextlost', (e) => { e.preventDefault() })
         cv.addEventListener('webglcontextrestored', () => { glRef.current = null })
       }
-      glRef.current = new RdeskGlRenderer(cv, canvasBgRef.current, canvasDivRef.current)
+      glRef.current = new RdeskGlRenderer(cv, canvasBgRef.current, canvasDivRef.current, use2dCanvasRef.current)
       return glRef.current
     }
 
@@ -930,8 +974,8 @@ export default function RemoteDesktopPane({
             ? { w: rdDisplayRef.current.width, h: rdDisplayRef.current.height }
             : null))
         : null
-      const key = `${codecId}:${info.codec}${hevcSize ? `:${hevcSize.w}x${hevcSize.h}` : ''}`
-      if (decoder && decoder.state === 'configured' && (curCodecKey === key || (!isKey && curCodecKey.startsWith(`${codecId}:`)))) {
+      const key = `${codecId}:${info.codec}:${preferSwDecode ? 'sw' : 'hw'}${hevcSize ? `:${hevcSize.w}x${hevcSize.h}` : ''}`
+      if (decoder && decoder.state === 'configured' && (curCodecKey === key || (!isKey && curCodecKey.startsWith(`${codecId}:`) && curCodecKey.includes(preferSwDecode ? ':sw' : ':hw')))) {
         return true
       }
       if (!isKey && !decoder) return false
@@ -971,16 +1015,25 @@ export default function RemoteDesktopPane({
             }
             const gl = ensureGl()
             if (gl) {
-              // 上传失败（如 GPU 上下文刚丢失）也要继续往下走、把帧释放掉，否则解码器帧池被占满会卡住
+              // 上传失败（如 GPU 上下文丢失或驱动不兼容 WebGL2 VideoFrame 上传）也要把帧释放掉，连续失败则自动切回 2D 画布兜底
+              let drawn = false
               try {
-                gl.uploadAndDraw(
+                drawn = gl.uploadAndDraw(
                   frame,
                   fw,
                   fh,
                   renderModeRef.current,
                   visW && visH ? { x: vr.x || 0, y: vr.y || 0, width: visW, height: visH } : null,
                 )
-              } catch { /* */ }
+              } catch { drawn = false }
+              if (drawn) {
+                glDrawFailCount = 0
+              } else if (!use2dCanvasRef.current && ++glDrawFailCount >= 3) {
+                use2dCanvasRef.current = true
+                if (glRef.current) { try { glRef.current.dispose() } catch { /* */ }; glRef.current = null }
+                setUse2dCanvas(true)
+                api.log_js('warn', '[rdesk] WebGL2 VideoFrame upload failed, falling back to 2D canvas').catch(() => {})
+              }
             }
             const metaW = hasDisplayMetaRef.current && rdDisplayRef.current.width > 0 ? rdDisplayRef.current.width : fw
             const metaH = hasDisplayMetaRef.current && rdDisplayRef.current.height > 0 ? rdDisplayRef.current.height : fh
@@ -994,6 +1047,8 @@ export default function RemoteDesktopPane({
           error: () => {
             if (disposed) return
             if (info.name === 'H.265') h265Fallback()
+            else if (!preferSwDecode) preferSwDecode = true
+            api.log_js('warn', `[rdesk] decoder error: codec=${info.name} sw=${preferSwDecode}`).catch(() => {})
             const was444 = curIs444
             waitingKey = true
             closeDecoder()
@@ -1011,6 +1066,7 @@ export default function RemoteDesktopPane({
         decoder.configure({
           codec: info.codec,
           optimizeForLatency: true,
+          hardwareAcceleration: preferSwDecode ? 'prefer-software' : 'no-preference',
           ...(hevcSize ? { codedWidth: hevcSize.w, codedHeight: hevcSize.h } : {}),
         })
         curCodecKey = key
@@ -1481,7 +1537,7 @@ export default function RemoteDesktopPane({
 
   const isLan = session.mode === 'lan'
   const isRelay = session.mode === 'relay'
-  const closeLabel = session.tempShare ? '断开连接' : '关闭远控'
+  const closeLabel = '关闭远控'
   const connLabel = isLan
     ? '内网直连'
     : isRelay
@@ -1592,6 +1648,7 @@ export default function RemoteDesktopPane({
           }}
         >
           <canvas
+            key={use2dCanvas ? 'canvas-2d' : 'canvas-gl'}
             ref={rdCanvasRef}
             onMouseMove={onRdMouseMove}
             onMouseDown={(e) => { setFocused(true); onRdMouseDown(e) }}
@@ -1662,15 +1719,17 @@ export default function RemoteDesktopPane({
                 >
                   立即重试
                 </Button>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  color="inherit"
-                  onClick={onBackToIde}
-                  sx={{ textTransform: 'none', borderRadius: 1.5 }}
-                >
-                  返回文件
-                </Button>
+                {!standalone && onBackToIde && (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="inherit"
+                    onClick={onBackToIde}
+                    sx={{ textTransform: 'none', borderRadius: 1.5 }}
+                  >
+                    返回文件
+                  </Button>
+                )}
                 <Button
                   size="small"
                   variant="outlined"
@@ -1697,14 +1756,14 @@ export default function RemoteDesktopPane({
                 <Button size="small" variant="contained" onClick={onReconnect} sx={{ textTransform: 'none', borderRadius: 1.5 }}>
                   重新连接
                 </Button>
-                <Button size="small" variant="outlined" color="inherit" onClick={onBackToIde} sx={{ textTransform: 'none', borderRadius: 1.5 }}>
-                  返回文件与终端
-                </Button>
-                {session.tempShare && (
-                  <Button size="small" variant="outlined" color="error" startIcon={<PowerSettingsNewRounded sx={{ fontSize: 15 }} />} onClick={() => { onExitFullscreen?.(); onClose(false) }} sx={{ textTransform: 'none', borderRadius: 1.5 }}>
-                    {closeLabel}
+                {!standalone && onBackToIde && (
+                  <Button size="small" variant="outlined" color="inherit" onClick={onBackToIde} sx={{ textTransform: 'none', borderRadius: 1.5 }}>
+                    返回文件与终端
                   </Button>
                 )}
+                <Button size="small" variant="outlined" color="error" startIcon={<PowerSettingsNewRounded sx={{ fontSize: 15 }} />} onClick={() => { onExitFullscreen?.(); onClose(false) }} sx={{ textTransform: 'none', borderRadius: 1.5 }}>
+                  {closeLabel}
+                </Button>
               </Box>
             )}
           </Box>

@@ -15,6 +15,7 @@ import { NavIcon } from './components/nav-icons'
 import { initSettings, useEvent } from './hooks'
 import { previewExperiment } from './mock'
 import { HostShareOfferDialog, ShareApprovalDialog, ShareToast } from './components/share-people'
+import RemoteDesktopWindow from './components/remote-desktop-window'
 import FilesPage from './pages/files'
 import LibraryPage from './pages/library'
 import OnlinePage from './pages/online'
@@ -53,6 +54,11 @@ export default function App() {
   const [version, setVersion] = useState('')
   const [platform, setPlatform] = useState('')
   const [appMode, setAppMode] = useState<'app' | 'installer' | 'uninstaller'>('app')
+  const rdeskWinAlias = useMemo(() => {
+    const q = new URLSearchParams(location.search)
+    return q.get('rdesk_win') === '1' ? (q.get('alias') || '').trim() : ''
+  }, [])
+  const isRdeskWin = Boolean(rdeskWinAlias)
   const windowsPreview = !isReal() && new URLSearchParams(location.search).get('preview') === 'windows'
   const pageRef = useRef(0); pageRef.current = page
 
@@ -61,7 +67,7 @@ export default function App() {
       initSettings(i.settings); setVersion(i.version); setPlatform(i.platform || ''); setAppMode(i.mode || 'app')
       const q = new URLSearchParams(location.search)
       const t = i.settings?.theme
-      setPref(q.get('dark') ? 'dark' : t === 'dark' || t === 'system' ? t : 'light')
+      setPref(q.get('dark') || q.get('t') === 'dark' ? 'dark' : q.get('t') === 'light' ? 'light' : t === 'dark' || t === 'system' ? t : 'light')
       const pq = windowsPreview ? 'ssh' : q.get('page')
       const pk = pq === 'ppt' || pq === 'convert' || pq === 'pdf' ? 'files' : pq
       const k = NAV.findIndex((n) => n.key === pk); if (k >= 0) setPage(k)
@@ -71,16 +77,17 @@ export default function App() {
   // 浏览器里第一次 new RTCPeerConnection 要初始化 WebRTC，实测约 700ms 会卡住主线程；设备安全页要用它测 WebRTC 泄露。
   // 启动后趁空闲先热身一次，避免用户第一次点“设备安全”时卡住切页。
   useEffect(() => {
-    if (!ready || windowsPreview) return
+    if (!ready || windowsPreview || isRdeskWin) return
     const t = setTimeout(() => { try { new RTCPeerConnection({}).close() } catch { /* */ } }, 2500)
     return () => clearTimeout(t)
-  }, [ready, windowsPreview])
+  }, [ready, windowsPreview, isRdeskWin])
   const theme = useMemo(() => buildTheme(mode), [mode])
   // 启动动画（index.html 里的 #splash）：界面就绪后，至少放满 1.1 秒再淡出；先按真实主题校正深浅色。只在启动时出现，从托盘叫回窗口不会重来
   useEffect(() => {
     if (!ready) return
     const el = document.getElementById('splash'); if (!el) return
     document.documentElement.dataset.theme = mode
+    if (isRdeskWin) { el.remove(); return }
     // 预加载：动画一直停在起始帧，等界面这一轮渲染提交并画出来、主线程空闲了才开始放（index.html 里 __splashGo），计时从那一刻算起
     let t1: any, t2: any, r1 = 0, r2 = 0, idle: any
     const w = window as any
@@ -102,15 +109,15 @@ export default function App() {
   // 顶栏原生那一块（空白拖动区 + 右上角按钮）跟着换色：等网页这一帧真的画出新主题后再通知后端。
   // 以前是先换原生再切网页，整页换主题要重算样式，网页要晚 30~110ms 才变，原生那块先跳色很扎眼；现在只差一次接口调用（几毫秒）
   useEffect(() => {
-    if (!(ready && appMode === 'app')) return
+    if (!(ready && appMode === 'app') || isRdeskWin) return
     // 第一帧画新主题，第二帧之后 WebView2 才把它合成上屏（实测只等一帧时原生那块仍会早 20~40ms），所以等两帧
     let t: any, r2 = 0
     const r = requestAnimationFrame(() => { r2 = requestAnimationFrame(() => { t = setTimeout(() => api.set_titlebar(mode), 0) }) })
     return () => { cancelAnimationFrame(r); cancelAnimationFrame(r2); clearTimeout(t) }
-  }, [mode, ready, appMode])
+  }, [mode, ready, appMode, isRdeskWin])
   // 弹窗（MUI 遮罩）打开时，顶栏里原生的那一块也要压暗：监听遮罩出现/消失，告诉后端。（菜单的遮罩是透明的，不算）
   useEffect(() => {
-    if (!ready || appMode !== 'app' || !isReal()) return
+    if (!ready || appMode !== 'app' || !isReal() || isRdeskWin) return
     let dim = 1
     // 按遮罩当前的真实不透明度判断（关闭时 MUI 会让遮罩留在 DOM 里一小会儿，只是 opacity 变 0），所以 style/class 变化也要看；下一帧合并一次。
     // 传给后端的是网页被压暗后剩下的亮度：弹窗里再弹确认框时两层遮罩叠加（50% × 50% = 25%），原生那块也要跟着压到同样暗，不然右上角发白
@@ -286,10 +293,10 @@ export default function App() {
   const [zoomed, setZoomed] = useState(false)
   // 原生标题栏按钮（最小化/最大化/关闭由 Windows 画在右上角，悬停最大化有贴靠布局浮层）：后端返回按钮区大小（CSS 像素），这里给它留出位置
   const [cap, setCap] = useState<{ w: number; h: number } | null>(null)
-  useEffect(() => { if (ready && appMode === 'app' && platform === 'win32') Promise.resolve(api.win_borderless(true)).then((r: any) => setCap(r && r.w ? r : null)).catch(() => setCap(null)) }, [ready, appMode, platform])
+  useEffect(() => { if (ready && appMode === 'app' && !isRdeskWin && platform === 'win32') Promise.resolve(api.win_borderless(true)).then((r: any) => setCap(r && r.w ? r : null)).catch(() => setCap(null)) }, [ready, appMode, platform, isRdeskWin])
   // 顶栏空白处：按下 = 交给 Windows 的标题栏拖动（移动 / 最大化时下拖还原 / 拖到屏幕边缘贴边分屏）；系统拖动会吞掉鼠标松开，所以双击自己用时间间隔判断
   const [nativeDrag, setNativeDrag] = useState(false)
-  useEffect(() => { if (ready && appMode === 'app' && isReal() && platform === 'win32') Promise.resolve(api.win_native_drag()).then((ok: any) => setNativeDrag(!!ok)).catch(() => { /* */ }) }, [ready, appMode, platform])
+  useEffect(() => { if (ready && appMode === 'app' && !isRdeskWin && isReal() && platform === 'win32') Promise.resolve(api.win_native_drag()).then((ok: any) => setNativeDrag(!!ok)).catch(() => { /* */ }) }, [ready, appMode, platform, isRdeskWin])
   // 顶栏空白处（导航和版本号之间）：把它的位置告诉后端，后端把这块从网页控件上挖掉，让 Windows 当真正的标题栏处理（拖动、贴边、顶端布局条、双击最大化）
   const blankRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -314,16 +321,18 @@ export default function App() {
     api.win_drag()
   }, [])
   useEffect(() => {
+    if (isRdeskWin) return
     let t: any
     const f = () => { clearTimeout(t); t = setTimeout(() => api.win_zoomed().then((z: boolean) => setZoomed(!!z)), 120) }
     if (isReal()) api.win_zoomed().then((z: boolean) => setZoomed(!!z))
     window.addEventListener('resize', f); return () => { window.removeEventListener('resize', f); clearTimeout(t) }
-  }, [])
+  }, [isRdeskWin])
   // 原生顶栏区域的换色在上面按 mode 变化后做（等网页画完新主题）
   const changePref = useCallback((m: 'light' | 'dark' | 'system') => {
     setPref(m); api.settings_set('theme', m)
   }, [])      // 引用要稳定，页面组件才能 memo
   if (!ready) return null
+  if (isRdeskWin) return <ThemeProvider theme={theme}><RemoteDesktopWindow alias={rdeskWinAlias} dark={mode === 'dark'} /></ThemeProvider>
   if (appMode !== 'app') return <ThemeProvider theme={theme}>{appMode === 'installer' ? <Installer /> : <Uninstaller />}</ThemeProvider>
   const showWinBtns = windowsPreview || (isReal() && !cap && platform === 'win32')
   return (

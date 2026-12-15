@@ -349,26 +349,28 @@ export class RdeskGlRenderer {
   public readonly canvas: HTMLCanvasElement
   public readonly isWebGL2: boolean
 
-  constructor(canvas: HTMLCanvasElement, bgHex = '#F5F5F5', divHex = '#D4D4D8') {
+  constructor(canvas: HTMLCanvasElement, bgHex = '#F5F5F5', divHex = '#D4D4D8', force2d = false) {
     this.canvas = canvas
     this.bgHex = bgHex
     this.bgRgb = parseHexRgb(bgHex)
     this.divHex = divHex
     this.divRgb = parseHexRgb(divHex)
     let gl: WebGL2RenderingContext | null = null
-    try {
-      gl = canvas.getContext('webgl2', {
-        alpha: false,
-        antialias: false,
-        depth: false,
-        stencil: false,
-        // 不开 desynchronized（低延迟直出）：Windows 上它在页面其它元素叠加/重排时会闪白，平均只省约半帧
-        desynchronized: false,
-        powerPreference: 'default',
-        preserveDrawingBuffer: false,
-      })
-    } catch {
-      gl = null
+    if (!force2d) {
+      try {
+        gl = canvas.getContext('webgl2', {
+          alpha: false,
+          antialias: false,
+          depth: false,
+          stencil: false,
+          // 不开 desynchronized（低延迟直出）：Windows 上它在页面其它元素叠加/重排时会闪白，平均只省约半帧
+          desynchronized: false,
+          powerPreference: 'default',
+          preserveDrawingBuffer: false,
+        })
+      } catch {
+        gl = null
+      }
     }
     if (gl) {
       try {
@@ -537,7 +539,7 @@ export class RdeskGlRenderer {
     if (!this.gl) {
       this.lastVp = { cw, ch, vx, vy, vw, vh, glBottomUp: false }
       const ctx = this.ctx2d
-      if (!ctx) return
+      if (!ctx) return false
       ctx.fillStyle = this.bgHex
       ctx.fillRect(0, 0, cw, ch)
       ctx.imageSmoothingEnabled = true
@@ -553,15 +555,16 @@ export class RdeskGlRenderer {
         ctx.fillRect(vx - linePx, vy, linePx, vh)
         ctx.fillRect(vx + vw, vy, linePx, vh)
       }
-      return
+      return true
     }
 
     const gl = this.gl
-    if (gl.isContextLost()) return
+    if (gl.isContextLost()) return false
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.srcTex)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame)
     this.redraw(mode)
+    return true
   }
 
   /** 窗口大小/全屏切换或模式变化时，直接复用 GPU 上已有纹理重绘，不需等下一帧 */

@@ -2529,7 +2529,7 @@ def _try_win_agent_fast_prep(c, alias, body_bytes, want_ver):
     """Windows OpenSSH 极速通道：优先复用缓存的 (port, token) 走 direct-tcpip 直连 /prep；
     未命中时用极轻量 cmd.exe 一次读取 agent.json / rdesk_local.json 后走 direct-tcpip，完全跳过 ~1.5-2.5 秒的远端 PowerShell 冷启动。"""
     def _ver_ok(ver, hud_ok):
-        if ver and (ver == want_ver or ver.startswith("1.0.")):
+        if ver and ver == want_ver:
             return True
         return bool(hud_ok and not ver)
 
@@ -3278,7 +3278,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     "if (Test-Path $aj) { "
                     "  try { "
                     "    $j = Get-Content $aj -Raw | ConvertFrom-Json; "
-                    "    if (([string]$j.version -eq $wantVer -or [string]$j.version -like '1.0.*') -and $j.port -and $j.token) { "
+                    "    if ([string]$j.version -eq $wantVer -and $j.port -and $j.token) { "
                     "      $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/prep') -Method Post "
                     "        -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 55; "
                     "      $r | ConvertTo-Json -Compress; exit 0 "

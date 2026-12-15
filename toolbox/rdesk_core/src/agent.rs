@@ -8,7 +8,7 @@
 //!   - Built-in async Reverse LAN Bridge (`rev_connector`) for 60–100+ Mbps cross-router campus LAN
 //!   - Automatic screen keep-awake during active sessions + 60s idle auto-stop & password wipe
 
-pub const AGENT_VERSION: &str = "1.0.2";
+pub const AGENT_VERSION: &str = "1.1.0";
 
 #[cfg(windows)]
 mod win_agent {
@@ -32,7 +32,7 @@ mod win_agent {
             atomic::{AtomicBool, Ordering},
             Arc, Mutex,
         },
-        time::{Duration, Instant},
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -99,6 +99,13 @@ mod win_agent {
         fn CloseHandle(h: HANDLE) -> i32;
         fn TerminateProcess(h: HANDLE, code: u32) -> i32;
         fn GetExitCodeProcess(h: HANDLE, code: *mut u32) -> i32;
+        fn GetProcessTimes(
+            h: HANDLE,
+            creation: *mut u64,
+            exit: *mut u64,
+            kernel: *mut u64,
+            user: *mut u64,
+        ) -> i32;
         fn QueryFullProcessImageNameW(
             h: HANDLE,
             flags: u32,
@@ -791,6 +798,83 @@ mod win_agent {
         1
     }
 
+    fn pid_start_unix(pid: u32) -> f64 {
+        if pid == 0 {
+            return 0.0;
+        }
+        unsafe {
+            let hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if hp.is_null() {
+                return 0.0;
+            }
+            let (mut c_ft, mut e_ft, mut k_ft, mut u_ft) = (0u64, 0u64, 0u64, 0u64);
+            let ok = GetProcessTimes(hp, &mut c_ft, &mut e_ft, &mut k_ft, &mut u_ft) != 0;
+            CloseHandle(hp);
+            if ok && c_ft > 116_444_736_000_000_000 {
+                return ((c_ft - 116_444_736_000_000_000) as f64) / 1e7;
+            }
+        }
+        0.0
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum CmLogState {
+        Starting,
+        Active,
+        Ended,
+    }
+
+    fn cm_log_session_state(
+        cm_log: &Path,
+        cm_start_ts: f64,
+        last_killed_sig: Option<(u128, u64)>,
+    ) -> (CmLogState, Option<(u128, u64)>) {
+        let meta = match fs::metadata(cm_log) {
+            Ok(m) => m,
+            Err(_) => return (CmLogState::Starting, None),
+        };
+        let mtime_dur = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .unwrap_or(Duration::ZERO);
+        let sig = (mtime_dur.as_nanos(), meta.len());
+        if last_killed_sig == Some(sig) {
+            return (CmLogState::Starting, Some(sig));
+        }
+        let mtime_s = mtime_dur.as_secs_f64();
+        if cm_start_ts > 0.0 && mtime_s < (cm_start_ts - 0.5) {
+            return (CmLogState::Starting, Some(sig));
+        }
+        let raw = match fs::read(cm_log) {
+            Ok(b) => b,
+            Err(_) => return (CmLogState::Starting, Some(sig)),
+        };
+        let slice = if raw.len() > 65536 {
+            &raw[raw.len() - 65536..]
+        } else {
+            &raw[..]
+        };
+        let txt = String::from_utf8_lossy(slice);
+        let begins = txt.matches("ipc task begin").count();
+        let ends = txt.matches("ipc task end").count();
+        if begins > 0 && ends >= begins {
+            return (CmLogState::Ended, Some(sig));
+        }
+        if begins > ends {
+            return (CmLogState::Active, Some(sig));
+        }
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        if txt.contains("Started ipc_cm server") && cm_start_ts > 0.0 && (now_s - cm_start_ts) >= 8.0
+        {
+            return (CmLogState::Ended, Some(sig));
+        }
+        (CmLogState::Starting, Some(sig))
+    }
+
     fn ensure_cm_watcher(state: Arc<Mutex<AgentState>>) {
         {
             let mut st = state.lock().unwrap();
@@ -803,10 +887,20 @@ mod win_agent {
             .name("majing-cm-watcher".into())
             .spawn(move || {
                 let home_low = rd_home_dir().to_string_lossy().to_lowercase().replace('/', "\\");
+                let cm_log_path = rd_home_dir()
+                    .join("AppData")
+                    .join("Roaming")
+                    .join("RustDesk")
+                    .join("log")
+                    .join("cm")
+                    .join("rustdesk_rCURRENT.log");
                 let mut pid_cache: HashMap<u32, bool> = HashMap::new();
+                let mut cm_start_map: HashMap<u32, f64> = HashMap::new();
                 let mut hud_shown = false;
                 let mut ever_connected = false;
                 let mut empty_since: Option<Instant> = None;
+                let mut cm_ended_since: Option<Instant> = None;
+                let mut last_killed_sig: Option<(u128, u64)> = None;
 
                 loop {
                     let (host_pid, known_cm, fast_until, last_prep, caller_name, avatar_bgra, avatar_sz) = {
@@ -842,10 +936,17 @@ mod win_agent {
                         pid_cache.clear();
                     }
 
-                    let active_cm = {
+                    let now_unix = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs_f64())
+                        .unwrap_or(0.0);
+                    let mut live_cm_pids: Vec<u32> = {
                         let mut st = state.lock().unwrap();
                         for pid in ctx.found_cm {
-                            st.cm_pids.insert(pid);
+                            if st.cm_pids.insert(pid) {
+                                let t0 = pid_start_unix(pid);
+                                cm_start_map.insert(pid, if t0 > 0.0 { t0 } else { now_unix });
+                            }
                         }
                         let dead: Vec<u32> = st
                             .cm_pids
@@ -855,10 +956,44 @@ mod win_agent {
                             .collect();
                         for pid in dead {
                             st.cm_pids.remove(&pid);
+                            cm_start_map.remove(&pid);
                             pid_cache.remove(&pid);
                         }
-                        !st.cm_pids.is_empty()
+                        st.cm_pids.iter().copied().collect()
                     };
+
+                    // RustDesk --cm keeps running (hidden) after controller disconnects; detect `ipc task end` and tear down cleanly
+                    if !live_cm_pids.is_empty() {
+                        let cm_t0 = live_cm_pids
+                            .iter()
+                            .filter_map(|p| cm_start_map.get(p).copied())
+                            .fold(f64::INFINITY, f64::min);
+                        let cm_t0 = if cm_t0.is_finite() { cm_t0 } else { 0.0 };
+                        let (cm_st, cm_sig) = cm_log_session_state(&cm_log_path, cm_t0, last_killed_sig);
+                        if cm_st == CmLogState::Ended {
+                            let since = *cm_ended_since.get_or_insert_with(Instant::now);
+                            if since.elapsed() >= Duration::from_millis(350) {
+                                last_killed_sig = cm_sig;
+                                cm_ended_since = None;
+                                let to_kill: Vec<u32> = {
+                                    let mut st = state.lock().unwrap();
+                                    st.cm_pids.drain().collect()
+                                };
+                                for pid in to_kill {
+                                    cm_start_map.remove(&pid);
+                                    pid_cache.remove(&pid);
+                                    terminate_pid(pid);
+                                }
+                                live_cm_pids.clear();
+                            }
+                        } else {
+                            cm_ended_since = None;
+                        }
+                    } else {
+                        cm_ended_since = None;
+                    }
+
+                    let active_cm = !live_cm_pids.is_empty();
 
                     if active_cm {
                         ever_connected = true;

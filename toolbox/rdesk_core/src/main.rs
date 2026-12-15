@@ -240,14 +240,17 @@ fn custom_quality(kbps: u32, fps: u32, width: i32, height: i32) -> i32 {
 
 /// 解码能力：优先显卡硬编（H.265/H.264），4:2:0；不声明 AV1，避免没有显卡时落到很慢的 AV1 软编。
 /// 被控端没有可用的硬编时自动退回 VP9（内存 ≤4G 时 VP8）。
-fn decoding(h265: bool) -> SupportedDecoding {
+/// vp9=true：主控这台显卡解不了 H.264（老电脑软解 H.264 低延迟模式基本单线程，2K 每帧 150ms+），改要 VP9（libvpx 软解多线程，快得多）。
+fn decoding(h265: bool, vp9: bool) -> SupportedDecoding {
     SupportedDecoding {
         ability_vp9: 1,
         ability_vp8: 1,
         ability_h264: 1,
         ability_av1: 0,
         ability_h265: if h265 { 1 } else { 0 },
-        prefer: if h265 {
+        prefer: if vp9 {
+            supported_decoding::PreferCodec::VP9.into()
+        } else if h265 {
             supported_decoding::PreferCodec::H265.into()
         } else {
             supported_decoding::PreferCodec::H264.into()
@@ -616,7 +619,7 @@ fn build_login_request(cfg: &Config, hash: &Hash, is_lan: bool) -> Message {
         h2.finalize().to_vec()
     };
 
-    let dec = decoding(false);
+    let dec = decoding(false, false);
     let (kbps, fps) = link_limits(cfg, is_lan);
     let opt = OptionMessage {
         // 延迟优先：码率封顶在链路带宽以下（先按 1080p 算，拿到真实分辨率后再校准）
@@ -1014,7 +1017,8 @@ fn cmd_to_rd_message(cmd: ClientCmd, peer_platform: &str, peer_multi_clip: bool)
         ClientCmd::Chroma { .. } | ClientCmd::Codec { .. } => {
             // chroma：旧前端的 4:4:4 回退请求，现在一律 4:2:0；codec：公网下本机能硬解 H.265 时切过去
             let h265 = matches!(&cmd, ClientCmd::Codec { prefer } if prefer.eq_ignore_ascii_case("h265"));
-            let dec = decoding(h265);
+            let vp9 = matches!(&cmd, ClientCmd::Codec { prefer } if prefer.eq_ignore_ascii_case("vp9"));
+            let dec = decoding(h265, vp9);
             let mut m = Misc::new();
             m.set_option(OptionMessage {
                 supported_decoding: MessageField::some(dec),

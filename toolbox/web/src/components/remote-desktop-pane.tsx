@@ -327,6 +327,8 @@ const DROP_MS = 1500
 const SETTLE_COOLDOWN_MS = 20000
 // 公网下想用 H.265（同码率画质更好）前先确认本机能硬解
 const H265_CODEC = 'hvc1.1.6.L153.B0'
+// 本机（主控）实测解 H.264 跟不上时记下来，之后连接直接要 VP9
+const VP9_PREF_KEY = 'rdesk.preferVp9'
 
 /** 从 H.265 关键帧（Annex B）的 SPS 读出显示尺寸（已扣掉 conformance window）。
  * WebView2（Edge 159）的 H.265 硬解把 configure 里的尺寸当成可见区域，不给就用默认的 1280×720：
@@ -803,6 +805,8 @@ export default function RemoteDesktopPane({
     let fellBackI420 = false
     let h265Asked = false
     let h265Failed = false
+    let noHwH264 = false    // 本机显卡解不了这个分辨率的 H.264 → 改要 VP9
+    let vp9Asked = false
     let preferSwDecode = false
     let swTooSlow = false          // 软解也跟不上：之后不再切软解
     let glDrawFailCount = 0
@@ -831,6 +835,16 @@ export default function RemoteDesktopPane({
         lastBacklogLog = now
         api.log_js('warn', `[rdesk] decode backlog: codec=${curCodecName} sw=${preferSwDecode} inflight=${inflight} age=${Math.round(ageMs)}ms decAvg=${Math.round(decodeAvgMs)}ms wsLag=${wsLagMs}ms n20s=${backlogTimes.length}`).catch(() => {})
       }
+      // H.264/H.265 解得慢（老电脑上显卡硬解和软解都慢）→ 换 VP9，并记住这台电脑，下次直接要 VP9
+      if (!vp9Asked && (curCodecName === 'H.264' || curCodecName === 'H.265') && backlogTimes.length >= 3 && decodeAvgMs > 60) {  // 解码本身慢（不是偶尔页面卡一下）才换
+        vp9Asked = true
+        noHwH264 = true
+        try { localStorage.setItem(VP9_PREF_KEY, '1') } catch { /* ignore */ }
+        api.log_js('warn', `[rdesk] ${curCodecName} too slow (decAvg=${Math.round(decodeAvgMs)}ms), switch to VP9`).catch(() => {})
+        sendJson({ type: 'codec', prefer: 'vp9' })
+        backlogTimes.length = 0
+        return
+      }
       if (preferSwDecode && backlogTimes.length >= 2) {
         preferSwDecode = false
         swTooSlow = true
@@ -848,7 +862,7 @@ export default function RemoteDesktopPane({
     const h265Fallback = () => {
       if (h265Failed) return
       h265Failed = true
-      sendJson({ type: 'codec', prefer: 'h264' })
+      sendJson({ type: 'codec', prefer: noHwH264 ? 'vp9' : 'h264' })
     }
     let waitingKey = true
     hasDisplayMetaRef.current = false
@@ -1305,13 +1319,35 @@ export default function RemoteDesktopPane({
             ...(pickPeerIp(msg.peer_ip) ? { peer_ip: pickPeerIp(msg.peer_ip) } : {}),
             ...(curD.width && curD.height ? { res: `${curD.width}×${curD.height}` } : {}),
           })
-          // 公网：本机能硬解 H.265 就让被控端改用 H.265（同样 1.2 Mbps 画质更好）；被控端没有 H.265 硬编会自动保持 H.264
-          if (renderModeRef.current !== 'lan' && !h265Asked) {
+          // 选编码：公网下本机能硬解 H.265 → H.265（同样 1.2 Mbps 画质更好）；否则本机能硬解这个分辨率的 H.264 → 保持 H.264；
+          // 都不能（老电脑，如 renbjb 的 2010 年核显解不了 2560×1600）→ 要 VP9：Chromium 低延迟模式软解 H.264 基本单线程，
+          // 2K 每帧 150ms+，libvpx 软解 VP9 多线程快得多（2026-12-15 前一直是 VP9，那时老电脑能流畅看）
+          if (!h265Asked) {
             h265Asked = true
             const VD = (window as any).VideoDecoder
-            Promise.resolve(VD?.isConfigSupported?.({ codec: H265_CODEC, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true }))
-              .then((r: any) => { if (!disposed && r?.supported && !h265Failed) sendJson({ type: 'codec', prefer: 'h265' }) })
-              .catch(() => { /* 不支持就保持 H.264 */ })
+            const dims = curD.width > 0 && curD.height > 0 ? { codedWidth: curD.width, codedHeight: curD.height } : {}
+            const hw = (codec: string) => Promise.resolve(VD?.isConfigSupported?.({ codec, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true, ...dims }))
+              .then((r: any) => !!r?.supported).catch(() => false)
+            ;(async () => {
+              let remembered = false
+              try { remembered = localStorage.getItem(VP9_PREF_KEY) === '1' } catch { /* ignore */ }
+              if (remembered) {
+                // 这台电脑以前实测 H.264 跟不上：直接 VP9
+                noHwH264 = true
+                vp9Asked = true
+                api.log_js('info', '[rdesk] remembered slow H.264 on this PC -> vp9').catch(() => {})
+                sendJson({ type: 'codec', prefer: 'vp9' })
+                return
+              }
+              const h265 = renderModeRef.current !== 'lan' && await hw(H265_CODEC)
+              if (disposed) return
+              if (h265 && !h265Failed) { sendJson({ type: 'codec', prefer: 'h265' }); return }
+              const h264 = await hw('avc1.640033')
+              if (disposed) return
+              noHwH264 = !h264
+              api.log_js('info', `[rdesk] decode caps ${curD.width}x${curD.height}: h265hw=${h265} h264hw=${h264} -> ${h264 ? 'h264' : 'vp9'}`).catch(() => {})
+              if (!h264) { vp9Asked = true; sendJson({ type: 'codec', prefer: 'vp9' }) }
+            })()
           }
           stopRecovery()
           isConnected = true

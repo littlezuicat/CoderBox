@@ -67,6 +67,8 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
 
   const aliveRef = useRef(true)
   const runSeq = useRef(0)
+  const progAt = useRef(0)                       // 最近一次收到传输进度的时间（用来兜底：太久没动静就撤掉卡住的进度条）
+  const workAt = useRef(0)                       // 最近一次开始“操作中”的时间
   useEvent('sftp:progress', (d: any) => {
     if (d?.alias !== alias) return
     setSftpProg(d.done ? null : { pct: Number(d.pct) || 0, text: d.text || '正在配置 SFTP 文件服务…' })
@@ -74,9 +76,15 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
 
   const loadEx = async (p: string, silentErr = false) => {
     const t = setTimeout(() => setBusy((b) => new Set(b).add(p)), 500)           // 很快就读完的不显示转圈；等了半秒还没好才出现
-    const r = await api.ssh_ls(alias, p)
-    clearTimeout(t)
-    setBusy((b) => { if (!b.has(p)) return b; const n = new Set(b); n.delete(p); return n })
+    let r: any
+    try {
+      r = await api.ssh_ls(alias, p)
+    } catch (e: any) {
+      r = { ok: false, error: String(e?.message || e || '读取失败') }              // 后端抛异常也要往下走，不能让进度条卡住
+    } finally {
+      clearTimeout(t)
+      setBusy((b) => { if (!b.has(p)) return b; const n = new Set(b); n.delete(p); return n })
+    }
     if (!silentErr || r.ok) onResult?.(!!r.ok, !!r.conn, r.error)
     if (!r.ok) {
       if (!silentErr) setErr(r.error || '读取失败')
@@ -130,9 +138,24 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   useEffect(() => {
     aliveRef.current = true
     setRoot(''); setUndos([]); setEdit(null); setSel(new Set()); setDirs({}); setSftpProg(null)
+    setBusy(new Set()); setWork(false); setProg(null); mine.current = false
     loadRoot()
     return () => { aliveRef.current = false }
   }, [alias, startFolder])
+
+  // 兜底：顶部那条进度条只表示“正在干活”。后端一直没回话（断网、掉线、事件丢了）时不能一直转下去：
+  // 读目录/文件操作超过 40 秒、传输 90 秒没有任何进度，就撤掉进度条（不影响真正在传的任务，它有进度就会续命）
+  useEffect(() => {
+    if (!busy.size && !work && !prog) return
+    const t = setInterval(() => {
+      const now = Date.now()
+      if (work && now - workAt.current > 40000) setWork(false)
+      if (prog && now - progAt.current > 90000) { mine.current = false; setProg(null) }
+    }, 5000)
+    return () => clearInterval(t)
+  }, [busy, work, prog])
+  useEffect(() => { if (work) workAt.current = Date.now() }, [work])
+  useEffect(() => { if (busy.size) { const t = setTimeout(() => setBusy((b) => (b.size ? new Set() : b)), 40000); return () => clearTimeout(t) } }, [busy])
   // 识别到云盘就默认打开云盘目录（只在没手动选过文件夹、也还没动过树的时候；不写进设置，以后换了云盘位置会跟着变）
   const defaultRoot = useRef(false), switched = useRef(false)
   useEffect(() => {
@@ -154,7 +177,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const refresh = (p: string) => load(p)
 
   // ---- 传输事件（复制到 Windows 剪贴板 / 下载）
-  useEvent('ssh:progress', (d: any) => { if (mine.current) setProg({ sent: d.sent || 0, total: d.total || 0, file: d.file || '' }) })
+  useEvent('ssh:progress', (d: any) => { if (mine.current) { progAt.current = Date.now(); setProg({ sent: d.sent || 0, total: d.total || 0, file: d.file || '' }) } })
   useEvent('ssh:done', (d: any) => {
     if (!mine.current || d.alias !== alias) return
     mine.current = false; setProg(null)
@@ -192,8 +215,8 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const upload = async (paths: string[]) => {
     if (!paths?.length || mine.current || !root) return
     const dir = pasteDir() || root
-    upDir.current = dir; mine.current = true; setProg({ sent: 0, total: 0, file: '' }); setInfo(`上传到 ${baseOf(dir)}…`)
-    const r = await api.ssh_upload(alias, paths, dir)
+    upDir.current = dir; mine.current = true; progAt.current = Date.now(); setProg({ sent: 0, total: 0, file: '' }); setInfo(`上传到 ${baseOf(dir)}…`)
+    const r = await api.ssh_upload(alias, paths, dir).catch((e: any) => ({ ok: false, error: String(e?.message || e) }))
     if (!r.ok) { mine.current = false; setProg(null); setInfo(r.error || '上传失败') }
   }
   useEvent('files:ssh', (paths: string[]) => { if (active) upload(paths) })
@@ -209,13 +232,14 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     setWork(true); setInfo('')
     let n = 0, e = ''
     const moved: string[][] = []
-    for (const [dir, names] of groups) {
-      if (dir === dest) continue
-      const r = await api.ssh_mv(alias, dir, names, dest)
-      if (!r.ok) { e = r.error || '移动失败'; break }
-      n += r.count ?? names.length; moved.push(...(r.pairs || []))
-    }
-    setWork(false)
+    try {
+      for (const [dir, names] of groups) {
+        if (dir === dest) continue
+        const r = await api.ssh_mv(alias, dir, names, dest)
+        if (!r.ok) { e = r.error || '移动失败'; break }
+        n += r.count ?? names.length; moved.push(...(r.pairs || []))
+      }
+    } catch (err: any) { e = String(err?.message || err) } finally { setWork(false) }
     if (e) return setInfo(e)
     if (!n) return
     pushUndo({ label: `移动 ${n} 项`, run: () => api.ssh_mv_paths(alias, moved.map(([a, b]: string[]) => [b, a])), refresh: [dest, ...groups.keys()] })
@@ -283,8 +307,8 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   // ---- 操作
   const run = async (fn: () => Promise<any>, ok: string, reload: string) => {
     setWork(true); setInfo('')
-    const r = await fn()
-    setWork(false)
+    let r: any
+    try { r = await fn() } catch (e: any) { r = { ok: false, error: String(e?.message || e) } } finally { setWork(false) }
     if (!r.ok) { setInfo(r.error || '操作失败'); return false }
     setInfo(ok); await refresh(reload); return true
   }
@@ -292,8 +316,8 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const doUndo = async () => {
     const u = undos[undos.length - 1]; if (!u || work) return
     setUndos((s) => s.slice(0, -1)); setWork(true); setInfo('')
-    const r = await u.run()
-    setWork(false)
+    let r: any
+    try { r = await u.run() } catch (e: any) { r = { ok: false, error: String(e?.message || e) } } finally { setWork(false) }
     if (!r?.ok) return setInfo(r?.error || '撤销失败')
     setInfo('已撤销：' + u.label)
     for (const d of new Set(u.refresh)) if (d === root || dirsRef.current[d]) await refresh(d)
@@ -345,14 +369,14 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const doCopy = async () => {
     if (!items.length) return
     CLIP = { alias, items, cut: false }; setClipVer((v) => v + 1)
-    mine.current = true; setProg({ sent: 0, total: 0, file: '' }); setInfo('正在复制到剪贴板…')
-    const r = await api.ssh_clip_copy(alias, items)
+    mine.current = true; progAt.current = Date.now(); setProg({ sent: 0, total: 0, file: '' }); setInfo('正在复制到剪贴板…')
+    const r = await api.ssh_clip_copy(alias, items).catch((e: any) => ({ ok: false, error: String(e?.message || e) }))
     if (!r.ok) { mine.current = false; setProg(null); setInfo(r.error || '复制失败') }
   }
   const doDownload = async () => {
     if (!items.length) return
-    mine.current = true; setProg({ sent: 0, total: 0, file: '' }); setInfo('')
-    const r = await api.ssh_download(alias, items)
+    mine.current = true; progAt.current = Date.now(); setProg({ sent: 0, total: 0, file: '' }); setInfo('')
+    const r = await api.ssh_download(alias, items).catch((e: any) => ({ ok: false, error: String(e?.message || e) }))
     if (!r.ok) { mine.current = false; setProg(null); setInfo(r.error || '下载失败') }
   }
   const doPaste = async () => {
@@ -362,13 +386,14 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     setWork(true); setInfo('')
     let n = 0, e = ''
     const moved: string[][] = [], made: string[] = []
-    for (const [dir, names] of groups) {
-      if (c.cut && dir === dest) continue
-      const r = await (c.cut ? api.ssh_mv(alias, dir, names, dest) : api.ssh_cp(alias, dir, names, dest))
-      if (!r.ok) { e = r.error || '操作失败'; break }
-      n += r.count ?? names.length; moved.push(...(r.pairs || [])); made.push(...(r.created || []))
-    }
-    setWork(false)
+    try {
+      for (const [dir, names] of groups) {
+        if (c.cut && dir === dest) continue
+        const r = await (c.cut ? api.ssh_mv(alias, dir, names, dest) : api.ssh_cp(alias, dir, names, dest))
+        if (!r.ok) { e = r.error || '操作失败'; break }
+        n += r.count ?? names.length; moved.push(...(r.pairs || [])); made.push(...(r.created || []))
+      }
+    } catch (err: any) { e = String(err?.message || err) } finally { setWork(false) }
     if (e) return setInfo(e)
     if (c.cut) { CLIP = null; setClipVer((v) => v + 1) }
     if (c.cut && moved.length) pushUndo({ label: `移动 ${n} 项`, run: () => api.ssh_mv_paths(alias, moved.map(([a, b]) => [b, a])), refresh: [dest, ...groups.keys()] })
@@ -392,18 +417,19 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     const groups = groupByDir(items)
     let n = 0, e = ''
     const trashed: string[][] = []
-    for (const [dir, names] of groups) {
-      const r = await api.ssh_trash(alias, dir, names)
-      if (!r.ok) { e = r.error || '删除失败'; break }
-      if (!r.big) trashed.push(...(r.pairs || []))
-      if (r.big) {
-        if (!window.confirm(`“${names.join('、')}”超过 100MB，删除后无法恢复，确定删除吗？`)) continue
-        const r2 = await api.ssh_rm(alias, dir, names)
-        if (!r2.ok) { e = r2.error || '删除失败'; break }
+    try {
+      for (const [dir, names] of groups) {
+        const r = await api.ssh_trash(alias, dir, names)
+        if (!r.ok) { e = r.error || '删除失败'; break }
+        if (!r.big) trashed.push(...(r.pairs || []))
+        if (r.big) {
+          if (!window.confirm(`“${names.join('、')}”超过 100MB，删除后无法恢复，确定删除吗？`)) continue
+          const r2 = await api.ssh_rm(alias, dir, names)
+          if (!r2.ok) { e = r2.error || '删除失败'; break }
+        }
+        n += names.length
       }
-      n += names.length
-    }
-    setWork(false)
+    } catch (err: any) { e = String(err?.message || err) } finally { setWork(false) }
     setSel(new Set())
     if (trashed.length) pushUndo({ label: `删除 ${trashed.length} 项`, run: () => api.ssh_restore(alias, trashed), refresh: [...groups.keys()] })
     for (const d of groups.keys()) if (dirsRef.current[d]) await refresh(d)

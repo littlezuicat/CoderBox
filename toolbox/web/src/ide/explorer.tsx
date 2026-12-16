@@ -13,6 +13,7 @@ import { getSetting, putSetting, useEvent } from '../hooks'
 import FileIcon, { FolderGlyph } from './file-icon'
 import FolderPicker from './folder-picker'
 import { NewFileIcon, NewFolderIcon } from './action-icons'
+import { dropCached, prefetchFiles } from './file-cache'
 
 type Ent = { name: string; dir: boolean; size: number; mtime: number }
 type Item = { path: string; name: string; dir: boolean }
@@ -166,6 +167,9 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   }
   const refresh = (p: string) => load(p)
 
+  // 展开着的文件夹里的小文本文件（代码、配置）在后台预读进缓存，点开直接显示（见 file-cache.ts）
+  useEffect(() => { if (root) for (const p of open) { const es = dirs[p]; if (es) prefetchFiles(alias, p, es) } }, [dirs, open, root, alias])
+
   // ---- 预加载一层：展开着的文件夹里，下一层的子文件夹提前在后台读好，点开时不用再等。
   // 每次最多同时读 2 个，读不了的（没权限、断线）悄悄跳过；node_modules、.git 这类又大又用不到的不读。
   const preSeen = useRef<Set<string>>(new Set())
@@ -248,6 +252,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const dragging = useRef(false)
   const moveTo = async (picked: Item[], dest: string) => {
     const groups = groupByDir(picked)
+    picked.forEach((it) => dropCached(alias, it.path, it.dir))           // 文件要换位置了：旧位置的缓存作废
     for (const it of picked) if (it.dir && (dest === it.path || dest.startsWith(it.path + '/'))) return setInfo('不能把文件夹移动到它自己里面。')
     setWork(true); setInfo('')
     let n = 0, e = ''
@@ -363,6 +368,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
       if (await run(() => api.ssh_mkdir(alias, ed.dir, name), `已新建文件夹 ${name}`, ed.dir)) pushUndo({ label: `新建文件夹 ${name}`, run: () => api.ssh_rm_paths(alias, [full]), refresh: [ed.dir] })
     } else if (ed.old) {
       const from = join(ed.dir, ed.old)
+      dropCached(alias, from, true)
       if (await run(() => api.ssh_rename(alias, ed.dir, ed.old!, name), '已重命名', ed.dir)) pushUndo({ label: `重命名 ${ed.old}`, run: () => api.ssh_mv_paths(alias, [[full, from]]), refresh: [ed.dir] })
     }
   }
@@ -436,6 +442,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   // 删除：100MB 以内悄悄移进服务器的垃圾目录；超过的弹窗确认后永久删除
   const doDelete = async () => {
     if (!items.length) return
+    items.forEach((it) => dropCached(alias, it.path, it.dir))
     setWork(true); setInfo('')
     const groups = groupByDir(items)
     let n = 0, e = ''

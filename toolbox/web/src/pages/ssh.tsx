@@ -49,7 +49,7 @@ import { BasePage } from '../components/base-page'
 import { Switch } from '../components/base-switch'
 import { HostDialogLayout, InfoTip, rounded, Row, Segment } from '../components/common'
 import { EnhancedCard } from '../components/enhanced-card'
-import { GpuBars, GpuBoard, GpuMini, TrainingSetup, useGpu } from '../components/gpu-board'
+import { GpuBars, GpuBoard, GpuMini, useGpu } from '../components/gpu-board'
 import RemoteDesktopPane, { ActiveRdeskIcon, FastBoltIcon, LiveStreamStatsTooltip, publishDeskStats, type EmbeddedDesktopSession } from '../components/remote-desktop-pane'
 import SysInfoBar, { SysInfoBadge, type SysInfo } from '../components/sysinfo-bar'
 import { CUR_DIR } from '../ide/explorer'
@@ -2182,7 +2182,6 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                             </Box>
                           </Tooltip>
                         )}
-                        {c?.st === 'ok' && (ide || tab === 2) && <TrainingSetup sample={gpuSamples[h.alias]} />}
                       </Box>
                       {ide
                         ? null
@@ -2654,12 +2653,12 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                 </Box>
               )}
               <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
-                <Box sx={{ display: tab === 2 ? 'block' : 'none', position: 'absolute', inset: 0 }}>
+                <Box className="mj-page" sx={{ display: tab === 2 ? 'block' : 'none', position: 'absolute', inset: 0 }}>
                   <GpuBoard aliases={sorted.map((h) => h.alias)} connected={Object.fromEntries(hosts.map((h) => [h.alias, chk[h.alias]?.st === 'ok']))} samples={gpuSamples}
                     sel={sel} onPick={(a) => { picked.current = true; setSel(a) }} active={!!active && tab === 2} />
                 </Box>
-                {fileHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => <Box key={a} sx={{ display: a === sel && tab === 0 ? 'block' : 'none', height: '100%' }}><FilesPane alias={a} active={a === sel && tab === 0} onResult={paneResult} /></Box>)}
-                {termHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => <Box key={a} sx={{ display: a === sel && tab === 1 ? 'block' : 'none', position: 'absolute', inset: 0 }}><TermPane alias={a} active={a === sel && tab === 1} onResult={paneResult} /></Box>)}
+                {fileHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => <Box key={a} className="mj-page" sx={{ display: a === sel && tab === 0 ? 'block' : 'none', height: '100%' }}><FilesPane alias={a} active={a === sel && tab === 0} onResult={paneResult} /></Box>)}
+                {termHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => <Box key={a} className="mj-page" sx={{ display: a === sel && tab === 1 ? 'block' : 'none', position: 'absolute', inset: 0 }}><TermPane alias={a} active={a === sel && tab === 1} onResult={paneResult} /></Box>)}
               </Box>
             </>
           )}

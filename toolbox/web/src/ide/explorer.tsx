@@ -2,7 +2,6 @@
 // 支持多选（Ctrl/Shift+点击）、右键菜单和快捷键：剪切/复制/粘贴、下载、复制路径、重命名、删除、压缩（多选才有）、解压。
 // “复制”会把文件下载到本机临时目录并放上 Windows 的文件剪贴板，之后在资源管理器/桌面里直接 Ctrl+V 就是粘贴出来；也可以在树里 Ctrl+V 粘贴到服务器的另一个文件夹。
 import ChevronRightRounded from '@mui/icons-material/ChevronRightRounded'
-import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded'
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
@@ -524,7 +523,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
         <Tooltip title="刷新"><span><IconButton size="small" disabled={initBusy} onClick={() => (root ? open.forEach((p) => refresh(p)) : loadRoot())}><RefreshRounded sx={{ fontSize: 15 }} /></IconButton></span></Tooltip>
       </Box>
       {root && <Box data-exrow={root} data-dir="1" onClick={() => toggle(root)} sx={{ outline: dropOn === root ? '1px solid' : 'none', outlineColor: 'primary.main', outlineOffset: -1, display: 'flex', alignItems: 'center', px: 0.6, height: 22, flexShrink: 0, cursor: 'pointer', fontSize: 11.5, fontWeight: 700, '&:hover': { bgcolor: 'action.hover' } }}>
-        {open.has(root) ? <ExpandMoreRounded sx={{ fontSize: 15 }} /> : <ChevronRightRounded sx={{ fontSize: 15 }} />}<span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{baseOf(root).toUpperCase()}</span>
+        <ChevronRightRounded sx={{ fontSize: 15, transition: 'transform .16s ease', transform: open.has(root) ? 'rotate(90deg)' : 'none' }} /><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{baseOf(root).toUpperCase()}</span>
       </Box>}
       {prog ? <LinearProgress variant={prog.total ? 'determinate' : 'indeterminate'} value={pct} sx={{ height: 2, flexShrink: 0 }} />
         : (root && (busy.size > 0 || work)) && <LinearProgress sx={{ height: 2, flexShrink: 0 }} />}
@@ -543,11 +542,11 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
           </Box>
         )}
         {view.map((v, vi) => 'edit' in v ? editRow(v.depth, edit?.kind === 'dir', 'edit' + vi) : (edit?.kind === 'rename' && edit.dir === parentOf(v.path) && edit.old === v.ent.name) ? editRow(v.depth, v.ent.dir, v.path) : (({ path, ent, depth }) => (
-          <Box key={path} data-exrow={path} data-dir={ent.dir ? '1' : '0'} onClick={(e) => clickRow(e, path, ent)} onMouseDown={(e) => startDrag(e, path, ent)}
+          <Box key={path} className="mj-row" data-exrow={path} data-dir={ent.dir ? '1' : '0'} onClick={(e) => clickRow(e, path, ent)} onMouseDown={(e) => startDrag(e, path, ent)}
             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); box.current?.focus(); if (!sel.has(path)) { setSel(new Set([path])); anchor.current = path } setMenu({ x: e.clientX, y: e.clientY }) }}
             sx={{ display: 'flex', alignItems: 'center', height: 21, pl: `${4 + depth * 10}px`, pr: 1, cursor: 'pointer', userSelect: 'none', fontSize: 12, bgcolor: sel.has(path) ? 'action.selected' : 'transparent', outline: dropOn && ent.dir && dropOn === path ? '1px solid' : 'none', ...(dropOn && ent.dir && dropOn === path ? { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.16) } : {}), outlineColor: 'primary.main', outlineOffset: -1, '&:hover': { bgcolor: sel.has(path) ? 'action.selected' : 'action.hover' },
               opacity: ghost?.paths.has(path) || (CLIP?.cut && CLIP.alias === alias && CLIP.items.some((i) => i.path === path)) ? 0.5 : 1 }}>
-            <Box sx={{ width: 14, flexShrink: 0, display: 'flex' }}>{ent.dir ? (open.has(path) ? <ExpandMoreRounded sx={{ fontSize: 15 }} /> : <ChevronRightRounded sx={{ fontSize: 15 }} />) : null}</Box>
+            <Box sx={{ width: 14, flexShrink: 0, display: 'flex' }}>{ent.dir ? <ChevronRightRounded sx={{ fontSize: 15, transition: 'transform .16s ease', transform: open.has(path) ? 'rotate(90deg)' : 'none' }} /> : null}</Box>
             {ent.dir ? <FolderGlyph size={17} mr={0.4} /> : <FileIcon name={ent.name} dark={dark} size={17} mr={0.4} />}
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ent.name}</span>
             {busy.has(path) && <Box sx={{ ml: 'auto', width: 10, height: 10, borderRadius: '50%', border: 2, borderColor: 'primary.main', borderTopColor: 'transparent', animation: 'spin 0.8s linear infinite', '@keyframes spin': { to: { transform: 'rotate(360deg)' } } }} />}

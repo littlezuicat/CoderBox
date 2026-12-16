@@ -8,9 +8,11 @@ import { Alert, Box, Button, CircularProgress, Popover, Typography } from '@mui/
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
+import { useEvent } from '../hooks'
 import { StatStrip, type SysInfo } from '../components/sysinfo-bar'
 import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
+import { getPrefs, monacoOptions, monacoTheme } from './editor-prefs'
 import { installPython, setJumpHandler } from './pysem-monaco'
 import { CsvView, freePreview, isCsv, isMarkdown, type Loaded, loadPreview, MdView, PreviewView, type PKind, previewKind } from './preview'
 
@@ -67,7 +69,6 @@ monaco.editor.defineTheme('majing-dark', {
     'editor.selectionBackground': '#3d5a8a99', 'editor.inactiveSelectionBackground': '#3d5a8a55', 'editorWidget.background': '#2E303D', 'editorSuggestWidget.background': '#2E303D',
   },
 })
-const themeOf = (dark: boolean) => (dark ? 'majing-dark' : 'vs')
 installPython()          // Python 的 Ctrl+点击跳转（全部在本机分析，只按需读服务器上的文件）
 export type OpenReq = { path: string; n: number } | null
 
@@ -137,15 +138,17 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
     if (files.current.get(path) === f && f.model.getAlternativeVersionId() !== f.saved) { f.timer = window.setTimeout(() => saveFile(path), 600) }      // 保存的过程中又改了
     return true
   }
-  const autoSave = (path: string) => { const f = files.current.get(path); if (!f) return; window.clearTimeout(f.timer); f.timer = window.setTimeout(() => saveFile(path), 1200) }
+  const autoSave = (path: string) => { const f = files.current.get(path); if (!f) return; window.clearTimeout(f.timer); const p = getPrefs(); if (!p.autoSave) return; f.timer = window.setTimeout(() => saveFile(path), Math.max(300, p.saveDelay * 1000)) }
   const save = () => saveFile(curRef.current)
   const saveRef = useRef(save); saveRef.current = save
 
   const close = async (path: string) => {
     const f = files.current.get(path); if (!f) return
     if (f.model && f.model.getAlternativeVersionId() !== f.saved) {
-      const ok = await saveFile(path)                 // 先自动保存；保存不了才问一句
-      if (!ok && !window.confirm(`${base(path)} 保存失败，确定不保存直接关闭吗？`)) return
+      if (getPrefs().autoSave || window.confirm(`${base(path)} 有没保存的修改，要保存吗？（确定 = 保存，取消 = 不保存）`)) {
+        const ok = await saveFile(path)               // 先保存；保存不了才问一句
+        if (!ok && !window.confirm(`${base(path)} 保存失败，确定不保存直接关闭吗？`)) return
+      }
     }
     window.clearTimeout(f.timer)
     const order = tabs.map((t) => t.path), i = order.indexOf(path)
@@ -157,8 +160,8 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
 
   useEffect(() => {
     const e = monaco.editor.create(box.current!, {
-      theme: themeOf(dark), automaticLayout: true, fontSize: compact ? 13 : 15, lineHeight: compact ? 20 : 24, fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace',
-      wordWrap: compact ? 'on' : 'off', minimap: { enabled: false }, scrollBeyondLastLine: false, renderWhitespace: 'selection', smoothScrolling: true, padding: { top: compact ? 12 : 6 },
+      theme: monacoTheme(getPrefs(compact).theme, dark), automaticLayout: true, ...monacoOptions(getPrefs(compact), compact),
+      scrollBeyondLastLine: false, padding: { top: compact ? 12 : 6 },
     })
     ed.current = e
     // Ctrl+S：不能用 e.addCommand——standalone Monaco 里命令是所有编辑器共用的，开过几台主机就有几个编辑器，
@@ -170,7 +173,10 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
     e.onDidChangeCursorPosition((ev: any) => setPos(`行 ${ev.position.lineNumber}，列 ${ev.position.column}`))
     return () => { e.dispose(); files.current.forEach((f) => { f.model?.dispose(); freePreview(f.pv) }); files.current.clear() }
   }, [])
-  useEffect(() => { monaco.editor.setTheme(themeOf(dark)) }, [dark])
+  // 设置里改了编辑器选项（字体、字号、主题…）：已经打开的编辑器立刻刷新
+  const applyPrefs = () => { const p = getPrefs(compact); ed.current?.updateOptions(monacoOptions(p, compact)); monaco.editor.setTheme(monacoTheme(p.theme, dark)); files.current.forEach((f) => f.model?.updateOptions({ tabSize: p.tabSize })) }
+  useEvent('editor:prefs', applyPrefs)
+  useEffect(applyPrefs, [dark])
 
   const openFile = (path: string, retry = false) => {
     const existing = files.current.get(path)
@@ -211,6 +217,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
         return
       }
       const model = monaco.editor.createModel(r.text, langOf(path), monaco.Uri.parse(`remote://${alias}${path}`))
+      model.updateOptions({ tabSize: getPrefs().tabSize })
       const f: F = { model, kind: 'text', enc: r.encoding, saved: model.getAlternativeVersionId(), loadId: lid }
       model.onDidChangeContent(() => { syncTabs(); autoSave(path) })
       files.current.set(path, f)
@@ -264,7 +271,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <Box sx={{ display: 'flex', flex: '0 0 34px', overflowX: 'auto', bgcolor: 'background.default', borderBottom: 1, borderColor: 'divider' }}>
         {tabs.map((t) => (
-          <Box key={t.path} onClick={() => show(t.path)} onAuxClick={(e) => { if (e.button === 1) close(t.path) }} title={t.path}
+          <Box key={t.path} className="mj-tab" onClick={() => show(t.path)} onAuxClick={(e) => { if (e.button === 1) close(t.path) }} title={t.path}
             sx={{ display: 'flex', alignItems: 'center', gap: 0.6, pl: 1.4, pr: 0.6, cursor: 'pointer', whiteSpace: 'nowrap', fontSize: 13, borderRight: 1, borderColor: 'divider', flexShrink: 0,
               bgcolor: t.path === cur ? 'background.paper' : 'transparent', borderTop: 2, borderTopColor: t.path === cur ? 'primary.main' : 'transparent', color: t.path === cur ? 'text.primary' : 'text.secondary',
               '&:hover .x': { visibility: 'visible' } }}>

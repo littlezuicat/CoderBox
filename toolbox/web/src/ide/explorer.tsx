@@ -2,11 +2,9 @@
 // 支持多选（Ctrl/Shift+点击）、右键菜单和快捷键：剪切/复制/粘贴、下载、复制路径、重命名、删除、压缩（多选才有）、解压。
 // “复制”会把文件下载到本机临时目录并放上 Windows 的文件剪贴板，之后在资源管理器/桌面里直接 Ctrl+V 就是粘贴出来；也可以在树里 Ctrl+V 粘贴到服务器的另一个文件夹。
 import ChevronRightRounded from '@mui/icons-material/ChevronRightRounded'
-import CreateNewFolderOutlined from '@mui/icons-material/CreateNewFolderOutlined'
 import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded'
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded'
-import NoteAddOutlined from '@mui/icons-material/NoteAddOutlined'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import { alpha, Box, Button, Divider, IconButton, InputBase, LinearProgress, ListItemText, Menu, MenuItem, Tooltip, Typography, useTheme } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
@@ -15,7 +13,7 @@ import { api } from '../bridge'
 import { getSetting, putSetting, useEvent } from '../hooks'
 import FileIcon, { FolderGlyph } from './file-icon'
 import FolderPicker from './folder-picker'
-import PanelToggleButton from './panel-toggle'
+import { NewFileIcon, NewFolderIcon } from './action-icons'
 
 type Ent = { name: string; dir: boolean; size: number; mtime: number }
 type Item = { path: string; name: string; dir: boolean }
@@ -30,7 +28,7 @@ type Undo = { label: string; run: () => Promise<any>; refresh: string[] }
 export const CUR_DIR: Record<string, string> = {}      // 每台主机文件树里“当前所在的目录”（选中的文件夹，没选就是打开的根目录），给“在系统终端打开”用
 let CLIP: null | { alias: string; items: Item[]; cut: boolean } = null      // 树里的剪切/复制板（跨主机不通用）
 
-export default function Explorer({ alias, active, compact = false, cloudPath, startFolder, onOpen, onTerm, onResult, onCollapse }: { alias: string; active?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void; onCollapse?: () => void }) {
+export default function Explorer({ alias, active, compact = false, cloudPath, startFolder, onOpen, onTerm, onResult }: { alias: string; active?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void }) {
   const dark = useTheme().palette.mode === 'dark'
   const [root, setRoot] = useState('')
   const [dirs, setDirs] = useState<Record<string, Ent[]>>({})
@@ -511,7 +509,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
       )}
       <Box sx={{ display: 'flex', alignItems: 'center', px: compact ? 0.5 : 0.75, height: 34, flexShrink: 0,
         ...(compact && { '& .MuiIconButton-root': { p: 0.375 }, '& .MuiSvgIcon-root': { fontSize: 15 } }) }}>
-        {onCollapse && <PanelToggleButton open onClick={onCollapse} label="文件栏" />}
+        <Typography sx={{ fontSize: 12.5, fontWeight: 700, pl: 0.75, letterSpacing: 0.3, color: 'text.secondary' }}>文件</Typography>
         <Box sx={{ flex: 1 }} />
         <Tooltip title="打开文件夹"><span><IconButton size="small" disabled={!root} onClick={() => setPicker(true)}><FolderOpenOutlined sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
         {compact ? (
@@ -520,8 +518,8 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
             setMenu({ x: button.left, y: button.bottom })
           }}><MoreHorizRounded /></IconButton></span></Tooltip>
         ) : <>
-          <Tooltip title="新建文件"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('file')}><NoteAddOutlined sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
-          <Tooltip title="新建文件夹"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('dir')}><CreateNewFolderOutlined sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
+          <Tooltip title="新建文件"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('file')}><NewFileIcon sx={{ fontSize: 18 }} /></IconButton></span></Tooltip>
+          <Tooltip title="新建文件夹"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('dir')}><NewFolderIcon sx={{ fontSize: 18 }} /></IconButton></span></Tooltip>
         </>}
         <Tooltip title="刷新"><span><IconButton size="small" disabled={initBusy} onClick={() => (root ? open.forEach((p) => refresh(p)) : loadRoot())}><RefreshRounded sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
       </Box>

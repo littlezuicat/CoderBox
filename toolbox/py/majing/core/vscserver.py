@@ -3,6 +3,7 @@
 VS Code 的 Remote-SSH 默认让服务器自己去微软站点下载服务端，服务器上不了外网（国内机器常见）就会卡在 “Downloading with wget”。
 这里换成：本机下载（走本机网络/代理）→ 经已有的 SSH 连接上传 → 在服务器上解压到 ~/.vscode-server/bin/<提交号>/。
 提交号取本机正在用的 VS Code（`code --version`），必须和本机 VS Code 一致，Remote-SSH 才认。Linux 主机自动装；Windows 主机只在用户点“在 VSCode 打开”时装（安装包 200MB+）。"""
+import contextlib
 import glob
 import json
 import logging
@@ -13,6 +14,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 
@@ -205,6 +207,23 @@ def _download(urls, dest, prog, magic=b"\x1f\x8b", keep="vscode-server-*-linux-*
                 pass
 
 
+# 下载/上传/解压这一段同一类系统一次只做一个（缓存文件同名，同时写会互相破坏）；Windows 的 170MB 安装包很慢，不能把 Linux 主机一起堵住。
+# “本来就装好了”的主机不经过这里，所以点“在 VSCode 打开”时不用排队。
+_LOCKS = {"linux": threading.Lock(), "win": threading.Lock()}
+
+
+@contextlib.contextmanager
+def _lock_for(kind, prog):
+    lk = _LOCKS[kind]
+    if not lk.acquire(blocking=False):
+        prog("wait", 0, "另一台主机正在安装 VS Code 服务端，排队等待…")
+        lk.acquire()
+    try:
+        yield
+    finally:
+        lk.release()
+
+
 def _ps(cli, script, timeout=180):
     """在 Windows 主机上跑一段 PowerShell。用 -EncodedCommand（UTF-16LE 的 base64）传，免得路径、引号、默认 shell 是 cmd 还是 PowerShell 带来的转义问题。"""
     import base64
@@ -230,60 +249,61 @@ def _install_windows(alias, cli, sftp, loc, prog):
         have = False
     name = "vscode-server-%s-win32-%s.zip" % (commit[:10], arch)
     if not have:
-        local = os.path.join(_cache_dir(), name)
-        prog("download", 0, "正在下载 Windows 服务端（%s）…" % arch)
-        for attempt in (1, 2):                                   # 缓存里留着的半截包是坏的（或两处同时在写）时，校验会删掉它；再来一次就是从头下
+        with _lock_for("win", prog):
+            local = os.path.join(_cache_dir(), name)
+            prog("download", 0, "正在下载 Windows 服务端（%s）…" % arch)
+            for attempt in (1, 2):                                   # 缓存里留着的半截包是坏的（或两处同时在写）时，校验会删掉它；再来一次就是从头下
+                try:
+                    _download(_sources(commit, arch, quality, win=True), local, prog, magic=b"PK", keep="vscode-server-*-win32-*")
+                    break
+                except RuntimeError as e:
+                    if attempt == 2 or "是坏的" not in str(e):
+                        raise
+                    prog("download", 0, "缓存的安装包有问题，重新下载…")
+                except Exception as e:                               # noqa: BLE001
+                    raise RuntimeError("本机下载失败：%s（检查本机网络或代理）" % e)
+            prog("upload", 0, "正在上传到 %s…" % alias)
+            for d in (home + "/.vscode-server", home + "/.vscode-server/bin"):
+                try:
+                    sftp.mkdir(d)
+                except OSError:
+                    pass
+            remote = "%s/.vscode-server/%s" % (home, name)
+            size = os.path.getsize(local)
+            with open(local, "rb") as f:
+                sftp.putfo(f, remote + ".part", callback=lambda a, b: prog("upload", int(a * 100 / (b or size)), "正在上传 %.1f / %.1f MB" % (a / 1048576, (b or size) / 1048576)))
             try:
-                _download(_sources(commit, arch, quality, win=True), local, prog, magic=b"PK", keep="vscode-server-*-win32-*")
-                break
-            except RuntimeError as e:
-                if attempt == 2 or "是坏的" not in str(e):
-                    raise
-                prog("download", 0, "缓存的安装包有问题，重新下载…")
-            except Exception as e:                               # noqa: BLE001
-                raise RuntimeError("本机下载失败：%s（检查本机网络或代理）" % e)
-        prog("upload", 0, "正在上传到 %s…" % alias)
-        for d in (home + "/.vscode-server", home + "/.vscode-server/bin"):
-            try:
-                sftp.mkdir(d)
+                sftp.remove(remote)
             except OSError:
                 pass
-        remote = "%s/.vscode-server/%s" % (home, name)
-        size = os.path.getsize(local)
-        with open(local, "rb") as f:
-            sftp.putfo(f, remote + ".part", callback=lambda a, b: prog("upload", int(a * 100 / (b or size)), "正在上传 %.1f / %.1f MB" % (a / 1048576, (b or size) / 1048576)))
-        try:
-            sftp.remove(remote)
-        except OSError:
-            pass
-        if sftp.stat(remote + ".part").st_size != size:
-            raise RuntimeError("上传到主机的文件大小对不上（可能网络中断），请重试。")
-        sftp.rename(remote + ".part", remote)
-        prog("extract", 0, "正在主机上解压…")
-        script = r"""
-$ErrorActionPreference = 'Stop'
-$base = Join-Path $env:USERPROFILE '.vscode-server'
-$d = Join-Path $base 'bin\COMMIT'
-$z = Join-Path $base 'ZIPNAME'
-if (Test-Path $d) { Remove-Item $d -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $d | Out-Null
-$ok = $false
-if (Get-Command tar -ErrorAction SilentlyContinue) { tar -xf $z -C $d --strip-components=1; if ($LASTEXITCODE -eq 0) { $ok = $true } }
-if (-not $ok) {
-  $t = Join-Path $base 'unzip-tmp'
-  if (Test-Path $t) { Remove-Item $t -Recurse -Force }
-  Expand-Archive -LiteralPath $z -DestinationPath $t -Force
-  Get-ChildItem (Join-Path $t 'vscode-server-win32-ARCH') | Move-Item -Destination $d -Force
-  Remove-Item $t -Recurse -Force
-}
-if (-not (Test-Path (Join-Path $d 'node.exe'))) { Remove-Item $d -Recurse -Force; throw 'node.exe missing after extract' }
-New-Item -ItemType File -Force -Path (Join-Path $d '0') | Out-Null
-Remove-Item $z -Force -ErrorAction SilentlyContinue
-Write-Output OK
-""".replace("COMMIT", commit).replace("ZIPNAME", name).replace("ARCH", arch)
-        _, o, e = _ps(cli, script, 600)
-        if "OK" not in o:
-            raise RuntimeError("在主机上解压失败：%s" % ((e or o).strip()[:200] or "未知原因（磁盘满了？）"))
+            if sftp.stat(remote + ".part").st_size != size:
+                raise RuntimeError("上传到主机的文件大小对不上（可能网络中断），请重试。")
+            sftp.rename(remote + ".part", remote)
+            prog("extract", 0, "正在主机上解压…")
+            script = r"""
+    $ErrorActionPreference = 'Stop'
+    $base = Join-Path $env:USERPROFILE '.vscode-server'
+    $d = Join-Path $base 'bin\COMMIT'
+    $z = Join-Path $base 'ZIPNAME'
+    if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $d | Out-Null
+    $ok = $false
+    if (Get-Command tar -ErrorAction SilentlyContinue) { tar -xf $z -C $d --strip-components=1; if ($LASTEXITCODE -eq 0) { $ok = $true } }
+    if (-not $ok) {
+      $t = Join-Path $base 'unzip-tmp'
+      if (Test-Path $t) { Remove-Item $t -Recurse -Force }
+      Expand-Archive -LiteralPath $z -DestinationPath $t -Force
+      Get-ChildItem (Join-Path $t 'vscode-server-win32-ARCH') | Move-Item -Destination $d -Force
+      Remove-Item $t -Recurse -Force
+    }
+    if (-not (Test-Path (Join-Path $d 'node.exe'))) { Remove-Item $d -Recurse -Force; throw 'node.exe missing after extract' }
+    New-Item -ItemType File -Force -Path (Join-Path $d '0') | Out-Null
+    Remove-Item $z -Force -ErrorAction SilentlyContinue
+    Write-Output OK
+    """.replace("COMMIT", commit).replace("ZIPNAME", name).replace("ARCH", arch)
+            _, o, e = _ps(cli, script, 600)
+            if "OK" not in o:
+                raise RuntimeError("在主机上解压失败：%s" % ((e or o).strip()[:200] or "未知原因（磁盘满了？）"))
     # 清掉上次卡住的安装锁；再跑一下 node.exe，确认服务端在这台主机上真的能启动
     check = r"""
 Get-ChildItem (Join-Path $env:USERPROFILE '.vscode-server\bin') -Filter 'vscode-remote-lock.*.COMMIT' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -331,36 +351,37 @@ def install(alias, prog, allow_windows=True):
     have = code == 0
     name = "vscode-server-%s-linux-%s.tar.gz" % (commit[:10], arch)
     if not have:
-        urls = _sources(commit, arch, quality)
-        local = os.path.join(_cache_dir(), name)
-        prog("download", 0, "正在下载（%s）…" % arch)
-        try:
-            _download(urls, local, prog)
-        except RuntimeError:
-            raise
-        except Exception as e:                                   # noqa: BLE001
-            raise RuntimeError("本机下载失败：%s（检查本机网络或代理）" % e)
-        prog("upload", 0, "正在上传到 %s…" % alias)
-        for d in (home + "/.vscode-server", home + "/.vscode-server/bin"):
+        with _lock_for("linux", prog):
+            urls = _sources(commit, arch, quality)
+            local = os.path.join(_cache_dir(), name)
+            prog("download", 0, "正在下载（%s）…" % arch)
             try:
-                sftp.mkdir(d)
+                _download(urls, local, prog)
+            except RuntimeError:
+                raise
+            except Exception as e:                                   # noqa: BLE001
+                raise RuntimeError("本机下载失败：%s（检查本机网络或代理）" % e)
+            prog("upload", 0, "正在上传到 %s…" % alias)
+            for d in (home + "/.vscode-server", home + "/.vscode-server/bin"):
+                try:
+                    sftp.mkdir(d)
+                except OSError:
+                    pass
+            remote = "%s/.vscode-server/%s" % (home, name)
+            size = os.path.getsize(local)
+            with open(local, "rb") as f:
+                sftp.putfo(f, remote + ".part", callback=lambda a, b: prog("upload", int(a * 100 / (b or size)), "正在上传 %.1f / %.1f MB" % (a / 1048576, (b or size) / 1048576)))
+            try:
+                sftp.remove(remote)
             except OSError:
                 pass
-        remote = "%s/.vscode-server/%s" % (home, name)
-        size = os.path.getsize(local)
-        with open(local, "rb") as f:
-            sftp.putfo(f, remote + ".part", callback=lambda a, b: prog("upload", int(a * 100 / (b or size)), "正在上传 %.1f / %.1f MB" % (a / 1048576, (b or size) / 1048576)))
-        try:
-            sftp.remove(remote)
-        except OSError:
-            pass
-        sftp.rename(remote + ".part", remote)
-        prog("extract", 0, "正在服务器上解压…")
-        script = ('D=%s; T=%s; rm -rf "$D"; mkdir -p "$D" && tar xzf "$T" -C "$D" --strip-components=1 && touch "$D/0"; rc=$?; rm -f "$T"; '
-                  '[ $rc -eq 0 ] && [ -x "$D/bin/code-server" ] && echo OK || { rm -rf "$D"; echo FAIL; }') % (shlex.quote(bindir), shlex.quote(remote))
-        _, out, err = sshhosts._run(cli, "sh -c " + shlex.quote(script), 180)
-        if "OK" not in out:
-            raise RuntimeError("在服务器上解压失败：%s" % ((err or out).strip()[:200] or "未知原因（磁盘满了？）"))
+            sftp.rename(remote + ".part", remote)
+            prog("extract", 0, "正在服务器上解压…")
+            script = ('D=%s; T=%s; rm -rf "$D"; mkdir -p "$D" && tar xzf "$T" -C "$D" --strip-components=1 && touch "$D/0"; rc=$?; rm -f "$T"; '
+                      '[ $rc -eq 0 ] && [ -x "$D/bin/code-server" ] && echo OK || { rm -rf "$D"; echo FAIL; }') % (shlex.quote(bindir), shlex.quote(remote))
+            _, out, err = sshhosts._run(cli, "sh -c " + shlex.quote(script), 180)
+            if "OK" not in out:
+                raise RuntimeError("在服务器上解压失败：%s" % ((err or out).strip()[:200] or "未知原因（磁盘满了？）"))
     # 清掉上次卡住留下的安装锁（锁文件名里带这个提交号），否则 VS Code 会一直等它
     sshhosts._run(cli, "sh -c " + shlex.quote('rm -f "$HOME"/.vscode-server/bin/vscode-remote-lock.*.%s' % commit), 10)
     # 跑一下服务端自带的 node，确认真的能启动（系统太旧、缺库时会在这里暴露，而不是等 VS Code 连上去才报“无法建立连接”）

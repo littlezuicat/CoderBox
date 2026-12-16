@@ -26,7 +26,10 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
   const [exOpen, setExOpen] = useState(true)
   const exOpenRef = useRef(true)
   const [dockH, setDockH] = useState<number | undefined>(preview ? undefined : 280)
-  const [dockOpen, setDockOpen] = useState(true)
+  const [dockOpen, setDockOpenRaw] = useState(true)
+  const [dockAnim, setDockAnim] = useState(false)       // 只在展开/收起的那一小会儿才有高度过渡（拖分隔条改高度时不能有，不然跟手会滞后）
+  const animT = useRef(0)
+  const setDockOpen = (v: boolean | ((o: boolean) => boolean)) => { setDockAnim(true); setDockOpenRaw(v); window.clearTimeout(animT.current); animT.current = window.setTimeout(() => setDockAnim(false), 300) }
   const [req, setReq] = useState<OpenReq>(initialFile ? { path: initialFile, n: 0 } : null)
   const n = useRef(0)
   const [termReq, setTermReq] = useState<{ dir: string; n: number } | null>(null)       // 文件树里“在此打开终端”：展开终端面板，新开一个会话并 cd 过去
@@ -62,14 +65,14 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         <Box sx={{ flex: 1, minHeight: 80, bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
           <Suspense fallback={<Box sx={{ p: 3, display: 'flex', gap: 1, alignItems: 'center', color: 'text.secondary' }}><CircularProgress size={16} />正在加载编辑器…</Box>}>
-            <EditorPanel alias={alias} compact={preview} req={req} visible={active} dark={dark} info={info} />
+            <EditorPanel alias={alias} compact={preview} req={req} visible={active} dark={dark} info={info} dockOpen={dockOpen} onOpenDock={() => setDockOpen(true)} />
           </Suspense>
         </Box>
         {dockOpen && <Splitter dir="h" onDrag={(delta) => {
           const workspaceHeight = wrap.current?.clientHeight || 700
           setDockH((height) => clamp((height ?? workspaceHeight * initialDockPercentage / 100) - delta, 90, workspaceHeight - 140))
         }} />}
-        <Box sx={{ flexGrow: 0, flexShrink: 0, flexBasis: dockOpen ? (dockH ?? initialDockPercentage + '%') : 30, minHeight: 0, display: 'flex', flexDirection: 'column', borderTop: dockOpen ? 0 : 1, borderColor: 'divider' }}>
+        <Box sx={{ flexGrow: 0, flexShrink: 0, flexBasis: dockOpen ? (dockH ?? initialDockPercentage + '%') : 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', transition: dockAnim ? 'flex-basis .22s cubic-bezier(.2,.8,.2,1)' : 'none' }}>
           <Box sx={{ flex: '0 0 30px', display: 'flex', alignItems: 'center', px: 0.5 }}>
             <Box onClick={() => setDockOpen(true)} sx={{ px: 1.4, height: '100%', display: 'flex', alignItems: 'center', cursor: 'pointer', fontSize: 12.5, fontWeight: 700, borderBottom: 2, borderColor: 'primary.main' }}>终端</Box>
             <Box sx={{ flex: 1 }} />

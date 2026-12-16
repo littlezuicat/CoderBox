@@ -5,7 +5,8 @@ import ErrorOutlineRounded from '@mui/icons-material/ErrorOutlineRounded'
 import TableChartOutlined from '@mui/icons-material/TableChartOutlined'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import { Delayed } from './delayed'
-import { Alert, Box, Button, CircularProgress, Popover, Typography } from '@mui/material'
+import KeyboardArrowUpRounded from '@mui/icons-material/KeyboardArrowUpRounded'
+import { Alert, Box, Button, CircularProgress, IconButton, Popover, Tooltip, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
@@ -77,7 +78,7 @@ export type OpenReq = { path: string; n: number } | null
 
 const base = (p: string) => p.split('/').pop() || p
 
-export default function EditorPanel({ alias, req, visible, dark, info, compact = false, onStatus }: { alias: string; req: OpenReq; visible: boolean; dark: boolean; info?: SysInfo | null; compact?: boolean; onStatus?: (s: string) => void }) {
+export default function EditorPanel({ alias, req, visible, dark, info, compact = false, onStatus, dockOpen = true, onOpenDock }: { alias: string; req: OpenReq; visible: boolean; dark: boolean; info?: SysInfo | null; compact?: boolean; onStatus?: (s: string) => void; dockOpen?: boolean; onOpenDock?: () => void }) {
   const box = useRef<HTMLDivElement>(null)
   const ed = useRef<any>(null)
   const files = useRef<Map<string, F>>(new Map())
@@ -356,7 +357,8 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
           </Box>
         )}
       </Box>
-      <Box sx={{ flex: '0 0 22px', display: 'flex', alignItems: 'center', gap: compact ? 1.1 : 2, px: 1.2, fontSize: 11.5, color: 'text.secondary', borderTop: 1, borderColor: 'divider', whiteSpace: 'nowrap', overflow: 'hidden', '& > span': { flexShrink: 0 } }}>
+      <Box sx={{ flex: '0 0 22px', display: 'flex', alignItems: 'center', pl: 1.2, pr: 0.6, fontSize: 11.5, color: 'text.secondary', borderTop: 1, borderColor: 'divider', whiteSpace: 'nowrap', overflow: 'hidden' }}>
+        <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: compact ? 1.1 : 2, overflow: 'hidden', '& > span': { flexShrink: 0 } }}>
         <span title={cur || ''} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flexShrink: 1 }}>{cur}</span>
         {cur && f?.model && (csvPreview ? <><span>{meta}</span><span>{f.enc}</span></> : <><span>{pos}</span><span>{f.enc}</span><span>{langOf(cur)}</span></>)}
         {cur && f && !f.model && f.pv && <span>{meta}</span>}
@@ -371,6 +373,11 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
             </Popover>
           </>
         ) : <StatStrip info={info ?? null} />}
+        </Box>
+        {/* 终端收起时，终端那一行并进这一行：展开箭头放在最右边，宽度从 0 长出来，左边的文字跟着平滑往左挪 */}
+        <Box sx={{ flexShrink: 0, width: !dockOpen && onOpenDock ? 26 : 0, ml: !dockOpen && onOpenDock ? 0.3 : 0, overflow: 'hidden', display: 'flex', justifyContent: 'center', transition: 'width .2s cubic-bezier(.2,.8,.2,1), margin .2s cubic-bezier(.2,.8,.2,1)' }}>
+          <Tooltip title="展开终端"><IconButton size="small" tabIndex={dockOpen ? -1 : 0} onClick={onOpenDock} sx={{ p: 0.15 }}><KeyboardArrowUpRounded sx={{ fontSize: 17 }} /></IconButton></Tooltip>
+        </Box>
       </Box>
     </Box>
   )

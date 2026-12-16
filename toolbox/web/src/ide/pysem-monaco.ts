@@ -2,7 +2,7 @@
 // 文件按需通过 SFTP 读（已经打开的标签优先用编辑器里的内容，包括没保存的改动）。
 import { api } from '../bridge'
 import { monaco } from './monaco'
-import { type Info, type IO, type Loc, PyEngine } from './pysem'
+import { type Info, type IO, type Loc, PyEngine, type SemType } from './pysem'
 
 const engines = new Map<string, PyEngine>()
 const openers = new Map<string, (path: string, line: number, col: number) => void>()
@@ -52,6 +52,10 @@ function markdown(i: Info, here: string): monaco.IMarkdownString {
   return { value: parts.join('\n\n'), supportHtml: true }
 }
 
+// 语义着色：库名 / 类 / 函数 / 方法各一个类型，颜色在编辑器主题里定（editor-panel.tsx 的 majing-dark / majing-light）
+const SEM_TYPES: SemType[] = ['namespace', 'class', 'function', 'method']
+const SEM_LEGEND = { tokenTypes: SEM_TYPES as string[], tokenModifiers: ['defaultLibrary'] }
+
 let installed = false
 export function installPython() {
   if (installed) return
@@ -77,6 +81,23 @@ export function installPython() {
       if (!r?.info) return null
       return { range: new monaco.Range(pos.lineNumber, r.word.start, pos.lineNumber, r.word.end), contents: [markdown(r.info, path)] }
     },
+  })
+  monaco.languages.registerDocumentSemanticTokensProvider('python', {
+    getLegend: () => SEM_LEGEND,
+    async provideDocumentSemanticTokens(model) {
+      if (model.uri.scheme !== 'remote') return null
+      const { alias, path } = parse(model)
+      const toks = await engineOf(alias).semantic(path, model.getValue()).catch(() => [])
+      const data: number[] = []
+      let pl = 0, pc = 0
+      for (const t of toks) {
+        const dl = t.line - pl
+        data.push(dl, dl === 0 ? t.col - pc : t.col, t.len, SEM_TYPES.indexOf(t.type), t.lib ? 1 : 0)
+        pl = t.line; pc = t.col
+      }
+      return { data: new Uint32Array(data) }
+    },
+    releaseDocumentSemanticTokens() {},
   })
   // 跳到别的文件：交给编辑器面板（它负责开标签页、定位、记住来路）
   monaco.editor.registerEditorOpener({

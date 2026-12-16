@@ -17,7 +17,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 
 // 可拖的分隔条。
 // onDrag = 每次移动的增量；onDragTotal = 从按下到现在的总位移（做“卡住再拽才收起”用），回调里的 stop() 可以立刻结束这次拖动。
-function Splitter({ dir, onDrag, onDragStart, onDragTotal }: { dir: 'v' | 'h'; onDrag?: (d: number) => void; onDragStart?: () => void; onDragTotal?: (total: number, stop: () => void) => void }) {
+function Splitter({ dir, onDrag, onDragStart, onDragTotal }: { dir: 'v' | 'h'; onDrag?: (d: number) => void; onDragStart?: () => void; onDragTotal?: (total: number, stop: () => void, abs: number) => void }) {
   const down = (e: React.MouseEvent) => {
     e.preventDefault()
     onDragStart?.()
@@ -25,7 +25,7 @@ function Splitter({ dir, onDrag, onDragStart, onDragTotal }: { dir: 'v' | 'h'; o
     const start = at(e)
     let last = start
     const stop = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', stop); document.body.style.cursor = '' }
-    const move = (m: MouseEvent) => { const p = at(m); onDrag?.(p - last); last = p; onDragTotal?.(p - start, stop) }
+    const move = (m: MouseEvent) => { const p = at(m); onDrag?.(p - last); last = p; onDragTotal?.(p - start, stop, p) }
     document.body.style.cursor = dir === 'v' ? 'col-resize' : 'row-resize'
     window.addEventListener('mousemove', move); window.addEventListener('mouseup', stop)
   }
@@ -40,7 +40,7 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
 }) {
   const [exW, setExW] = useState(preview ? 164 : 250)
   const [exOpen, setExOpen] = useState(true)
-  const exStartW = useRef(0)
+  const exOpenRef = useRef(true)
   const [dockH, setDockH] = useState<number | undefined>(preview ? undefined : 280)
   const [dockOpen, setDockOpen] = useState(true)
   const [req, setReq] = useState<OpenReq>(initialFile ? { path: initialFile, n: 0 } : null)
@@ -49,6 +49,17 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
   const nt = useRef(0)
   const wrap = useRef<HTMLDivElement>(null)
   const [tabsEl, setTabsEl] = useState<HTMLElement | null>(null)       // 终端会话标签放在面板标题行的右侧
+
+  exOpenRef.current = exOpen
+  // 拖分隔条改文件栏宽度：鼠标位置（减去面板左边）就是想要的宽度。
+  // 宽度 ≥ 160 跟着鼠标走；比 160 窄但没超过 70 像素的“卡住”区保持 160；再往左就收起。
+  // 收起后按住分隔条往右拽，拽出一点就弹出来，接着往外拽还能一路拉宽（不用松手）。
+  const exDrag = (abs: number) => {
+    const w = abs - (wrap.current?.getBoundingClientRect().left ?? 0)
+    if (w >= MIN_EX) { if (!exOpenRef.current) { exOpenRef.current = true; setExOpen(true) } setExW(Math.min(w, MAX_EX)) }
+    else if (w > MIN_EX - COLLAPSE_PULL) { if (!exOpenRef.current) { exOpenRef.current = true; setExOpen(true) } setExW(MIN_EX) }
+    else if (exOpenRef.current) { exOpenRef.current = false; setExOpen(false) }
+  }
 
   const startFolder = initialFile?.slice(0, initialFile.lastIndexOf('/'))
   const termVisible = active && dockOpen
@@ -63,14 +74,7 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
       <Box sx={{ flex: `0 0 ${exW}px`, minWidth: 0, borderRight: 0, bgcolor: 'background.paper', display: exOpen ? 'block' : 'none' }}>
         <Explorer alias={alias} compact={preview} startFolder={startFolder} cloudPath={info?.cloudPath} active={active && exOpen} onOpen={(p) => setReq({ path: p, n: ++n.current })} onTerm={(d) => { setDockOpen(true); setTermReq({ dir: d, n: ++nt.current }) }} onResult={(ok, conn, err) => onResult?.(alias, ok, conn, err)} />
       </Box>
-      {exOpen
-        ? <Splitter dir="v" onDragStart={() => { exStartW.current = exW }} onDragTotal={(t, stop) => {
-          const raw = exStartW.current + t
-          if (raw >= MIN_EX) setExW(Math.min(raw, MAX_EX))
-          else if (raw > MIN_EX - COLLAPSE_PULL) setExW(MIN_EX)                  // 卡在最窄，不动
-          else { stop(); setExOpen(false) }                                      // 再往左拽过了阈值：收起
-        }} />
-        : <Splitter dir="v" onDragTotal={(t, stop) => { if (t > COLLAPSE_PULL) { stop(); setExOpen(true) } }} />}
+      <Splitter dir="v" onDragTotal={(_t, _stop, abs) => exDrag(abs)} />
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         <Box sx={{ flex: 1, minHeight: 80, bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
           <Suspense fallback={<Box sx={{ p: 3, display: 'flex', gap: 1, alignItems: 'center', color: 'text.secondary' }}><CircularProgress size={16} />正在加载编辑器…</Box>}>

@@ -34,6 +34,11 @@ interface T { sym?: Sym; mod?: Mod; inst?: Sym; ext?: string; local?: { name: st
 
 const KEYWORDS = new Set(['False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue', 'def', 'del', 'elif', 'else', 'except', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal', 'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield'])
 
+export type SemType = 'namespace' | 'class' | 'function' | 'method'
+export interface SemTok { line: number; col: number; len: number; type: SemType; lib?: boolean }       // line/col 从 0 开始；lib = Python 自带（print、int…）
+const BUILTIN_FUNCS = new Set(['print', 'len', 'range', 'enumerate', 'zip', 'map', 'filter', 'sorted', 'reversed', 'sum', 'min', 'max', 'abs', 'round', 'pow', 'divmod', 'isinstance', 'issubclass', 'hasattr', 'getattr', 'setattr', 'delattr', 'callable', 'id', 'hash', 'iter', 'next', 'open', 'input', 'format', 'repr', 'ascii', 'chr', 'ord', 'bin', 'hex', 'oct', 'any', 'all', 'vars', 'dir', 'globals', 'locals', 'eval', 'exec', 'compile', 'super', 'property', 'staticmethod', 'classmethod'])
+const BUILTIN_CLASSES = new Set(['int', 'float', 'str', 'bool', 'list', 'dict', 'set', 'tuple', 'frozenset', 'bytes', 'bytearray', 'object', 'type', 'complex', 'slice', 'memoryview', 'Exception', 'BaseException', 'ValueError', 'TypeError', 'KeyError', 'IndexError', 'RuntimeError', 'AttributeError', 'ImportError', 'OSError', 'IOError', 'FileNotFoundError', 'StopIteration', 'NotImplementedError', 'AssertionError', 'ZeroDivisionError', 'KeyboardInterrupt', 'NameError', 'OverflowError', 'MemoryError', 'SystemExit'])
+
 // ---------------------------------------------------------------- 词法：把源码切成“逻辑行”（括号里的换行合并，字符串内容抹掉，三引号字符串单独当文档串）
 function scan(text: string): LL[] {
   const lines = text.split(/\r?\n/)
@@ -237,6 +242,33 @@ function parse(path: string, text: string): Mod {
 function rhsOf(joined: string, lhs: string): string {
   const i = joined.indexOf('=', joined.indexOf(lhs) + lhs.length)
   return i < 0 ? '' : joined.slice(i + 1).trim().slice(0, 300)
+}
+
+// 把字符串内容和注释换成空格（长度、换行不变），语义着色只看真正的代码
+function maskSource(text: string): string[] {
+  const out: string[] = []
+  let triple: string | null = null
+  for (const raw of text.split(/\r?\n/)) {
+    let r = '', i = 0
+    while (i < raw.length) {
+      if (triple) {
+        const j = raw.indexOf(triple, i)
+        if (j < 0) { r += ' '.repeat(raw.length - i); i = raw.length; break }
+        r += ' '.repeat(j + 3 - i); i = j + 3; triple = null; continue
+      }
+      const ch = raw[i]
+      if (ch === '#') { r += ' '.repeat(raw.length - i); break }
+      if (ch === '"' || ch === "'") {
+        if (raw.startsWith(ch + ch + ch, i)) { triple = ch + ch + ch; r += '   '; i += 3; continue }
+        let j = i + 1
+        while (j < raw.length && raw[j] !== ch) { if (raw[j] === '\\') j++; j++ }
+        const end = Math.min(j + 1, raw.length); r += ' '.repeat(end - i); i = end; continue
+      }
+      r += ch; i++
+    }
+    out.push(r)
+  }
+  return out
 }
 
 const dirname = (p: string) => { const i = p.lastIndexOf('/'); return i <= 0 ? '/' : p.slice(0, i) }
@@ -455,6 +487,94 @@ export class PyEngine {
     for (let i = 1; t && i < parts.length; i++) t = await this.member(t, parts[i])
     if (!t) return { word, def: null, info: null }
     return this.result(t, mod, word, w.word)
+  }
+
+  // ---------------------------------------------------------------- 语义着色：库名、类、函数、方法各给一个类型，界面按类型上色
+  async semantic(path: string, text: string, budgetMs = 5000): Promise<SemTok[]> {
+    let mod: Mod
+    if (this.cur && this.cur.path === path && this.cur.text === text) mod = this.cur.mod
+    else { mod = parse(path, text); this.cur = { path, text, mod } }
+    if (mod.lines.length > 4000) return []
+    const masked = maskSource(text)
+    const out: SemTok[] = []
+    const deadline = Date.now() + budgetMs
+    const re = /[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*/g
+    const cap = (n: string) => /^[A-Z]/.test(n) && /[a-z]/.test(n)
+    for (let li = 0; li < masked.length; li++) {
+      const ln = masked[li], lineNo = li + 1
+      if (!/[A-Za-z_]/.test(ln)) continue
+      const isImport = /^\s*import\s/.test(ln)
+      const defM = /^\s*(?:async\s+)?(def|class)\s+([A-Za-z_]\w*)/.exec(ln)
+      let scopes: Sym[] | null = null
+      let m: RegExpExecArray | null
+      re.lastIndex = 0
+      while ((m = re.exec(ln))) {
+        const start = m.index
+        const before = ln.slice(0, start)
+        const prev = start > 0 ? ln[start - 1] : ''
+        if (prev === '.' && !/^\s*from\s+\.+$/.test(before)) continue          // 接在 ) ] 后面的 .xxx，没法知道是谁的成员
+        if (/\d/.test(prev)) continue
+        const parts = m[0].split('.')
+        if (KEYWORDS.has(parts[0])) continue
+        const nextCh = (pos: number) => { let k = pos; while (k < ln.length && ln[k] === ' ') k++; return ln[k] || '' }
+        // 函数调用里的关键字参数（f(x=1)）：x 不是变量
+        if (parts.length === 1 && nextCh(start + m[0].length) === '=' && ln[ln.indexOf('=', start) + 1] !== '=' && /[(,]\s*$/.test(before)) continue
+        const push = (idx: number, type: SemType | null, lib = false) => {
+          if (!type) return
+          let col = start
+          for (let k = 0; k < idx; k++) col += parts[k].length + 1
+          out.push({ line: li, col, len: parts[idx].length, type, lib: lib || undefined })
+        }
+        // import 语句：路径上每一段都是模块；from X import … 的 X 同理
+        if (isImport || /^\s*from\s+\.*$/.test(before)) { parts.forEach((_, i) => push(i, 'namespace')); continue }
+        // def / class 的名字
+        if (defM && defM[2] === parts[0] && start === defM[0].length - defM[2].length) {
+          const sc = mod.scopes.find((x) => x.line === lineNo && x.name === defM[2])
+          push(0, defM[1] === 'class' ? 'class' : sc?.owner ? 'method' : 'function')
+          continue
+        }
+        const endPos = (i: number) => { let p = start; for (let k = 0; k <= i; k++) p += parts[k].length + (k < i ? 1 : 0); return p }
+        const isCall = (i: number) => nextCh(endPos(i)) === '('
+        if (Date.now() > deadline) {                                        // 超时了：只认本文件的 import 名字，别再去读服务器
+          const im = mod.byName.get(parts[0])
+          if (im?.kind === 'import') { push(0, 'namespace'); for (let i = 1; i < parts.length; i++) push(i, isCall(i) ? (cap(parts[i]) ? 'class' : 'function') : cap(parts[i]) ? 'class' : i < parts.length - 1 ? 'namespace' : null) }
+          continue
+        }
+        scopes ||= this.enclosing(mod, lineNo)
+        let t = await this.head(mod, scopes, parts[0], lineNo).catch(() => null)
+        let lib = false
+        if (t) {
+          push(0, this.semOf(t, isCall(0)))
+          lib = !!(t.ext || (t.mod && (!t.sym || t.sym.kind === 'import')))
+        } else {
+          if (BUILTIN_FUNCS.has(parts[0])) push(0, 'function', true)
+          else if (BUILTIN_CLASSES.has(parts[0])) push(0, 'class', true)
+        }
+        for (let i = 1; i < parts.length; i++) {
+          const nt: T | null = t ? await this.member(t, parts[i]).catch(() => null) : null
+          if (nt) { push(i, this.semOf(nt, isCall(i))); t = nt; lib = !!(nt.ext || (nt.mod && (!nt.sym || nt.sym.kind === 'import'))) }
+          else if (lib) {                                                    // 库里没找到源码的成员：按写法猜（大写开头=类，后面跟括号=函数，中间的=子模块）
+            push(i, isCall(i) ? (cap(parts[i]) ? 'class' : 'function') : cap(parts[i]) ? 'class' : i < parts.length - 1 ? 'namespace' : null)
+            t = null
+          } else { t = null }
+        }
+      }
+    }
+    return out
+  }
+  private semOf(t: T, call: boolean): SemType | null {
+    if (t.ext) {
+      const last = t.ext.split('.').pop() || ''
+      if (/^[A-Z]/.test(last) && /[a-z]/.test(last)) return 'class'
+      return call ? 'function' : 'namespace'
+    }
+    if (t.mod && (!t.sym || t.sym.kind === 'import')) return 'namespace'
+    if (t.local) return null
+    const s = t.sym
+    if (!s) return null
+    if (s.kind === 'class') return 'class'
+    if (s.kind === 'def') return s.owner ? 'method' : 'function'
+    return null
   }
 
   private result(t: T, mod: Mod, word: { start: number; end: number }, name: string): Result {

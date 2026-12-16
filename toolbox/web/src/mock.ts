@@ -544,7 +544,10 @@ export const mock: any = {
   open_terminal: () => ({ ok: true }),
   open_vscode: async (alias: string, _path?: string) => {
     ;(async () => {
-      for (const [pct, text] of [[0, '正在检查环境…'], [30, '正在下载 Windows 服务端（x64）…'], [70, '正在上传到主机…'], [100, '环境没问题，正在打开 VS Code…']] as [number, string][]) { emitLocal('vsc:progress', { alias, step: 'x', pct, text }); await sleep(700) }
+      const steps: [string, number, string][] = [['check', 0, '正在检查 ' + alias + ' 的环境…'], ['check', 30, '本机 VS Code 1.150.0，正在连接 ' + alias + '…'],
+        ['download', 0, '正在下载（x64）…'], ['download', 50, '正在下载 95 / 190 MB'], ['download', 100, '正在下载 190 / 190 MB'],
+        ['upload', 0, '正在上传到 ' + alias + '…'], ['upload', 60, '正在上传 114 / 190 MB'], ['extract', 0, '正在服务器上解压…'], ['verify', 90, '正在确认服务端能运行…'], ['launch', 100, '环境没问题，正在打开 VS Code…']]
+      for (const [step, pct, text] of steps) { emitLocal('vsc:progress', { alias, step, pct, text }); await sleep(800) }
       emitLocal('vsc:open', { alias, ok: true })
     })()
     return { ok: true, pending: true }

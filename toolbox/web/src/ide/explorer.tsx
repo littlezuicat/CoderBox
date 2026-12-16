@@ -276,7 +276,9 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     const picked: Item[] = sel.has(path) ? selItems() : [{ path, name: ent.name, dir: ent.dir }]
     const finish = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); clearTimeout(hoverT); setDropOn(''); setGhost(null); dragging.current = false; document.body.style.cursor = '' }
     const dirAt = (x: number, y: number) => {
-      const el = document.elementFromPoint(x, y)?.closest('[data-exrow]') as HTMLElement | null
+      const at = document.elementFromPoint(x, y)
+      const el = at?.closest('[data-exrow]') as HTMLElement | null
+      if (!el && at && box.current?.contains(at) && at.closest('[data-exblank]')) return root       // 松在文件树下面的空白处 = 移到最外层（根文件夹）
       if (!el || !box.current?.contains(el)) return ''
       const p = el.getAttribute('data-exrow') || ''
       return el.getAttribute('data-dir') === '1' ? p : parentOf(p)       // 悬停在文件上 = 它所在的文件夹
@@ -531,7 +533,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
       </Box>}
       {prog ? <LinearProgress variant={prog.total ? 'determinate' : 'indeterminate'} value={pct} sx={{ height: 2, flexShrink: 0 }} />
         : (root && (busy.size > 0 || work)) && <LinearProgress sx={{ height: 2, flexShrink: 0 }} />}
-      <Box onClick={(e) => { if (e.target === e.currentTarget) { setSel(new Set()); anchor.current = ''; box.current?.focus() } }} sx={{ flex: 1, minHeight: 0, overflow: 'auto', pb: 1 }}>   {/* 点空白处 = 取消选中，新建/粘贴就落在最外层 */}
+      <Box data-exblank="1" onClick={(e) => { if (e.target === e.currentTarget) { setSel(new Set()); anchor.current = ''; box.current?.focus() } }} sx={{ flex: 1, minHeight: 0, overflow: 'auto', pb: 1 }}>   {/* 点空白处 = 取消选中，新建/粘贴就落在最外层 */}
         {!root && (initBusy || sftpProg) ? (
           <Box sx={{ px: 2, py: 4, display: 'flex', flexDirection: 'column', gap: 1 }}>
             <LinearProgress variant={sftpProg?.pct ? 'determinate' : 'indeterminate'} value={sftpProg?.pct || 0} sx={{ borderRadius: 1, height: 5 }} />

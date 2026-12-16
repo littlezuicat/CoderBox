@@ -3364,7 +3364,7 @@ class Api:
         return True
 
     def _update_loop(self):
-        # 每次启动仅检查更新并弹出更新确认弹窗，不再静默自动下载/重启
+        # 每次启动检查一次更新：有新版只在顶栏版本号处提示（用户点它才弹确认窗），不静默下载/重启
         time.sleep(2.5)
         if not self._update_pending:
             self._update_check_once(False)
@@ -3401,9 +3401,10 @@ class Api:
                 return
             if release:
                 text = "macOS 新版 v%s 可下载" % release["version"]
-                self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"]})
+                self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"], "version": release["version"]})
                 self._mac_update_notified = release["version"]
-                self._emit("update:mac-release", {"text": text, "url": release["release_url"]})
+                if manual:                               # 启动时自动检查只在顶栏版本号处提示；用户点“检查更新”才弹
+                    self._emit("update:mac-release", {"text": text, "url": release["release_url"]})
                 return
             if info or feed_error:
                 if manual:
@@ -3419,9 +3420,10 @@ class Api:
                 return
             if release:
                 text = "Linux 新版 v%s 可下载" % release["version"]
-                self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"]})
+                self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"], "version": release["version"]})
                 self._mac_update_notified = release["version"]
-                self._emit("update:mac-release", {"text": text, "url": release["release_url"]})
+                if manual:                               # 启动时自动检查只在顶栏版本号处提示；用户点“检查更新”才弹
+                    self._emit("update:mac-release", {"text": text, "url": release["release_url"]})
                 return
             if info or feed_error:
                 if manual:
@@ -3454,7 +3456,8 @@ class Api:
             "text": "有新版 v%s" % info.version,
         }
         self._emit("update:state", payload)
-        self._emit("update:prompt", payload)
+        if manual:
+            self._emit("update:prompt", payload)         # 启动时自动检查只在版本号那里提示，不弹窗；用户自己点“检查更新”才弹
 
     def _update_install_once(self):
         if not self._upd_lock.acquire(blocking=False):

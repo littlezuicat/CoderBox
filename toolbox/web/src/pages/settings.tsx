@@ -4,7 +4,6 @@ import PaletteOutlined from '@mui/icons-material/PaletteOutlined'
 import CodeOutlined from '@mui/icons-material/CodeOutlined'
 import ChevronRightRounded from '@mui/icons-material/ChevronRightRounded'
 import FolderOutlined from '@mui/icons-material/FolderOutlined'
-import InfoOutlined from '@mui/icons-material/InfoOutlined'
 import BugReportOutlined from '@mui/icons-material/BugReportOutlined'
 import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined'
 import OpenInNew from '@mui/icons-material/OpenInNew'
@@ -377,15 +376,6 @@ export default function SettingsPage({ pref, setPref, version }: { pref: 'light'
           <EditorSettingsDialog open={edOpen} onClose={() => setEdOpen(false)} />
           <DownloadCard />
           <LogCard />
-          <EnhancedCard title="关于" icon={<InfoOutlined />}>
-            <Row label="码境工具箱"><Typography>v{version}</Typography></Row>
-            <Button variant="outlined" size="small" sx={{ ...rounded, alignSelf: 'flex-start', mt: 0.5 }} onClick={() => { waiting.current = true; setUpd('正在检查…'); api.update_check() }}>检查更新</Button>
-            {updateUrl && <Button size="small" sx={{ alignSelf: 'flex-start' }} onClick={() => api.open_url(updateUrl)}>打开 macOS 下载页</Button>}
-            {upd && <Typography variant="caption" sx={{ mt: 1 }}>{upd}</Typography>}
-            <Button size="small" sx={{ ...rounded, alignSelf: 'flex-start' }} onClick={() => api.open_url('https://github.com/rustdesk/rustdesk')}>
-              RustDesk（AGPL-3.0）
-            </Button>
-          </EnhancedCard>
         </Box>
       </Box>
     </BasePage>

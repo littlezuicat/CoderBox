@@ -13,6 +13,7 @@ import { StatStrip, type SysInfo } from '../components/sysinfo-bar'
 import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
 import { getPrefs, monacoOptions, monacoTheme } from './editor-prefs'
+import { getCached, isCacheable, putCached } from './file-cache'
 import { installPython, setJumpHandler } from './pysem-monaco'
 import { CsvView, freePreview, isCsv, isMarkdown, type Loaded, loadPreview, MdView, PreviewView, type PKind, previewKind } from './preview'
 
@@ -29,6 +30,7 @@ type F = {
   error?: string
   loadId?: number
   timer?: number
+  applying?: boolean          // 正在把服务器上的新内容套进编辑器（这时的“修改”不是用户改的，不要触发自动保存）
 }
 // 深色主题：vs-dark 自带的底色是接近纯黑的 #1e1e1e，和界面的深灰蓝（面板色 #282A36）不搭，这里换成面板色
 monaco.editor.defineTheme('majing-dark', {
@@ -131,10 +133,12 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
     if (ver === f.saved) return true
     f.saving = true; f.saveErr = ''; bump(); say('正在保存…')
     let r: any
-    try { r = await api.ssh_write_file(alias, path, f.model.getValue(), f.enc) } catch (e) { r = { ok: false, error: String(e) } }
+    const text = f.model.getValue()
+    try { r = await api.ssh_write_file(alias, path, text, f.enc) } catch (e) { r = { ok: false, error: String(e) } }
     f.saving = false
     if (!r.ok) { f.saveErr = r.error || '保存失败'; bump(); say(f.saveErr); return false }
     f.saved = ver; f.saveErr = ''; syncTabs(); bump(); say(`已保存 ${base(path)}`)
+    if (isCacheable(base(path))) putCached(alias, path, { text, enc: f.enc, size: text.length, mtime: Date.now() / 1000 })
     if (files.current.get(path) === f && f.model.getAlternativeVersionId() !== f.saved) { f.timer = window.setTimeout(() => saveFile(path), 600) }      // 保存的过程中又改了
     return true
   }
@@ -207,6 +211,33 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       })
       return
     }
+    const build = (text: string, encoding: string) => {
+      const model = monaco.editor.createModel(text, langOf(path), monaco.Uri.parse(`remote://${alias}${path}`))
+      model.updateOptions({ tabSize: getPrefs().tabSize })
+      const f: F = { model, kind: 'text', enc: encoding, saved: model.getAlternativeVersionId(), loadId: lid }
+      model.onDidChangeContent(() => { if (files.current.get(path)?.applying) return; syncTabs(); autoSave(path) })
+      files.current.set(path, f)
+      if (curRef.current === path) show(path)
+      bump(); say(`${base(path)} · ${encoding}`)
+    }
+    const cacheable = isCacheable(base(path))
+    const cached = cacheable ? getCached(alias, path) : undefined
+    if (cached) {
+      // 小文件有缓存：先用缓存秒开，再悄悄读一遍服务器上的最新内容；内容变了而且用户还没改过，就换成新的（光标、滚动位置保留）
+      build(cached.text, cached.enc)
+      api.ssh_read_file(alias, path).then((r: any) => {
+        if (!r?.ok || typeof r.text !== 'string') return
+        putCached(alias, path, { text: r.text, enc: r.encoding || cached.enc, size: r.size ?? r.text.length, mtime: r.mtime ?? 0 })
+        const cur = files.current.get(path)
+        if (!cur?.model || cur.model.getAlternativeVersionId() !== cur.saved || r.text === cur.model.getValue()) return
+        const isCur = curRef.current === path
+        const view = isCur ? ed.current?.saveViewState() : cur.view
+        cur.applying = true; cur.model.setValue(r.text); cur.applying = false
+        cur.saved = cur.model.getAlternativeVersionId(); cur.enc = r.encoding || cur.enc; syncTabs()
+        if (isCur && view) ed.current?.restoreViewState(view); else cur.view = view
+      }).catch(() => { /* 校对失败就继续用缓存里的 */ })
+      return
+    }
     api.ssh_read_file(alias, path).then((r: any) => {
       const curEntry = files.current.get(path)
       if (!curEntry || curEntry.loadId !== lid) return
@@ -216,13 +247,8 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
         bump(); say(msg)
         return
       }
-      const model = monaco.editor.createModel(r.text, langOf(path), monaco.Uri.parse(`remote://${alias}${path}`))
-      model.updateOptions({ tabSize: getPrefs().tabSize })
-      const f: F = { model, kind: 'text', enc: r.encoding, saved: model.getAlternativeVersionId(), loadId: lid }
-      model.onDidChangeContent(() => { syncTabs(); autoSave(path) })
-      files.current.set(path, f)
-      if (curRef.current === path) show(path)
-      bump(); say(`${base(path)} · ${r.encoding}`)
+      if (cacheable) putCached(alias, path, { text: r.text, enc: r.encoding, size: r.size ?? r.text.length, mtime: r.mtime ?? 0 })
+      build(r.text, r.encoding)
     }).catch((err: any) => {
       const curEntry = files.current.get(path)
       if (!curEntry || curEntry.loadId !== lid) return

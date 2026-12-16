@@ -368,9 +368,9 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     }
   }
   const editRow = (depth: number, isDir: boolean, key: string) => edit && (
-    <Box key={key} sx={{ display: 'flex', alignItems: 'center', height: 24, pl: `${6 + depth * 12}px`, pr: 1, fontSize: 13 }}>
-      <Box sx={{ width: 18, flexShrink: 0, display: 'flex' }}>{isDir ? <ChevronRightRounded sx={{ fontSize: 18 }} /> : null}</Box>
-      {isDir ? <FolderGlyph /> : <FileIcon name={edit.text || 'x'} dark={dark} />}
+    <Box key={key} sx={{ display: 'flex', alignItems: 'center', height: 21, pl: `${4 + depth * 10}px`, pr: 1, fontSize: 12 }}>
+      <Box sx={{ width: 14, flexShrink: 0, display: 'flex' }}>{isDir ? <ChevronRightRounded sx={{ fontSize: 15 }} /> : null}</Box>
+      {isDir ? <FolderGlyph size={17} mr={0.4} /> : <FileIcon name={edit.text || 'x'} dark={dark} size={17} mr={0.4} />}
       <Tooltip open={!!edit.err} title={edit.err || ''} placement="bottom-start" arrow>
         <InputBase autoFocus value={edit.text} spellCheck={false} onChange={(e) => setEdit((x) => x && { ...x, text: e.target.value, err: undefined })}
           onFocus={(e) => { const v = e.target.value, dot = v.lastIndexOf('.'); e.target.setSelectionRange(0, edit.kind === 'rename' && !isDir && dot > 0 ? dot : v.length) }}
@@ -507,24 +507,24 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
           {ghost.n > 1 && <Box component="span" sx={{ ml: 0.3, px: 0.7, minWidth: 18, textAlign: 'center', borderRadius: 9, bgcolor: 'primary.main', color: 'primary.contrastText', fontSize: 11.5, fontWeight: 700, lineHeight: '18px' }}>{ghost.n}</Box>}
         </Box>
       )}
-      <Box sx={{ display: 'flex', alignItems: 'center', px: compact ? 0.5 : 0.75, height: 34, flexShrink: 0,
+      <Box sx={{ display: 'flex', alignItems: 'center', px: compact ? 0.5 : 0.6, height: 30, flexShrink: 0,
         ...(compact && { '& .MuiIconButton-root': { p: 0.375 }, '& .MuiSvgIcon-root': { fontSize: 15 } }) }}>
-        <Typography sx={{ fontSize: 12.5, fontWeight: 700, pl: 0.75, letterSpacing: 0.3, color: 'text.secondary' }}>文件</Typography>
+        <Typography sx={{ fontSize: 11.5, fontWeight: 700, pl: 0.75, letterSpacing: 0.3, color: 'text.secondary' }}>文件</Typography>
         <Box sx={{ flex: 1 }} />
-        <Tooltip title="打开文件夹"><span><IconButton size="small" disabled={!root} onClick={() => setPicker(true)}><FolderOpenOutlined sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
+        <Tooltip title="打开文件夹"><span><IconButton size="small" disabled={!root} onClick={() => setPicker(true)}><FolderOpenOutlined sx={{ fontSize: 15 }} /></IconButton></span></Tooltip>
         {compact ? (
           <Tooltip title="文件操作"><span><IconButton size="small" aria-label="文件操作" disabled={!root} onClick={(e) => {
             const button = e.currentTarget.getBoundingClientRect()
             setMenu({ x: button.left, y: button.bottom })
           }}><MoreHorizRounded /></IconButton></span></Tooltip>
         ) : <>
-          <Tooltip title="新建文件"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('file')}><NewFileIcon sx={{ fontSize: 18 }} /></IconButton></span></Tooltip>
-          <Tooltip title="新建文件夹"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('dir')}><NewFolderIcon sx={{ fontSize: 18 }} /></IconButton></span></Tooltip>
+          <Tooltip title="新建文件"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('file')}><NewFileIcon sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>
+          <Tooltip title="新建文件夹"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('dir')}><NewFolderIcon sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>
         </>}
-        <Tooltip title="刷新"><span><IconButton size="small" disabled={initBusy} onClick={() => (root ? open.forEach((p) => refresh(p)) : loadRoot())}><RefreshRounded sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
+        <Tooltip title="刷新"><span><IconButton size="small" disabled={initBusy} onClick={() => (root ? open.forEach((p) => refresh(p)) : loadRoot())}><RefreshRounded sx={{ fontSize: 15 }} /></IconButton></span></Tooltip>
       </Box>
-      {root && <Box data-exrow={root} data-dir="1" onClick={() => toggle(root)} sx={{ outline: dropOn === root ? '1px solid' : 'none', outlineColor: 'primary.main', outlineOffset: -1, display: 'flex', alignItems: 'center', px: 0.8, height: 24, flexShrink: 0, cursor: 'pointer', fontSize: 12.5, fontWeight: 700, '&:hover': { bgcolor: 'action.hover' } }}>
-        {open.has(root) ? <ExpandMoreRounded sx={{ fontSize: 18 }} /> : <ChevronRightRounded sx={{ fontSize: 18 }} />}<span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{baseOf(root).toUpperCase()}</span>
+      {root && <Box data-exrow={root} data-dir="1" onClick={() => toggle(root)} sx={{ outline: dropOn === root ? '1px solid' : 'none', outlineColor: 'primary.main', outlineOffset: -1, display: 'flex', alignItems: 'center', px: 0.6, height: 22, flexShrink: 0, cursor: 'pointer', fontSize: 11.5, fontWeight: 700, '&:hover': { bgcolor: 'action.hover' } }}>
+        {open.has(root) ? <ExpandMoreRounded sx={{ fontSize: 15 }} /> : <ChevronRightRounded sx={{ fontSize: 15 }} />}<span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{baseOf(root).toUpperCase()}</span>
       </Box>}
       {prog ? <LinearProgress variant={prog.total ? 'determinate' : 'indeterminate'} value={pct} sx={{ height: 2, flexShrink: 0 }} />
         : (root && (busy.size > 0 || work)) && <LinearProgress sx={{ height: 2, flexShrink: 0 }} />}
@@ -545,10 +545,10 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
         {view.map((v, vi) => 'edit' in v ? editRow(v.depth, edit?.kind === 'dir', 'edit' + vi) : (edit?.kind === 'rename' && edit.dir === parentOf(v.path) && edit.old === v.ent.name) ? editRow(v.depth, v.ent.dir, v.path) : (({ path, ent, depth }) => (
           <Box key={path} data-exrow={path} data-dir={ent.dir ? '1' : '0'} onClick={(e) => clickRow(e, path, ent)} onMouseDown={(e) => startDrag(e, path, ent)}
             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); box.current?.focus(); if (!sel.has(path)) { setSel(new Set([path])); anchor.current = path } setMenu({ x: e.clientX, y: e.clientY }) }}
-            sx={{ display: 'flex', alignItems: 'center', height: 24, pl: `${6 + depth * 12}px`, pr: 1, cursor: 'pointer', userSelect: 'none', fontSize: 13, bgcolor: sel.has(path) ? 'action.selected' : 'transparent', outline: dropOn && ent.dir && dropOn === path ? '1px solid' : 'none', ...(dropOn && ent.dir && dropOn === path ? { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.16) } : {}), outlineColor: 'primary.main', outlineOffset: -1, '&:hover': { bgcolor: sel.has(path) ? 'action.selected' : 'action.hover' },
+            sx={{ display: 'flex', alignItems: 'center', height: 21, pl: `${4 + depth * 10}px`, pr: 1, cursor: 'pointer', userSelect: 'none', fontSize: 12, bgcolor: sel.has(path) ? 'action.selected' : 'transparent', outline: dropOn && ent.dir && dropOn === path ? '1px solid' : 'none', ...(dropOn && ent.dir && dropOn === path ? { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.16) } : {}), outlineColor: 'primary.main', outlineOffset: -1, '&:hover': { bgcolor: sel.has(path) ? 'action.selected' : 'action.hover' },
               opacity: ghost?.paths.has(path) || (CLIP?.cut && CLIP.alias === alias && CLIP.items.some((i) => i.path === path)) ? 0.5 : 1 }}>
-            <Box sx={{ width: 18, flexShrink: 0, display: 'flex' }}>{ent.dir ? (open.has(path) ? <ExpandMoreRounded sx={{ fontSize: 18 }} /> : <ChevronRightRounded sx={{ fontSize: 18 }} />) : null}</Box>
-            {ent.dir ? <FolderGlyph /> : <FileIcon name={ent.name} dark={dark} />}
+            <Box sx={{ width: 14, flexShrink: 0, display: 'flex' }}>{ent.dir ? (open.has(path) ? <ExpandMoreRounded sx={{ fontSize: 15 }} /> : <ChevronRightRounded sx={{ fontSize: 15 }} />) : null}</Box>
+            {ent.dir ? <FolderGlyph size={17} mr={0.4} /> : <FileIcon name={ent.name} dark={dark} size={17} mr={0.4} />}
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ent.name}</span>
             {busy.has(path) && <Box sx={{ ml: 'auto', width: 10, height: 10, borderRadius: '50%', border: 2, borderColor: 'primary.main', borderTopColor: 'transparent', animation: 'spin 0.8s linear infinite', '@keyframes spin': { to: { transform: 'rotate(360deg)' } } }} />}
           </Box>

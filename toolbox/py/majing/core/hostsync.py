@@ -13,6 +13,7 @@
 """
 import base64
 import hashlib
+import random
 import json
 import logging
 import os
@@ -294,16 +295,23 @@ def _req(method, body=None, token=None):
     tok = token or account.token()
     if not tok:
         raise HostSyncError("还没有登录码境账号。")
-    try:
-        r = requests.request(
-            method,
-            auto_url(),
-            json=body,
-            timeout=20,
-            headers={"Authorization": "Bearer " + tok, "User-Agent": "MajingToolbox/" + APP_VERSION, "Accept": "application/json"},
-        )
-    except requests.RequestException:
-        raise HostSyncError("连不上同步服务器，请检查网络。")
+    r = None
+    for attempt in range(4):
+        try:
+            r = requests.request(
+                method,
+                auto_url(),
+                json=body,
+                timeout=20,
+                headers={"Authorization": "Bearer " + tok, "User-Agent": "MajingToolbox/" + APP_VERSION, "Accept": "application/json"},
+            )
+        except requests.RequestException:
+            raise HostSyncError("连不上同步服务器，请检查网络。")
+        # 服务器的限流是“每个来源 IP 每分钟 60 次”，而经隧道进来时所有设备的来源都是 127.0.0.1，大家共用一份额度：
+        # 被限流（429）就错开几秒再试，不要立刻算失败
+        if r.status_code != 429:
+            break
+        time.sleep(4 + attempt * 5 + random.random() * 4)
     try:
         j = r.json()
     except ValueError:

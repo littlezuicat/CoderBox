@@ -107,17 +107,14 @@ function Account() {
   const [err, setErr] = useState('')
   const [edit, setEdit] = useState(false)
   const [email, setEmail] = useState<{ has: boolean; masked: string; ok: boolean } | null>(null)
-  const [syncSt, setSyncSt] = useState<{ busy?: boolean; last_ok?: number; count?: number; error?: string } | null>(null)
   const refresh = () => api.account_status().then(setSt)
   const loadEmail = () => api.account_detail().then((r: any) => setEmail(r.ok ? { has: r.has_email, masked: r.email, ok: r.email_verified } : null))
-  const loadSync = () => api.host_sync_status().then((r: any) => r && setSyncSt(r)).catch(() => { /* */ })
 
-  useEffect(() => { refresh(); loadSync() }, [])
-  useEffect(() => { if (st?.bound && !st.offline) { loadEmail(); loadSync() } }, [st?.bound, st?.offline])
-  useEvent('hostsync:status', (r: any) => r && setSyncSt(r))
+  useEffect(() => { refresh() }, [])
+  useEffect(() => { if (st?.bound && !st.offline) loadEmail() }, [st?.bound, st?.offline])
   useEvent('account:event', (r: any) => {
     setWait(null); setBusy(false)
-    if (r.state === 'ok') { setSt(r.status); setErr(''); loadSync() }
+    if (r.state === 'ok') { setSt(r.status); setErr('') }
     else if (r.state === 'denied') setErr('你在网页上拒绝了授权。')
     else if (r.state === 'expired') setErr('授权请求已过期，请重新点“用码境账号登录”。')
     else setErr(r.error || '授权失败，请重试。')
@@ -146,9 +143,6 @@ function Account() {
           </Box>
           {email?.has && <Typography variant="caption" color={email.ok ? 'text.primary' : 'warning.main'} sx={{ display: 'block', mb: 1.5 }}>
             {email.masked}{!email.ok && '（未验证）'}
-          </Typography>}
-          {(syncSt?.busy || syncSt?.error) && <Typography variant="caption" color={syncSt?.error ? 'warning.main' : 'text.secondary'} sx={{ display: 'block', mb: 1.5 }}>
-            {syncSt?.busy ? 'SSH 设备云同步中…' : `SSH 设备自动同步失败：${syncSt.error}`}
           </Typography>}
           <Box sx={{ display: 'flex', gap: 1 }}>
             {!st.offline && <Button variant="outlined" startIcon={<EditOutlined />} sx={rounded} onClick={() => setEdit(true)}>编辑</Button>}

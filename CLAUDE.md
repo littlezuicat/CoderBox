@@ -312,3 +312,7 @@ SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `c
 ## 更新提示改成“只在版本号处提示”（2026-12-16，2.0.257）
 - 每次启动 2.5 秒后自动检查一次更新（`api._update_loop`）。**发现新版只发 `update:state`（顶栏版本号变成“v2.0.x · 有新版 v2.0.y”的小胶囊），不再弹窗**；点胶囊才弹确认窗（`App.tsx` 的 `updatePrompt`），点“立即更新”才下载安装。用户自己点“检查更新”（`manual=True`）发现新版时仍直接弹窗（`update:prompt` 只在 manual 时发）。macOS/Linux 的整包下载提示同理（`update:state` 的 `download` 状态带 version/url，胶囊点开是 `macRelease` 对话框）。伪造旧版本测试：`MAJING_FAKE_VERSION=1.0.0`，直接 `api.Api.__new__(api.Api)` + 替换 `_emit` 调 `_update_check_run(manual)` 看发出的事件。
 - **设置页的“关于”卡片已删**（版本号、检查更新按钮、macOS 下载页按钮、RustDesk AGPL-3.0 链接都在里面；版本号和检查更新在顶栏右上角，RustDesk 的许可说明文件 `NOTICE-RUSTDESK.txt` 仍随程序打包）。
+
+## 主机同步报 429 的原因（2026-12-16 查到，2.0.258）
+- 设置页曾显示“SSH 设备自动同步失败：同步服务不可用（429）”。**原因**：服务器 nginx 给 `/toolbox/api/vault` 配了 `limit_req_zone $binary_remote_addr zone=vaultsync rate=60r/m`（`burst=20 nodelay`，见 `/etc/nginx/conf.d/vaultsync-limits.conf` 和 `snippets/toolbox.conf`），但 www.zuicat.cn 的请求经隧道进来，nginx 看到的来源 IP 全是 127.0.0.1（error.log 里 307 条限流全是 `client: 127.0.0.1`，每小时 40~70 条），所以**所有用户、所有设备共用一份 60 次/分钟**；设备在线表长轮询（ns=presence）、主机同步轮询/推送（ns=hosts）加起来就容易撞上。nginx 的 429 是 HTML，客户端当成“同步服务不可用”。
+- 已做（客户端）：`hostsync._req` 遇到 429 错开几秒自动重试（最多 4 次，间隔 4/9/14/19 秒 + 随机），设置页不再显示同步状态提示。**没做（服务器侧，要用户授权才能动 nginx）**：把限流 key 换成按用户（`$http_authorization`）或真实来源，或把额度调大；回滚备份见 `deploy\host-sync\README.md`。

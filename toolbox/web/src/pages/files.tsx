@@ -94,13 +94,13 @@ export default function FilesPage() {
 
   return (
     <Box sx={{ height: '100%', position: 'relative' }}>
-      <div className="mj-page" style={{ display: tab === 'ppt' ? 'block' : 'none', height: '100%' }}>
+      <div style={{ display: tab === 'ppt' ? 'block' : 'none', height: '100%' }}>
         <PptPage titleSlot={tabBar} onBusyChange={onPptBusy} />
       </div>
-      <div className="mj-page" style={{ display: tab === 'convert' ? 'block' : 'none', height: '100%' }}>
+      <div style={{ display: tab === 'convert' ? 'block' : 'none', height: '100%' }}>
         <ConvertPage titleSlot={tabBar} onBusyChange={onCvBusy} />
       </div>
-      <div className="mj-page" style={{ display: tab === 'pdf' ? 'block' : 'none', height: '100%' }}>
+      <div style={{ display: tab === 'pdf' ? 'block' : 'none', height: '100%' }}>
         <PdfFixPage titleSlot={tabBar} onBusyChange={onPdfBusy} />
       </div>
     </Box>

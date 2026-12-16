@@ -55,6 +55,7 @@ import SysInfoBar, { SysInfoBadge, type SysInfo } from '../components/sysinfo-ba
 import { CUR_DIR } from '../ide/explorer'
 import IdePane from '../ide/ide-pane'
 import PanelToggleButton from '../ide/panel-toggle'
+import { Splitter } from '../ide/splitter'
 import VsCodeIcon from '../components/vscode-icon'
 import { groupSessions } from '../components/share-people'
 import { getSetting, human, putSetting, useEvent } from '../hooks'
@@ -1683,6 +1684,20 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const [shareOpen, setShareOpen] = useState(false)
   const [hostListOpen, setHostListOpen] = useState(() => getSetting('ide.hostlist_open', true) !== false)      // 左边主机列表收起/展开（记住）
   const toggleHostList = () => setHostListOpen((o) => { putSetting('ide.hostlist_open', !o); return !o })
+  // 主机列表左右拖着改宽度（和文件栏一样：太窄先卡住，再往左拽过阈值才收起；收起后按住往右拽能一路拉出来）
+  const [hostW, setHostW] = useState(() => Number(getSetting('ide.hostlist_w', 0)) || (preview ? 217 : 257))
+  const [hostDragging, setHostDragging] = useState(false)             // 拖的时候宽度要紧跟鼠标，不能有过渡动画
+  const hostRoot = useRef<HTMLDivElement>(null)
+  const hostOpenRef = useRef(hostListOpen); hostOpenRef.current = hostListOpen
+  useEffect(() => { const t = setTimeout(() => putSetting('ide.hostlist_w', hostW), 400); return () => clearTimeout(t) }, [hostW])
+  const hostDrag = (abs: number) => {
+    const MIN = 190, MAX = 460, PULL = 70
+    const w = abs - (hostRoot.current?.getBoundingClientRect().left ?? 0)
+    const open = (v: boolean) => { if (hostOpenRef.current !== v) { hostOpenRef.current = v; setHostListOpen(v); putSetting('ide.hostlist_open', v) } }
+    if (w >= MIN) { open(true); setHostW(Math.min(w, MAX)) }
+    else if (w > MIN - PULL) { open(true); setHostW(MIN) }
+    else open(false)
+  }
   const [ctxMenu, setCtxMenu] = useState<{ host: Host; left: number; top: number } | null>(null)
   const [multiMode, setMultiMode] = useState(false)
   const [multiSel, setMultiSel] = useState<string[]>([])
@@ -2534,12 +2549,13 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
       )
     })()
     return (
-      <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
+      <Box ref={hostRoot} sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
         {titleRdeskBar}
-        <Box sx={{ width: hostListOpen ? (preview ? 204 : 244) : 44, flexShrink: 0, minHeight: 0, p: hostListOpen ? 0.8 : 0, pt: hostListOpen ? 0.8 : 1, display: hideHostSidebar ? 'none' : 'flex', flexDirection: 'column', alignItems: hostListOpen ? 'stretch' : 'center', bgcolor: 'background.default', transition: 'width .16s ease' }}>
+        <Box sx={{ width: hostListOpen ? hostW : 44, boxSizing: 'border-box', flexShrink: 0, minHeight: 0, p: hostListOpen ? 0.8 : 0, pt: hostListOpen ? 0.8 : 1, display: hideHostSidebar ? 'none' : 'flex', flexDirection: 'column', alignItems: hostListOpen ? 'stretch' : 'center', bgcolor: 'background.default', transition: hostDragging ? 'none' : 'width .16s ease' }}>
           {hostListOpen ? hostCard : <PanelToggleButton open={false} onClick={toggleHostList} label="主机列表" placement="right" />}
         </Box>
-        <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', borderLeft: hideHostSidebar ? 0 : 1, borderColor: 'divider' }}>
+        {!hideHostSidebar && <Splitter dir="v" onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />}
+        <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
           {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
           {!cur ? <Typography color="text.secondary" sx={{ textAlign: 'center', pt: 10 }}>{hosts.length ? '从左边选一台主机开始' : '添加一个主机开始'}</Typography> : (
             <>
@@ -2653,12 +2669,12 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                 </Box>
               )}
               <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
-                <Box className="mj-page" sx={{ display: tab === 2 ? 'block' : 'none', position: 'absolute', inset: 0 }}>
+                <Box sx={{ display: tab === 2 ? 'block' : 'none', position: 'absolute', inset: 0 }}>
                   <GpuBoard aliases={sorted.map((h) => h.alias)} connected={Object.fromEntries(hosts.map((h) => [h.alias, chk[h.alias]?.st === 'ok']))} samples={gpuSamples}
                     sel={sel} onPick={(a) => { picked.current = true; setSel(a) }} active={!!active && tab === 2} />
                 </Box>
-                {fileHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => <Box key={a} className="mj-page" sx={{ display: a === sel && tab === 0 ? 'block' : 'none', height: '100%' }}><FilesPane alias={a} active={a === sel && tab === 0} onResult={paneResult} /></Box>)}
-                {termHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => <Box key={a} className="mj-page" sx={{ display: a === sel && tab === 1 ? 'block' : 'none', position: 'absolute', inset: 0 }}><TermPane alias={a} active={a === sel && tab === 1} onResult={paneResult} /></Box>)}
+                {fileHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => <Box key={a} sx={{ display: a === sel && tab === 0 ? 'block' : 'none', height: '100%' }}><FilesPane alias={a} active={a === sel && tab === 0} onResult={paneResult} /></Box>)}
+                {termHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => <Box key={a} sx={{ display: a === sel && tab === 1 ? 'block' : 'none', position: 'absolute', inset: 0 }}><TermPane alias={a} active={a === sel && tab === 1} onResult={paneResult} /></Box>)}
               </Box>
             </>
           )}

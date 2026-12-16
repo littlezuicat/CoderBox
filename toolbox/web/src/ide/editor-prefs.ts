@@ -23,7 +23,7 @@ export type EditorPrefs = {
 }
 
 export const PREF_DEFAULTS: EditorPrefs = {
-  theme: 'auto', fontSize: 15, lineHeight: 1.6, fontFamily: '', wrap: 'auto', minimap: false, whitespace: 'selection',
+  theme: 'auto', fontSize: 15, lineHeight: 1.6, fontFamily: '', wrap: 'auto', minimap: true, whitespace: 'selection',
   lineNumbers: true, tabSize: 4, cursor: 'line', smooth: true, autoSave: true, saveDelay: 1.2,
 }
 

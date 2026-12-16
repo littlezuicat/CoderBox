@@ -7,6 +7,7 @@ import { lazy, Suspense, useRef, useState } from 'react'
 import type { SysInfo } from '../components/sysinfo-bar'
 import Explorer from './explorer'
 import PanelToggleButton from './panel-toggle'
+import { Splitter } from './splitter'
 import type { OpenReq } from './editor-panel'
 
 const EditorPanel = lazy(() => import('./editor-panel'))           // Monaco 比较大，用到时才加载
@@ -14,23 +15,6 @@ const EditorPanel = lazy(() => import('./editor-panel'))           // Monaco 比
 const initialDockPercentage = 28
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
-
-// 可拖的分隔条。
-// onDrag = 每次移动的增量；onDragTotal = 从按下到现在的总位移（做“卡住再拽才收起”用），回调里的 stop() 可以立刻结束这次拖动。
-function Splitter({ dir, onDrag, onDragStart, onDragTotal }: { dir: 'v' | 'h'; onDrag?: (d: number) => void; onDragStart?: () => void; onDragTotal?: (total: number, stop: () => void, abs: number) => void }) {
-  const down = (e: React.MouseEvent) => {
-    e.preventDefault()
-    onDragStart?.()
-    const at = (m: { clientX: number; clientY: number }) => (dir === 'v' ? m.clientX : m.clientY)
-    const start = at(e)
-    let last = start
-    const stop = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', stop); document.body.style.cursor = '' }
-    const move = (m: MouseEvent) => { const p = at(m); onDrag?.(p - last); last = p; onDragTotal?.(p - start, stop, p) }
-    document.body.style.cursor = dir === 'v' ? 'col-resize' : 'row-resize'
-    window.addEventListener('mousemove', move); window.addEventListener('mouseup', stop)
-  }
-  return <Box onMouseDown={down} sx={{ flex: '0 0 4px', cursor: dir === 'v' ? 'col-resize' : 'row-resize', bgcolor: 'divider', opacity: 0.5, '&:hover': { bgcolor: 'primary.main', opacity: 1 }, transition: 'background-color .15s' }} />
-}
 
 const MIN_EX = 160, MAX_EX = 520, COLLAPSE_PULL = 70      // 文件栏最窄 160；再往左拽超过 70 像素才收起（中间是“卡住”的手感）
 

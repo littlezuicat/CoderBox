@@ -46,7 +46,7 @@ export default function App() {
   const [sysDark, setSysDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
   const mode: 'light' | 'dark' = pref === 'system' ? (sysDark ? 'dark' : 'light') : pref
   const [page, setPage] = useState(0)
-  const [upd, setUpd] = useState<{ state: string; text: string; pct?: number; version?: string; current?: string; notes?: string; mode?: string; size?: number; can_install?: boolean }>({ state: 'ok', text: '最新' })
+  const [upd, setUpd] = useState<{ state: string; text: string; pct?: number; version?: string; current?: string; notes?: string; mode?: string; size?: number; can_install?: boolean; url?: string }>({ state: 'ok', text: '最新' })
   const [updatePrompt, setUpdatePrompt] = useState<{ version: string; current: string; notes: string; mode: string; size: number; can_install: boolean } | null>(null)
   const [updBusy, setUpdBusy] = useState(false)
   const [updErr, setUpdErr] = useState('')
@@ -420,10 +420,10 @@ export default function App() {
             }}
           />
           {/* 顶栏右上角：常驻当前版本号 + 检查更新入口；有新版时高亮提示，点击弹出更新窗口 */}
-          {upd.state === 'available' && upd.version ? (
+          {(upd.state === 'available' || upd.state === 'download') && upd.version ? (
             <Box
               onMouseDown={(e) => e.stopPropagation()}
-              onClick={() => setUpdatePrompt({
+              onClick={() => upd.state === 'download' ? setMacRelease({ text: String(upd.text || ''), url: String(upd.url || '') }) : setUpdatePrompt({
                 version: String(upd.version),
                 current: String(upd.current || version || ''),
                 notes: String(upd.notes || ''),

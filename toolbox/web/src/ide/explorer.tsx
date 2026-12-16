@@ -13,7 +13,7 @@ import { getSetting, putSetting, useEvent } from '../hooks'
 import FileIcon, { FolderGlyph } from './file-icon'
 import FolderPicker from './folder-picker'
 import { NewFileIcon, NewFolderIcon } from './action-icons'
-import { dropCached, prefetchFiles } from './file-cache'
+import { dropCached } from './file-cache'
 
 type Ent = { name: string; dir: boolean; size: number; mtime: number }
 type Item = { path: string; name: string; dir: boolean }
@@ -166,9 +166,6 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     setOpen((o) => new Set(o).add(p))
   }
   const refresh = (p: string) => load(p)
-
-  // 展开着的文件夹里的小文本文件（代码、配置）在后台预读进缓存，点开直接显示（见 file-cache.ts）
-  useEffect(() => { if (root) for (const p of open) { const es = dirs[p]; if (es) prefetchFiles(alias, p, es) } }, [dirs, open, root, alias])
 
   // ---- 预加载一层：展开着的文件夹里，下一层的子文件夹提前在后台读好，点开时不用再等。
   // 每次最多同时读 2 个，读不了的（没权限、断线）悄悄跳过；node_modules、.git 这类又大又用不到的不读。

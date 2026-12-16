@@ -11,6 +11,7 @@ import { api } from '../bridge'
 import { StatStrip, type SysInfo } from '../components/sysinfo-bar'
 import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
+import { installPython, setJumpHandler } from './pysem-monaco'
 import { CsvView, freePreview, isCsv, isMarkdown, type Loaded, loadPreview, MdView, PreviewView, type PKind, previewKind } from './preview'
 
 // 文本文件有 Monaco 模型；图片/PDF/表格没有模型，只有 pv；打开过程与打不开的报错也占一个标签，直接在编辑器中间展示
@@ -36,6 +37,7 @@ monaco.editor.defineTheme('majing-dark', {
     'editor.selectionBackground': '#3d5a8a99', 'editor.inactiveSelectionBackground': '#3d5a8a55', 'editorWidget.background': '#2E303D', 'editorSuggestWidget.background': '#2E303D',
   },
 })
+installPython()          // Python 的跳转 / 悬停提示（全部在本机分析，只按需读服务器上的文件）
 const themeOf = (dark: boolean) => (dark ? 'majing-dark' : 'vs')
 export type OpenReq = { path: string; n: number } | null
 
@@ -51,6 +53,9 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   const [cur, setCur] = useState('')
   const [, setVer] = useState(0)
   const loadSeq = useRef(0)
+  const gotoRef = useRef<Map<string, { line: number; col: number }>>(new Map())       // 跳转过来、等文件打开后要定位的位置
+  const navBack = useRef<{ path: string; line: number; col: number }[]>([])         // Alt+← 回到的位置
+  const navFwd = useRef<{ path: string; line: number; col: number }[]>([])
   const [hostStatusAnchor, setHostStatusAnchor] = useState<HTMLElement | null>(null)
   const [pos, setPos] = useState('')
   const [meta, setMeta] = useState('')
@@ -77,6 +82,12 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
     }
     curRef.current = path
     setCur(path)
+    const g = gotoRef.current.get(path)
+    if (g && f.model) {
+      gotoRef.current.delete(path)
+      const p = { lineNumber: Math.min(g.line, f.model.getLineCount()), column: g.col }
+      e.setPosition(p); e.revealPositionInCenter(p)
+    }
     if (f.model && !((isMarkdown(path) || isCsv(path)) && !mdSrcRef.current.has(path))) e.focus()
   }
   // 保存某个文件。改完停一会儿自动保存（SSH 主机上的文件不弹“没保存”确认），Ctrl+S 立刻保存
@@ -124,6 +135,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
     // 同一个快捷键会落到别的主机那个编辑器的保存函数上（它没打开文件，直接什么都不做，表现为“保存没反应”）。改成只挂在这个编辑器自己的按键事件上。
     e.onKeyDown((ev: any) => {
       if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.keyCode === monaco.KeyCode.KeyS) { ev.preventDefault(); ev.stopPropagation(); saveRef.current() }
+      else if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && (ev.keyCode === monaco.KeyCode.LeftArrow || ev.keyCode === monaco.KeyCode.RightArrow)) { ev.preventDefault(); ev.stopPropagation(); navRef.current(ev.keyCode === monaco.KeyCode.LeftArrow) }
     })
     e.onDidChangeCursorPosition((ev: any) => setPos(`行 ${ev.position.lineNumber}，列 ${ev.position.column}`))
     return () => { e.dispose(); files.current.forEach((f) => { f.model?.dispose(); freePreview(f.pv) }); files.current.clear() }
@@ -182,6 +194,24 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       bump(); say(msg)
     })
   }
+
+  // 代码跳转（Ctrl+点击 / F12）：记下来路，打开目标文件并定位；Alt+← / Alt+→ 前后走
+  const here = () => { const p = ed.current?.getPosition(); return { path: curRef.current, line: p?.lineNumber || 1, col: p?.column || 1 } }
+  const jumpTo = (path: string, line: number, col: number, record = true) => {
+    if (record && curRef.current) { navBack.current.push(here()); navFwd.current = [] }
+    gotoRef.current.set(path, { line, col })
+    const f = files.current.get(path)
+    if (f?.model) show(path); else openFile(path)
+  }
+  const jumpRef = useRef(jumpTo); jumpRef.current = jumpTo
+  useEffect(() => setJumpHandler(alias, (p, l, c) => jumpRef.current(p, l, c)), [alias])
+  const navStep = (back: boolean) => {
+    const from = back ? navBack.current : navFwd.current
+    const to = from.pop(); if (!to) return
+    ;(back ? navFwd.current : navBack.current).push(here())
+    jumpTo(to.path, to.line, to.col, false)
+  }
+  const navRef = useRef(navStep); navRef.current = navStep
 
   // 外面（文件树）要求打开某个文件
   useEffect(() => {

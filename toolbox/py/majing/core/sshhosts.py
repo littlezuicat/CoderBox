@@ -3790,6 +3790,35 @@ def exec_client(alias):
         return c
 
 
+_PYPATH = {}  # alias -> (时间, [路径…])：远端 python 的 sys.path，给编辑器“跳到第三方库源码”找包用
+
+
+def py_paths(alias, refresh=False):
+    """远端 Python 的模块搜索路径（只读一次，缓存 10 分钟）。语义分析在本机做，这里只是问一句“你的包都装在哪”。"""
+    ent = _PYPATH.get(alias)
+    if ent and not refresh and time.time() - ent[0] < 600:
+        return {"ok": True, "paths": ent[1]}
+    try:
+        c = exec_client(alias)
+        # -lic：登录 + 交互，才会读 .bashrc 里的 conda 初始化；输出里可能混着欢迎语，只认以 [ 开头的最后一行
+        cmd = ("bash -lic 'for p in python3 python; do command -v $p >/dev/null 2>&1 && "
+               "{ $p -c \"import sys,json;print(json.dumps([x for x in sys.path if x]))\"; break; }; done' 2>/dev/null")
+        _, out, _ = _run(c, cmd, 20)
+        paths = []
+        for ln in reversed(out.splitlines()):
+            ln = ln.strip()
+            if ln.startswith("["):
+                try:
+                    paths = [x for x in json.loads(ln) if isinstance(x, str) and x.startswith("/")]
+                except ValueError:
+                    paths = []
+                break
+        _PYPATH[alias] = (time.time(), paths)
+        return {"ok": True, "paths": paths}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e), "paths": []}
+
+
 def drop_exec(alias):
     with _LOCK:
         c = _EXEC.pop(alias, None)

@@ -1641,6 +1641,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const [fileHosts, setFileHosts] = useState<string[]>([])
   const [dlg, setDlg] = useState<null | { host: Host | null }>(null)
   const [vscNote, setVscNote] = useState<Record<string, string>>({})      // 后台自动装 VS Code Server 的进度小字（按主机）
+  const [vscProg, setVscProg] = useState<Record<string, { pct: number; text: string }>>({})      // 点“在 VSCode 打开”后的进度（含需要时安装 VSCode Server）
   const [vscBusy, setVscBusy] = useState<Record<string, boolean>>({})      // 正在“准备环境并用 VS Code 打开”的主机
   const [rdBusy, setRdBusy] = useState<Record<string, boolean>>({})        // 正在拉起内置远程桌面的主机
   const [rdProg, setRdProg] = useState<Record<string, { pct: number; text: string }>>({})   // 拉起远程桌面的实时进度
@@ -1673,10 +1674,17 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   useEvent('rdesk:setup', (e: any) => {
     if (e && typeof e.pct === 'number') setRdSetupProg({ pct: e.pct, text: e.text || '' })
   })
-  useEvent('vsc:progress', (e: any) => setVscNote((m) => ({ ...m, [e.alias]: e.auto ? `正在后台给服务器装 VS Code Server ${e.pct ? e.pct + '%' : ''}` : `准备 VS Code 环境：${e.text}` })))
+  useEvent('vsc:progress', (e: any) => {
+    if (e.auto) { setVscNote((m) => ({ ...m, [e.alias]: `正在后台给服务器装 VS Code Server ${e.pct ? e.pct + '%' : ''}` })); return }
+    // 点“在 VSCode 打开”之后的进度条：各步骤折成一条 0~100%（检查 → 下载 → 上传 → 解压 → 确认 → 打开），只增不减；装服务端的几步统一写成“正在安装 VSCode Server”
+    const R: Record<string, [number, number]> = { check: [0, 8], wait: [8, 8], download: [8, 55], upload: [55, 88], extract: [88, 94], verify: [94, 98], done: [98, 98], launch: [100, 100] }
+    const [lo, hi] = R[e.step] || [0, 0]
+    const installing = e.step === 'download' || e.step === 'upload' || e.step === 'extract'
+    setVscProg((m) => ({ ...m, [e.alias]: { pct: Math.max(m[e.alias]?.pct || 0, Math.round(lo + (hi - lo) * Math.min(100, Math.max(0, e.pct || 0)) / 100)), text: installing ? `正在安装 VSCode Server：${e.text}` : String(e.text || '') } }))
+  })
   useEvent('vsc:done', (e: any) => { if (e.auto) setVscNote((m) => { const n = { ...m }; delete n[e.alias]; return n }) })
   useEvent('vsc:open', (e: any) => {
-    setVscBusy((m) => ({ ...m, [e.alias]: false })); setVscNote((m) => { const n = { ...m }; delete n[e.alias]; return n })
+    setVscBusy((m) => ({ ...m, [e.alias]: false })); setVscNote((m) => { const n = { ...m }; delete n[e.alias]; return n }); setVscProg((m) => { const n = { ...m }; delete n[e.alias]; return n })
     setNote(e.ok ? `已用 VS Code 打开 ${e.alias}（环境已确认没问题）` : `${e.alias}：${e.error || '没能打开 VS Code'}`)
   })
   const [note, setNote] = useState('')
@@ -1796,9 +1804,9 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const openTerm = (a: string) => { if (ide) { picked.current = true; setSel(a); return } picked.current = true; setSel(a); setTab(1); setTermHosts((l) => (l.includes(a) ? l : [...l, a])) }
   // 用本机的 VS Code（Remote-SSH）打开这台主机；连接和密钥用的就是 ~/.ssh/config 里这台的配置
   const openVscode = async (alias: string) => {
-    setVscBusy((m) => ({ ...m, [alias]: true })); setNote('')
+    setVscBusy((m) => ({ ...m, [alias]: true })); setVscProg((m) => ({ ...m, [alias]: { pct: 0, text: `正在检查 ${alias} 的环境…` } })); setNote('')
     const r = await api.open_vscode(alias, CUR_DIR[alias] || '')       // 先在后台修复/确认服务器环境，没问题才启动 VS Code；结束时收到 vsc:open
-    if (!r?.ok) { setVscBusy((m) => ({ ...m, [alias]: false })); setNote(`${alias}：${r?.error || '没能打开 VS Code'}`) }
+    if (!r?.ok) { setVscBusy((m) => ({ ...m, [alias]: false })); setVscProg((m) => { const n = { ...m }; delete n[alias]; return n }); setNote(`${alias}：${r?.error || '没能打开 VS Code'}`) }
   }
   const activateEmbeddedDesktop = (alias: string, r: any): boolean => {
     if (!r?.ok || !r.embed || !r.ws_url) return false
@@ -2577,6 +2585,15 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                   <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
                     <Button size="small" color="inherit" aria-label="在 VSCode 打开" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}><span className="host-action-label">{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</span></Button>
                   </span></Tooltip>
+                </Box>
+              )}
+              {vscBusy[cur.alias] && (
+                <Box sx={{ px: 1.5, py: 0.75, borderBottom: 1, borderColor: 'divider', bgcolor: 'action.hover', flex: '0 0 auto' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.45 }}>
+                    <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.primary' }} noWrap>{vscProg[cur.alias]?.text || '正在准备 VS Code…'}</Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'Consolas, monospace', ml: 1, flexShrink: 0 }}>{vscProg[cur.alias]?.pct ?? 0}%</Typography>
+                  </Box>
+                  <LinearProgress variant="determinate" value={vscProg[cur.alias]?.pct ?? 0} sx={{ borderRadius: 1, height: 5 }} />
                 </Box>
               )}
               {rdBusy[cur.alias] && (

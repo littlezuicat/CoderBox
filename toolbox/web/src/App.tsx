@@ -2,6 +2,7 @@
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import CropSquareRounded from '@mui/icons-material/CropSquareRounded'
 import FilterNoneRounded from '@mui/icons-material/FilterNoneRounded'
+import FullscreenExitRounded from '@mui/icons-material/FullscreenExitRounded'
 import HorizontalRuleRounded from '@mui/icons-material/HorizontalRuleRounded'
 import ErrorOutline from '@mui/icons-material/ErrorOutline'
 import SyncRounded from '@mui/icons-material/SyncRounded'
@@ -366,6 +367,23 @@ export default function App() {
     window.addEventListener('resize', send)
     return () => { ro.disconnect(); window.removeEventListener('resize', send) }
   }, [cap])
+  // F11 全屏（整个窗口盖住显示器和任务栏）：再按 F11 或点顶栏右边的按钮退出。远程桌面自己在全屏时（html[data-rd-fs]）F11 不处理，免得两边抢状态
+  const [fs, setFs] = useState(false)
+  const toggleFs = useCallback(async () => {
+    if (document.documentElement.dataset.rdFs) return
+    const cur = !!(await Promise.resolve(api.win_fs?.()).catch(() => false))
+    const r = await Promise.resolve(api.win_fullscreen?.(!cur)).catch(() => cur)
+    setFs(!!r)
+  }, [])
+  useEffect(() => {
+    if (isRdeskWin) return
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== 'F11' || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return
+      e.preventDefault(); e.stopPropagation(); void toggleFs()      // 捕获阶段先拿到，终端/编辑器不会把它当普通按键
+    }
+    window.addEventListener('keydown', h, true)
+    return () => window.removeEventListener('keydown', h, true)
+  }, [isRdeskWin, toggleFs])
   const lastBarDown = useRef(0)
   const barDown = useCallback((e: { button: number; target: unknown; currentTarget: unknown }) => {
     if (nativeDrag || e.button !== 0 || e.target !== e.currentTarget) return
@@ -379,7 +397,9 @@ export default function App() {
     let t: any
     const f = () => { clearTimeout(t); t = setTimeout(() => api.win_zoomed().then((z: boolean) => setZoomed(!!z)), 120) }
     if (isReal()) api.win_zoomed().then((z: boolean) => setZoomed(!!z))
-    window.addEventListener('resize', f); return () => { window.removeEventListener('resize', f); clearTimeout(t) }
+    const syncFs = () => { Promise.resolve(api.win_fs?.()).then((v: any) => setFs(!!v)).catch(() => { /* */ }) }       // 远程桌面全屏退出等也会改窗口状态，随窗口大小变化同步一次
+    window.addEventListener('resize', syncFs)
+    window.addEventListener('resize', f); return () => { window.removeEventListener('resize', f); window.removeEventListener('resize', syncFs); clearTimeout(t) }
   }, [isRdeskWin])
   // 原生顶栏区域的换色在上面按 mode 变化后做（等网页画完新主题）
   const changePref = useCallback((m: 'light' | 'dark' | 'system') => {
@@ -395,7 +415,7 @@ export default function App() {
       {releaseDialog}
       <Paper square elevation={0} className="windows layout" sx={({ palette }) => ({ bgcolor: palette.background.paper })}>
         <Box onMouseDown={barDown}
-          sx={{ flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 1.5, pr: cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
+          sx={{ flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 1.5, pr: fs ? 1.5 : cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
             ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *:not(.btns)': { WebkitAppRegion: 'no-drag' } } : {}) }}>
           <Logo dark={mode === 'dark'} height={17} style={{ display: 'block', marginRight: 12, flexShrink: 0 }} />
           {NAV.map((n, i) => (
@@ -480,7 +500,13 @@ export default function App() {
               <span style={{ opacity: 0.72 }}>{updCheckMsg || (upd.state === 'err' ? '检查失败' : '检查更新')}</span>
             </Box>
           )}
-          {showWinBtns && (
+          {fs && (
+            <Box onMouseDown={(e) => e.stopPropagation()} onClick={() => void toggleFs()} title="退出全屏（F11）"
+              sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 1.5, cursor: 'pointer', flexShrink: 0, color: 'text.secondary', '&:hover': { bgcolor: 'action.hover', color: 'text.primary' }, ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}) }}>
+              <FullscreenExitRounded sx={{ fontSize: 19 }} />
+            </Box>
+          )}
+          {showWinBtns && !fs && (
             <Box className="btns" aria-hidden={windowsPreview || undefined} sx={{ display: 'flex', alignSelf: 'stretch', flexShrink: 0 }}>
               {[
                 { t: '最小化', f: () => api.win_cmd('min'), i: <HorizontalRuleRounded sx={{ fontSize: 18 }} /> },

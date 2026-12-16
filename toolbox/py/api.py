@@ -1164,6 +1164,10 @@ class Api:
         u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
         u.SetWindowPos(hwnd, None, n[0], n[1], n[2] - n[0], n[3] - n[1], 0x0004 | 0x0010)
 
+    def win_fs(self):
+        """现在是不是全屏（F11 / 远程桌面全屏共用同一个状态）。"""
+        return bool(getattr(self, "_fs_on", False))
+
     def win_fullscreen(self, on):
         """远程桌面全屏切换：盖住整块显示器（含任务栏与标题栏），退出时精准还原窗口位置/最大化状态与自定义标题栏挖孔。"""
         want = bool(on)

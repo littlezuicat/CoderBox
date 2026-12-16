@@ -1685,16 +1685,17 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const [hostListOpen, setHostListOpen] = useState(() => getSetting('ide.hostlist_open', true) !== false)      // 左边主机列表收起/展开（记住）
   const toggleHostList = () => setHostListOpen((o) => { putSetting('ide.hostlist_open', !o); return !o })
   // 主机列表左右拖着改宽度（和文件栏一样：太窄先卡住，再往左拽过阈值才收起；收起后按住往右拽能一路拉出来）
-  const [hostW, setHostW] = useState(() => Number(getSetting('ide.hostlist_w', 0)) || (preview ? 217 : 257))
+  const HOST_MIN = 180                                            // 左边拽到最窄的宽度，也是默认宽度（再宽用户自己往右拉，记在 ide.hostlist_w2）
+  const [hostW, setHostW] = useState(() => Number(getSetting('ide.hostlist_w2', 0)) || HOST_MIN)
   const [hostDragging, setHostDragging] = useState(false)             // 拖的时候宽度要紧跟鼠标，不能有过渡动画
   const hostRoot = useRef<HTMLDivElement>(null)
   const hostOpenRef = useRef(hostListOpen); hostOpenRef.current = hostListOpen
-  useEffect(() => { const t = setTimeout(() => putSetting('ide.hostlist_w', hostW), 400); return () => clearTimeout(t) }, [hostW])
+  const hostWSave = useRef(0)
   const hostDrag = (abs: number) => {
-    const MIN = 190, MAX = 460, PULL = 70
+    const MIN = HOST_MIN, MAX = 460, PULL = 70
     const w = abs - (hostRoot.current?.getBoundingClientRect().left ?? 0)
     const open = (v: boolean) => { if (hostOpenRef.current !== v) { hostOpenRef.current = v; setHostListOpen(v); putSetting('ide.hostlist_open', v) } }
-    if (w >= MIN) { open(true); setHostW(Math.min(w, MAX)) }
+    if (w >= MIN) { open(true); const v = Math.min(w, MAX); setHostW(v); window.clearTimeout(hostWSave.current); hostWSave.current = window.setTimeout(() => putSetting('ide.hostlist_w2', v), 400) }
     else if (w > MIN - PULL) { open(true); setHostW(MIN) }
     else open(false)
   }
@@ -2115,7 +2116,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
               </Box>
             )}
             {hosts.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', py: 2 }}>还没有主机</Typography>}
-            <Box sx={{ flex: 1, minHeight: 60, overflow: 'auto', mx: -0.5 }}>
+            <Box sx={{ flex: 1, minHeight: 60, overflow: 'auto', mx: -0.25 }}>
               {sorted.map((h) => {
                 const c = chk[h.alias]
                 const checked = multiSel.includes(h.alias)
@@ -2132,7 +2133,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                     }}
                     sx={ide
                       ? {      // Clash Verge 节点卡片：白底圆角、没有描边；选中=淡蓝底 + 左边 3px 蓝条；悬停变灰
-                          py: 1, pl: 1.1, pr: 1.1, mb: 1, mx: 0.5, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: (multiMode ? checked : sel === h.alias) ? 'primary.main' : 'transparent',
+                          py: 1, pl: 0.9, pr: 0.5, mb: 0.8, mx: 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: (multiMode ? checked : sel === h.alias) ? 'primary.main' : 'transparent',
                           bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; const on = multiMode ? checked : sel === h.alias; return on ? alpha(th.palette.primary.main, d ? 0.16 : 0.12) : d ? '#282a36' : '#ffffff' },
                           transition: 'background-color .15s',
                           '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; const on = multiMode ? checked : sel === h.alias; return on ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#33364a' : '#eeeeee' } },
@@ -2207,7 +2208,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
                     {!ide && <Tooltip title="打开命令行"><IconButton size="small" onClick={(e) => { e.stopPropagation(); openTerm(h.alias) }}><TerminalOutlined fontSize="small" /></IconButton></Tooltip>}
                     <Tooltip title="编辑"><IconButton size="small" onClick={(e) => { e.stopPropagation(); setDlg({ host: h }) }}><EditOutlined fontSize="small" /></IconButton></Tooltip>
                     </Box>
-                    {ide && c?.st === 'ok' && <Box sx={{ pl: 2.2, pr: 0.3, mt: preview ? 0.7 : 0 }}><GpuBars sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} fallback="等待采样…" compact={preview} /></Box>}
+                    {ide && c?.st === 'ok' && <Box sx={{ pl: 1.9, pr: 0.4, mt: preview ? 0.7 : 0 }}><GpuBars sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} fallback="等待采样…" compact={preview} /></Box>}
                   </Box>
                 )
               })}
@@ -2551,7 +2552,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     return (
       <Box ref={hostRoot} sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
         {titleRdeskBar}
-        <Box sx={{ width: hostListOpen ? hostW : 44, boxSizing: 'border-box', flexShrink: 0, minHeight: 0, p: hostListOpen ? 0.8 : 0, pt: hostListOpen ? 0.8 : 1, display: hideHostSidebar ? 'none' : 'flex', flexDirection: 'column', alignItems: hostListOpen ? 'stretch' : 'center', bgcolor: 'background.default', transition: hostDragging ? 'none' : 'width .16s ease' }}>
+        <Box sx={{ width: hostListOpen ? hostW : 44, boxSizing: 'border-box', flexShrink: 0, minHeight: 0, p: hostListOpen ? 0.5 : 0, pt: hostListOpen ? 0.5 : 1, display: hideHostSidebar ? 'none' : 'flex', flexDirection: 'column', alignItems: hostListOpen ? 'stretch' : 'center', bgcolor: 'background.default', transition: hostDragging ? 'none' : 'width .16s ease' }}>
           {hostListOpen ? hostCard : <PanelToggleButton open={false} onClick={toggleHostList} label="主机列表" placement="right" />}
         </Box>
         {!hideHostSidebar && <Splitter dir="v" onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />}

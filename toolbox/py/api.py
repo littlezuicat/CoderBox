@@ -975,8 +975,11 @@ class Api:
     def _cap_bg(self):
         """顶栏底色（RGB）：跟随深浅主题；网页弹出对话框时压暗一半，和网页的遮罩（黑色 50%）一致。"""
         base = (0x28, 0x2A, 0x36) if getattr(self, "_cap_dark", False) else (0xF5, 0xF5, 0xF5)      # = 主题里 background.paper（顶栏的网页底色）
-        if getattr(self, "_cap_splash", False) and getattr(self, "_cap_dark", False):
-            base = (0x2E, 0x30, 0x3D)            # 开屏动画盖着整个页面的时候，底色是 #2E303D（比顶栏深一点）：原生那几块也得先用它，不然顶栏位置会露出一条色差
+        a = float(getattr(self, "_cap_splash", 0) or 0)
+        if a > 0 and getattr(self, "_cap_dark", False):
+            # 开屏动画盖着页面时底色是 #2E303D（比顶栏浅）：原生那几块也得用它；动画淡出的 0.28 秒里，网页顶栏是“开屏色 × 透明度 + 顶栏色”的混合色，原生块跟着同比例混合
+            sp = (0x2E, 0x30, 0x3D)
+            base = tuple(int(round(b + (c - b) * min(1.0, a))) for b, c in zip(base, sp))
         keep = self._cap_keep()
         return tuple(int(v * keep) for v in base) if keep < 1 else base
 
@@ -998,10 +1001,10 @@ class Api:
             pass
 
     def win_splash(self, on):
-        """开屏动画是否还盖着页面：盖着时原生顶栏那几块（空白拖动区、右上角三个按钮）用开屏底色，动画一撤掉就换回顶栏底色。"""
+        """开屏动画盖着页面的程度：True / 1 = 完全盖着，False / 0 = 已撤掉，中间的数 = 淡出过程中的不透明度。原生顶栏那几块（空白拖动区、右上角三个按钮）按它在开屏底色和顶栏底色之间取色。"""
         if sys.platform != "win32":
             return False
-        self._cap_splash = bool(on)
+        self._cap_splash = 1.0 if on is True else 0.0 if on in (False, None) else max(0.0, min(1.0, float(on)))      # 数字 = 开屏当前的不透明度（淡出时前端每帧报一次）
         hwnd = self._hwnd()
         if hwnd and getattr(self, "_nc_on", False):
             self._set_form_back()

@@ -224,7 +224,7 @@ def main():
         try:
             if sys.platform == "win32":
                 if mode == "app":
-                    api._cap_splash = True                       # 开屏动画盖着页面时，原生顶栏几块先用开屏底色（界面撤掉动画后前端调 win_splash(False)）
+                    api._cap_splash = 1.0                       # 开屏动画盖着页面时，原生顶栏几块先用开屏底色（界面撤掉动画后前端调 win_splash(False)）
                     threading.Timer(12.0, lambda: api.win_splash(False)).start()      # 兜底：前端没通知也别一直停在这个颜色
                     api.win_borderless(True)                     # 显示之前就去掉系统标题栏，不然会闪一下
                     api.set_titlebar("dark" if _dark_theme() else "light")   # 标题栏色/边框色也先设好：否则界面就绪前，顶部那几行是系统默认的白

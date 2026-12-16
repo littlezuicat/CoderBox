@@ -13,6 +13,7 @@ export type EditorPrefs = {
   fontFamily: string              // 空 = 默认的等宽字体
   wrap: 'auto' | 'on' | 'off'     // auto = 按所在界面（窄窗口自动换行）
   minimap: boolean
+  minimapScale: number            // 缩略图大小：1 小 / 2 中 / 3 大（越大，右边那块“当前位置”滑块越高、越好抓）
   whitespace: 'none' | 'selection' | 'all'
   lineNumbers: boolean
   tabSize: number
@@ -23,7 +24,7 @@ export type EditorPrefs = {
 }
 
 export const PREF_DEFAULTS: EditorPrefs = {
-  theme: 'auto', fontSize: 15, lineHeight: 1.6, fontFamily: '', wrap: 'auto', minimap: true, whitespace: 'selection',
+  theme: 'auto', fontSize: 15, lineHeight: 1.6, fontFamily: '', wrap: 'auto', minimap: true, minimapScale: 2, whitespace: 'selection',
   lineNumbers: true, tabSize: 4, cursor: 'line', smooth: true, autoSave: true, saveDelay: 1.2,
 }
 
@@ -51,7 +52,7 @@ export function monacoOptions(p: EditorPrefs, compact: boolean) {
   return {
     fontSize: p.fontSize, lineHeight: Math.round(p.fontSize * p.lineHeight), fontFamily: p.fontFamily.trim() || DEFAULT_FONT,
     wordWrap: (p.wrap === 'auto' ? (compact ? 'on' : 'off') : p.wrap) as 'on' | 'off',
-    minimap: { enabled: p.minimap }, renderWhitespace: p.whitespace, lineNumbers: (p.lineNumbers ? 'on' : 'off') as 'on' | 'off',
+    minimap: { enabled: p.minimap, scale: p.minimapScale, showSlider: 'always' as const }, renderWhitespace: p.whitespace, lineNumbers: (p.lineNumbers ? 'on' : 'off') as 'on' | 'off',
     tabSize: p.tabSize, cursorStyle: p.cursor, smoothScrolling: p.smooth,
   }
 }

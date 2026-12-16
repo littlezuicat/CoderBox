@@ -175,9 +175,6 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.keyCode === monaco.KeyCode.KeyS) { ev.preventDefault(); ev.stopPropagation(); saveRef.current() }
       else if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && (ev.keyCode === monaco.KeyCode.LeftArrow || ev.keyCode === monaco.KeyCode.RightArrow)) { ev.preventDefault(); ev.stopPropagation(); navRef.current(ev.keyCode === monaco.KeyCode.LeftArrow) }
     })
-    // 缩略图把手拉高时的“伸展方向”：在文档顶部往下长、底部往上长、中间往两边长，这样任何位置都不会超出缩略图的范围
-    const gripOrigin = () => { const mx = e.getScrollHeight() - e.getLayoutInfo().height; box.current?.style.setProperty('--mj-grip-y', mx > 0 ? `${Math.min(100, Math.max(0, (e.getScrollTop() / mx) * 100))}%` : '0%') }
-    e.onDidScrollChange(gripOrigin); e.onDidContentSizeChange(gripOrigin)
     e.onDidChangeCursorPosition((ev: any) => setPos(`行 ${ev.position.lineNumber}，列 ${ev.position.column}`))
     return () => { e.dispose(); files.current.forEach((f) => { f.model?.dispose(); freePreview(f.pv) }); files.current.clear() }
   }, [])

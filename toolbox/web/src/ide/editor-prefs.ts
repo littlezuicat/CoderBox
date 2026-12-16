@@ -52,7 +52,7 @@ export function monacoOptions(p: EditorPrefs, compact: boolean) {
   return {
     fontSize: p.fontSize, lineHeight: Math.round(p.fontSize * p.lineHeight), fontFamily: p.fontFamily.trim() || DEFAULT_FONT,
     wordWrap: (p.wrap === 'auto' ? (compact ? 'on' : 'off') : p.wrap) as 'on' | 'off',
-    minimap: { enabled: p.minimap, showSlider: 'always' as const }, renderWhitespace: p.whitespace, lineNumbers: (p.lineNumbers ? 'on' : 'off') as 'on' | 'off',
+    minimap: { enabled: p.minimap, showSlider: 'mouseover' as const }, renderWhitespace: p.whitespace, lineNumbers: (p.lineNumbers ? 'on' : 'off') as 'on' | 'off',
     tabSize: p.tabSize, cursorStyle: p.cursor, smoothScrolling: p.smooth,
   }
 }

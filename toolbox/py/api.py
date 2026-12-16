@@ -82,7 +82,7 @@ class Api:
         self._emit_hook = None            # 测试时可替换：收集事件
         self._busy = {}                   # 名称 -> 提示文字；有任务在跑就非空
         self._vsc_auto = {}               # 主机别名 -> {ok, t}：自动安装 VS Code Server 的结果（失败 30 分钟后才重试）
-        self._vsc_lock = threading.Lock()  # 一次只给一台主机装
+        self._vsc_lock = contextlib.nullcontext()  # 原来的全局锁会让 Windows 主机的大安装包堵住所有主机；锁挪进 vscserver，按系统类型只锁下载上传那一段
         self._key_auto = {}               # 主机别名 -> {ok, t, run}：连接后后台自动配置通用密钥的记录
         self._key_lock = threading.Lock()
         sshhosts.on_session = self._on_ssh_session

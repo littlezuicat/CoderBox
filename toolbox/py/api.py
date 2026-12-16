@@ -2250,6 +2250,10 @@ class Api:
     def ssh_ls(self, alias, path=""):
         return sshhosts.fs_list(alias, path)
 
+    def ssh_py_paths(self, alias):
+        """编辑器代码跳转用：远端 python 的 sys.path。"""
+        return sshhosts.py_paths(alias)
+
     def ssh_mkdir(self, alias, parent, name):
         return sshhosts.fs_mkdir(alias, parent, name)
 

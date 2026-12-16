@@ -84,6 +84,55 @@ const vfsDel = (p: string) => { for (const k of [...VFS.keys()]) if (k === p || 
   f('/home/demo/notes.txt', '本周计划\n- 把 baseline 在 4090 上复现\n- A100 上跑 7B 的长上下文实验\n- 周五前把结果整理成表\n')
   f('/home/demo/run.sh', '#!/bin/bash\ncd ~/projects/llm-train\nbash run.sh\n')
   VFS.set('/home/demo/dataset.tar.gz', { dir: false, size: 3_250_000_000, mtime: 1760000000 })
+  // 代码跳转 / 悬停提示的演示：三个互相引用的 Python 文件
+  f('/home/demo/projects/llm-train/model.py', `"""模型定义。"""
+from torch import nn
+
+
+class TinyLM(nn.Module):
+    """一个很小的语言模型。
+
+    hidden 是隐层宽度。
+    """
+
+    def __init__(self, vocab_size: int, hidden: int = 256):
+        super().__init__()
+        self.embed = nn.Embedding(vocab_size, hidden)
+        self.head = nn.Linear(hidden, vocab_size)
+        self.hidden = hidden
+
+    def forward(self, tokens):
+        """前向计算，返回每个位置的 logits。"""
+        return self.head(self.embed(tokens))
+`)
+  f('/home/demo/projects/llm-train/utils.py', `class Config:
+    """训练配置。"""
+    lr = 3e-4
+
+    def __init__(self, lr=3e-4, steps=1000):
+        self.lr = lr
+        self.steps = steps
+
+
+def seed_everything(seed: int = 42) -> int:
+    """固定随机种子，返回用到的种子。"""
+    return seed
+`)
+  f('/home/demo/projects/llm-train/semantic_demo.py', `from model import TinyLM
+from utils import Config, seed_everything
+
+
+def main(cfg: Config):
+    seed_everything(7)
+    model = TinyLM(32000, hidden=512)
+    logits = model.forward([1, 2, 3])
+    print(cfg.lr, cfg.steps, model.hidden)
+    return logits
+
+
+if __name__ == "__main__":
+    main(Config(steps=200))
+`)
   f(previewExperiment.file, `import argparse
 from pathlib import Path
 
@@ -277,6 +326,7 @@ export const mock: any = {
       .map(([k, v]) => ({ name: k.slice(pre.length), dir: v.dir, size: v.dir ? 4096 : v.size ?? (v.text || '').length, mtime: v.mtime || 1762000000 }))
     return { ok: true, path: p, entries }
   },
+  ssh_py_paths: async () => ({ ok: true, paths: [] }),
   ssh_mkdir: (_a: string, dir: string, name: string) => { VFS.set(vfsNorm(dir + '/' + name), { dir: true }); return { ok: true } },
   ssh_rename: (_a: string, dir: string, from: string, to: string) => {
     const a = vfsNorm(dir + '/' + from), b = vfsNorm(dir + '/' + to)

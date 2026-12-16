@@ -54,9 +54,10 @@ import RemoteDesktopPane, { ActiveRdeskIcon, FastBoltIcon, LiveStreamStatsToolti
 import SysInfoBar, { SysInfoBadge, type SysInfo } from '../components/sysinfo-bar'
 import { CUR_DIR } from '../ide/explorer'
 import IdePane from '../ide/ide-pane'
+import PanelToggleButton from '../ide/panel-toggle'
 import VsCodeIcon from '../components/vscode-icon'
 import { groupSessions } from '../components/share-people'
-import { human, useEvent } from '../hooks'
+import { getSetting, human, putSetting, useEvent } from '../hooks'
 
 type Addr = { host: string; port: number; internal?: boolean | null }
 type Host = { jump?: string; common_key?: boolean; auto?: boolean; temp_share?: boolean; self_host?: boolean; same_account?: boolean; remark?: string; pinned?: boolean; pinned_at?: number; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
@@ -1680,6 +1681,8 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const [note, setNote] = useState('')
   const [share, setShare] = useState<any>({ on: false })
   const [shareOpen, setShareOpen] = useState(false)
+  const [hostListOpen, setHostListOpen] = useState(() => getSetting('ide.hostlist_open', true) !== false)      // 左边主机列表收起/展开（记住）
+  const toggleHostList = () => setHostListOpen((o) => { putSetting('ide.hostlist_open', !o); return !o })
   const [ctxMenu, setCtxMenu] = useState<{ host: Host; left: number; top: number } | null>(null)
   const [multiMode, setMultiMode] = useState(false)
   const [multiSel, setMultiSel] = useState<string[]>([])
@@ -2203,6 +2206,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
       <Box sx={{ display: 'flex', alignItems: 'center', px: 1, height: 50, flex: '0 0 auto' }}>
         <Typography sx={{ fontWeight: 700, fontSize: 14.5, flex: 1 }}>主机</Typography>
         {hostActions}
+        <PanelToggleButton open onClick={toggleHostList} label="主机列表" />
       </Box>
       {hostBody}
     </Box>
@@ -2533,7 +2537,9 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     return (
       <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
         {titleRdeskBar}
-        <Box sx={{ width: preview ? 204 : 244, flexShrink: 0, minHeight: 0, p: 0.8, display: hideHostSidebar ? 'none' : 'flex', flexDirection: 'column', bgcolor: 'background.default' }}>{hostCard}</Box>
+        <Box sx={{ width: hostListOpen ? (preview ? 204 : 244) : 44, flexShrink: 0, minHeight: 0, p: hostListOpen ? 0.8 : 0, pt: hostListOpen ? 0.8 : 1, display: hideHostSidebar ? 'none' : 'flex', flexDirection: 'column', alignItems: hostListOpen ? 'stretch' : 'center', bgcolor: 'background.default', transition: 'width .16s ease' }}>
+          {hostListOpen ? hostCard : <PanelToggleButton open={false} onClick={toggleHostList} label="主机列表" placement="right" />}
+        </Box>
         <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', borderLeft: hideHostSidebar ? 0 : 1, borderColor: 'divider' }}>
           {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
           {!cur ? <Typography color="text.secondary" sx={{ textAlign: 'center', pt: 10 }}>{hosts.length ? '从左边选一台主机开始' : '添加一个主机开始'}</Typography> : (

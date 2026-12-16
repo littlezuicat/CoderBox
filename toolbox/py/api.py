@@ -2472,8 +2472,13 @@ class Api:
             args = ["--folder-uri", uri] if p else ["--remote", "ssh-remote+" + alias]
             prog("launch", 100, "环境没问题，正在打开 VS Code…")
             try:
+                from majing.core import winopen
                 flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-                subprocess.Popen(["cmd", "/c", code, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+                before = winopen.vscode_windows() if sys.platform == "win32" else {}
+                # 用干净的环境启动：工具箱进程的 TEMP 有时是 C:\Windows\TEMP（普通用户读不了，Remote-SSH 的连接脚本就报“拒绝访问”），PATH 里还有 PyInstaller 的 _MEI 目录
+                subprocess.Popen(["cmd", "/c", code, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, env=winopen.clean_env())
+                if sys.platform == "win32":
+                    self._thread(winopen.focus_vscode, alias, before)       # 打开后自动把 VS Code 窗口切到前台
             except OSError as e:
                 finish(False, "启动 VS Code 失败：%s" % e)
                 return

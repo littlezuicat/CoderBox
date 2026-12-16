@@ -21,6 +21,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 
 log = logging.getLogger("majing.open")
 
@@ -180,3 +181,97 @@ def reveal(path):
     except OSError as e:
         log.warning("reveal 失败（%s）：%s", p, e)
         return False
+
+
+# ---------------------------------------------------------------------------------------------
+# 启动 VS Code 用的干净环境 + 把 VS Code 窗口切到前台
+def clean_env():
+    """给外部程序（VS Code 等）用的环境变量：去掉 PyInstaller 的痕迹，临时目录换成当前用户自己的。
+    工具箱有时是在 TEMP=C:\\Windows\\TEMP 的环境里运行的（比如自动更新重启后）；VS Code 继承它以后，Remote-SSH 把连接脚本写到
+    C:\\Windows\\TEMP，本机再去读就是“拒绝访问”，表现为“VS Code 打开了但是 SSH 连不上”。PATH 里还有已经不存在的 _MEIxxxx 目录。"""
+    env = dict(os.environ)
+    for k in list(env):
+        if k.startswith("_PYI") or k in ("PYINSTALLER_RESET_ENVIRONMENT", "_MEIPASS2"):
+            env.pop(k, None)
+    env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep) if p and "_MEI" not in p)
+    if sys.platform == "win32":
+        lad = env.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        good = os.path.join(lad, "Temp")
+        sysroot = (env.get("SystemRoot") or r"C:\Windows").lower()
+
+        def usable(d):
+            if not d or d.lower().startswith(sysroot):
+                return False
+            try:
+                os.makedirs(d, exist_ok=True)
+                return os.access(d, os.W_OK)
+            except OSError:
+                return False
+        for k in ("TEMP", "TMP"):
+            if not usable(env.get(k, "")):
+                try:
+                    os.makedirs(good, exist_ok=True)
+                except OSError:
+                    pass
+                env[k] = good
+    return env
+
+
+def vscode_windows():
+    """当前所有可见的 VS Code 窗口：{句柄: 标题}。"""
+    if sys.platform != "win32":
+        return {}
+    import ctypes
+    from ctypes import wintypes as wt
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    out = {}
+    proc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+    def cb(h, _):
+        try:
+            if u.IsWindowVisible(h):
+                n = u.GetWindowTextLengthW(h)
+                if n:
+                    buf = ctypes.create_unicode_buffer(n + 1)
+                    u.GetWindowTextW(h, buf, n + 1)
+                    if buf.value.endswith("Visual Studio Code"):
+                        out[int(h)] = buf.value
+        except Exception:                                    # noqa: BLE001
+            pass
+        return True
+    u.EnumWindows(proc(cb), 0)
+    return out
+
+
+def _bring_front(hwnd):
+    import ctypes
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    h = ctypes.c_void_p(hwnd)
+    if u.IsIconic(h):
+        u.ShowWindow(h, 9)                                   # SW_RESTORE
+    u.keybd_event(0x12, 0, 0, 0)                             # 按一下 Alt：Windows 才肯让后台进程抢前台
+    u.keybd_event(0x12, 0, 2, 0)
+    u.SetForegroundWindow(h)
+    u.BringWindowToTop(h)
+
+
+def focus_vscode(alias, before, timeout=30.0):
+    """点“在 VS Code 打开”之后，把那个 VS Code 窗口切到前台：标题带 [SSH: 别名] 的，或者新出现的 VS Code 窗口。
+    VS Code 启动要几秒，所以轮询到出现为止；找到就切一次（窗口标题随后会变，不再重复抢焦点，免得打断用户）。"""
+    if sys.platform != "win32":
+        return False
+    deadline = time.time() + timeout
+    tag = "[SSH: %s]" % alias
+    while time.time() < deadline:
+        wins = vscode_windows()
+        hit = next((h for h, t in wins.items() if tag in t), None) or next((h for h in wins if h not in before), None)
+        if hit:
+            try:
+                _bring_front(hit)
+                log.info("已把 VS Code 窗口切到前台：%s", wins.get(hit))
+                return True
+            except Exception:                                # noqa: BLE001
+                log.exception("切换 VS Code 窗口失败")
+                return False
+        time.sleep(0.4)
+    return False

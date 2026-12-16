@@ -1,15 +1,13 @@
 // GPU 总览：每台服务器一张卡片，每张显卡一行（负载条 + 显存条）。打开页面时采样，之后每 8 秒自动采一次（页面关了就停）。
 // 同时导出左侧主机列表里用的迷你双条（GpuMini / GpuBars）和状态 hook（useGpu）。
-import AddChartRounded from '@mui/icons-material/AddchartRounded'
 import LocalFireDepartmentRounded from '@mui/icons-material/LocalFireDepartmentRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { alpha, Box, Button, CircularProgress, Divider, IconButton, LinearProgress, Portal, Stack, TextField, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Box, CircularProgress, Divider, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
 import { keyframes } from '@mui/material/styles'
 import { useEffect, useState, type ReactElement } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
-import { CornerNotice, HostDialogLayout, rounded } from './common'
 
 export type Gpu = { index: number; uuid: string; name: string; util: number; mem_used: number; mem_total: number; temp: number }
 type Training = {
@@ -128,53 +126,6 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
         }} />
       <Box component="span" sx={{ color: hasTotal ? 'rgba(255,255,255,.86)' : 'inherit' }}>{label}</Box>
     </Box>
-  )
-}
-
-const wandbAgentPrompt = '安装wandb，微调训练代码，离线记录实验（含已完成epoch和总epochs）。软件会自动读取。'
-
-export function TrainingSetup({ sample }: { sample?: Sample }) {
-  const [open, setOpen] = useState(false)
-  const [copyNotice, setCopyNotice] = useState<{ kind: 'success' | 'error'; id: number }>()
-  const available = sample?.state === 'ok' && !stale(sample) && sample.gpus.some(gpu => needsTrainingSetup(sample, gpu))
-  if (!available && !open && !copyNotice) return null
-
-  const copyPrompt = async () => {
-    try {
-      await navigator.clipboard.writeText(wandbAgentPrompt)
-      setCopyNotice(previous => ({ kind: 'success', id: (previous?.id ?? 0) + 1 }))
-    } catch {
-      setCopyNotice(previous => ({ kind: 'error', id: (previous?.id ?? 0) + 1 }))
-    }
-  }
-  return (
-    <>
-      {available && <Tooltip title="接入训练监控">
-        <IconButton size="small" color="primary" aria-label="接入训练监控" aria-haspopup="dialog"
-          sx={{ ml: 'auto', flexShrink: 0 }}
-          onClick={(event) => { event.stopPropagation(); setOpen(true) }}
-          onDoubleClick={(event) => event.stopPropagation()}>
-          <AddChartRounded sx={{ fontSize: 16 }} />
-        </IconButton>
-      </Tooltip>}
-      <HostDialogLayout open={open} onClose={() => setOpen(false)} heading="接入训练监控"
-        onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
-        actions={<>
-          <Button onClick={() => setOpen(false)} sx={rounded}>关闭</Button>
-          <Button variant="contained" onClick={copyPrompt} sx={rounded}>复制提示词</Button>
-        </>}>
-        <Typography variant="body2" sx={{ mb: 1.5 }}>请把下面这句话发给Agent</Typography>
-        <TextField fullWidth size="small" multiline label="提示词" value={wandbAgentPrompt} slotProps={{ input: { readOnly: true } }} />
-      </HostDialogLayout>
-      {copyNotice && <Portal>
-        <Box onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-          <CornerNotice key={copyNotice.id} open severity={copyNotice.kind}
-            onClose={() => setCopyNotice(undefined)}>
-            {copyNotice.kind === 'error' ? '复制失败，请重试' : '已复制提示词'}
-          </CornerNotice>
-        </Box>
-      </Portal>}
-    </>
   )
 }
 
@@ -315,7 +266,6 @@ function HostCard({ alias, sample, selected, onPick }: { alias: string; sample?:
               )
             })}
           </Box>
-          <TrainingSetup sample={sample} />
           {sample.os === 'windows' && <Typography sx={{ fontSize: 11.5, color: 'text.disabled', mt: 0.8 }}>Windows 主机只显示显卡占用，看不到是谁在用。</Typography>}
         </Box>
       )}

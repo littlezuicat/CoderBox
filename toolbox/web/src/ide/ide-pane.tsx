@@ -1,7 +1,7 @@
 // 一台主机的“VS Code 式”工作区：左边资源管理器，右上编辑器（标签页），下面是终端，中间的分隔线都能拖。
 import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded'
 import KeyboardArrowUpRounded from '@mui/icons-material/KeyboardArrowUpRounded'
-import { alpha, Box, CircularProgress, IconButton, Tooltip } from '@mui/material'
+import { Box, CircularProgress, IconButton, Tooltip } from '@mui/material'
 import { lazy, Suspense, useRef, useState } from 'react'
 
 import type { SysInfo } from '../components/sysinfo-bar'
@@ -15,7 +15,7 @@ const initialDockPercentage = 28
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 
-// 可拖的分隔条（样子仿 VS Code 的 sash）：两条细线夹着中间三个小点，提示“这里可以拽”。
+// 可拖的分隔条。
 // onDrag = 每次移动的增量；onDragTotal = 从按下到现在的总位移（做“卡住再拽才收起”用），回调里的 stop() 可以立刻结束这次拖动。
 function Splitter({ dir, onDrag, onDragStart, onDragTotal }: { dir: 'v' | 'h'; onDrag?: (d: number) => void; onDragStart?: () => void; onDragTotal?: (total: number, stop: () => void) => void }) {
   const down = (e: React.MouseEvent) => {
@@ -29,22 +29,7 @@ function Splitter({ dir, onDrag, onDragStart, onDragTotal }: { dir: 'v' | 'h'; o
     document.body.style.cursor = dir === 'v' ? 'col-resize' : 'row-resize'
     window.addEventListener('mousemove', move); window.addEventListener('mouseup', stop)
   }
-  const v = dir === 'v'
-  const line = '1px solid'
-  return (
-    <Box onMouseDown={down} sx={{
-      flex: '0 0 8px', position: 'relative', cursor: v ? 'col-resize' : 'row-resize', boxSizing: 'border-box',
-      [v ? 'borderLeft' : 'borderTop']: line, [v ? 'borderRight' : 'borderBottom']: line, borderColor: 'divider',
-      transition: 'border-color .15s, background-color .15s',
-      '& .grip i': { bgcolor: 'text.disabled', transition: 'background-color .15s' },
-      '&:hover': { borderColor: 'primary.main', bgcolor: (th) => alpha(th.palette.primary.main, 0.08) },
-      '&:hover .grip i': { bgcolor: 'primary.main' },
-    }}>
-      <Box className="grip" sx={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%,-50%)', display: 'flex', flexDirection: v ? 'column' : 'row', gap: '3px', pointerEvents: 'none' }}>
-        {[0, 1, 2].map((i) => <Box key={i} component="i" sx={{ width: 3, height: 3, borderRadius: '50%' }} />)}
-      </Box>
-    </Box>
-  )
+  return <Box onMouseDown={down} sx={{ flex: '0 0 4px', cursor: dir === 'v' ? 'col-resize' : 'row-resize', bgcolor: 'divider', opacity: 0.5, '&:hover': { bgcolor: 'primary.main', opacity: 1 }, transition: 'background-color .15s' }} />
 }
 
 const MIN_EX = 160, MAX_EX = 520, COLLAPSE_PULL = 70      // 文件栏最窄 160；再往左拽超过 70 像素才收起（中间是“卡住”的手感）

@@ -485,7 +485,7 @@ export default function App() {
         </Box>
         <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
           {NAV.map((n, i) => (
-            <div key={n.key} className="mj-page" style={{ display: i === page ? 'block' : 'none', height: '100%' }}>
+            <div key={n.key} style={{ display: i === page ? 'block' : 'none', height: '100%' }}>
               {windowsPreview && n.key === 'ssh'
                 ? <SshPage active={i === page} ide initialHost={previewExperiment.host} initialFile={previewExperiment.file} />
                 : <n.Page pref={pref} setPref={changePref} version={version} active={i === page} ide={n.key === 'ssh'} />}

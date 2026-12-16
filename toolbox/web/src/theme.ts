@@ -47,13 +47,9 @@ export function buildTheme(mode: 'light' | 'dark') {
     .MuiAlert-standardSuccess { background-color: ${alpha(dt.success_color, 0.18)} !important; color: #9DE8B4 !important; }
     .MuiAlert-standardInfo { background-color: ${alpha(dt.info_color, 0.18)} !important; color: #A9D2FF !important; }` : ''}
     /* ---- 动画（整个工具箱统一在这里定：曲线一致、时间都很短，不拖沓；系统设置了“减少动态效果”就全部关掉） ---- */
-    @keyframes mj-page-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
     @keyframes mj-pop-in { from { opacity: 0; transform: translateY(6px) scale(.97); } to { opacity: 1; transform: none; } }
-    @keyframes mj-row-in { from { opacity: 0; transform: translateX(-5px); } to { opacity: 1; transform: none; } }
     @keyframes mj-tab-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
     @keyframes mj-fade-in { from { opacity: 0; } to { opacity: 1; } }
-    .mj-page { animation: mj-page-in .2s cubic-bezier(.2,.8,.2,1) both; }                    /* 切页面 / 切子标签：淡入并轻轻上浮（display:none 再显示时会重新播放） */
-    .mj-row:nth-child(-n+80) { animation: mj-row-in .16s cubic-bezier(.2,.8,.2,1) both; }    /* 文件树展开、列表新增的行：从左边滑入（只给前 80 行，大目录不卡） */
     .mj-tab { animation: mj-tab-in .16s cubic-bezier(.2,.8,.2,1) both; }
     .mj-fade { animation: mj-fade-in .2s ease-out both; }
     .MuiDialog-paper { animation: mj-pop-in .2s cubic-bezier(.2,.8,.2,1) both; }              /* 弹窗：放大到位 */
@@ -62,7 +58,13 @@ export function buildTheme(mode: 'light' | 'dark') {
     .MuiButton-root:active:not(.Mui-disabled), .MuiIconButton-root:active:not(.Mui-disabled) { transform: scale(.95); }   /* 按下去有个小回弹 */
     .MuiSwitch-thumb { transition: transform .15s ease; }
     .MuiMenu-paper, .MuiPopover-paper { transform-origin: top left; }
-    @media (prefers-reduced-motion: reduce) { .mj-page, .mj-row, .mj-tab, .mj-fade, .MuiDialog-paper, .MuiAlert-root { animation: none !important; } .MuiButton-root:active, .MuiIconButton-root:active { transform: none !important; } }
+    @media (prefers-reduced-motion: reduce) { .mj-tab, .mj-fade, .MuiDialog-paper, .MuiAlert-root { animation: none !important; } .MuiButton-root:active, .MuiIconButton-root:active { transform: none !important; } }
+    /* 滚动条：细一点、圆角、平时淡淡的，鼠标放上去才明显（编辑器、终端自己画滚动条，不受影响） */
+    ::-webkit-scrollbar { width: 10px; height: 10px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background-color: ${mode === 'light' ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.2)'}; border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; transition: background-color .15s; }
+    ::-webkit-scrollbar-thumb:hover { background-color: ${mode === 'light' ? 'rgba(0,0,0,0.4)' : 'rgba(255,255,255,0.38)'}; }
+    ::-webkit-scrollbar-corner { background: transparent; }
     * { outline: none !important; box-shadow: none !important; }`
   return muiTheme
 }

@@ -13,7 +13,7 @@
 | 脚本 | `/opt/vaultsync/vault_sync_server.py`（线上文件名；内容 = 本目录 `host_sync_server.py`） |
 | systemd | `/etc/systemd/system/vaultsync.service`（= 本目录 `vaultsync.service`）：DynamicUser、只读系统、只允许回环网络，监听 127.0.0.1:8795 |
 | 数据 | `/var/lib/vaultsync/`（StateDirectory，0700；实际在 `/var/lib/private/vaultsync/`）。每个账号 `<哈希>.json`（全是密文），上传时留 `.prev`，工具箱里“删除服务器副本”只会改名 `.deleted` |
-| nginx 限流 | `/etc/nginx/conf.d/vaultsync-limits.conf`（`vaultsync` 区，60 次/分钟/IP） |
+| nginx 限流 | `/etc/nginx/conf.d/vaultsync-limits.conf`（2026-12-16 改：`vaultsync` 区按来源 IP 兜底 600 次/分钟、burst 100；`vaultsync_tok` 区按 `Authorization` 令牌每设备 90 次/分钟、burst 40）。**原来是 60 次/分钟/IP，但经隧道进来来源 IP 都是 127.0.0.1，所有设备共用一份，常 429** |
 | nginx 路由 | `/etc/nginx/snippets/toolbox.conf` 里，在 `location ^~ /toolbox/` 之前加了 `location = /toolbox/api/vault`（内容见 `vaultsync-nginx.txt`；精确匹配优先于前缀匹配）。改动前的备份：`toolbox.conf.bak-vaultsync-20261124015735` |
 
 ## 运维
@@ -30,3 +30,8 @@ curl -s https://www.zuicat.cn/toolbox/api/vault   # 应返回 {"error": "没有�
 `scp host_sync_server.py` 到服务器 → `sudo install -m 644 … /opt/vaultsync/vault_sync_server.py`（先 `cp -a` 留 `.bak-<说明>-<时间>`）→ `sudo systemctl restart vaultsync`。
 - 2026-12-14：加了同账号设备在线表（`?ns=presence`，长轮询，带系统 sshd 上报），`TasksMax` 64→512；备份 `vault_sync_server.py.bak-presence-20261214171033`、`vaultsync.service.bak-presence-20261214171033`。
 - 2026-12-14 20:03：有设备 PUT `ns=hosts` 后经在线表长轮询推 `{type:"hosts",rev}` 事件（对端秒级同步）；备份 `vault_sync_server.py.bak-hostspush-20261214200314`。
+
+## 限流改动（2026-12-16，用户授权）
+- 改了 `/etc/nginx/conf.d/vaultsync-limits.conf`（见 `vaultsync-limits.conf`）和 `/etc/nginx/snippets/toolbox.conf` 里 `location = /toolbox/api/vault` 的 `limit_req`（见 `vaultsync-nginx.txt`），`nginx -t` 后 `systemctl reload nginx`。备份：`/etc/nginx/conf.d/vaultsync-limits.conf.bak-ratelimit-20261216193852.disabled`（故意不以 .conf 结尾，不会被 include）和 `/etc/nginx/snippets/toolbox.conf.bak-ratelimit-20261216193852`。
+- 回滚：把两个备份拷回原名（去掉 `.disabled`），`sudo nginx -t && sudo systemctl reload nginx`。
+- 验证：70 个不同令牌各发 1 次全部通过；同一令牌 70 次快速请求前 41 次通过（burst 40），符合设计。

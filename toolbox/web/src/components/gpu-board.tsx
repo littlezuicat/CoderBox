@@ -211,22 +211,21 @@ export function GpuBars({ sample, fallback, compact, watchAlias }: { sample?: Sa
   const used = g.reduce((a, x) => a + x.mem_used, 0), total = g.reduce((a, x) => a + x.mem_total, 0) || 1
   const mem = Math.round((used / total) * 100)
   const dim = stale(sample)
-  const line = (label: string, v: number, right: string) => (
-    <Box sx={{ display: 'grid', gridTemplateColumns: compact ? '24px minmax(0,1fr) 56px' : '30px minmax(0,1fr) 68px', alignItems: 'center', gap: compact ? 0.5 : 0.7, lineHeight: 1 }}>
+  const line = (label: string, v: number) => (
+    <Box sx={{ display: 'grid', gridTemplateColumns: compact ? '24px minmax(0,1fr)' : '30px minmax(0,1fr)', alignItems: 'center', gap: compact ? 0.5 : 0.7, lineHeight: 1 }}>
       <Typography sx={{ fontSize: compact ? 11 : 11.5, color: 'text.secondary' }}>{label}</Typography>
       <Box sx={{ position: 'relative', height: compact ? 13 : 17, borderRadius: 1, bgcolor: 'action.hover', overflow: 'hidden', opacity: dim ? 0.45 : 1 }}>
         <Box sx={{ height: '100%', width: `${Math.max(0, Math.min(100, v))}%`, bgcolor: alpha(theme.palette[barColor(v).split('.')[0] as 'success'].main, 0.55), transition: 'width .4s, background-color .4s' }} />
         <Typography sx={{ position: 'absolute', left: 6, top: 0, bottom: 0, display: 'flex', alignItems: 'center', fontSize: compact ? 10.5 : 11.5, fontWeight: 700, color: 'text.primary' }}>{v}%</Typography>
       </Box>
-      <Typography noWrap sx={{ fontSize: compact ? 10.5 : 11.5, color: 'text.secondary', textAlign: 'right' }}>{right}</Typography>
     </Box>
   )
   return (
     <GpuTooltip sample={sample} watchAlias={watchAlias}>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: compact ? 0.65 : 0.6, mt: compact ? 0 : 0.6 }}>
         <Typography noWrap sx={{ fontSize: compact ? 12 : 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.2 }}>{modelSummary(g)}</Typography>
-        {line('负载', util, `${Math.max(...g.map((x) => x.temp))}°C`)}
-        {line('显存', mem, `${gb(used)}/${gb(total)} G`)}
+        {line('负载', util)}
+        {line('显存', mem)}
       </Box>
     </GpuTooltip>
   )

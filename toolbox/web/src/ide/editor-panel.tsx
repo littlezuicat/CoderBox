@@ -4,6 +4,7 @@ import CodeRounded from '@mui/icons-material/CodeRounded'
 import ErrorOutlineRounded from '@mui/icons-material/ErrorOutlineRounded'
 import TableChartOutlined from '@mui/icons-material/TableChartOutlined'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
+import { Delayed } from './delayed'
 import { Alert, Box, Button, CircularProgress, Popover, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
@@ -174,11 +175,14 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.keyCode === monaco.KeyCode.KeyS) { ev.preventDefault(); ev.stopPropagation(); saveRef.current() }
       else if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && (ev.keyCode === monaco.KeyCode.LeftArrow || ev.keyCode === monaco.KeyCode.RightArrow)) { ev.preventDefault(); ev.stopPropagation(); navRef.current(ev.keyCode === monaco.KeyCode.LeftArrow) }
     })
+    // 缩略图把手拉高时的“伸展方向”：在文档顶部往下长、底部往上长、中间往两边长，这样任何位置都不会超出缩略图的范围
+    const gripOrigin = () => { const mx = e.getScrollHeight() - e.getLayoutInfo().height; box.current?.style.setProperty('--mj-grip-y', mx > 0 ? `${Math.min(100, Math.max(0, (e.getScrollTop() / mx) * 100))}%` : '0%') }
+    e.onDidScrollChange(gripOrigin); e.onDidContentSizeChange(gripOrigin)
     e.onDidChangeCursorPosition((ev: any) => setPos(`行 ${ev.position.lineNumber}，列 ${ev.position.column}`))
     return () => { e.dispose(); files.current.forEach((f) => { f.model?.dispose(); freePreview(f.pv) }); files.current.clear() }
   }, [])
   // 设置里改了编辑器选项（字体、字号、主题…）：已经打开的编辑器立刻刷新
-  const applyPrefs = () => { const p = getPrefs(compact); ed.current?.updateOptions(monacoOptions(p, compact)); monaco.editor.setTheme(monacoTheme(p.theme, dark)); files.current.forEach((f) => f.model?.updateOptions({ tabSize: p.tabSize })) }
+  const applyPrefs = () => { const p = getPrefs(compact); box.current?.style.setProperty('--mj-grip', String(p.minimapGrip)); ed.current?.updateOptions(monacoOptions(p, compact)); monaco.editor.setTheme(monacoTheme(p.theme, dark)); files.current.forEach((f) => f.model?.updateOptions({ tabSize: p.tabSize })) }
   useEvent('editor:prefs', applyPrefs)
   useEffect(applyPrefs, [dark])
 
@@ -322,11 +326,13 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
         {csvPreview && <CsvView key={cur} text={f!.model.getValue()} path={cur} dark={dark} onMeta={setMeta} />}
         {f && !f.model && f.pv && <PreviewView key={cur} kind={f.kind as PKind} pv={f.pv} dark={dark} onMeta={setMeta} />}
         {cur && f?.kind === 'loading' && (
-          <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.2, px: 3, userSelect: 'none' }}>
-            <CircularProgress size={26} />
-            <Typography sx={{ fontSize: 14, fontWeight: 600, color: 'text.primary' }}>正在打开 {base(cur)}…</Typography>
-            <Typography variant="caption" color="text.secondary" sx={{ maxWidth: 460, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cur}</Typography>
-          </Box>
+          <Delayed key={cur}>
+            <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.2, px: 3, userSelect: 'none' }}>
+              <CircularProgress size={26} />
+              <Typography sx={{ fontSize: 14, fontWeight: 600, color: 'text.primary' }}>正在打开 {base(cur)}…</Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ maxWidth: 460, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cur}</Typography>
+            </Box>
+          </Delayed>
         )}
         {cur && f?.kind === 'error' && (
           <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.1, px: 3, userSelect: 'none' }}>

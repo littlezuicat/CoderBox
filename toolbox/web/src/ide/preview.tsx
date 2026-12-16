@@ -5,6 +5,7 @@ import ArrowUpwardRounded from '@mui/icons-material/ArrowUpwardRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 import ZoomInRounded from '@mui/icons-material/ZoomInRounded'
 import ZoomOutRounded from '@mui/icons-material/ZoomOutRounded'
+import { Delayed } from './delayed'
 import { Box, CircularProgress, IconButton, Typography } from '@mui/material'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
@@ -192,10 +193,12 @@ function SheetView({ pv, onMeta }: { pv: Loaded; onMeta: (s: string) => void }) 
 }
 
 const CenterLoading = ({ label }: { label: string }) => (
-  <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.2, userSelect: 'none' }}>
-    <CircularProgress size={26} />
-    <Typography sx={{ fontSize: 13.5, fontWeight: 600, color: 'text.secondary' }}>{label}</Typography>
-  </Box>
+  <Delayed>
+    <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.2, userSelect: 'none' }}>
+      <CircularProgress size={26} />
+      <Typography sx={{ fontSize: 13.5, fontWeight: 600, color: 'text.secondary' }}>{label}</Typography>
+    </Box>
+  </Delayed>
 )
 
 export function PreviewView({ kind, pv, dark, onMeta }: { kind: PKind; pv: Loaded; dark: boolean; onMeta: (s: string) => void }) {

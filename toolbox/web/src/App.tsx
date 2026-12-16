@@ -105,14 +105,25 @@ export default function App() {
     document.documentElement.dataset.theme = mode
     if (isRdeskWin) { el.remove(); return }
     // 预加载：动画一直停在起始帧，等界面这一轮渲染提交并画出来、主线程空闲了才开始放（index.html 里 __splashGo），计时从那一刻算起
-    let t1: any, t2: any, r1 = 0, r2 = 0, idle: any
+    let t1: any, t2: any, r1 = 0, r2 = 0, raf = 0, idle: any
     const w = window as any
     const show = appMode === 'app' && !new URLSearchParams(location.search).get('nosplash')
     const finish = () => {
       const t0 = w.__splashT0 ?? performance.now()
       const wait = show ? Math.max(0, 1100 - (performance.now() - t0)) : 0
-      t1 = setTimeout(() => { el.classList.add('leaving'); api.win_splash(false) }, wait)
-      t2 = setTimeout(() => el.remove(), wait + 340)
+      t1 = setTimeout(() => {
+        el.classList.add('leaving')
+        // 淡出的 0.28 秒里，网页顶栏是“开屏色×不透明度 + 顶栏色”：原生那几块按同样的不透明度换色，才不会和网页对不上
+        let last = 0
+        const tick = () => {
+          if (!el.isConnected) return
+          const now = performance.now(), op = parseFloat(getComputedStyle(el).opacity)
+          if (now - last > 30) { last = now; api.win_splash(op) }
+          if (op > 0.01) raf = requestAnimationFrame(tick)
+        }
+        raf = requestAnimationFrame(tick)
+      }, wait)
+      t2 = setTimeout(() => { el.remove(); api.win_splash(false) }, wait + 340)
     }
     if (show && w.__splashT0 === undefined) {
       const go = () => { w.__splashGo?.(); finish() }
@@ -120,7 +131,7 @@ export default function App() {
         if ('requestIdleCallback' in window) idle = (window as any).requestIdleCallback(go, { timeout: 400 }); else t1 = setTimeout(go, 60)
       }) })
     } else finish()
-    return () => { clearTimeout(t1); clearTimeout(t2); cancelAnimationFrame(r1); cancelAnimationFrame(r2); if (idle) (window as any).cancelIdleCallback?.(idle) }
+    return () => { clearTimeout(t1); clearTimeout(t2); cancelAnimationFrame(r1); cancelAnimationFrame(r2); cancelAnimationFrame(raf); if (idle) (window as any).cancelIdleCallback?.(idle) }
   }, [ready, appMode, mode])
   // 顶栏原生那一块（空白拖动区 + 右上角按钮）跟着换色：等网页这一帧真的画出新主题后再通知后端。
   // 以前是先换原生再切网页，整页换主题要重算样式，网页要晚 30~110ms 才变，原生那块先跳色很扎眼；现在只差一次接口调用（几毫秒）

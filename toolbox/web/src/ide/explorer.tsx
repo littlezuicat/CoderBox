@@ -64,8 +64,9 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     setSftpProg(d.done ? null : { pct: Number(d.pct) || 0, text: d.text || '正在配置 SFTP 文件服务…' })
   })
 
-  const loadEx = async (p: string, silentErr = false) => {
-    const t = setTimeout(() => setBusy((b) => new Set(b).add(p)), 500)           // 很快就读完的不显示转圈；等了半秒还没好才出现
+  const stamp = useRef<Record<string, number>>({})                               // 每个文件夹上次读到内容的时间（预加载/缓存新不新）
+  const loadEx = async (p: string, silentErr = false, quiet = false) => {
+    const t = quiet ? 0 : setTimeout(() => setBusy((b) => new Set(b).add(p)), 500)           // 很快就读完的不显示转圈；等了半秒还没好才出现；quiet = 后台悄悄读，永远不转圈
     let r: any
     try {
       r = await api.ssh_ls(alias, p)
@@ -75,12 +76,13 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
       clearTimeout(t)
       setBusy((b) => { if (!b.has(p)) return b; const n = new Set(b); n.delete(p); return n })
     }
-    if (!silentErr || r.ok) onResult?.(!!r.ok, !!r.conn, r.error)
+    if (!quiet && (!silentErr || r.ok)) onResult?.(!!r.ok, !!r.conn, r.error)
     if (!r.ok) {
       if (!silentErr) setErr(r.error || '读取失败')
       return { ok: false as const, r }
     }
-    setErr(''); setSftpProg(null); setDirs((d) => ({ ...d, [r.path]: r.entries }))
+    if (!quiet) { setErr(''); setSftpProg(null) }
+    stamp.current[r.path] = Date.now(); setDirs((d) => ({ ...d, [r.path]: r.entries }))
     return { ok: true as const, path: r.path as string, r }
   }
   const load = async (p: string) => {
@@ -162,7 +164,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const toggle = async (p: string) => {
     if (open.has(p)) { setOpen((o) => { const n = new Set(o); n.delete(p); return n }); return }
     if (!dirsRef.current[p]) await load(p)
-    else loadEx(p, true)                                  // 预加载过的：先用缓存立刻展开，同时在后台悄悄刷新一次
+    else if (Date.now() - (stamp.current[p] || 0) > 20000) loadEx(p, true, true)      // 预加载过的：直接用缓存展开；缓存超过 20 秒才在后台悄悄刷新一次（不显示加载标）
     setOpen((o) => new Set(o).add(p))
   }
   const refresh = (p: string) => load(p)
@@ -190,7 +192,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
         const q = preQueue.current.shift()!
         preRun.current++
         api.ssh_ls(alias, q).then((r: any) => {
-          if (r?.ok && aliveRef.current && seq === runSeq.current) setDirs((d) => (d[r.path] ? d : { ...d, [r.path]: r.entries }))
+          if (r?.ok && aliveRef.current && seq === runSeq.current) { stamp.current[r.path] = Date.now(); setDirs((d) => (d[r.path] ? d : { ...d, [r.path]: r.entries })) }
         }).catch(() => {}).finally(() => { preRun.current--; pump() })
       }
     }

@@ -542,6 +542,8 @@ export const mock: any = {
     return { ok: true }
   },
   open_terminal: () => ({ ok: true }),
+  win_fs: () => !!(window as any).__mockFs,
+  win_fullscreen: (on: boolean) => { (window as any).__mockFs = !!on; return !!on },
   open_vscode: async (alias: string, _path?: string) => {
     ;(async () => {
       const steps: [string, number, string][] = [['check', 0, '正在检查 ' + alias + ' 的环境…'], ['check', 30, '本机 VS Code 1.150.0，正在连接 ' + alias + '…'],

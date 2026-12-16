@@ -744,10 +744,12 @@ export default function RemoteDesktopPane({
       return
     }
     api.win_fullscreen?.(true)?.catch?.(() => {})
+    document.documentElement.dataset.rdFs = '1'          // 告诉 App：现在是远程桌面在全屏，F11 别处理
     showFsBar(2200)
     setTimeout(() => { try { rdWrapRef.current?.focus() } catch { /* */ } }, 80)
     return () => {
       clearFsTimer()
+      delete document.documentElement.dataset.rdFs
       api.win_fullscreen?.(false)?.catch?.(() => {})
     }
   }, [fsActive])

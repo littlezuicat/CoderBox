@@ -371,7 +371,10 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     CLIP = { alias, items, cut: false }; setClipVer((v) => v + 1)
     mine.current = true; progAt.current = Date.now(); setProg({ sent: 0, total: 0, file: '' }); setInfo('正在复制到剪贴板…')
     const r = await api.ssh_clip_copy(alias, items).catch((e: any) => ({ ok: false, error: String(e?.message || e) }))
-    if (!r.ok) { mine.current = false; setProg(null); setInfo(r.error || '复制失败') }
+    // 复制只是往剪贴板放一份“虚拟文件”清单，后端立刻返回、不会再发 ssh:done；真正读文件是在 Windows 里粘贴时才发生。
+    // 所以这里不管成功失败都立刻收掉进度条（以前成功后一直等 ssh:done，进度条就永远转下去）
+    mine.current = false; setProg(null)
+    setInfo(r.ok ? `已复制 ${items.length} 项，到 Windows 里按 Ctrl+V 就能粘贴出来。` : (r.error || '复制失败'))
   }
   const doDownload = async () => {
     if (!items.length) return

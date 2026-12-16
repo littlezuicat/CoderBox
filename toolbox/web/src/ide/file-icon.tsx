@@ -1,6 +1,7 @@
 // 文件图标：用 VS Code 自带的 Seti 图标主题（字体 + 它的映射表，原样取自 VS Code 的 theme-seti 扩展，MIT）。
 // 查找顺序和 VS Code 一样：完整文件名 → 扩展名（a.b.c 先试 b.c 再试 c）→ 文件所属“语言”（py/js/json/md/sh 这些主流类型走这一级）→ 默认图标。
 // 浅色主题：Seti 自己的浅色版颜色整体再压深一点，默认的浅灰图标在白底上几乎看不见，单独换成深一点的灰。
+import FolderRounded from '@mui/icons-material/FolderRounded'
 import DataObjectRounded from '@mui/icons-material/DataObjectRounded'
 import FunctionsRounded from '@mui/icons-material/FunctionsRounded'
 import HubOutlined from '@mui/icons-material/HubOutlined'
@@ -81,6 +82,15 @@ function darken(hex: string, k: number) {
   const v = parseInt(m[1], 16)
   const c = (s: number) => Math.round(((v >> s) & 255) * k).toString(16).padStart(2, '0')
   return `#${c(16)}${c(8)}${c(0)}`
+}
+
+// 文件夹图标：外框尺寸、居中方式和 FileIcon 完全一致，这样同一层的文件夹和文件图标左边对得整整齐齐
+export function FolderGlyph({ mr = 0.5 }: { mr?: number }) {
+  return (
+    <Box component="span" aria-hidden sx={{ width: 22, height: 20, mr, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', userSelect: 'none' }}>
+      <FolderRounded sx={{ fontSize: 18 }} />
+    </Box>
+  )
 }
 
 export default function FileIcon({ name, dark, mr = 0.5 }: { name: string; dark: boolean; mr?: number }) {

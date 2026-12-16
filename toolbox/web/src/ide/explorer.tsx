@@ -4,7 +4,6 @@
 import ChevronRightRounded from '@mui/icons-material/ChevronRightRounded'
 import CreateNewFolderOutlined from '@mui/icons-material/CreateNewFolderOutlined'
 import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded'
-import FolderRounded from '@mui/icons-material/FolderRounded'
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded'
 import NoteAddOutlined from '@mui/icons-material/NoteAddOutlined'
@@ -14,8 +13,9 @@ import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { getSetting, putSetting, useEvent } from '../hooks'
-import FileIcon from './file-icon'
+import FileIcon, { FolderGlyph } from './file-icon'
 import FolderPicker from './folder-picker'
+import PanelToggleButton from './panel-toggle'
 
 type Ent = { name: string; dir: boolean; size: number; mtime: number }
 type Item = { path: string; name: string; dir: boolean }
@@ -29,16 +29,6 @@ type Edit = null | { kind: 'file' | 'dir' | 'rename'; dir: string; old?: string;
 type Undo = { label: string; run: () => Promise<any>; refresh: string[] }
 export const CUR_DIR: Record<string, string> = {}      // 每台主机文件树里“当前所在的目录”（选中的文件夹，没选就是打开的根目录），给“在系统终端打开”用
 let CLIP: null | { alias: string; items: Item[]; cut: boolean } = null      // 树里的剪切/复制板（跨主机不通用）
-
-export function SidebarToggleIcon({ open }: { open: boolean }) {
-  return (
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
-      <rect x="3" y="4" width="18" height="16" rx="2.2" />
-      <line x1="9" y1="4" x2="9" y2="20" />
-      {open ? <path d="M16 9.5 13.5 12 16 14.5" /> : <path d="M13.5 9.5 16 12 13.5 14.5" />}
-    </svg>
-  )
-}
 
 export default function Explorer({ alias, active, compact = false, cloudPath, startFolder, onOpen, onTerm, onResult, onCollapse }: { alias: string; active?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void; onCollapse?: () => void }) {
   const dark = useTheme().palette.mode === 'dark'
@@ -172,9 +162,40 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const toggle = async (p: string) => {
     if (open.has(p)) { setOpen((o) => { const n = new Set(o); n.delete(p); return n }); return }
     if (!dirsRef.current[p]) await load(p)
+    else loadEx(p, true)                                  // 预加载过的：先用缓存立刻展开，同时在后台悄悄刷新一次
     setOpen((o) => new Set(o).add(p))
   }
   const refresh = (p: string) => load(p)
+
+  // ---- 预加载一层：展开着的文件夹里，下一层的子文件夹提前在后台读好，点开时不用再等。
+  // 每次最多同时读 2 个，读不了的（没权限、断线）悄悄跳过；node_modules、.git 这类又大又用不到的不读。
+  const preSeen = useRef<Set<string>>(new Set())
+  const preQueue = useRef<string[]>([])
+  const preRun = useRef(0)
+  const SKIP_PRE = /^(node_modules|\.git|__pycache__|\.cache|\.venv|venv|\.npm|\.conda|site-packages)$/
+  useEffect(() => { preSeen.current = new Set(); preQueue.current = [] }, [alias, root])
+  useEffect(() => {
+    if (!root) return
+    for (const p of open) {
+      for (const e of dirs[p] || []) {
+        if (!e.dir || SKIP_PRE.test(e.name)) continue
+        const q = join(p, e.name)
+        if (dirs[q] || preSeen.current.has(q)) continue
+        preSeen.current.add(q); preQueue.current.push(q)
+      }
+    }
+    const seq = runSeq.current
+    const pump = () => {
+      while (preRun.current < 2 && preQueue.current.length) {
+        const q = preQueue.current.shift()!
+        preRun.current++
+        api.ssh_ls(alias, q).then((r: any) => {
+          if (r?.ok && aliveRef.current && seq === runSeq.current) setDirs((d) => (d[r.path] ? d : { ...d, [r.path]: r.entries }))
+        }).catch(() => {}).finally(() => { preRun.current--; pump() })
+      }
+    }
+    pump()
+  }, [dirs, open, root, alias])
 
   // ---- 传输事件（复制到 Windows 剪贴板 / 下载）
   useEvent('ssh:progress', (d: any) => { if (mine.current) { progAt.current = Date.now(); setProg({ sent: d.sent || 0, total: d.total || 0, file: d.file || '' }) } })
@@ -349,7 +370,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const editRow = (depth: number, isDir: boolean, key: string) => edit && (
     <Box key={key} sx={{ display: 'flex', alignItems: 'center', height: 24, pl: `${6 + depth * 12}px`, pr: 1, fontSize: 13 }}>
       <Box sx={{ width: 18, flexShrink: 0, display: 'flex' }}>{isDir ? <ChevronRightRounded sx={{ fontSize: 18 }} /> : null}</Box>
-      {isDir ? <FolderRounded sx={{ fontSize: 17, mr: 0.7, color: 'primary.main', flexShrink: 0 }} /> : <FileIcon name={edit.text || 'x'} dark={dark} />}
+      {isDir ? <FolderGlyph /> : <FileIcon name={edit.text || 'x'} dark={dark} />}
       <Tooltip open={!!edit.err} title={edit.err || ''} placement="bottom-start" arrow>
         <InputBase autoFocus value={edit.text} spellCheck={false} onChange={(e) => setEdit((x) => x && { ...x, text: e.target.value, err: undefined })}
           onFocus={(e) => { const v = e.target.value, dot = v.lastIndexOf('.'); e.target.setSelectionRange(0, edit.kind === 'rename' && !isDir && dot > 0 ? dot : v.length) }}
@@ -481,34 +502,14 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
       {ghost && (
         <Box sx={{ position: 'fixed', left: ghost.x + 14, top: ghost.y + 10, zIndex: 3000, pointerEvents: 'none', display: 'flex', alignItems: 'center', gap: 0.7, px: 1, height: 26, borderRadius: 1.5, fontSize: 13, maxWidth: 260,
           bgcolor: 'background.paper', color: 'text.primary', border: 1, borderColor: 'primary.main', boxShadow: 4 }}>
-          {ghost.dir ? <FolderRounded sx={{ fontSize: 17, color: 'primary.main', flexShrink: 0 }} /> : <FileIcon name={ghost.name} dark={dark} />}
+          {ghost.dir ? <FolderGlyph mr={0} /> : <FileIcon name={ghost.name} dark={dark} />}
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ghost.name}</span>
           {ghost.n > 1 && <Box component="span" sx={{ ml: 0.3, px: 0.7, minWidth: 18, textAlign: 'center', borderRadius: 9, bgcolor: 'primary.main', color: 'primary.contrastText', fontSize: 11.5, fontWeight: 700, lineHeight: '18px' }}>{ghost.n}</Box>}
         </Box>
       )}
       <Box sx={{ display: 'flex', alignItems: 'center', px: compact ? 0.5 : 0.75, height: 34, flexShrink: 0,
         ...(compact && { '& .MuiIconButton-root': { p: 0.375 }, '& .MuiSvgIcon-root': { fontSize: 15 } }) }}>
-        {onCollapse && (
-          <Tooltip title="收起文件栏">
-            <Button
-              size="small"
-              color="inherit"
-              aria-label="收起文件栏"
-              startIcon={<SidebarToggleIcon open />}
-              onClick={onCollapse}
-              sx={{
-                minWidth: 0, px: 0.6, py: 0.25, borderRadius: 1.5,
-                fontSize: 12, fontWeight: 600, lineHeight: 1.2,
-                color: 'text.secondary', whiteSpace: 'nowrap', flexShrink: 0,
-                textTransform: 'none',
-                '& .MuiButton-startIcon': { mr: 0.4, ml: 0 },
-                '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
-              }}
-            >
-              收起
-            </Button>
-          </Tooltip>
-        )}
+        {onCollapse && <PanelToggleButton open onClick={onCollapse} label="文件栏" />}
         <Box sx={{ flex: 1 }} />
         <Tooltip title="打开文件夹"><span><IconButton size="small" disabled={!root} onClick={() => setPicker(true)}><FolderOpenOutlined sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
         {compact ? (
@@ -547,7 +548,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
             sx={{ display: 'flex', alignItems: 'center', height: 24, pl: `${6 + depth * 12}px`, pr: 1, cursor: 'pointer', userSelect: 'none', fontSize: 13, bgcolor: sel.has(path) ? 'action.selected' : 'transparent', outline: dropOn && ent.dir && dropOn === path ? '1px solid' : 'none', ...(dropOn && ent.dir && dropOn === path ? { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.16) } : {}), outlineColor: 'primary.main', outlineOffset: -1, '&:hover': { bgcolor: sel.has(path) ? 'action.selected' : 'action.hover' },
               opacity: ghost?.paths.has(path) || (CLIP?.cut && CLIP.alias === alias && CLIP.items.some((i) => i.path === path)) ? 0.5 : 1 }}>
             <Box sx={{ width: 18, flexShrink: 0, display: 'flex' }}>{ent.dir ? (open.has(path) ? <ExpandMoreRounded sx={{ fontSize: 18 }} /> : <ChevronRightRounded sx={{ fontSize: 18 }} />) : null}</Box>
-            {ent.dir ? <FolderRounded sx={{ fontSize: 17, mr: 0.7, color: 'primary.main', flexShrink: 0 }} /> : <FileIcon name={ent.name} dark={dark} />}
+            {ent.dir ? <FolderGlyph /> : <FileIcon name={ent.name} dark={dark} />}
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ent.name}</span>
             {busy.has(path) && <Box sx={{ ml: 'auto', width: 10, height: 10, borderRadius: '50%', border: 2, borderColor: 'primary.main', borderTopColor: 'transparent', animation: 'spin 0.8s linear infinite', '@keyframes spin': { to: { transform: 'rotate(360deg)' } } }} />}
           </Box>

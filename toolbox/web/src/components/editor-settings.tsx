@@ -59,7 +59,7 @@ export function EditorSettingsDialog({ open, onClose }: { open: boolean; onClose
           <Row label="自动换行"><Segment value={['auto', 'on', 'off'].indexOf(p.wrap)} options={['默认', '开', '关']} onChange={(i) => set('wrap', (['auto', 'on', 'off'] as const)[i])} /></Row>
           <Row label="显示行号"><Switch checked={p.lineNumbers} onChange={(e) => set('lineNumbers', e.target.checked)} /></Row>
           <Row label="显示缩略图"><Switch checked={p.minimap} onChange={(e) => set('minimap', e.target.checked)} /></Row>
-          {p.minimap && <Row label="缩略图大小"><Segment value={Math.max(0, [1, 2, 3].indexOf(p.minimapScale))} options={['小', '中', '大']} onChange={(i) => set('minimapScale', [1, 2, 3][i])} /></Row>}
+          {p.minimap && <Row label="缩略图把手高度"><Segment value={Math.max(0, [2, 3, 4].indexOf(p.minimapGrip))} options={['小', '中', '大']} onChange={(i) => set('minimapGrip', [2, 3, 4][i])} /></Row>}
           <Row label="显示空白字符"><Segment value={['none', 'selection', 'all'].indexOf(p.whitespace)} options={['不显示', '选中时', '全部']} onChange={(i) => set('whitespace', (['none', 'selection', 'all'] as const)[i])} /></Row>
         </Group>
         <Group title="编辑">

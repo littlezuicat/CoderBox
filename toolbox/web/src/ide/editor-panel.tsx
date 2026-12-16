@@ -30,10 +30,40 @@ type F = {
 }
 // 深色主题：vs-dark 自带的底色是接近纯黑的 #1e1e1e，和界面的深灰蓝（面板色 #282A36）不搭，这里换成面板色
 monaco.editor.defineTheme('majing-dark', {
-  base: 'vs-dark', inherit: true, rules: [],
+  base: 'vs-dark', inherit: true,
+  // 代码配色整体调亮（vs-dark 默认的灰字、深蓝关键字在深灰蓝底上偏暗）
+  rules: [
+    { token: '', foreground: 'f1f3fa' },
+    { token: 'identifier', foreground: 'f1f3fa' },
+    { token: 'variable', foreground: 'a9dcff' },
+    { token: 'variable.predefined', foreground: 'a9dcff' },
+    { token: 'keyword', foreground: '8ccfff' },
+    { token: 'keyword.flow', foreground: 'f09bf0' },
+    { token: 'operator', foreground: 'e6e9f5' },
+    { token: 'delimiter', foreground: 'e6e9f5' },
+    { token: 'delimiter.bracket', foreground: 'ffe08a' },
+    { token: 'delimiter.parenthesis', foreground: 'ffe08a' },
+    { token: 'delimiter.square', foreground: 'ffe08a' },
+    { token: 'delimiter.curly', foreground: 'ffe08a' },
+    { token: 'string', foreground: 'ffb59a' },
+    { token: 'string.escape', foreground: 'ffd68a' },
+    { token: 'number', foreground: 'd4f2b8' },
+    { token: 'number.float', foreground: 'd4f2b8' },
+    { token: 'number.hex', foreground: 'd4f2b8' },
+    { token: 'comment', foreground: '9fcb90' },
+    { token: 'type', foreground: '6ff0d6' },
+    { token: 'type.identifier', foreground: '6ff0d6' },
+    { token: 'predefined', foreground: 'ffe08a' },
+    { token: 'tag', foreground: '8ccfff' },
+    { token: 'attribute.name', foreground: 'a9dcff' },
+    { token: 'attribute.value', foreground: 'ffb59a' },
+    { token: 'key', foreground: 'a9dcff' },
+    { token: 'regexp', foreground: 'ff9fa8' },
+  ],
   colors: {
+    'editor.foreground': '#f1f3fa',
     'editor.background': '#282A36', 'editorGutter.background': '#282A36', 'editor.lineHighlightBackground': '#ffffff0c', 'editor.lineHighlightBorder': '#00000000',
-    'editorLineNumber.foreground': '#6c7189', 'editorLineNumber.activeForeground': '#c3c7d9', 'editorIndentGuide.background1': '#ffffff14', 'editorIndentGuide.activeBackground1': '#ffffff33',
+    'editorLineNumber.foreground': '#8a90a8', 'editorLineNumber.activeForeground': '#e4e7f2', 'editorIndentGuide.background1': '#ffffff14', 'editorIndentGuide.activeBackground1': '#ffffff33',
     'editor.selectionBackground': '#3d5a8a99', 'editor.inactiveSelectionBackground': '#3d5a8a55', 'editorWidget.background': '#2E303D', 'editorSuggestWidget.background': '#2E303D',
   },
 })

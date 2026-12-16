@@ -552,6 +552,7 @@ export const mock: any = {
   update_check: () => true,
   set_titlebar: () => true,
   win_dim: () => true,
+  win_splash: () => true,
   account_status: () => (S.acct ? { bound: true, name: '任义', username: 'demo', avatar: '' } : { bound: false }),
   account_login: () => { setTimeout(() => { S.acct = true; emitLocal('account:event', { state: 'ok', status: { bound: true, name: '任义', username: 'demo', avatar: '' } }) }, 4000); return { ok: true, user_code: 'K7XM-4P9Q', url: 'https://code.zuicat.cn/toolbox-auth.html?code=K7XM-4P9Q' } },
   account_cancel: () => true,

@@ -975,6 +975,8 @@ class Api:
     def _cap_bg(self):
         """顶栏底色（RGB）：跟随深浅主题；网页弹出对话框时压暗一半，和网页的遮罩（黑色 50%）一致。"""
         base = (0x28, 0x2A, 0x36) if getattr(self, "_cap_dark", False) else (0xF5, 0xF5, 0xF5)      # = 主题里 background.paper（顶栏的网页底色）
+        if getattr(self, "_cap_splash", False) and getattr(self, "_cap_dark", False):
+            base = (0x2E, 0x30, 0x3D)            # 开屏动画盖着整个页面的时候，底色是 #2E303D（比顶栏深一点）：原生那几块也得先用它，不然顶栏位置会露出一条色差
         keep = self._cap_keep()
         return tuple(int(v * keep) for v in base) if keep < 1 else base
 
@@ -994,6 +996,18 @@ class Api:
             self._run_on_ui(lambda: setattr(form, "BackColor", c))
         except Exception:                                  # noqa: BLE001
             pass
+
+    def win_splash(self, on):
+        """开屏动画是否还盖着页面：盖着时原生顶栏那几块（空白拖动区、右上角三个按钮）用开屏底色，动画一撤掉就换回顶栏底色。"""
+        if sys.platform != "win32":
+            return False
+        self._cap_splash = bool(on)
+        hwnd = self._hwnd()
+        if hwnd and getattr(self, "_nc_on", False):
+            self._set_form_back()
+            self._apply_caption_color(hwnd)
+            self._paint_caption(hwnd)
+        return True
 
     def win_dim(self, on):
         """网页弹出对话框（遮罩打开）时，顶栏里不是网页画的那一块（原生区域）和右上角按钮也压暗，不然会是一块亮的、对不上的颜色。

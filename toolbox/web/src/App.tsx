@@ -111,7 +111,7 @@ export default function App() {
     const finish = () => {
       const t0 = w.__splashT0 ?? performance.now()
       const wait = show ? Math.max(0, 1100 - (performance.now() - t0)) : 0
-      t1 = setTimeout(() => el.classList.add('leaving'), wait)
+      t1 = setTimeout(() => { el.classList.add('leaving'); api.win_splash(false) }, wait)
       t2 = setTimeout(() => el.remove(), wait + 340)
     }
     if (show && w.__splashT0 === undefined) {

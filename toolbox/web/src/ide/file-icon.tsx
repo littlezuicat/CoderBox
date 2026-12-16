@@ -85,27 +85,27 @@ function darken(hex: string, k: number) {
 }
 
 // 文件夹图标：外框尺寸、居中方式和 FileIcon 完全一致，这样同一层的文件夹和文件图标左边对得整整齐齐
-export function FolderGlyph({ mr = 0.5 }: { mr?: number }) {
+export function FolderGlyph({ mr = 0.5, size = 22 }: { mr?: number; size?: number }) {
   return (
-    <Box component="span" aria-hidden sx={{ width: 22, height: 20, mr, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', userSelect: 'none' }}>
-      <FolderRounded sx={{ fontSize: 18 }} />
+    <Box component="span" aria-hidden sx={{ width: size, height: size - 2, mr, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', userSelect: 'none' }}>
+      <FolderRounded sx={{ fontSize: Math.round(size * 0.82) }} />
     </Box>
   )
 }
 
-export default function FileIcon({ name, dark, mr = 0.5 }: { name: string; dark: boolean; mr?: number }) {
+export default function FileIcon({ name, dark, mr = 0.5, size = 22 }: { name: string; dark: boolean; mr?: number; size?: number }) {
   const { ch, color, isDefault } = resolve(name, dark)
   const ex = isDefault ? extraKind(name.toLowerCase()) : undefined
   if (ex) {
     const Ic = ex.icon
     return (
-      <Box component="span" aria-hidden sx={{ width: 22, height: 20, mr, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: dark ? ex.color : ex.light, userSelect: 'none' }}>
-        <Ic sx={{ fontSize: 17 }} />
+      <Box component="span" aria-hidden sx={{ width: size, height: size - 2, mr, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: dark ? ex.color : ex.light, userSelect: 'none' }}>
+        <Ic sx={{ fontSize: Math.round(size * 0.77) }} />
       </Box>
     )
   }
   return (
-    <Box component="span" aria-hidden sx={{ fontFamily: 'seti', fontSize: 19, lineHeight: 1, width: 22, height: 20, mr, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color, userSelect: 'none', overflow: 'hidden' }}>
+    <Box component="span" aria-hidden sx={{ fontFamily: 'seti', fontSize: Math.round(size * 0.86), lineHeight: 1, width: size, height: size - 2, mr, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color, userSelect: 'none', overflow: 'hidden' }}>
       {ch}
     </Box>
   )

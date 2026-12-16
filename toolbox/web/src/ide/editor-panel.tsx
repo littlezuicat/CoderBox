@@ -12,7 +12,6 @@ import { StatStrip, type SysInfo } from '../components/sysinfo-bar'
 import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
 import { installPython, setJumpHandler } from './pysem-monaco'
-import { themeOf } from './shiki'          // 主题与着色引擎（shiki，VS Code 同款 TextMate 语法）
 import { CsvView, freePreview, isCsv, isMarkdown, type Loaded, loadPreview, MdView, PreviewView, type PKind, previewKind } from './preview'
 
 // 文本文件有 Monaco 模型；图片/PDF/表格没有模型，只有 pv；打开过程与打不开的报错也占一个标签，直接在编辑器中间展示
@@ -29,7 +28,47 @@ type F = {
   loadId?: number
   timer?: number
 }
-installPython()          // Python 的跳转 / 悬停提示（全部在本机分析，只按需读服务器上的文件）
+// 深色主题：vs-dark 自带的底色是接近纯黑的 #1e1e1e，和界面的深灰蓝（面板色 #282A36）不搭，这里换成面板色
+monaco.editor.defineTheme('majing-dark', {
+  base: 'vs-dark', inherit: true,
+  // 代码配色整体调亮（vs-dark 默认的灰字、深蓝关键字在深灰蓝底上偏暗）
+  rules: [
+    { token: '', foreground: 'f1f3fa' },
+    { token: 'identifier', foreground: 'f1f3fa' },
+    { token: 'variable', foreground: 'a9dcff' },
+    { token: 'variable.predefined', foreground: 'a9dcff' },
+    { token: 'keyword', foreground: '8ccfff' },
+    { token: 'keyword.flow', foreground: 'f09bf0' },
+    { token: 'operator', foreground: 'e6e9f5' },
+    { token: 'delimiter', foreground: 'e6e9f5' },
+    { token: 'delimiter.bracket', foreground: 'ffe08a' },
+    { token: 'delimiter.parenthesis', foreground: 'ffe08a' },
+    { token: 'delimiter.square', foreground: 'ffe08a' },
+    { token: 'delimiter.curly', foreground: 'ffe08a' },
+    { token: 'string', foreground: 'ffb59a' },
+    { token: 'string.escape', foreground: 'ffd68a' },
+    { token: 'number', foreground: 'd4f2b8' },
+    { token: 'number.float', foreground: 'd4f2b8' },
+    { token: 'number.hex', foreground: 'd4f2b8' },
+    { token: 'comment', foreground: '9fcb90' },
+    { token: 'type', foreground: '6ff0d6' },
+    { token: 'type.identifier', foreground: '6ff0d6' },
+    { token: 'predefined', foreground: 'ffe08a' },
+    { token: 'tag', foreground: '8ccfff' },
+    { token: 'attribute.name', foreground: 'a9dcff' },
+    { token: 'attribute.value', foreground: 'ffb59a' },
+    { token: 'key', foreground: 'a9dcff' },
+    { token: 'regexp', foreground: 'ff9fa8' },
+  ],
+  colors: {
+    'editor.foreground': '#f1f3fa',
+    'editor.background': '#282A36', 'editorGutter.background': '#282A36', 'editor.lineHighlightBackground': '#ffffff0c', 'editor.lineHighlightBorder': '#00000000',
+    'editorLineNumber.foreground': '#8a90a8', 'editorLineNumber.activeForeground': '#e4e7f2', 'editorIndentGuide.background1': '#ffffff14', 'editorIndentGuide.activeBackground1': '#ffffff33',
+    'editor.selectionBackground': '#3d5a8a99', 'editor.inactiveSelectionBackground': '#3d5a8a55', 'editorWidget.background': '#2E303D', 'editorSuggestWidget.background': '#2E303D',
+  },
+})
+const themeOf = (dark: boolean) => (dark ? 'majing-dark' : 'vs')
+installPython()          // Python 的 Ctrl+点击跳转（全部在本机分析，只按需读服务器上的文件）
 export type OpenReq = { path: string; n: number } | null
 
 const base = (p: string) => p.split('/').pop() || p
@@ -119,7 +158,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   useEffect(() => {
     const e = monaco.editor.create(box.current!, {
       theme: themeOf(dark), automaticLayout: true, fontSize: compact ? 13 : 15, lineHeight: compact ? 20 : 24, fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace',
-      'semanticHighlighting.enabled': true, wordWrap: compact ? 'on' : 'off', minimap: { enabled: false }, scrollBeyondLastLine: false, renderWhitespace: 'selection', smoothScrolling: true, padding: { top: compact ? 12 : 6 },
+      wordWrap: compact ? 'on' : 'off', minimap: { enabled: false }, scrollBeyondLastLine: false, renderWhitespace: 'selection', smoothScrolling: true, padding: { top: compact ? 12 : 6 },
     })
     ed.current = e
     // Ctrl+S：不能用 e.addCommand——standalone Monaco 里命令是所有编辑器共用的，开过几台主机就有几个编辑器，
@@ -263,23 +302,16 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
             <Typography sx={{ fontSize: 13.5, color: 'text.secondary', textAlign: 'center', maxWidth: 460, lineHeight: 1.6 }}>{f.error || '读取文件失败'}</Typography>
           </Box>
         )}
-        {cur && f?.model && (f.saveErr || f.saving) && (
+        {cur && f?.model && f.saveErr && (
           <Box sx={{ position: 'absolute', top: 14, left: '50%', transform: 'translateX(-50%)', zIndex: 20, maxWidth: 'min(480px, 90%)' }}>
-            {f.saveErr ? (
-              <Alert
-                severity="error"
-                onClose={() => { f.saveErr = ''; bump() }}
-                action={<Button size="small" color="inherit" onClick={() => saveFile(cur)} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>重试</Button>}
-                sx={{ borderRadius: 2, boxShadow: 3, py: 0.3 }}
-              >
-                {f.saveErr}
-              </Alert>
-            ) : (
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, px: 1.6, py: 0.6, borderRadius: 99, bgcolor: 'background.paper', border: 1, borderColor: 'divider', boxShadow: 2 }}>
-                <CircularProgress size={13} />
-                <Typography sx={{ fontSize: 12.5, fontWeight: 600, color: 'text.secondary' }}>正在保存…</Typography>
-              </Box>
-            )}
+            <Alert
+              severity="error"
+              onClose={() => { f.saveErr = ''; bump() }}
+              action={<Button size="small" color="inherit" onClick={() => saveFile(cur)} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>重试</Button>}
+              sx={{ borderRadius: 2, boxShadow: 3, py: 0.3 }}
+            >
+              {f.saveErr}
+            </Alert>
           </Box>
         )}
         {!cur && (

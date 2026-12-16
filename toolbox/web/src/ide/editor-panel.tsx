@@ -59,6 +59,13 @@ monaco.editor.defineTheme('majing-dark', {
     { token: 'attribute.value', foreground: 'ffb59a' },
     { token: 'key', foreground: 'a9dcff' },
     { token: 'regexp', foreground: 'ff9fa8' },
+    // 语义着色（Python）：库名青色、类琥珀色、函数/方法紫色；Python 自带的 print/int 等稍微换个色
+    { token: 'namespace', foreground: '4fd8ee' },
+    { token: 'class', foreground: 'f5c76f' },
+    { token: 'function', foreground: 'c3a9ff' },
+    { token: 'method', foreground: 'c3a9ff' },
+    { token: 'function.defaultLibrary', foreground: 'e0b4ff' },
+    { token: 'class.defaultLibrary', foreground: 'f5c76f' },
   ],
   colors: {
     'editor.foreground': '#f1f3fa',
@@ -68,7 +75,19 @@ monaco.editor.defineTheme('majing-dark', {
   },
 })
 installPython()          // Python 的跳转 / 悬停提示（全部在本机分析，只按需读服务器上的文件）
-const themeOf = (dark: boolean) => (dark ? 'majing-dark' : 'vs')
+monaco.editor.defineTheme('majing-light', {
+  base: 'vs', inherit: true,
+  rules: [
+    { token: 'namespace', foreground: '0b7285' },
+    { token: 'class', foreground: 'b45f06' },
+    { token: 'function', foreground: '6f42c1' },
+    { token: 'method', foreground: '6f42c1' },
+    { token: 'function.defaultLibrary', foreground: '8250df' },
+    { token: 'class.defaultLibrary', foreground: 'b45f06' },
+  ],
+  colors: {},
+})
+const themeOf = (dark: boolean) => (dark ? 'majing-dark' : 'majing-light')
 export type OpenReq = { path: string; n: number } | null
 
 const base = (p: string) => p.split('/').pop() || p
@@ -158,7 +177,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   useEffect(() => {
     const e = monaco.editor.create(box.current!, {
       theme: themeOf(dark), automaticLayout: true, fontSize: compact ? 13 : 15, lineHeight: compact ? 20 : 24, fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace',
-      wordWrap: compact ? 'on' : 'off', minimap: { enabled: false }, scrollBeyondLastLine: false, renderWhitespace: 'selection', smoothScrolling: true, padding: { top: compact ? 12 : 6 },
+      'semanticHighlighting.enabled': true, wordWrap: compact ? 'on' : 'off', minimap: { enabled: false }, scrollBeyondLastLine: false, renderWhitespace: 'selection', smoothScrolling: true, padding: { top: compact ? 12 : 6 },
     })
     ed.current = e
     // Ctrl+S：不能用 e.addCommand——standalone Monaco 里命令是所有编辑器共用的，开过几台主机就有几个编辑器，

@@ -139,6 +139,22 @@ await at('/proj/model.py', 'fc(x)', 0, { def: '/proj/model.py:13', code: 'self.f
 await at('/proj/model.py', 'hidden', 4, { def: '/proj/model.py:14', code: 'self.hidden' }, 'self.hidden（方法里）')
 await at('/proj/model.py', 'Linear', 0, { def: '/sp/torch/nn/modules/linear.py:4', code: 'class Linear(Module)' }, 'nn.Linear')
 await at('/proj/model.py', 'size', 0, { def: '/proj/model.py:21', code: 'def Net.size', }, 'property 方法')
+
+// ---- 语义着色
+const sem = async (file) => {
+  const text = FILES[file]
+  const toks = await eng.semantic(file, text)
+  const lines = text.split('\n')
+  return toks.map((k) => `${lines[k.line].slice(k.col, k.col + k.len)}:${k.type}${k.lib ? '*' : ''}`)
+}
+const expectSem = (label, got, want) => {
+  const miss = want.filter((w) => !got.includes(w))
+  if (miss.length) { fail++; console.log('FAIL', label, '缺', miss.join(' '), '| 实际', got.join(' ')) } else console.log('ok  ', label, want.join(' '))
+}
+const trainSem = await sem('/proj/train.py')
+expectSem('train.py 语义', trainSem, ['torch:namespace', 'nn:namespace', 'Net:class', 'Optional:class', 'Config:class', 'helper:function', 'U:namespace', 'helper:function', 'zeros:function'])
+const modelSem = await sem('/proj/model.py')
+expectSem('model.py 语义', modelSem, ['TinyLM:class'.replace('TinyLM', 'Net'), 'nn:namespace', 'Module:class', 'forward:method', 'Embedding:class'.replace('Embedding', 'Linear'), 'super:function*'])
 console.log('文件读取次数', reads)
 fs.rmSync(out, { force: true })
 if (fail) { console.log(`\n${fail} 项失败`); process.exit(1) } else console.log('\n全部通过')

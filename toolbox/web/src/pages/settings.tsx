@@ -1,6 +1,8 @@
 import LinkOffOutlined from '@mui/icons-material/LinkOffOutlined'
 import PersonOutline from '@mui/icons-material/PersonOutline'
 import PaletteOutlined from '@mui/icons-material/PaletteOutlined'
+import CodeOutlined from '@mui/icons-material/CodeOutlined'
+import ChevronRightRounded from '@mui/icons-material/ChevronRightRounded'
 import FolderOutlined from '@mui/icons-material/FolderOutlined'
 import InfoOutlined from '@mui/icons-material/InfoOutlined'
 import BugReportOutlined from '@mui/icons-material/BugReportOutlined'
@@ -17,6 +19,8 @@ import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { Switch } from '../components/base-switch'
 import { rounded, Row, Segment } from '../components/common'
+import { EditorSettingsDialog } from '../components/editor-settings'
+import { getPrefs } from '../ide/editor-prefs'
 import { EnhancedCard } from '../components/enhanced-card'
 import { useEvent } from '../hooks'
 
@@ -144,12 +148,9 @@ function Account() {
           {email?.has && <Typography variant="caption" color={email.ok ? 'text.primary' : 'warning.main'} sx={{ display: 'block', mb: 1.5 }}>
             {email.masked}{!email.ok && '（未验证）'}
           </Typography>}
-          <Typography variant="caption" color={syncSt?.error ? 'warning.main' : 'text.secondary'} sx={{ display: 'block', mb: 1.5 }}>
-            {syncSt?.busy ? 'SSH 设备云同步中…'
-              : syncSt?.error ? `SSH 设备自动同步失败：${syncSt.error}`
-              : syncSt?.last_ok ? `SSH 设备已自动三端同步${typeof syncSt.count === 'number' ? `（${syncSt.count} 台）` : ''}`
-              : 'SSH 设备自动三端同步已开启（Windows / macOS / Android）'}
-          </Typography>
+          {(syncSt?.busy || syncSt?.error) && <Typography variant="caption" color={syncSt?.error ? 'warning.main' : 'text.secondary'} sx={{ display: 'block', mb: 1.5 }}>
+            {syncSt?.busy ? 'SSH 设备云同步中…' : `SSH 设备自动同步失败：${syncSt.error}`}
+          </Typography>}
           <Box sx={{ display: 'flex', gap: 1 }}>
             {!st.offline && <Button variant="outlined" startIcon={<EditOutlined />} sx={rounded} onClick={() => setEdit(true)}>编辑</Button>}
             <Button variant="outlined" color="error" startIcon={<LinkOffOutlined />} sx={rounded} onClick={unbind}>解除绑定</Button>
@@ -290,8 +291,7 @@ function SysSshdCard() {
   const go = () => { setAsk(false); setBusy(true); setMsg({ ok: true, t: '等待管理员确认…' }); api.syssshd_enable() }
   let line = ''
   if (on) {
-    line = s.running ? `${s.user}@本机:${s.port} · 只允许密钥登录` : '系统 sshd 没在运行'
-    if (s.wan) line += ` · 路由器映射 ${s.wan}`
+    if (!s.running) line = '系统 sshd 没在运行'
   }
   return (
     <EnhancedCard
@@ -299,9 +299,6 @@ function SysSshdCard() {
       icon={<TerminalOutlined />}
       action={busy ? <CircularProgress size={18} sx={{ mr: 1 }} /> : <Switch checked={on} slotProps={{ input: { 'aria-label': '开启系统 SSH' } }} onChange={toggle} />}
     >
-      <Typography variant="caption" color="text.secondary" component="div">
-        工具箱退出后，同账号设备仍能在内网直连本机
-      </Typography>
       {line && <Typography variant="caption" color={s.running ? 'text.secondary' : 'warning.main'} component="div" sx={{ mt: 0.6 }}>{line}</Typography>}
       {on && s.upnp_error && !s.wan && <Typography variant="caption" color="text.disabled" component="div" sx={{ mt: 0.3 }}>{s.upnp_error}</Typography>}
       {on && s.keys_pending > 0 && (
@@ -334,6 +331,7 @@ export default function SettingsPage({ pref, setPref, version }: { pref: 'light'
   const [autoSt, setAutoSt] = useState<{ enabled: boolean; supported: boolean }>({ enabled: false, supported: true })
   const [autoBusy, setAutoBusy] = useState(false)
   const [autoErr, setAutoErr] = useState('')
+  const [edOpen, setEdOpen] = useState(false)             // 编辑器设置（二级窗口）
   const waiting = useRef(false)
   useEffect(() => {
     api.autostart_get().then((r: any) => { if (r) setAutoSt({ enabled: !!r.enabled, supported: !!r.supported }) }).catch(() => { /* */ })
@@ -369,6 +367,14 @@ export default function SettingsPage({ pref, setPref, version }: { pref: 'light'
               slotProps={{ input: { 'aria-label': '开机自启' } }} onChange={toggleAutostart} /></Row>
             {autoErr && <Typography variant="caption" color="error.main" component="div" sx={{ mt: 0.5 }}>{autoErr}</Typography>}
           </EnhancedCard>
+          <EnhancedCard title="编辑器" icon={<CodeOutlined />}>
+            <Row label="编辑器设置">
+              <Button size="small" color="inherit" endIcon={<ChevronRightRounded />} onClick={() => setEdOpen(true)} sx={{ ...rounded, textTransform: 'none', fontWeight: 600, color: 'text.secondary' }}>
+                {(() => { const p = getPrefs(); return `${p.fontSize}px · ${p.autoSave ? '自动保存' : '手动保存'}` })()}
+              </Button>
+            </Row>
+          </EnhancedCard>
+          <EditorSettingsDialog open={edOpen} onClose={() => setEdOpen(false)} />
           <DownloadCard />
           <LogCard />
           <EnhancedCard title="关于" icon={<InfoOutlined />}>

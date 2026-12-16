@@ -46,6 +46,23 @@ export function buildTheme(mode: 'light' | 'dark') {
     .MuiAlert-standardError { background-color: ${alpha(dt.error_color, 0.18)} !important; color: #FFB4AE !important; }
     .MuiAlert-standardSuccess { background-color: ${alpha(dt.success_color, 0.18)} !important; color: #9DE8B4 !important; }
     .MuiAlert-standardInfo { background-color: ${alpha(dt.info_color, 0.18)} !important; color: #A9D2FF !important; }` : ''}
+    /* ---- 动画（整个工具箱统一在这里定：曲线一致、时间都很短，不拖沓；系统设置了“减少动态效果”就全部关掉） ---- */
+    @keyframes mj-page-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+    @keyframes mj-pop-in { from { opacity: 0; transform: translateY(6px) scale(.97); } to { opacity: 1; transform: none; } }
+    @keyframes mj-row-in { from { opacity: 0; transform: translateX(-5px); } to { opacity: 1; transform: none; } }
+    @keyframes mj-tab-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+    @keyframes mj-fade-in { from { opacity: 0; } to { opacity: 1; } }
+    .mj-page { animation: mj-page-in .2s cubic-bezier(.2,.8,.2,1) both; }                    /* 切页面 / 切子标签：淡入并轻轻上浮（display:none 再显示时会重新播放） */
+    .mj-row:nth-child(-n+80) { animation: mj-row-in .16s cubic-bezier(.2,.8,.2,1) both; }    /* 文件树展开、列表新增的行：从左边滑入（只给前 80 行，大目录不卡） */
+    .mj-tab { animation: mj-tab-in .16s cubic-bezier(.2,.8,.2,1) both; }
+    .mj-fade { animation: mj-fade-in .2s ease-out both; }
+    .MuiDialog-paper { animation: mj-pop-in .2s cubic-bezier(.2,.8,.2,1) both; }              /* 弹窗：放大到位 */
+    .MuiAlert-root { animation: mj-pop-in .2s cubic-bezier(.2,.8,.2,1) both; }
+    .MuiButton-root, .MuiIconButton-root, .MuiButtonBase-root { transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .12s ease, opacity .15s ease; }
+    .MuiButton-root:active:not(.Mui-disabled), .MuiIconButton-root:active:not(.Mui-disabled) { transform: scale(.95); }   /* 按下去有个小回弹 */
+    .MuiSwitch-thumb { transition: transform .15s ease; }
+    .MuiMenu-paper, .MuiPopover-paper { transform-origin: top left; }
+    @media (prefers-reduced-motion: reduce) { .mj-page, .mj-row, .mj-tab, .mj-fade, .MuiDialog-paper, .MuiAlert-root { animation: none !important; } .MuiButton-root:active, .MuiIconButton-root:active { transform: none !important; } }
     * { outline: none !important; box-shadow: none !important; }`
   return muiTheme
 }

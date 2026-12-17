@@ -305,7 +305,7 @@ def extract_ckpt_progress(ckpts, total_epoch=None, total_iter=None, started=None
 
 
 class Rec:
-    __slots__ = ("i", "ts", "epoch", "epoch_tot", "epoch_float", "batch", "it", "it_tot", "it_label", "tq", "eta", "pct", "line")
+    __slots__ = ("i", "ts", "epoch", "epoch_tot", "epoch_float", "batch", "it", "it_tot", "it_label", "tq", "eta", "pct", "line", "it_tag", "el")
 
     def __init__(self, i, line):
         self.i, self.line = i, line
@@ -318,11 +318,21 @@ class Rec:
         self.tq = None               # (n, tot, elapsed_s, remain_s|None)
         self.eta = None
         self.pct = None
+        self.it_tag = ""             # iter 计数器前面的阶段名（"prior_dual update 100/6000" 里的 prior_dual），没有就是 ""
+        self.el = None               # 行里自带的 “elapsed 367.2s”（本次运行起算）
+
+
+RE_BEST = re.compile(r"\bbest[_ ]?(?:stats?|epoch|metrics?|scores?|model|ckpt|checkpoint|psnr|ssim|acc\w*|loss|result)\b|\bbest\b.{0,24}\bepoch\b", re.I)
+RE_TAG_BEFORE = re.compile(r"([A-Za-z][\w\-]*)[\]\):\s]*$")
+RE_ELAPSED = re.compile(r"\belapsed(?:[ _]time)?\W{0,3}(\d+(?:\.\d+)?)\s*s\b", re.I)
+RE_TAG_SKIP = re.compile(r"val|valid|test|eval|infer|metric|psnr|ssim", re.I)
 
 
 def parse_line(i, line):
     r = Rec(i, line)
     r.ts = parse_ts(line)
+    if RE_BEST.search(line):
+        return r                                   # “best_stat: {'epoch': 145, …}” 是历史最佳那一轮，不是当前进度
     m = RE_EPOCH_MM.search(line)
     if m:
         r.epoch = _int(m.group(1))
@@ -349,6 +359,9 @@ def parse_line(i, line):
             r.batch = (_int(m.group(2)), _int(m.group(3)))
         else:
             r.it, r.it_tot, r.it_label = _int(m.group(2)), _int(m.group(3)), lab
+            tm = RE_TAG_BEFORE.search(line[:m.start(1)])
+            if tm and tm.group(1).lower() not in ("epoch", "epochs", "ep", "iter", "iters", "step", "steps", "train", "training", "global"):
+                r.it_tag = tm.group(1)
     else:
         m = RE_ITER_ONE.search(line)
         if m and _int(m.group(2)) is not None:
@@ -366,6 +379,9 @@ def parse_line(i, line):
         m = re.search(r"\[\s*(\d[\d,]*)\s*/\s*(\d[\d,]*)\s*(?:\(\s*\d+%\s*\))?\s*\]", line)
         if m and _int(m.group(2)) and _int(m.group(1)) is not None and _int(m.group(1)) <= _int(m.group(2)):
             r.batch = (_int(m.group(1)), _int(m.group(2)))
+    m = RE_ELAPSED.search(line)
+    if m:
+        r.el = float(m.group(1))
     m = RE_ETA.search(line)
     if m:
         r.eta = int(m.group(1) or 0) * 86400 + int(m.group(2)) * 3600 + int(m.group(3)) * 60 + int(m.group(4))
@@ -420,6 +436,32 @@ def _eta_scope(pts):
     if last[2] > pred + 0.5 * ln:
         return "total", ln
     return None, ln
+
+
+RE_TAG_LEVEL = re.compile(r"^(?:info|warn|warning|debug|error|log|logger|root|main|time|date|train|training)$", re.I)
+
+
+def _iter_stages(recs):
+    """多阶段训练（先 prior 再 dual、先预训练再微调）：同一份日志里先后出现几组 “阶段名 update n/总数”。
+    日志可能是续训追加的（阶段名重复出现），所以按阶段名第一次出现的先后排序，总数取最近一次看到的。
+    两个阶段名交替得太频繁（G / D 各打一行之类）说明是并行计数器，不是先后阶段 → None。返回 [(阶段名, 总数)]。"""
+    seq = []
+    for r in recs:
+        if r.it is None or not r.it_tot or not r.it_tag or RE_TAG_SKIP.search(r.it_tag) or RE_TAG_LEVEL.match(r.it_tag):
+            continue
+        k = (r.it_tag, r.it_tot)
+        if not seq or seq[-1] != k:
+            seq.append(k)
+    if len(seq) < 2 or len(seq) > 9:
+        return None
+    order, last = [], {}
+    for tag, tot in seq:
+        if tag not in last:
+            order.append(tag)
+        last[tag] = tot
+    if len(order) < 2 or len(order) > 4:
+        return None
+    return [(t, last[t]) for t in order]
 
 
 def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None, code_text="", env_text=""):
@@ -539,6 +581,29 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
     elif any(r.batch for r in prog):
         mode = "bar"
 
+    # ---- 轮内计数器没有 epoch 总数时（RT-DETR 之类），进度条/batch 只是当前这一轮的，别当成整个训练
+    if mode == "bar" and has_epoch and not epoch_tot:
+        mode = None
+    # ---- 日志里的当前 epoch 已经超过“总 epoch”：这个总数不是这次训练的（续训/改过配置），不用它
+    if mode == "epoch" and epoch_tot and not any(r.epoch_tot for r in prog):
+        mx = max((r.epoch for r in prog if r.epoch is not None and not r.epoch_float), default=0)
+        if mx > epoch_tot + 1:
+            epoch_tot = None
+            mode = "iter" if (iter_global and I_total) else None
+    # ---- 多阶段训练：把前面已经跑完的阶段算进总进度
+    stages = None
+    stage_off = {}
+    if mode == "iter" and not has_epoch:
+        stages = _iter_stages(head_recs + prog)
+        if stages:
+            acc = 0
+            for tag, tot in stages:
+                stage_off[tag] = acc
+                acc += tot
+            I_total = acc
+        else:
+            stage_off = {}
+
     # ---- 逐行换算进度（带“向前沿用”：epoch 和 batch 分在不同行时也能拼起来）
     series = []
     eta_pts = []
@@ -562,7 +627,10 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
         if inner is not None:
             cur_inner = inner
         f = None
-        if mode == "iter" and cur_it is not None:
+        if stages:
+            if r.it is not None and r.it_tag in stage_off:
+                f = (stage_off[r.it_tag] + r.it) / I_total
+        elif mode == "iter" and cur_it is not None:
             f = cur_it / I_total
         elif mode == "epoch" and cur_e is not None:
             if cur_e_float:
@@ -597,7 +665,11 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
     # ---- 说明文字
     if mode == "iter":
         cur = lastr.it if lastr.it is not None else cur_it
-        out["label"] = "iter %s / %s" % (format(cur, ","), format(I_total, ","))
+        if stages:
+            cur = stage_off.get(lastr.it_tag, 0) + cur
+            out["label"] = "iter %s / %s（阶段 %d/%d）" % (format(cur, ","), format(I_total, ","), [t for t, _ in stages].index(lastr.it_tag) + 1, len(stages))
+        else:
+            out["label"] = "iter %s / %s" % (format(cur, ","), format(I_total, ","))
         if has_epoch and cur_e is not None:
             out["label"] += "（epoch %s）" % (int(cur_e) if not cur_e_float else cur_e)
     elif mode == "epoch":
@@ -641,6 +713,19 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
         df = half[-1][1] - half[0][1]
         if dt >= 60 and df > 0:
             rate = df / dt
+    if not rate:
+        # 日志没有时间戳时，用行里的 “elapsed N s”（本次运行起算，重启会归零）算速度：取最后一段不归零的记录
+        seg = []
+        for r, f in reversed(series):
+            if r.el is None:
+                continue
+            if seg and r.el > seg[-1][0]:
+                break
+            seg.append((r.el, f))
+        if len(seg) >= 3:
+            dt, df = seg[0][0] - seg[-1][0], seg[0][1] - seg[-1][1]
+            if dt >= 60 and df > 0:
+                rate = df / dt
     if rate and src in (None, "epoch-eta"):
         eta, src = (1 - frac) / rate, "rate"
     if rate:

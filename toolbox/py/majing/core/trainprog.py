@@ -236,11 +236,12 @@ def _parse_linux_collect(out):
     mode = None
     buf = []
     fcur = None
+    cfgpath = ""
     for ln in lines[1:]:
         if ln.startswith("@@TP#"):
             tag = ln[5:]
             if tag.startswith("X "):
-                cur = res.setdefault(tag[2:].strip(), {"files": [], "terms": [], "cfg": "", "env": "", "code": "", "ckpts": []})
+                cur = res.setdefault(tag[2:].strip(), {"files": [], "terms": [], "cfg": "", "cfgs": {}, "env": "", "code": "", "ckpts": []})
                 mode = None
                 continue
             if cur is None:
@@ -263,6 +264,7 @@ def _parse_linux_collect(out):
                 mode, buf = "TERM", []
             elif tag.startswith("C "):
                 mode, buf = "C", []
+                cfgpath = tag[2:].strip()
             elif tag == "ENV":
                 mode, buf = "ENV", []
             elif tag.startswith("CODE "):
@@ -282,6 +284,8 @@ def _parse_linux_collect(out):
                     cur["terms"].append(txt)
                 elif mode == "C" and txt.strip():
                     cur["cfg"] += txt + "\n"
+                    if cfgpath:
+                        cur["cfgs"][cfgpath] = txt
                 elif mode == "ENV" and txt.strip():
                     cur["env"] += txt + "\n"
                 elif mode == "CODE" and txt.strip():
@@ -476,7 +480,7 @@ class Monitor:
             key_map[key] = (g, cards)
             ent = self._cache.setdefault(key, {
                 "heads": {}, "cfg": "", "env": "", "code": "",
-                "meta_fetched": False, "code_fetched": False,
+                "meta_fetched": False, "code_fetched": False, "cfg_more": [], "cfg_seen": set(),
                 "need_code": False, "log_path": "", "observed": deque(maxlen=120),
             })
             script.append("echo '@@TP#X %s'" % key)
@@ -513,6 +517,14 @@ class Monitor:
                 if dirs:
                     script.append("dump_meta %s" % " ".join(shlex.quote(d) for d in dirs))
 
+            # 配置里的 __include__ / _base_（RT-DETR、mmdet 把总轮数放在被引用的文件里）：上一轮读到的引用，这一轮去读
+            more = list(ent.get("cfg_more") or [])[:4]
+            ent["cfg_more"] = []
+            for cp in more:
+                script.append("if [ -f %s ]; then echo '@@TP#C '%s; head -c 32000 %s 2>/dev/null; echo; echo '@@TP#E'; fi" % (
+                    shlex.quote(cp), shlex.quote(cp), shlex.quote(cp),
+                ))
+
             # 仅当上一轮发现了当前 epoch/iter 却拿不到总数，或者彻底无日志且无 ckpt 总数时，才作为最后兜底首次读入口 .py
             if ent.get("need_code") and not ent["code_fetched"]:
                 ent["code_fetched"] = True
@@ -545,6 +557,15 @@ class Monitor:
             d = collected.get(key) or {}
             if d.get("cfg"):
                 ent["cfg"] = (ent["cfg"] + "\n" + d["cfg"])[-65536:]
+                from majing.core import expmon
+                seen = ent.setdefault("cfg_seen", set())
+                for cp, ct in (d.get("cfgs") or {}).items():
+                    seen.add(cp)
+                    if len(seen) < 14:
+                        for x in expmon._includes(ct, cp):
+                            if x not in seen and x not in ent["cfg_more"]:
+                                ent["cfg_more"].append(x)
+                                seen.add(x)
             if d.get("env"):
                 ent["env"] = d["env"]
             if d.get("code"):

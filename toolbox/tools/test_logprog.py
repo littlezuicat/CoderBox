@@ -176,6 +176,32 @@ r = L.analyze(head, tail, cmd="python3 -u dehaze.py train --epochs 10 --schedule
 check("dehaze.py 自定义格式", r, frac=(2 - 1 + 3250 / 3385) / 10, kind="epoch", tol=0.012)
 print("   指标：", r["metrics"])
 
+# 28. RT-DETR 没拿到配置里的总轮数时：轮内 [n/1617] 只是这一轮的，不能当成总进度（用户在 shang 上看到过 55.6% / 预计 3m）
+tail = "\n".join("Epoch: [148]  [%4d/1617]  eta: 0:07:42  lr: 0.000010  loss: 13.3275 (13.1373)" % b for b in range(400, 1000, 100))
+r = L.analyze("", tail, cmd="python tools/train.py -c configs/rtdetr/rtdetr_r50vd_6x_coco.yml", now=NOW)
+check("轮内进度不当总进度", r, frac_none=True, label_has="epoch 148")
+
+# 28b. 评测后会打印 “best_stat: {'epoch': 145, …}”（历史最佳那一轮），不能当成当前 epoch
+tail = "Epoch: [148]  [1600/1617]  eta: 0:00:05  lr: 0.000010  loss: 13.0\n Average Precision  (AP) @[ IoU=0.50:0.95 ] = 0.2\nbest_stat:  {'epoch': 145, 'coco_eval_bbox': 0.2294}"
+r = L.analyze("", tail, cmd="python tools/train.py -c x.yml", cfg_text="epoches: 400\n", now=NOW)
+check("best_stat 不是当前 epoch", r, kind="epoch", label_has="epoch 148 / 400", tol=0.01, frac=(148 + 1600 / 1617) / 400)
+
+# 29. 多阶段训练（msh2 的 ConvIR dual prior）：prior 6000 步 → dual 16000 步，日志是续训追加的，当前这次只跑了 dual 的后半段，行里有 elapsed
+head = "".join("prior_dual update %d/6000, loss 5.0, elapsed %.1fs\n" % (u, u * 0.35) for u in (1, 100, 200))
+old = "".join("prior_dual update %d/6000, loss 5.0, elapsed %.1fs\n" % (u, u * 0.35) for u in range(5800, 6001, 100)) + "".join("dual update %d/12000, loss 2.5, elapsed %.1fs\n" % (u, u * 0.47) for u in range(100, 12001, 2000))
+new = "".join("dual update %d/16000, loss 2.5, elapsed %.1fs\n" % (12000 + k * 100, 49 + k * 47) for k in range(1, 9))
+r = L.analyze(head, old + new, cmd="python3 -u run_pilot.py --steps 16000 --prior-steps 6000 --stages 2", now=NOW, started=NOW - 600)
+check("多阶段 prior+dual", r, frac=(6000 + 12800) / 22000, kind="iter", label_has="阶段 2/2", tol=0.002)
+exp_eta = (22000 - 18800) * 0.47
+print("   总剩余秒：", r["eta_s"], "（应约", int(exp_eta), "）")
+if not r["eta_s"] or abs(r["eta_s"] - exp_eta) > 0.15 * exp_eta:
+    FAILS.append("多阶段 eta（按行内 elapsed 算速度）")
+
+# 30. 并行计数器（G / D 交替各打一行）不是先后阶段，不能把总数相加
+tail = "\n".join("%s iter %d/5000 loss 0.3" % (t, 1000 + i) for i in range(6) for t in ("G", "D"))
+r = L.analyze("", tail, cmd="python train.py", now=NOW)
+check("G/D 交替不算多阶段", r, frac=1005 / 5000, kind="iter", tol=0.001)
+
 print()
 if FAILS:
     print("失败项：", FAILS)

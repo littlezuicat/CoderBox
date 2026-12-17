@@ -1690,8 +1690,8 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const [note, setNote] = useState('')
   const [share, setShare] = useState<any>({ on: false })
   const [shareOpen, setShareOpen] = useState(false)
-  const [hostListOpen, setHostListOpen] = useState(() => getSetting('ide.hostlist_open', true) !== false)      // 左边主机列表收起/展开（记住）
-  const toggleHostList = () => setHostListOpen((o) => { putSetting('ide.hostlist_open', !o); return !o })
+  const [hostListOpen, setHostListOpen] = useState(true)      // 左边主机列表收起/展开：每次启动都展开，收起只在本次运行内有效
+  const toggleHostList = () => setHostListOpen((o) => !o)
   // 主机列表左右拖着改宽度（和文件栏一样：太窄先卡住，再往左拽过阈值才收起；收起后按住往右拽能一路拉出来）
   const HOST_MIN = 180                                            // 左边拽到最窄的宽度，也是默认宽度（再宽用户自己往右拉，记在 ide.hostlist_w2）
   const [hostW, setHostW] = useState(() => Number(getSetting('ide.hostlist_w2', 0)) || HOST_MIN)
@@ -1702,7 +1702,7 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   const hostDrag = (abs: number) => {
     const MIN = HOST_MIN, MAX = 460, PULL = 70
     const w = abs - (hostRoot.current?.getBoundingClientRect().left ?? 0)
-    const open = (v: boolean) => { if (hostOpenRef.current !== v) { hostOpenRef.current = v; setHostListOpen(v); putSetting('ide.hostlist_open', v) } }
+    const open = (v: boolean) => { if (hostOpenRef.current !== v) { hostOpenRef.current = v; setHostListOpen(v) } }
     if (w >= MIN) { open(true); const v = Math.min(w, MAX); setHostW(v); window.clearTimeout(hostWSave.current); hostWSave.current = window.setTimeout(() => putSetting('ide.hostlist_w2', v), 400) }
     else if (w > MIN - PULL) { open(true); setHostW(MIN) }
     else open(false)

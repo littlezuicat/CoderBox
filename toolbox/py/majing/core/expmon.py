@@ -209,6 +209,10 @@ def build_groups(info, now):
                 x = x.strip()
                 if x.isdigit():
                     g["gpus"].add(int(x))
+                elif x.startswith(("GPU-", "MIG-")):          # CUDA_VISIBLE_DEVICES 也可以写成显卡 UUID（msh3 的容器就是）；写得不全就按前缀对
+                    hit = [i for u, i in uuid2idx.items() if u == x or (len(x) >= 12 and u.startswith(x))]
+                    if len(hit) == 1:
+                        g["gpus"].add(hit[0])
     helpers = []
     out = []
     for g in groups.values():

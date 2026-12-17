@@ -1219,8 +1219,8 @@ class Api:
                     mi.cbSize = ctypes.sizeof(MONITORINFO)
                     u.GetMonitorInfoW(u.MonitorFromWindow(hwnd, 2), ctypes.byref(mi))
                     self._fs_on = True
-                    if was_zoomed:
-                        u.ShowWindow(hwnd, 9)                # SW_RESTORE，确保 SetWindowPos 能铺满整块屏幕而非工作区
+                    # 不再先 SW_RESTORE：那样会先缩回普通大小（界面按小窗口重排一次）、再放大到全屏，肉眼可见闪两下。
+                    # _fs_on 已置位，WM_GETMINMAXINFO 钩子会放行整块显示器的大小，所以最大化状态下直接铺满即可，一步到位。
                     u.SetWindowLongPtrW(hwnd, GWL_STYLE, cur_style & ~CHROME)
                     try:
                         u.SetWindowRgn(int(self._window.native.webview.Handle.ToInt64()), None, True)

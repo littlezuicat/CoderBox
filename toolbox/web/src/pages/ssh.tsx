@@ -788,7 +788,7 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
       if (auto && s.retry) { autoRetry(); return }
       setStatus('closed'); setMsg(r.error || '连接失败'); return
     }
-    if (auto) term.write('\x1b[32m[已重新连接]\x1b[0m\r\n')
+    if (auto && term.buffer.active.cursorX > 0) term.write('\r\n')
     stopRetry(); s.id = r.id; setStatus('on')
     s.buf.filter((x) => x.id === r.id).forEach((x) => term.write(x.data)); s.buf = []
     if (initCd && !/^\/[A-Za-z]:/.test(initCd)) { const dir = initCd; api.term_input(r.id, "cd '" + dir.replace(/'/g, "'\\''") + "' && clear\n") }      // 从文件树“在此打开终端”来的：进到那个目录（Windows 主机暂不处理）
@@ -835,8 +835,7 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
     const s = S.current
     if (s.id !== d.id) return
     s.id = null
-    if (!d.exited && s.alive) {          // 掉线：自动重连
-      s.term?.write('\r\n\x1b[33m[连接断开，正在自动重连…]\x1b[0m\r\n')
+    if (!d.exited && s.alive) {          // 掉线：静默自动重连，不刷提示
       autoRetry(); return
     }
     setStatus('closed'); setMsg(d.reason || '')
@@ -848,7 +847,6 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
       <Box sx={{ flex: 1, minHeight: 0, bgcolor: TERM_THEME[termDark ? 'dark' : 'light'].background, borderRadius: 2, p: 1, overflow: 'hidden', position: 'relative' }}>
         <div ref={box} style={{ width: '100%', height: '100%' }} />
         {status === 'connecting' && <Typography variant="caption" sx={{ position: 'absolute', top: 12, left: 16, color: termDark ? '#9aa0ad' : '#6e7781' }}>正在连接…</Typography>}
-        {status === 'retry' && <Typography variant="caption" sx={{ position: 'absolute', top: 8, right: 14, px: 1, py: 0.25, borderRadius: 1, bgcolor: 'warning.main', color: 'warning.contrastText' }}>连接断开，自动重连中（{msg}）</Typography>}
       </Box>
       {status === 'closed' && (
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mt: 1 }}>

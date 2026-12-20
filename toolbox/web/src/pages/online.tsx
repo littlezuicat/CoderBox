@@ -2,6 +2,7 @@ import ArrowOutwardRounded from '@mui/icons-material/ArrowOutwardRounded'
 import CodeRounded from '@mui/icons-material/CodeRounded'
 import OndemandVideoRounded from '@mui/icons-material/OndemandVideoRounded'
 import QrCode2Rounded from '@mui/icons-material/QrCode2Rounded'
+import QrCodeScannerRounded from '@mui/icons-material/QrCodeScannerRounded'
 import SendOutlined from '@mui/icons-material/SendOutlined'
 import SlideshowOutlined from '@mui/icons-material/SlideshowOutlined'
 import SwapHorizOutlined from '@mui/icons-material/SwapHorizOutlined'
@@ -12,6 +13,7 @@ import { BasePage } from '../components/base-page'
 
 const LINKS: [string, string, string, string, React.ReactNode, string][] = [
   ['聚合收款码', 'www.zuicat.cn/agg', '把微信、支付宝等多个收款码合成一个二维码，生成可打印的底牌。', 'https://www.zuicat.cn/agg/', <QrCode2Rounded />, 'primary'],
+  ['聚合码链接提取', 'www.zuicat.cn/qrextract', '上传聚合码牌图片或输入 UUID，提取旗下全部商户名称与支付链接。', 'https://www.zuicat.cn/qrextract/', <QrCodeScannerRounded />, 'info'],
   ['视频下载器', 'peanutdl.com', 'B站、抖音视频下载（第三方站点 PeanutDL）。', 'https://peanutdl.com/zh/tools', <OndemandVideoRounded />, 'error'],
   ['CoderLand 码境', 'code.zuicat.cn', '面向 C、C++、Python 与 Java 学习者的编程闯关练习平台。', 'https://code.zuicat.cn/', <CodeRounded />, 'success'],
   ['网页版 PPT 转图片', 'www.zuicat.cn/ppt', '没装 Office 的电脑用这个：上传后由服务器排版出图。', 'https://www.zuicat.cn/ppt/', <SlideshowOutlined />, 'warning'],

@@ -131,6 +131,8 @@ cd web; npx tsc --noEmit -p .                                           # 类型
 
 - **“使用命令添加”认不出写在主机后面的选项（2026-12-21，2.0.275）**：粘贴 `ssh featurize@workspace.featurize.cn -p 17265`（Featurize 给的就是这种写法）时，界面和 `coderland hosts add --cmd` 的解析器读到主机就结束了，后面的 `-p 17265` 被当成“远端要执行的命令”丢掉 → 端口退回 22，连的是别人的 22 口，握手被掐断，报“SSH 握手被中途断开了”。OpenSSH 允许选项写在主机后面，现在继续往后读选项，遇到第一个不是选项的词才算命令（`ssh root@h -p 22 ls -la` 里的 `ls` 仍不当选项）。两处解析器：`ssh.tsx` 的 `parseSshCmd`、`cli/c_hosts.py` 的 `parse_ssh_cmd`，规则要保持一致。
 
+- **自动配置密钥失败：sshd 的 AuthorizedKeysFile 不在默认位置（2026-12-21，2.0.278）**：Featurize 云主机的 `/etc/ssh/sshd_config` 写了 `AuthorizedKeysFile /home/featurize/work/.ssh/authorized_keys`（放在持久化的 work 盘里），公钥写进 `~/.ssh/authorized_keys` sshd 根本不读，验证只能报“公钥已写入，但用密钥登录没成功”。`sshhosts.setup_key_for` 现在写完 `~/.ssh` 验证不过时，再走 `_SH_AKF`：读 `sshd_config.d/*.conf` + `sshd_config`（+ `sshd -T`）里**第一条** AuthorizedKeysFile（sshd 也是第一条生效），展开 `%h/%u`，只把公钥补写到**家目录下**的那几个文件（目录不存在才建并设 700，已有的目录不改权限），再验证。A4000（:17265）、V100（:30171）两台实测配成功。注意这个脚本用 `.replace("{k}", pub)` 而不是 `.format`（脚本里有 shell 的花括号）。Featurize 一个账号多台实例是不同端口，别名各自一条；旧的 `featurize`（:18175）是已关掉的实例，一直“离线”。
+
 ## 更新重启与终端自动重连（2026-12-15）
 - 自动更新下载完后只等**本机自己的任务**（`api.busy_text(share=False)`：PPT/转换/PDF/传文件等），别人连着这台电脑（被控、SSH、远程桌面）不再等，直接重启（用户要求）。
 - 内置终端掉线自动重连（`ssh.tsx` 的 `TermSession`）：后端 `term_open` 的 on_close 多带一个 `exited`——收到真实退出码（`chan.exit_status != -1`）或连接仍活着 = shell 自己结束（敲 exit），**不**重连；否则是掉线，前端按 1/2/3/5/5… 秒重试最多 5 分钟，右上角黄色角标显示第几次，连上后在终端里写「[已重新连接]」。**坑**：paramiko 掉线时也会置 `status_event`，所以不能用它判断；掉线时先唤醒通道、后把连接标记失效，所以没有退出码时等 0.5 秒再看 `is_active()`。重连是新 shell，原来跑着的命令没了。mock 里 `window.__termFail=N` + `window.__mockEmit('term:close',{id:window.__tid,exited:false})` 可在浏览器里模拟。本地假 SSH 服务器测 4 种断开×3 轮全对；**没在真实被控端重启时验证**。

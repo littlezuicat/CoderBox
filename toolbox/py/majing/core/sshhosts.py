@@ -1958,6 +1958,16 @@ def _pub_line():
 _SH = ("umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys; "
        "if [ -s ~/.ssh/authorized_keys ] && [ -n \"$(tail -c1 ~/.ssh/authorized_keys)\" ]; then echo >> ~/.ssh/authorized_keys; fi; "
        "grep -qxF '{k}' ~/.ssh/authorized_keys || echo '{k}' >> ~/.ssh/authorized_keys")
+# sshd 的 AuthorizedKeysFile 不是默认位置时（Featurize 等云平台指到 ~/work/.ssh/authorized_keys，重装系统盘也留得住），公钥写在 ~/.ssh 里 sshd 根本不读。
+# 读 sshd 配置里第一条 AuthorizedKeysFile（sshd 也是第一条生效），把公钥补写到家目录下的那几个文件里；只写家目录下的，别的路径不碰。
+_SH_AKF = (r"""umask 077; H=$(cd ~ && pwd); U=$(id -un); """
+           r"""L=$( (cat /etc/ssh/sshd_config.d/*.conf /etc/ssh/sshd_config 2>/dev/null; /usr/sbin/sshd -T 2>/dev/null | sed 's/^authorizedkeysfile /AuthorizedKeysFile /') """
+           r"""| grep -iE '^[[:space:]]*AuthorizedKeysFile[[:space:]]' | head -n1 | sed -E 's/^[[:space:]]*[Aa]uthorized[Kk]eys[Ff]ile[[:space:]]+//' ); """
+           r"""for f in $L; do f=$(printf '%s' "$f" | sed "s|%h|$H|g; s|%u|$U|g; s|%%|%|g"); case "$f" in /*) ;; *) f="$H/$f";; esac; """
+           r"""case "$f" in "$H"/*) ;; *) continue;; esac; [ "$f" = "$H/.ssh/authorized_keys" ] && continue; """
+           r"""d=$(dirname "$f"); [ -d "$d" ] || { mkdir -p "$d" && chmod 700 "$d"; }; touch "$f"; chmod 600 "$f"; """
+           r"""if [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ]; then echo >> "$f"; fi; """
+           r"""grep -qxF '{k}' "$f" || echo '{k}' >> "$f"; echo "AKF:$f"; done""")
 _PS = ("$k='{k}'; $d=Join-Path $env:USERPROFILE '.ssh'; New-Item -ItemType Directory -Force $d | Out-Null; "
        "$f=Join-Path $d 'authorized_keys'; if(-not (Test-Path $f) -or -not (Select-String -Path $f -SimpleMatch -Pattern $k -Quiet)) {{ Add-Content -Path $f -Value $k -Encoding ascii }}")
 _PS_ADMIN = ("$k='{k}'; $f='C:\\ProgramData\\ssh\\administrators_authorized_keys'; "
@@ -2035,6 +2045,12 @@ def setup_key_for(alias, on_step=None):
                 code, out, err = _run(c, _ps_cmd(_PS_ADMIN.format(k=pub)), 40)
                 log.info("  第3b步 Windows 管理员组：写 administrators_authorized_keys code=%s out=%r err=%r", code, out.strip()[:200], err.strip()[:300])
                 ok = _verify_key(p)
+            if not ok and os_name != "Windows" and not relay_conn:
+                code, out, err = _run(c, _SH_AKF.replace("{k}", pub), 20)
+                paths = [x[4:] for x in out.splitlines() if x.startswith("AKF:")]
+                log.info("  第3c步 sshd 指定的 AuthorizedKeysFile：补写 %s code=%s err=%r", paths, code, err.strip()[:200])
+                if paths:
+                    ok = _verify_key(p)
             if not ok:
                 log.warning("  第4步 写入后用通用密钥仍然登录不上")
                 return {"ok": False, "error": "公钥已写入，但用密钥登录没成功。对方 sshd 可能不允许公钥登录，或目录权限不对。"}

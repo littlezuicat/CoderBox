@@ -91,7 +91,7 @@ const arcStem = (n: string) => n.replace(ARC_RE, '') || n
 const target = (h: Host) => `${h.user ? h.user + '@' : ''}${h.host}${h.port !== 22 ? ':' + h.port : ''}`
 
 // ----------------------------------------------------------------------------------- 添加 / 编辑主机
-// 解析一条 ssh 命令：ssh -p 2222 -i ~/.ssh/k user@host（也认 -l 用户、-o Port=/User=/HostName=/IdentityFile=、-p2222 连写；-J/-L 等其它选项忽略）。认不出主机就返回 null。
+// 解析一条 ssh 命令：ssh -p 2222 -i ~/.ssh/k user@host（也认 -l 用户、-o Port=/User=/HostName=/IdentityFile=、-p2222 连写、选项写在主机后面；-J/-L 等其它选项忽略）。认不出主机就返回 null。
 function parseSshCmd(text: string): { host: string; port: number; user: string; identity: string } | null {
   const toks = (text.trim().match(/"[^"]*"|'[^']*'|\S+/g) || []).map((t) => t.replace(/^["']|["']$/g, ''))
   if (!toks.length) return null
@@ -112,14 +112,12 @@ function parseSshCmd(text: string): { host: string; port: number; user: string; 
       } else if (withArg.has(flag) && !rest) i++
       continue
     }
-    if (!host) {
-      const m = /^(?:([^@]+)@)?(\[[^\]]+\]|[^:@\s]+)(?::(\d+))?$/.exec(t)
-      if (!m) return null
-      if (m[1]) user = m[1]
-      host = m[2].replace(/^\[|\]$/g, '')
-      if (m[3] && !port) port = parseInt(m[3], 10)
-    }
-    break                                          // 主机后面是要在远端执行的命令，不管它
+    if (host) break                                // 主机后面第一个不是选项的词，是要在远端执行的命令，不管它
+    const m = /^(?:([^@]+)@)?(\[[^\]]+\]|[^:@\s]+)(?::(\d+))?$/.exec(t)
+    if (!m) return null
+    if (m[1]) user = m[1]
+    host = m[2].replace(/^\[|\]$/g, '')
+    if (m[3] && !port) port = parseInt(m[3], 10)    // 注意不能在这里结束：OpenSSH 允许选项写在主机后面（ssh user@host -p 2222）
   }
   return host ? { host, port: port || 22, user, identity } : null
 }

@@ -54,16 +54,17 @@ def parse_ssh_cmd(text):
                 i += 1
             i += 1
             continue
-        if not host:
-            m = re.match(r"^(?:([^@]+)@)?(\[[^\]]+\]|[^:@\s]+)(?::(\d+))?$", t)
-            if not m:
-                return None
-            if m.group(1):
-                user = m.group(1)
-            host = m.group(2).strip("[]")
-            if m.group(3) and not port:
-                port = int(m.group(3))
-        break                                              # 主机后面是要在远端执行的命令，不管它
+        if host:
+            break                                          # 主机后面第一个不是选项的词，是要在远端执行的命令，不管它
+        m = re.match(r"^(?:([^@]+)@)?(\[[^\]]+\]|[^:@\s]+)(?::(\d+))?$", t)
+        if not m:
+            return None
+        if m.group(1):
+            user = m.group(1)
+        host = m.group(2).strip("[]")
+        if m.group(3) and not port:
+            port = int(m.group(3))
+        i += 1                                             # 选项也可以写在主机后面（ssh user@host -p 2222），继续往后看
     return {"host": host, "port": port or 22, "user": user, "identity": identity} if host else None
 
 

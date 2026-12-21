@@ -129,6 +129,8 @@ cd web; npx tsc --noEmit -p .                                           # 类型
 - 顺手：评测后打印的 `best_stat: {'epoch': 145, …}`（历史最佳）不再当成当前 epoch（`RE_BEST`，shang 上看到卡片停在 145 而实际是 149）；日志里当前 epoch 已超过配置总轮数（续训/改过配置）时丢掉这个总数。
 - 真验证（只读）：msh3 两个训练（vivnet `epoch 38/70`、BFFDNet `epoch 30/1000`）分别归到 GPU0/GPU1；shang `epoch 149/400`；msh2 `iter 19,300/22,000（阶段 2/2）`。离线测试 `tools\test_logprog.py` 加了 4 组（轮内进度不当总进度、best_stat、多阶段 + elapsed 速度、G/D 交替）。真实日志样本在会话 scratchpad（`prog\`），没入库。**没验证**：界面里真的悬停看（用的是同一条采样代码在本机同步跑的）、wandb-symon 辅助进程那条路径。
 
+- **“使用命令添加”认不出写在主机后面的选项（2026-12-21，2.0.275）**：粘贴 `ssh featurize@workspace.featurize.cn -p 17265`（Featurize 给的就是这种写法）时，界面和 `coderland hosts add --cmd` 的解析器读到主机就结束了，后面的 `-p 17265` 被当成“远端要执行的命令”丢掉 → 端口退回 22，连的是别人的 22 口，握手被掐断，报“SSH 握手被中途断开了”。OpenSSH 允许选项写在主机后面，现在继续往后读选项，遇到第一个不是选项的词才算命令（`ssh root@h -p 22 ls -la` 里的 `ls` 仍不当选项）。两处解析器：`ssh.tsx` 的 `parseSshCmd`、`cli/c_hosts.py` 的 `parse_ssh_cmd`，规则要保持一致。
+
 ## 更新重启与终端自动重连（2026-12-15）
 - 自动更新下载完后只等**本机自己的任务**（`api.busy_text(share=False)`：PPT/转换/PDF/传文件等），别人连着这台电脑（被控、SSH、远程桌面）不再等，直接重启（用户要求）。
 - 内置终端掉线自动重连（`ssh.tsx` 的 `TermSession`）：后端 `term_open` 的 on_close 多带一个 `exited`——收到真实退出码（`chan.exit_status != -1`）或连接仍活着 = shell 自己结束（敲 exit），**不**重连；否则是掉线，前端按 1/2/3/5/5… 秒重试最多 5 分钟，右上角黄色角标显示第几次，连上后在终端里写「[已重新连接]」。**坑**：paramiko 掉线时也会置 `status_event`，所以不能用它判断；掉线时先唤醒通道、后把连接标记失效，所以没有退出码时等 0.5 秒再看 `is_active()`。重连是新 shell，原来跑着的命令没了。mock 里 `window.__termFail=N` + `window.__mockEmit('term:close',{id:window.__tid,exited:false})` 可在浏览器里模拟。本地假 SSH 服务器测 4 种断开×3 轮全对；**没在真实被控端重启时验证**。

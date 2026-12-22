@@ -316,7 +316,7 @@ def _estimate(samples, now, total):
         return None
     end, current = samples[-1]
     last_interval = end - samples[-2][0]
-    if now - end > max(90, last_interval * 3):
+    if now - end > max(300, last_interval * 3):                # W&B 攒够一块才落盘，离线模式常常一两分钟才更新一次
         return None
     window = max(_WINDOW, min(3600, last_interval))
     start, first = next((point for point in samples if end - point[0] <= window), samples[-1])

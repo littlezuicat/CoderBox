@@ -1,5 +1,5 @@
 // GPU 总览：每台服务器一张卡片，每张显卡一行（负载条 + 显存条）。打开页面时采样，之后每 8 秒自动采一次（页面关了就停）。
-// 同时导出左侧主机列表里用的迷你双条（GpuMini / GpuBars）和状态 hook（useGpu）。
+// 同时导出左侧主机列表里用的占用数字（GpuLine）和状态 hook（useGpu）。
 import LocalFireDepartmentRounded from '@mui/icons-material/LocalFireDepartmentRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import { alpha, Box, CircularProgress, Divider, IconButton, LinearProgress, Stack, Tooltip, Typography, useTheme } from '@mui/material'
@@ -207,32 +207,25 @@ export function modelSummary(g: Gpu[]) {
   return [...m].map(([n, c]) => (c > 1 ? `${c} × ${n}` : n)).join(' + ')
 }
 
-// 新布局的主机列表里：两条（负载 / 显存），百分比写在条里，右边是已用显存/总显存（多卡求和，悬停看每张卡）
-export function GpuBars({ sample, fallback, compact, watchAlias }: { sample?: Sample; fallback: string; compact?: boolean; watchAlias?: string }) {
-  const theme = useTheme()
+// 主机列表里：第二行是负载和显存（多卡取平均，颜色 = 压力，悬停看每张卡），第三行是显卡型号。没有显卡的只写 plain（操作系统）
+export function GpuLine({ sample, plain, watchAlias }: { sample?: Sample; plain: string; watchAlias?: string }) {
   if (!sample || sample.state !== 'ok' || !sample.gpus.length) {
-    return <Typography noWrap variant="caption" color="text.secondary">{!sample ? fallback : sample.state === 'nogpu' ? '没有 NVIDIA 显卡' : sample.state === 'error' ? '采样失败' : fallback}</Typography>
+    return <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary', lineHeight: 1.4 }}>{sample?.state === 'error' ? '采样失败' : plain || (sample ? '没有 NVIDIA 显卡' : '等待采样…')}</Typography>
   }
   const g = sample.gpus
   const util = Math.round(g.reduce((a, x) => a + x.util, 0) / g.length)
-  const used = g.reduce((a, x) => a + x.mem_used, 0), total = g.reduce((a, x) => a + x.mem_total, 0) || 1
-  const mem = Math.round((used / total) * 100)
-  const dim = stale(sample)
-  const line = (label: string, v: number) => (
-    <Box sx={{ display: 'grid', gridTemplateColumns: compact ? '24px minmax(0,1fr)' : '30px minmax(0,1fr)', alignItems: 'center', gap: compact ? 0.5 : 0.7, lineHeight: 1 }}>
-      <Typography sx={{ fontSize: compact ? 11 : 11.5, color: 'text.secondary' }}>{label}</Typography>
-      <Box sx={{ position: 'relative', height: compact ? 13 : 17, borderRadius: 1, bgcolor: 'action.hover', overflow: 'hidden', opacity: dim ? 0.45 : 1 }}>
-        <Box sx={{ height: '100%', width: `${Math.max(0, Math.min(100, v))}%`, bgcolor: alpha(theme.palette[barColor(v).split('.')[0] as 'success'].main, 0.55), transition: 'width .4s, background-color .4s' }} />
-        <Typography sx={{ position: 'absolute', left: 6, top: 0, bottom: 0, display: 'flex', alignItems: 'center', fontSize: compact ? 10.5 : 11.5, fontWeight: 700, color: 'text.primary' }}>{v}%</Typography>
-      </Box>
+  const mem = Math.round((g.reduce((a, x) => a + x.mem_used, 0) / (g.reduce((a, x) => a + x.mem_total, 0) || 1)) * 100)
+  const num = (label: string, v: number) => (
+    <Box component="span" sx={{ display: 'inline-flex', alignItems: 'baseline', gap: 0.5, whiteSpace: 'nowrap' }}>
+      <Box component="span" sx={{ fontSize: 12, color: 'text.secondary' }}>{label}</Box>
+      <Box component="span" sx={{ fontSize: 14, fontWeight: 700, color: barColor(v), fontVariantNumeric: 'tabular-nums', transition: 'color .4s' }}>{v}%</Box>
     </Box>
   )
   return (
     <GpuTooltip sample={sample} watchAlias={watchAlias}>
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: compact ? 0.65 : 0.6, mt: compact ? 0 : 0.6 }}>
-        <Typography noWrap sx={{ fontSize: compact ? 12 : 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.2 }}>{modelSummary(g)}</Typography>
-        {line('负载', util)}
-        {line('显存', mem)}
+      <Box sx={{ opacity: stale(sample) ? 0.45 : 1 }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', alignItems: 'baseline', lineHeight: 1.4 }}>{num('负载', util)}{num('显存', mem)}</Box>
+        <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary', lineHeight: 1.4, mt: 0.35 }}>{modelSummary(g)}</Typography>
       </Box>
     </GpuTooltip>
   )

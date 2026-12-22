@@ -16,11 +16,11 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const S: any = {
   settings: {}, busy: false, autoKey: true, key: { exists: false },
   hosts: [
-    { alias: 'nas', host: '192.168.1.20', user: 'demo', port: 22, identity: '', has_password: true, managed: true },
-    { alias: 'workstation', host: '192.168.1.50', user: 'demo', port: 22, identity: '~/.ssh/id_ed25519', has_password: false, managed: false, same_account: true },
+    { alias: 'nas', host: '192.168.1.20', user: 'demo', port: 22, identity: '', has_password: true, managed: true, os: { family: 'linux', name: 'Debian 12' } },
+    { alias: 'workstation', host: '192.168.1.50', user: 'demo', port: 22, identity: '~/.ssh/id_ed25519', has_password: false, managed: false, same_account: true, os: { family: 'windows', name: 'Windows 11' } },
     { alias: 'cloud-hk', host: 'hk.example.com', user: 'root', port: 2222, identity: '', has_password: true, managed: true },
-    { alias: 'a100-lab', host: '10.0.0.8', user: 'demo', port: 22, identity: '', has_password: true, managed: true },
-    { alias: '4090-box', host: '10.0.0.9', user: 'demo', port: 22, identity: '', has_password: false, managed: true },
+    { alias: 'a100-lab', host: '10.0.0.8', user: 'demo', port: 22, identity: '', has_password: true, managed: true, os: { family: 'linux', name: 'Ubuntu 22.04' } },
+    { alias: '4090-box', host: '10.0.0.9', user: 'demo', port: 22, identity: '', has_password: false, managed: true, os: { family: 'linux', name: 'Ubuntu 24.04' } },
   ],
 }
 let remoteState: any = { ev: 'state', id: '799093', has_password: false, allow: false, confirm: true, online: false }

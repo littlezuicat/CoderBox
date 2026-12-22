@@ -12,10 +12,10 @@ import ShareOutlined from '@mui/icons-material/ShareOutlined'
 import PushPinRounded from '@mui/icons-material/PushPinRounded'
 import { alpha, Box, Checkbox, IconButton, Tooltip, Typography } from '@mui/material'
 import { useFlip } from '../../components/glide'
-import { GpuBars, type useGpu } from '../../components/gpu-board'
+import { GpuLine, type useGpu } from '../../components/gpu-board'
 import { ActiveRdeskIcon } from '../../components/remote-desktop-pane'
 import PanelToggleButton from '../../ide/panel-toggle'
-import { RemoteControlIcon, soft, type Host } from './shared'
+import { OsIcon, RemoteControlIcon, soft, type Host } from './shared'
 import { PeopleBadge } from './share-dialog'
 import type { HostManage } from './host-manage'
 import type { Chk } from './use-host-check'
@@ -95,7 +95,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                       m.openMenu(h, e.clientX, e.clientY)
                     }}
                     sx={{      // Clash Verge 节点卡片：白底圆角、没有描边；选中=淡蓝底 + 左边 3px 蓝条；悬停变灰
-                          py: 1, pl: 0.9, pr: 0.5, mb: 0.8, mx: 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: (multiMode ? checked : sel === h.alias) ? 'primary.main' : 'transparent',
+                          position: 'relative', py: 1, pl: 0.9, pr: 0.8, mb: 0.8, mx: 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: (multiMode ? checked : sel === h.alias) ? 'primary.main' : 'transparent',
                           bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; const on = multiMode ? checked : sel === h.alias; return on ? alpha(th.palette.primary.main, d ? 0.16 : 0.12) : d ? '#282a36' : '#ffffff' },
                           transition: 'background-color .15s',
                           '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; const on = multiMode ? checked : sel === h.alias; return on ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#33364a' : '#eeeeee' } },
@@ -117,8 +117,12 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                         </Box>
                       </Tooltip>
                     ) : (
-                      <Tooltip title={!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? '公网中转' : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}>
-                        <Box sx={{ width: 9, height: 9, borderRadius: '50%', flexShrink: 0, mr: 0.8, bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled', opacity: c?.st === 'bad' ? 0.55 : 1, animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } } }} />
+                      <Tooltip title={`${h.os ? h.os.name + ' · ' : ''}${!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? '公网中转' : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}`}>
+                        <Box aria-label={h.os?.name} sx={{ position: 'relative', flexShrink: 0, mr: 0.7, color: 'text.secondary', opacity: c?.st === 'bad' ? 0.55 : 1 }}>
+                          {h.os && <OsIcon os={h.os} />}
+                          <Box sx={{ width: 9, height: 9, borderRadius: '50%', bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled', animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } },
+                            ...(h.os && { position: 'absolute', right: -3, bottom: -2, width: 8, height: 8, border: '1.5px solid', borderColor: 'background.paper', boxSizing: 'content-box' }) }} />
+                        </Box>
                       </Tooltip>
                     )}
                     <Box sx={{ flex: 1, minWidth: 0 }}>
@@ -163,7 +167,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                     </Box>
                     <Tooltip title="编辑"><IconButton size="small" onClick={(e) => { e.stopPropagation(); onEdit(h) }}><EditOutlined fontSize="small" /></IconButton></Tooltip>
                     </Box>
-                    {c?.st === 'ok' && <Box sx={{ pl: 1.9, pr: 0.4, mt: preview ? 0.7 : 0 }}><GpuBars sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} fallback="等待采样…" compact={preview} /></Box>}
+                    {c?.st === 'ok' && <Box sx={{ pl: 0.2, mt: 0.6 }}><GpuLine sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} plain={h.os?.name || ''} /></Box>}
                   </Box>
                 )
               })}

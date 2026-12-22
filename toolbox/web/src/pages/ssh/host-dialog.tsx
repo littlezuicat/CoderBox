@@ -13,7 +13,7 @@ import { Switch } from '../../components/base-switch'
 import { AskDialog, HostDialogLayout, InfoTip, rounded } from '../../components/common'
 import { useMorph } from '../../components/morph'
 import { useEvent } from '../../hooks'
-import { deleteEffect, type Host, isPrivate, field } from './shared'
+import { deleteEffect, type Host, isPrivate, field, OsIcon } from './shared'
 import { parseSshCmd, parseCoderlandShare, isTypingCoderland } from './parse'
 import { useConnectDevice } from './connect-device'
 
@@ -59,7 +59,7 @@ export function PickHost({ hosts, live, onPick }: { hosts: Host[]; live: (alias:
                 display: 'flex', flexDirection: 'column', px: 1.6, pt: 2.4, pb: 2, borderRadius: 3, border: '1.5px solid', borderColor: 'divider', bgcolor: th.palette.mode === 'dark' ? '#282a36' : '#ffffff', transition: 'border-color .15s, background-color .15s',
                 '&:hover, &:focus-visible': { borderColor: 'primary.main', bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.14 : 0.05) },
               })}>
-                <Box sx={(th) => ({ width: 48, height: 48, borderRadius: '50%', mb: 1.2, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(th.palette.primary.main, 0.12) })}><Icon sx={{ fontSize: 24 }} /></Box>
+                <Box sx={(th) => ({ width: 48, height: 48, borderRadius: '50%', mb: 1.2, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(th.palette.primary.main, 0.12) })}>{h.os ? <OsIcon os={h.os} size={24} /> : <Icon sx={{ fontSize: 24 }} />}</Box>
                 <Typography noWrap sx={{ fontSize: 14.5, fontWeight: 700, maxWidth: '100%' }}>{h.remark || h.alias}</Typography>
               </ButtonBase>
             )

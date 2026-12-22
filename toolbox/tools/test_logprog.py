@@ -202,6 +202,29 @@ tail = "\n".join("%s iter %d/5000 loss 0.3" % (t, 1000 + i) for i in range(6) fo
 r = L.analyze("", tail, cmd="python train.py", now=NOW)
 check("G/D 交替不算多阶段", r, frac=1005 / 5000, kind="iter", tol=0.001)
 
+# 31. 续训、日志没有时间戳：断点之前的进度不是这次跑的，要按日志开头的起点算速度（msh4 的 base_s43，修之前早报 50 分钟）
+def _ep(a, b):
+    return "".join("Time:  0.0429 Epoch: %d Iter:   20/  20 LR: 0.00007 Loss content:  0.12\nEPOCH: %d\n" % (e, e) for e in range(a, b))
+r = L.analyze("Namespace(num_epoch=5000)\n" + _ep(1247, 1300), _ep(2400, 2639), cmd="python main.py --mode train", now=NOW, started=NOW - 1392 * 2.75)
+check("续训按本次起点算速度", r, frac=2638 / 5000, kind="epoch", eta_src="elapsed", tol=0.001)
+if abs(r["eta_s"] - 2362 * 2.75) > 0.03 * 2362 * 2.75:
+    FAILS.append("续训 eta：%s" % r["eta_s"])
+r = L.analyze("Namespace(num_epoch=5000)\n" + _ep(1, 60), _ep(800, 1001), cmd="python main.py --mode train", now=NOW, started=NOW - 3000)
+check("从头训练不受影响", r, frac=0.2, eta_src="elapsed", tol=0.001)
+if abs(r["eta_s"] - 12000) > 120:
+    FAILS.append("从头训练 eta：%s" % r["eta_s"])
+
+# 32. YOLO：训练条的耗时不含每轮的验证条，剩余时间要加上（shang，修之前早报 18 分钟）
+def _yolo(e, run=False):
+    if run:
+        return "    %d/300      4.17G     0.7123     0.4943      1.424        107        640:  50%%|█████     | 1124/2249 [02:55<02:55,  6.4it/s]\n" % e
+    return ("    %d/300      4.08G     0.7165     0.4954       1.42         34        640: 100%%|██████████| 2249/2249 [05:50<00:00,  6.43it/s]\n" % e
+            + "                 Class     Images  Instances      Box(P          R      mAP50  mAP50-95): 100%|██████████| 184/184 [00:14<00:00, 13.59it/s]\n                   all       1469      22462      0.796      0.793      0.838      0.679\n")
+r = L.analyze("", "".join(_yolo(e) for e in range(180, 190)) + _yolo(190, True), cmd="python3 train.py", now=NOW, started=NOW - 70000)
+check("YOLO 每轮验证计入", r, kind="epoch", eta_src="epoch-eta", frac=189.5 / 300, tol=0.002)
+if abs(r["eta_s"] - (175 + 14 + 110 * 364)) > 60:
+    FAILS.append("YOLO eta：%s" % r["eta_s"])
+
 print()
 if FAILS:
     print("失败项：", FAILS)

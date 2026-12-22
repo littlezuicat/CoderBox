@@ -390,7 +390,7 @@ class Monitor:
         self._last_res = {}     # gpu_index -> progress dict
 
     def _estimate_observed_eta(self, ent, now, frac):
-        obs = ent.setdefault("observed", deque(maxlen=120))
+        obs = ent.setdefault("observed", deque(maxlen=600))
         if not obs or abs(obs[-1][1] - frac) > 1e-5:
             if obs and frac < obs[-1][1] - 0.05:
                 obs.clear()
@@ -414,6 +414,13 @@ class Monitor:
         if a and frac is not None:
             if a.get("eta_s") is not None:
                 eta_ts = int(remote_now + a["eta_s"] + clock_offset)
+                if a.get("eta_src") == "elapsed":
+                    # “启动以来的平均速度”遇到追加在旧日志后面的续训会偏得很离谱：现场看满 5 分钟后，差得多就用看到的速度
+                    now = int(time.time())
+                    seen = self._estimate_observed_eta(ent, now, frac)
+                    obs = ent["observed"]
+                    if seen and len(obs) >= 5 and obs[-1][0] - obs[0][0] >= 300 and not 0.7 < (seen - now) / max(1, eta_ts - now) < 1.4:
+                        eta_ts = seen
             else:
                 eta_ts = self._estimate_observed_eta(ent, int(time.time()), frac)
             completed = {"unit": a.get("kind") or "epoch", "value": a.get("label") or ""}
@@ -482,7 +489,7 @@ class Monitor:
             ent = self._cache.setdefault(key, {
                 "heads": {}, "cfg": "", "env": "", "code": "",
                 "meta_fetched": False, "code_fetched": False, "cfg_more": [], "cfg_seen": set(),
-                "need_code": False, "log_path": "", "observed": deque(maxlen=120),
+                "need_code": False, "log_path": "", "observed": deque(maxlen=600),
             })
             script.append("echo '@@TP#X %s'" % key)
             hb = 12000 if not ent["heads"] else 0
@@ -732,7 +739,7 @@ class Monitor:
             live_keys.add(key)
             ent = self._cache.setdefault(key, {
                 "heads": {}, "cfg": "", "env": "", "code": "",
-                "code_fetched": False, "observed": deque(maxlen=120),
+                "code_fetched": False, "observed": deque(maxlen=600),
             })
             sp = _win_script_path(cmd, cwd)
             dirs = _win_dirs(cmd, cwd)

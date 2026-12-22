@@ -305,7 +305,7 @@ def extract_ckpt_progress(ckpts, total_epoch=None, total_iter=None, started=None
 
 
 class Rec:
-    __slots__ = ("i", "ts", "epoch", "epoch_tot", "epoch_float", "batch", "it", "it_tot", "it_label", "tq", "eta", "pct", "line", "it_tag", "el")
+    __slots__ = ("i", "ts", "epoch", "epoch_tot", "epoch_float", "batch", "it", "it_tot", "it_label", "tq", "eta", "pct", "line", "it_tag", "el", "vtq")
 
     def __init__(self, i, line):
         self.i, self.line = i, line
@@ -319,6 +319,7 @@ class Rec:
         self.eta = None
         self.pct = None
         self.it_tag = ""             # iter 计数器前面的阶段名（"prior_dual update 100/6000" 里的 prior_dual），没有就是 ""
+        self.vtq = None              # 验证用的进度条 (n, tot, elapsed_s)：不算训练进度，但每轮的耗时要算上它
         self.el = None               # 行里自带的 “elapsed 367.2s”（本次运行起算）
 
 
@@ -368,6 +369,7 @@ def parse_line(i, line):
             r.it, r.it_label = _int(m.group(2)), m.group(1).lower()
     m = RE_TQDM.search(line)
     if m and re.search(r"\b(?:val|valid|validation|validating|test|testing|eval|evaluating|evaluation|infer|inference|mAP50|mAP50-95)\b|Class\s+Images\s+Instances", line[:m.start()] + line[m.end():m.end() + 40], re.I):
+        r.vtq = (_int(m.group(2)), _int(m.group(3)), _secs(m.group(4)))
         m = None                   # 验证/测试用的进度条（含 YOLO 验证条）不是训练进度
     if m:
         n, tot = _int(m.group(2)), _int(m.group(3))
@@ -436,6 +438,28 @@ def _eta_scope(pts):
     if last[2] > pred + 0.5 * ln:
         return "total", ln
     return None, ln
+
+
+def _val_per_epoch(recs):
+    """平均每轮花在验证进度条上的秒数（YOLO 之类：训练条跑完接着跑验证条，训练条的耗时不含验证）。看不出来返回 0。"""
+    sums, acc, last_done = [], None, None
+    for r in recs:
+        if r.tq and r.tq[1] > 1 and r.tq[0] == r.tq[1]:
+            if last_done == "t":
+                continue                           # 同一条 100% 重复刷新
+            if acc is not None:
+                sums.append(acc)
+            acc, last_done = 0, "t"
+        elif r.tq:
+            last_done = None
+        elif r.vtq and r.vtq[0] == r.vtq[1] and acc is not None:
+            if last_done != "v":
+                acc += r.vtq[2]
+            last_done = "v"
+        elif r.vtq:
+            last_done = None
+    sums = sums[-20:]
+    return sum(sums) / len(sums) if sums else 0
 
 
 RE_TAG_LEVEL = re.compile(r"^(?:info|warn|warning|debug|error|log|logger|root|main|time|date|train|training)$", re.I)
@@ -605,49 +629,52 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
             stage_off = {}
 
     # ---- 逐行换算进度（带“向前沿用”：epoch 和 batch 分在不同行时也能拼起来）
-    series = []
-    eta_pts = []
-    cur_e = cur_it = cur_inner = None
-    cur_e_float = False
-    last_label = ""
-    for r in prog:
-        if r.epoch is not None:
-            cur_e, cur_e_float = r.epoch, r.epoch_float
-            if r.tq is None and r.batch is None and r.it is None:
-                cur_inner = None
-        if r.it is not None:
-            cur_it = r.it
-        inner = None
-        if r.batch:
-            inner = r.batch[0] / r.batch[1]
-        elif r.tq and (has_epoch or not iter_global) and not (mode == "iter"):
-            inner = r.tq[0] / r.tq[1]
-        elif r.it is not None and r.it_tot and not iter_global:
-            inner = r.it / r.it_tot
-        if inner is not None:
-            cur_inner = inner
-        f = None
-        if stages:
-            if r.it is not None and r.it_tag in stage_off:
-                f = (stage_off[r.it_tag] + r.it) / I_total
-        elif mode == "iter" and cur_it is not None:
-            f = cur_it / I_total
-        elif mode == "epoch" and cur_e is not None:
-            if cur_e_float:
-                f = cur_e / epoch_tot
-            elif cur_inner is not None and (r.batch or r.tq or r.it is not None):
-                f = (cur_e - base + cur_inner) / epoch_tot
-            else:
-                f = (cur_e - base + 1) / epoch_tot
-        elif mode == "bar":
-            if r.tq:
-                f = r.tq[0] / r.tq[1]
-            elif r.batch:
-                f = r.batch[0] / r.batch[1]
-        if f is not None:
-            series.append((r, max(0.0, min(1.0, f))))
-        if r.eta is not None and cur_inner is not None and cur_e is not None and (r.batch or r.tq or r.it_tot):
-            eta_pts.append((cur_e, cur_inner, r.eta))
+    def walk(recs_):
+        series = []
+        eta_pts = []
+        cur_e = cur_it = cur_inner = None
+        cur_e_float = False
+        for r in recs_:
+            if r.epoch is not None:
+                cur_e, cur_e_float = r.epoch, r.epoch_float
+                if r.tq is None and r.batch is None and r.it is None:
+                    cur_inner = None
+            if r.it is not None:
+                cur_it = r.it
+            inner = None
+            if r.batch:
+                inner = r.batch[0] / r.batch[1]
+            elif r.tq and (has_epoch or not iter_global) and not (mode == "iter"):
+                inner = r.tq[0] / r.tq[1]
+            elif r.it is not None and r.it_tot and not iter_global:
+                inner = r.it / r.it_tot
+            if inner is not None:
+                cur_inner = inner
+            f = None
+            if stages:
+                if r.it is not None and r.it_tag in stage_off:
+                    f = (stage_off[r.it_tag] + r.it) / I_total
+            elif mode == "iter" and cur_it is not None:
+                f = cur_it / I_total
+            elif mode == "epoch" and cur_e is not None:
+                if cur_e_float:
+                    f = cur_e / epoch_tot
+                elif cur_inner is not None and (r.batch or r.tq or r.it is not None):
+                    f = (cur_e - base + cur_inner) / epoch_tot
+                else:
+                    f = (cur_e - base + 1) / epoch_tot
+            elif mode == "bar":
+                if r.tq:
+                    f = r.tq[0] / r.tq[1]
+                elif r.batch:
+                    f = r.batch[0] / r.batch[1]
+            if f is not None:
+                series.append((r, max(0.0, min(1.0, f))))
+            if r.eta is not None and cur_inner is not None and cur_e is not None and (r.batch or r.tq or r.it_tot):
+                eta_pts.append((cur_e, cur_inner, r.eta))
+        return series, eta_pts, cur_e, cur_it, cur_e_float
+
+    series, eta_pts, cur_e, cur_it, cur_e_float = walk(prog)
     if not series:
         # 认出了数字但算不出进度（缺总数）：给个说明
         lastr = prog[-1]
@@ -733,27 +760,33 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
     if eta is None and mode == "epoch" and epoch_tot and not cur_e_float and lastr.tq and lastr.tq[3] is not None:
         el, rem = lastr.tq[2], lastr.tq[3]
         # 优先取最近多个已完成轮次的 tqdm 耗时中位数（避免单轮刚结束或刚开始时抖动）
-        done_durs = [r.tq[2] for r in prog[-30:] if r.tq and r.tq[0] == r.tq[1] and r.tq[2] > 0]
+        done_durs = [r.tq[2] for r in prog if r.tq and r.tq[0] == r.tq[1] and r.tq[2] > 0]
+        val = _val_per_epoch(recs)                 # 训练条的耗时不含每轮的验证，要另外加上
         if done_durs:
-            done_durs.sort()
+            done_durs = sorted(done_durs[-20:])
             ln = done_durs[len(done_durs) // 2]
         else:
             ln = el + rem
         if ln > 0:
             if lastr.tq[0] >= lastr.tq[1]:
                 left_epochs = max(0, epoch_tot - (cur_e - base) - 1)
-                eta, src = left_epochs * ln, "epoch-eta"
+                eta, src = left_epochs * (ln + val), "epoch-eta"
             else:
                 left_epochs = max(0, epoch_tot - (cur_e - base) - 1)
-                eta, src = rem + left_epochs * ln, "epoch-eta"
+                eta, src = rem + val + left_epochs * (ln + val), "epoch-eta"
     # c) tqdm 自带剩余时间（只在“只有进度条”时可靠）
     if eta is None and mode == "bar" and lastr.tq and lastr.tq[3] is not None:
         eta, src = lastr.tq[3], "log"
-    # d) 从启动到现在的平均速度（粗估：中途续训、验证耗时都会让它不准）
-    if eta is None and started and frac > 0.02:
+    # d) 从启动到现在的平均速度。续训时断点之前的进度不是这次跑出来的，要扣掉：日志开头第一条进度就是这次的起点
+    #    （日志是接着旧文件追加的话看不出起点，由 trainprog 用现场观察到的速度纠正）
+    if eta is None and started:
+        first = walk([r for r in head_recs if _has_progress(r)])[0]
+        f0 = first[0][1] if first and first[0][1] < frac else 0
         el = max(0, now - started)
-        if el > 120:
-            eta, src = el * (1 - frac) / frac, "elapsed"
+        if el > 120 and frac - f0 > (0.02 if f0 < 0.02 else 0.005):
+            if f0 < 0.02:
+                f0 = 0
+            eta, src = el * (1 - frac) / (frac - f0), "elapsed"
     if frac >= 0.995:
         eta, src = 0, src or "log"
     out["eta_s"] = None if eta is None else int(eta)

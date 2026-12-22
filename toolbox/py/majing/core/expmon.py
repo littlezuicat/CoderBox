@@ -185,13 +185,13 @@ def build_groups(info, now):
                     hit = [i for u, i in uuid2idx.items() if u == x or (len(x) >= 12 and u.startswith(x))]
                     if len(hit) == 1:
                         g["gpus"].add(hit[0])
-    helpers = []
+    helpers = []                                             # W&B 自己的后台进程（wandb-core、gpu_stats），路径里带 python3.x，别当成训练
     out = []
     for g in groups.values():
         g["gpus"] = sorted(g["gpus"])
         g["start"] = now - g["etimes"]
         g["pid"] = min(g["pids"])
-        if "/wandb/bin/wandb-" in g["cmd"] or re.search(r"\bwandb-(?:core|symon)\b", g["cmd"]):
+        if "/wandb/bin/" in g["cmd"] or re.search(r"\bwandb-(?:core|symon)\b", g["cmd"]):
             helpers.append(g)
             continue
         # 命令展示：如果是 torchrun / accelerate 之类拉起来的，带上启动器的整条命令更完整
@@ -201,9 +201,9 @@ def build_groups(info, now):
     # 容器里主训练进程若没拿全卡号，借用同目录、同时启动的 wandb-symon/wandb-core 进程继承到的 CUDA_VISIBLE_DEVICES 补上
     for g in out:
         if not g["gpus"]:
-            matches = [h["gpus"] for h in helpers if h["cwd"] == g["cwd"] and abs(h["start"] - g["start"]) < 30 and h["gpus"]]
+            matches = {tuple(h["gpus"]) for h in helpers if h["cwd"] == g["cwd"] and abs(h["start"] - g["start"]) < 30 and h["gpus"]}
             if len(matches) == 1:
-                g["gpus"] = list(matches[0])
+                g["gpus"] = list(matches.pop())
     if len(out) == 1 and not out[0]["gpus"]:
         out[0]["gpus"] = [x["index"] for x in info["gpus"] if x["mem_used"] >= MEM_MIN]
     return out

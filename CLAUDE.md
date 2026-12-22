@@ -1,348 +1,89 @@
-# 克劳德工具箱（原码境工具箱）— 开发交接
+# 克劳德工具箱（码境工具箱）— 开发交接
 
-从 2026-11-22 起，**源码、打包、测试都在这台 Windows 上**，服务器（用户的 Linux 主机，域名 www.zuicat.cn）**只负责分发**。
-项目在 `toolbox\`（本目录下）。你是接手的 Claude：先读完本文件，再动手。回复用中文，简洁，先说结论。
+源码、打包、测试都在这台 Windows 上，项目在 `toolbox\`；服务器（用户的 Linux 主机，域名 www.zuicat.cn）**只负责分发**。
+你是接手的 Claude：回复用中文，简洁，先说结论。本文件只放规则和地图；**动某一块之前，先读 `docs\` 里对应的那份**，里面是踩过的坑和当时的原因。
 
 ## 它是什么
-Windows 桌面软件，React(Vite+MUI，Clash Verge Rev 风格，GPL-3.0) + pywebview(WebView2) 外壳，Python 后端，PyInstaller 打成单文件 exe。功能页：
-- **PPT定图**：每页渲染成高清图片再装回 PPT（真 PowerPoint/WPS COM 导出），备注保留、可跳过隐藏页。
-- **格式转换**：视频/音频/图片互转（ffmpeg，组件约 76MB，页面右上角一键安装，从服务器 `ffmpeg-8.1-win64.zip` 下）。
-- **SSH管理**：主机列表同步 ~/.ssh/config、通用密钥、SFTP、内嵌终端(xterm.js)、IP 池、「共享本机」(内置 SSH 服务)。
-- **在线工具**（外链卡片）、**设置**（主题/下载目录/关于）。PPT 和格式转换页下有**转换历史**（长期保存，%APPDATA%\MajingToolbox\history.json）。
-- exe 本身就是**安装包**（旁边没有 install.json 时出安装面板，装到 %LOCALAPPDATA%\Programs\ClaudeToolbox，免管理员）。开发自测一律加 `--portable`，否则会进安装面板。
+Windows 桌面软件（也支持 macOS，另有安卓端和官网）：React（Vite + MUI，Clash Verge Rev 风格）+ pywebview（WebView2）外壳 + Python 后端，GPL-3.0。
+顶栏页面：主机（SSH、文件、编辑器、终端、远程桌面、显卡采样）、文件（PPT 定图 / 格式转换 / PDF 划词修复）、安全、工具、设置。
+exe 本身就是安装包；**开发自测一律加 `--portable`**，否则进安装面板。
+
+## 细节在哪
+| 要改的 | 先读 |
+|---|---|
+| 打包、负载包、自动更新、签名 | `docs\打包与更新.md` |
+| 窗口、标题栏、全屏、托盘、开屏、动画、编辑器设置 | `docs\窗口与界面.md` |
+| 主机列表、文件树、编辑器、搜索、终端、VS Code | `docs\主机页与编辑器.md` |
+| 显卡采样、训练进度识别 | `docs\训练进度.md` |
+| `coderland` 命令行、SSH 连接策略、大文件传输、日志 | `docs\命令行与日志.md` |
+| 远程桌面、画质延迟、被控悬浮窗、剪贴板 | `docs\远程桌面.md` |
+| 共享设备、同账号设备、系统 sshd、主机同步 | `docs\共享与同步.md` |
+| PPT / 转换 / PDF、文献翻译（已关闭） | `docs\文件处理与文献.md` |
+| macOS、安卓、官网 | `docs\其它平台与官网.md` |
+
+新踩的坑写进对应的 docs，不要写回这里；这里只在规则或结构变了时改。
 
 ## 目录
 ```
 toolbox\
-  py\main.py            入口（窗口、拖放 drop 处理器、更新、安装/卸载模式）
-  py\api.py             暴露给前端的 API（公开方法 = window.pywebview.api.*；_ 开头是内部；后端→前端用 self._emit(type,data)）
-  py\majing\            __init__.py(APP_NAME/APP_VERSION) settings.py history.py installer.py core\(ppt_engine media ffsetup sshhosts sshserver updater ...)
-  py\res\               app.ico、base.pptx、majing-remote.exe(已不随启动，保留)
-  web\src\              pages\(ppt convert ssh online settings installer) components\ bridge.ts(api 代理，浏览器里走 mock.ts) hooks.ts
-  brand\                LOGO 素材（M 标 + “码境”字标）
-  deploy\server-publish.sh   服务器端发布脚本的副本（线上那份在服务器 /home/zuicat/toolbox-release/publish.sh）
-  deploy\host-sync\    SSH 主机密文同步服务（服务器侧脚本+部署说明；已部署在服务器 vaultsync.service，改它要用户授权）
-  setup.ps1  release.ps1  MajingToolbox.spec  requirements.txt  release.config.example.json
+  py\main.py  py\api.py      入口；暴露给前端的接口（公开方法 = window.pywebview.api.*，_ 开头是内部，self._emit(type,data) 推事件）
+  py\boot.py                 打包后的引导程序，不能 import majing/api/main
+  py\majing\core\            后端。SSH 部分按职责分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshshare / sshdesk，
+                             对外统一从 sshhosts 引用；hostcheck 管检测节奏，updatesig 管更新签名
+  py\majing\cli\             coderland 命令行
+  rdesk_core\                远程桌面核心（Rust），编译结果放 py\majing\bin\
+  web\src\pages\ssh.tsx      主机页，各部分在 pages\ssh\；工作区（文件树、编辑器、搜索、终端面板）在 ide\
+  web\src\components\        公用组件：notice（失败提示条）、error-boundary（错误隔离）、quick-open（Ctrl+K）…
+  web\src\api-types.ts       由 tools\gen_api_types.py 生成，不要手改；mock.ts 是浏览器里调界面用的假后端（会进公开官网，别放真实信息）
+  tests\                     离线测试；tools\run_tests.py 一次跑完
+  deploy\                    服务器侧脚本和说明（改线上服务要用户授权）
+android\  website\  docs\
 ```
 
 ## 日常命令（在 toolbox\ 里）
 ```powershell
-powershell -ExecutionPolicy Bypass -File setup.ps1                     # 第一次：venv + 依赖 + 前端依赖（需要 Python 3.11、Node 20+）
-.venv\Scripts\python.exe py\main.py --portable --no-update              # 跑真窗口（先 cd web; npm run build，py 读 web\dist）
-cd web; npm run dev                                                     # 浏览器里调界面（mock 后端，localhost:5190）
-cd web; npx tsc --noEmit -p .                                           # 类型检查
-.\release.ps1 -NoUpload                                                 # 只打包（dist\MajingToolbox.exe），先自己试
-.\release.ps1 -Bump -Notes "一句话更新说明"                              # 版本号+1 → 打包 → 上传服务器发布 → 工具箱自动更新
+powershell -ExecutionPolicy Bypass -File setup.ps1                # 第一次：依赖（Python 3.11、Node 20+）
+.venv\Scripts\python.exe tools\run_tests.py                       # 全部离线测试（约 6 秒）
+.venv\Scripts\python.exe tools\gen_api_types.py                   # 改了 api.py 的公开方法后重新生成接口类型
+cd web; npx tsc --noEmit -p .                                     # 类型检查
+cd web; npm run dev                                               # 浏览器里调界面（假后端，localhost:5190）
+.venv\Scripts\python.exe py\main.py --portable --no-update        # 真窗口（先 cd web; npm run build）
+.\release.ps1 -Bump -Notes "一句话更新说明"                         # 测试 → 版本号 +1 → 打包 → 签名 → 发布 → 提交并推送
 ```
 
-## 两层打包与增量更新（2026-11-22 起）
-- exe = **运行时**（Python + 第三方库 + 引导程序 `py\boot.py`，约 34 MB，很少变）+ 内置的**负载包**（我们自己的 py 源码 + web/dist，约 0.5 MB，每次改功能都变）。`boot.py` 是 PyInstaller 入口，**不能 import majing/api/main**（否则会被冻进 exe）。
-- 负载包解压到 `%LOCALAPPDATA%\MajingToolbox\payload\<版本>\`（`py\`、`web\dist\` 和源码布局一样）；启动时 boot.py 选最新的、运行时 id 对得上的那份。上次启动没走到“界面加载完成”（有 `.launching` 没有 `.verified`）就自动退回更老的一份。
-- `tools\build_payload.py` 生成 `stage\`：`payload-<版本>.zip`、`runtime.txt`（运行时 id = requirements.lock/txt + spec + boot.py + 用到的模块清单的哈希）、`hiddenimports.json`（spec 用它补我们代码的 import，因为不再被冻进 exe）。**新增第三方依赖/标准库模块 → 运行时 id 变 → release.ps1 自动连整包一起发**；id 不变只发负载包。
-- 更新器（`updater.py` + `api._update_once`）：version.json 里 `payload.runtime` 和本 exe 的运行时 id 一致 → 只下负载包（约 0.5 MB）；否则下整包。顶层 `exe/size/sha256` 永远是线上整包（老版本只认这些）。启动另一个自己要用 `updater.fresh_env()`（清 `_PYI*` 并设 `PYINSTALLER_RESET_ENVIRONMENT=1`），否则新进程共用旧进程的 _MEI 目录，旧进程一退出就报找不到 WebView2 dll。
-- 本地测增量更新：`MAJING_UPDATE_BASE=http://127.0.0.1:端口/` 指到自己起的 http.server（放 version.json、payload/payload-x.y.z.zip），`LOCALAPPDATA/APPDATA` 指到临时目录，`MAJING_PORTABLE=1`。打包后 `dist\MajingToolbox.exe --selftest=文件` 会把负载包所有模块 import 一遍（release.ps1 自动跑）。
-- `deploy\server-publish.sh` 是服务器脚本的源（release.ps1 每次发布先 scp 覆盖线上那份）；用 `WEBROOT=… SUDO=` 可以在本地测。release.ps1 用 `-Ffmpeg` 才会上传 `stage\ffmpeg\ffmpeg-8.1-win64.tar.xz`。
-- ffmpeg 组件现在是 `.tar.xz`（`tools\pack_ffmpeg.py` 重新压：x86 BCJ + LZMA2，47 MB，原 zip 79.5 MB），进入工具箱自动下载；`MAJING_FFMPEG_URL` 可指到本地服务器测试。
-- 源码版（没打包）自动写详细日志 `toolbox\logs\debug.log`（`py\majing\log.py`），排查问题先看它。
-
 ## 发布规矩（用户明确要求）
-- **开源 + 每次改动都提交 git（2026-11-27 起，用户明确要求）**：代码以 GPL-3.0 开源（根目录 `LICENSE`、`README.md`）。**每做完一处改动就 `git commit`**（发布新版本时 release 的版本号改动也一起提交），提交信息用中文一句话说清改了什么；别把一堆改动攒着不提交。远程仓库是 https://github.com/littlezuicat/CoderBox（`origin/main`，2026-11-27 已推送）；`release.ps1` 发布后会自动提交并 `git push`，手动提交的也记得 `git push`。（Claude 的 PowerShell 工具里没有交互凭据，release.ps1 里的 push 会失败并提示“没成功”；这时在 Bash 工具里 `git push origin main` 就能推上去，每次发布后都要确认 `git status -sb` 不再显示 ahead。）**绝不入库**：`release.config.json`、日志、`stage/ dist/ build/`、用户的密码/令牌/私钥、SakuraFrp 令牌、服务器上的凭证；提交前 `git status` 看一眼有没有不该进的文件。
-- **改了功能就发布新版本**，让已装的工具箱检测到后自动更新；用户自己测试，不要等他点头再发（但先自己跑通能跑的验证）。
-- 版本号在 `py\majing\__init__.py` 的 APP_VERSION，必须比线上新（release.ps1 -Bump 自动加）。**不做数字签名**（用户已决定）。
-- 发布 = 把 exe 传到服务器，由服务器脚本检查（是 exe、>20MB、版本更高）→ 备份旧版到 `/var/www/toolbox/_prev/MajingToolbox-<旧版>.exe` + `version-<旧版>.json` → 写 `/var/www/toolbox/version.json`
-  `{"version","exe":"MajingToolbox.exe","size","sha256","notes"}`。客户端 `majing\core\updater.py` 查 `https://www.zuicat.cn/toolbox/version.json`，校验大小和 SHA-256，替换自己重启。
-- 回滚：服务器上把 `_prev` 里的旧 exe 放回 `/var/www/toolbox/MajingToolbox.exe`，并把 version.json 改回旧版本号/大小/sha256（让用户在服务器那边的 Claude 做，或手动）。
-- 上传通道：`release.config.json`（从 example 复制，已被 .gitignore）里填服务器 ssh 信息；用户说他的 Windows 能 ssh 到服务器。**服务器没有别的东西要你动**：别改服务器的 nginx/防火墙/服务，需要时告诉用户。
-- 下载页 www.zuicat.cn/toolbox/ 的文案在服务器上，不在本项目里。
+- **每做完一处改动就 `git commit`**，中文一句话说清改了什么，别攒着。开源仓库 https://github.com/littlezuicat/CoderBox 。
+- **改了功能就发布新版本**，不用等用户点头，但先自己跑通能跑的验证。发布后确认 `git status -sb` 不显示 ahead；没推上去就在 Bash 工具里 `git push origin main`。
+- **绝不入库**：`release.config.json`、日志、`stage/ dist/ build/`、签名私钥、用户的密码/令牌/私钥、SakuraFrp 令牌、服务器凭证。
+- **更新包签名**：私钥在 `~\.majing-release\update_ed25519.pem`，只在这台电脑上，不进仓库、不上服务器；公钥写在 `updatesig.py`。丢了私钥，旧客户端就收不到更新了。和 Windows 数字签名无关（那个**不做**，用户已决定）。
+- 新增第三方依赖或新的标准库导入会让运行时 id 变，所有人要重下 94 MB 整包；能用已有导入就别加新的（`tools\build_payload.py` 会打印 id）。
+- 服务器只做分发：别动它的 nginx、防火墙、服务，需要时告诉用户、拿到授权再做。
 
-## 测试方法与踩过的坑（都是真机踩出来的）
-- **拖放**：不要给 pywebview 登记 `dragover` DOM 处理器（`events.dragover +=`）——它每次都把整个事件序列化发给 Python，真实拖放时把页面主线程占满（定时器停摆、框不变色、入队慢数秒）。现在 main.py 只登记 `drop`（要靠它拿 `pywebviewFullPath`），放行拖放由 `web\src\App.tsx` 的 window dragover preventDefault 做。
-- 真窗口调试：启动前设 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`（再配独立的 `WEBVIEW2_USER_DATA_FOLDER`），然后用 CDP（Python websocket-client / puppeteer-core）读 DOM、调 `pywebview.api.*`、截图。隐藏页也在 DOM 里，点按钮要限定可见页。用户锁屏时 captureScreenshot 会超时。测试时把 APPDATA 指到临时目录，别污染用户的设置/历史。
-- 布局：`pageGrid` 必须 `minmax(0,1fr)`、左列 `minWidth:0`，否则长文字把右侧“输出设置”挤出窗口。
-- 文字渲染：关 hinting 的 QSS 时代结论已不适用（现在是 WebView2 原生 ClearType）。
-- **多显示器缩放不同时文字发糊（2026-11-24 修）**：pywebview 的 winforms 后端启动时调 `SetProcessDPIAware()`（系统级 DPI 感知，只认主屏缩放）。用户主屏是 2560×1600@150%、外接 1920×1080@100%，窗口放到 1080P 屏上时页面仍按 150% 渲染再被系统缩小 → 糊。`py\main.py` 最顶部在 import webview 之前先调 `SetProcessDpiAwarenessContext(-4)`（每显示器 V2；进程 DPI 感知只能设一次，pywebview 之后那次就无效）。实测：修复前窗口在 100% 屏上 `devicePixelRatio=1.5`、窗口 DPI=144；修复后 1 / 96。浏览器预览（Claude 桌面应用里的）本来就是每显示器感知，所以预览清晰、真窗口糊。注意窗口最小尺寸（840×600）是创建时按当时显示器换算成物理像素的，换到低缩放屏后最小宽度仍是那个物理值。**打包版（exe）还没验证**。
-- **别用 `FindWindow(标题)` 找窗口**：电脑上可能同时开着用户自己的工具箱，同名窗口会被误操作（2026-11-24 测试时就把用户正在用的窗口关了）。`api._hwnd()` 现在用 EnumWindows 只找**本进程**的窗口；做真窗口测试脚本时，启动前先检查有没有同名窗口，有就中止，别碰。
-- **新布局没有系统标题栏**（顶部功能栏当标题栏）：`api.win_borderless(on)` 去掉 `WS_CAPTION`、保留 `WS_THICKFRAME`（四边仍能拖着缩放、有 Win11 圆角阴影），前端 `App.tsx` 按“新布局”开关调它。最小化/最大化/关闭是顶栏右边的网页按钮 → `api.win_cmd('min'|'toggle'|'close')`（close 发 WM_CLOSE，走正常的关闭确认）。**最大化/还原用系统原生的**（`ShowWindow`，有 Windows 的放大/还原动画）；无标题栏窗口系统默认的最大化会盖住任务栏，所以在窗口钩子里处理 `WM_GETMINMAXINFO`，把最大位置/大小限制成所在显示器的工作区（边框宽度每次最大化前现量，随缩放变）。**WinForms 的坑**：它以为窗口还带标题栏，系统还原后会按这个算法把窗口放大（每轮宽 +2、高 +46），所以 `win_cmd` 最大化前记下 `_normal_rect`，还原后 `_fix_restored` 立刻设回去。**`user32` 函数对象是全局共用的**：别在不同地方各定义一个同名结构体（如 MONITORINFO）再给同一个函数设 argtypes，会互相覆盖、调用报错且被钩子里的 try/except 吞掉（表现为最大化盖住任务栏）——结构体统一用 `_monitorinfo_cls()`。
-  - 拖动：顶栏空白处按下 → `api.win_drag()`，后端线程读鼠标物理坐标 + `SetWindowPos`，松左键结束；**最大化时按住往下拖会还原成原大小并跟着鼠标走**（和系统标题栏一样，鼠标在窗口里的横向比例不变），不受缩放影响（pywebview 自带的 drag-region 用网页像素，150% 缩放会错位，所以没用）；双击空白处最大化/还原。已在真窗口验证（样式、最大化=工作区、两轮还原不漂移、拖动距离精确、关闭）；**贴边分屏（2026-11-24 补）**：自己实现的，见下一条。
-  - **顶部白边（已修）**：去掉 `WS_CAPTION` 后客户区仍比窗口矩形往下缩 10px（物理像素，150% 缩放时；这是完全可见的系统上边框，Win11 上显示成一条白边）。`api._install_nc_hook` 用 `SetWindowLongPtr(GWLP_WNDPROC)` 子类化主窗口，处理 `WM_NCCALCSIZE`（wParam=TRUE）：先让系统算，再把 `rgrc[0].top` 还原成窗口顶；被系统最大化时（IsZoomed）不处理。上边缘缩放（2026-11-24 补，新方案下同样适用）：客户区上沿比窗口顶低 `_top_grip()`（3 DIP，150% 时 6px）当缩放把手，其中最外 2px 是 DWM 灰边，剩下的是页面底色；没有这几个像素的话网页子窗口盖住整条上边，抓不到。四边的非客户区宽度现在不对称，所以 `_win_geom` 返回 (左,上,右,下) 各自的宽度，最大化矩形按它算。
-  - **灰色外框（2026-11-24）**：窗口化时最外一圈灰边 = DWM 边框色（`DWMWA_BORDER_COLOR`=34，`api.set_titlebar` 里设：浅色 #B8BCC4、深色 #5A5E72），以前设成和面板同色所以看着是白边。左/右/下 8px 是系统留的不可见缩放边，不会画出来。
-  - **顶栏右上角原生区的细白线 / 弹窗时先白后灰 / 开屏闪一下（2026-11-26 修）**：Win11 的 DWM 会把“标题栏色”（`DWMWA_CAPTION_COLOR`=35）那 1px **逐通道相加**叠在客户区第一行上，只在没有网页盖着的原生挖洞区（空白拖动区 + 三个按钮）看得见 → 暗色下一条亮线。对策：`_paint_caption` 把洞第一行涂黑（相加后正好 = 标题栏色），标题栏色用 `_apply_caption_color` 跟着 `_cap_bg()`（弹窗压暗时一起压暗）；`theme.ts` 里 `.MuiBackdrop-root` 关了过渡动画（网页遮罩和原生区同一帧压暗），`App.tsx` 按遮罩真实 opacity 判断是否压暗（rAF 合并）。开屏：`main.py` 给页面地址带 `?t=dark|light`（包装 `window._resolve_url`），`index.html` 优先用它决定开屏深浅色（以前按系统深浅色猜，设置是深色而系统是浅色时开屏先亮一下）；`reveal()` 在显示前就调 `api.set_titlebar`，不然界面就绪前顶部两行是系统默认白。验证方法：`PrintWindow` 抓自己窗口逐帧取像素（不用屏幕抓取，不受别的窗口遮挡）。Win10 没有这套 DWM 属性，黑行只在 build≥22000 涂。
-  - **窗口右/左/下边缘的亮线（2026-11-26）**：同样是 DWM 相加——边框色（34）会再叠到客户区最外一列像素上（暗色 #5A5E72 + 页面底色 #2E303D = 一条 (136,142,175) 亮线）。暗色边框色改成黑（相加后 = 页面底色，外圈剩 2px 深色细边）；浅色相加饱和成 255 对 245，几乎看不出，保留灰边。测法：窗口前置后用 `ImageGrab` 取屏幕像素（PrintWindow 画不出 DWM 的边框，不可信）。
-  - **弹窗压暗时（2026-11-26）**：原生三个按钮的悬停/按下底色、图标、关闭红也压暗一半（`_paint_caption` 里 `_cap_dim`）；边框色压暗时一律用黑（`_border_rgb`/`_apply_border_color`，在 `win_dim` 里设）——浅色的灰边相加到被压暗的页面上会变成亮线，外圈也该跟着变暗。
-  - **原生拖动 / 贴边 / 贴靠布局（2026-11-24，2026-12-10 补 Win10 修复）**：Win11 保留 `WS_CAPTION` 等样式，钩子里 `WM_NCCALCSIZE` 让客户区盖住标题栏（留 `_top_grip()` 缩放把手）以支持悬停最大化弹出原生贴靠布局；**Win10（build < 22000）**：在 `WS_CAPTION` 开启且 `rgrc[0].top > top` 时 DWM 会回退画出双层白色标题栏与系统三键，故 Win10 路径在 `win_borderless(True)` 中去掉 `WS_CAPTION`（保留 `WS_THICKFRAME|WS_SYSMENU|WS_MINBOX|WS_MAXBOX` 维持拖边贴靠/阴影/动画）、`WM_NCCALCSIZE` 顶部归零并返回 0、调用 `DwmExtendFrameIntoClientArea(0,0,1,0)`、并在 `WM_NCHITTEST` 与 `_apply_caption_hole` 中把顶边 4px 交给窗体做 `HTTOP/HTTOPLEFT/HTTOPRIGHT` 缩放，同时将样式与钩子操作经 `_run_on_ui` 放到 WinForms 主界面线程执行避免初始化竞态。①**顶栏空白处（导航和版本号之间，前端 `blankRef` 量出来经 `api.win_blank` 报给后端）**：和按钮一样从 WebView 控件上挖掉，钩子里 `WM_NCHITTEST` 返回 `HTCAPTION`——这是**真正的系统标题栏拖动**：贴边、**拖到屏幕顶端弹出的布局条（Win11 原生）**、双击最大化、右键系统菜单全有（只靠 WebView2 的 app-region 拖动区时顶端布局条不出来，别退回去）。其余顶栏区域（logo、版本号）仍用 `api.win_native_drag()` 打开 WebView2 `CoreWebView2Settings.IsNonClientRegionSupportEnabled`，前端顶栏 CSS `-webkit-app-region: drag`（按钮/导航 `no-drag`）→ 拖动、双击最大化、拖到屏幕边缘贴边（Win11 原生预览）、顶到上沿最大化并弹布局浮层、最大化/贴边后下拖还原，全是系统的。②**右上角三个按钮**：WebView 子窗口盖住整个客户区，系统拿不到命中，所以 `_apply_caption_hole` 给 WebView 控件 `SetWindowRgn` 挖掉右上角 3×46 DIP，露出窗体（底色=顶栏色，`_set_form_back`），`_paint_caption` 用 GDI 画 Segoe Fluent Icons 字形（Win10 退到 Segoe MDL2 Assets），钩子里 `WM_NCHITTEST` 返回 `HTMINBUTTON/HTMAXBUTTON/HTCLOSE`、`WM_NCMOUSEMOVE/LEAVE/NCLBUTTONDOWN/UP` 自己管悬停/按下/点击 → **悬停最大化按钮时 Win11 原生贴靠布局浮层会弹出**。`api.win_borderless()` 返回 `{w,h}`（按钮区 CSS 像素），前端 `cap` 状态据此右侧留位、不再渲染网页按钮。③`api.win_drag()`（自写拖动 + `majing\core\snap.py` 自绘预览）只是 `win_native_drag` 失败时的后备。**试过但不行的**：`ReleaseCapture`+`WM_NCLBUTTONDOWN(HTCAPTION)`（鼠标被 WebView 子窗口捕获，没反应）；客户区盖住标题栏后让 DWM 画原生按钮（`DwmExtendFrameIntoClientArea`、窗体涂黑当透明、`DwmDefWindowProc`）——按钮不出来，所以自己画。没做：Win+方向键（系统自带，没测）、四角 1/4 分屏浮层以外的细节。最小窗口 840×600（2560@150% 屏半屏贴得下）；窄于 940px 顶栏版本号隐藏。真窗口里已验证（2026-11-24 用户验收通过）：拖到顶端弹出布局条（截图）、拖动位移精确、拖到左边缘贴成半屏、从贴边拖开还原原大小、顶到上沿最大化、最大化下拖还原、悬停最大化弹出贴靠布局浮层（截图）、点击最大化/还原、深浅色边框、上边缘缩放。
-- PowerPoint 导出：COM 引擎在 `majing\core\ppt_engine.py`；“打不开文件”的 COM 原始报错元组在历史里会被截掉（api._log）。
-- **PPT 定图保存的容错（2026-11-28，有用户反馈处理完保存失败）**：`pptx_writer.save_robust` 依次试 设置的输出目录 → 原文件旁边 → 桌面 → 文档 → 系统临时目录，哪个写得进去就用，并把“没存到首选位置+原因+实际位置”写进结果的 `warning`（界面卡片的小字里显示）；全失败才报错，列出每个位置的原因（`friendly_error` 翻成人话：磁盘满/被占用/没权限/路径太长）。写入本身：`.part` 失败必清理、写完用 `_check_pptx` 打开校验（合法 zip、首尾页都在）、`os.replace` 被杀毒/网盘短暂占用时重试 8 次、不再先删旧文件、文件名里的非法字符替换并在整条路径超过 240 时截短标题。测试脚本不在库里（假目录/超长路径/占用重试/磁盘满/坏文件/同名编号 7 项都通过）。用户那次的真实报错原文没拿到，原因是推测的。
-- 无控制台 exe 里 `subprocess.Popen` 必须给 `stdin/stdout/stderr=DEVNULL`；cmd 里 `if ... & x` 的 `&` 属于 if 分支要加括号；for 变量命令行写 `%i`。
-- Windows 用户名=电脑名(zuicat)时 icacls 按名字授权会授给电脑账户 → 必须用 SID。
-- 自动更新测试：`--fake-version=1.0.0` 在副本上测（会下载线上最新版）。
-- 不要用 HTML5 拖放做应用内排序（IP 池已改成 mousedown/mousemove 自写）。
-- 用正则批量改 tsx 的 `info=` 属性会吃掉后面的 `header=`，这类批量改动要看 diff。
-- 依赖：pywebview 6.2.1；pywinpty 打包要 `collect_all('winpty')`（见 spec）；PyQt5 版已弃用。
+## 写代码时要守的
+- **改远程文件一律走 `sshfs._safe_write`**（临时文件写完核对大小再替换）。paramiko 的管道写入（`set_pipelined`）遇到磁盘满**不会抛异常**，写完必须核对大小。
+- **后台不要反复新建 SSH 连接**：定时检测走 `hostcheck.check(auto=True)`。失败登录攒多了，对方 sshd 会把来源 IP 拉黑，经跳板时连累后面所有主机。
+- paramiko 的 `SFTPClient` 不能多线程共用，用 `sshpool._lease(alias)` 借通道。
+- ssh 命令解析有两份（`web\src\pages\ssh\parse.ts` 和 `cli\c_hosts.py`），共用测试用例 `tests\ssh_cmds.json`，要一起改。
+- **绝不要写会自动替换本机通用密钥的规则**（出过事故，见 `docs\共享与同步.md`）。
+- 出错要让用户看得到：前端用 `notify()` 弹右上角提示条；日常成功的操作不弹。
 
-## GPU 总览 + 实验记录（2026-11-24，未发布）
-- SSH管理第三个标签「GPU 总览」（`web\src\components\gpu-board.tsx`）：每台主机一张卡片（每张卡利用率/显存/温度 + 谁在跑什么），选中该标签时左侧主机列表变成双条。独立页「实验记录」（`pages\experiments.tsx`）。
-- 后端 `py\majing\core\gpumon.py`（采样、任务识别、现场资料、Haiku）+ `py\majing\experiments.py`（%APPDATA%\MajingToolbox\experiments.json）。复用 `sshhosts._session` 的长连接跑 `nvidia-smi` + `ps`；页面可见 5 秒一次，后台监控 60 秒一次（设置 `gpu_monitor`），AI 备注开关 `gpu_ai`。Windows 主机只显示显卡，看不到进程。
-- 任务 = 同用户+同目录+同命令（去掉 --local_rank）；连续两次采样都在或已跑 90 秒才建记录；连续 3 次没看到才算结束；结束后同命令再跑=新记录。新记录排队让 `claude -p --model haiku --tools ""`（prompt 走 stdin，临时空目录当 cwd）写 JSON 备注；采集的资料（脚本/配置/日志/目录/git）只读，疑似密钥打码后才发给 claude。
-- AI 备注已精简成一句话（≤40 字，只存 `note`；`title/kind` 留空，旧记录有标题的照旧显示）。卡片里显存列在前、更醒目，不再显示“显存余量”。
-- **claude 命令要先 `claude auth login`**（桌面应用的登录和命令行是两套，开发机上命令行没登录；界面有“登录 Claude”按钮 → `gpumon.open_login()`）。没登录时记录标“备注没写成”，登录后自动重试失败的。
-- 测试方法：`MAJING_CLAUDE_BIN` 指到桩脚本即可不用真 claude；真 Linux 验证用 WSL(Ubuntu-24.04) + 假 nvidia-smi（测完 `wsl --terminate`）。测试脚本在会话 scratchpad，没入库。**真 Haiku 调用、真 GPU 服务器都还没验证过。**
+## 用户定过的事（别改回去）
+- 主机列表：不显示地址；默认宽度是最窄；每次启动都展开；卡片不显示温度和显存用量文字。主机名旁边不放小字。
+- 编辑器：不要悬停提示、语义着色、shiki；缩略图不许变宽（别用 `minimap.scale`）；不预读小文件；不显示“正在保存”。
+- 动画：不要切页淡入、文件树滑入；弹窗遮罩不要过渡（会和原生标题栏不同步）。
+- 文件栏没有收起按钮，靠拖；文件树紧凑。
+- 新版本只在版本号处提示，不弹窗；设置页没有“关于”。
+- 远程桌面内嵌，不用独立窗口；被控悬浮窗是 3B 白卡，叫「码境远控」。
+- 主机密码明文保存、编辑时能看到（用户要求）；系统 sshd 的密码登录保持开着。
+- 文献翻译、密码保险库、实验页都已关闭或删除；训练结束提醒暂时不做。
 
-## SSH 编辑器的文件预览（2026-11-28）
-- 点开文件时按扩展名分流（`web\src\ide\preview.tsx`，接在 `editor-panel.tsx` 的标签页里）：图片（png/jpg/gif/webp/bmp/svg/ico/avif，滚轮缩放、双击切换适应/原始大小）、PDF（`ide\pdf-view.tsx`：pdf.js 官方 PDFViewer 组件 + 自己的 VS Code 式工具栏——缩略图、上下页/页码、缩放、搜索；文字可选、链接可点。用户要“vscode-pdf 插件那样”的界面；**没直接搬 vscode-pdf 的 lib**：它带的是 2021 年的老 pdf.js（有已知的字体漏洞 CVE-2024-4367，PDF 来自服务器、页面里有 pywebview 的 api，不能冒险），所以用最新版 pdfjs-dist 自己搭。worker 用 `?worker` 打成 .js，cmaps 放在 `web\public\pdfjs\cmaps`；开发时 vite 第一次碰到新依赖会重新优化导致 React 重复，要 `npx vite --force` 重启）、Excel（xlsx/xlsm/xlsb/xls/ods，SheetJS，只渲染前 2000 行 × 80 列，多工作表底部切换；库在打开表格时才动态加载）、Markdown（仍是文本文件，默认看渲染，标签栏右侧「源码/预览」切换；marked + DOMPurify，只放行 http(s) 链接，相对路径图片不加载）。图片/PDF/表格没有 Monaco 模型（`F.model` 为空），读字节走 `api.ssh_read_bytes(alias, path, limit)`（图片 60MB、PDF 150MB、表格 40MB 上限）。
-- **Pylance 没法嵌**：它是微软闭源组件，许可只允许在微软自家的 VS Code 里用，不能放进别的程序；要 Pylance 就用头部的「VS Code」按钮。要的话以后可以考虑接开源的 Pyright（MIT）做轻量的 Python 提示。
-- 浏览器 mock（`mock.ts`）里有示例文件：projects/llm-train 下的 report.xlsx、paper.pdf、pics/*.png|jpg、README.md。**没验证**：真服务器上的大文件预览、打包版 exe。
-
-## 实验页（2026-11-28，顶栏「实验」）
-- 自动记录各台 Linux+NVIDIA 服务器上正在占显存的深度学习训练，**不调用任何模型**：`py\majing\core\expmon.py`（采集、合并、归档，后台每分钟一轮，`api.exp_*`，事件 `exp:update`）+ `logprog.py`（纯规则的日志进度解析）+ `web\src\pages\experiments.tsx`。记录存 `%APPDATA%\MajingToolbox\experiments.json`。
-- **发现进程**：一条 ssh 命令里 `nvidia-smi` + `find /proc/[0-9]*/fd -lname '/dev/nvidia[0-9]*'`（容器里 nvidia-smi 的 compute-apps 给的是宿主 PID，容器内不存在，所以以 /proc 的 fd 为准）；取用户、cwd、cmdline（换行/制表符要换成空格，否则 bash -c 带多行脚本时会把输出行劈开）、已运行秒数、stdout/stderr 重定向的文件、`CUDA_VISIBLE_DEVICES`。只留 python/torchrun 一类，排除 ipykernel/jupyter 等。同一用户+目录+命令（去掉 local_rank）合成一个实验；跑满 2 分钟或连续两次采样都在才入库；连续 2 次没看到进程才算结束，结束后再读一次日志判 完成/出错/中断。GPU 归属：compute-apps 的 uuid → 否则进程的 CUDA_VISIBLE_DEVICES → 否则整台机只有一个任务时按显存有占用的卡推；实在不知道就显示“GPU ?”。
-- **找日志**：优先 stdout/stderr 重定向到的文件（有这个就不再去目录里找，否则同一个脚本目录下多个实验会串日志）；没有再在 cwd / 脚本目录 / 命令里的 --save_dir 等目录下找最近改过的 *.log *.txt nohup* 等。配置文件（`-opt`/`-c`/`--config`）也读，并跟着 `__include__` / `_base_` 往下读（RT-DETR、mmdet 的总轮数在被引用的文件里）。
-- **进度解析（logprog.analyze）**：不认仓库格式，从每行抽 `epoch n/N`、`Iter [n/N]`、`step :n/N`、`update n/N`、tqdm 条、`epoch: x, iter: y`、HF 的小数 epoch、eta；总数优先取日志里的 `n/N`，再取命令/配置/日志开头参数（`--epochs`、`total_iter`、`epoches`、CycleGAN 的 n_epochs+decay）；判断轮内计数器是否每轮归零来区分“全局 iter”和“轮内 batch”；验证用的进度条不算。预计结束：日志自带 eta（先判断它是整个训练的还是只算当前一轮的，后者按“每轮耗时×剩余轮数”推算）> 日志时间戳速度 > 采样历史速度 > 启动以来平均速度（粗估）。认不出就老实显示“没认出进度”。离线测试 `tools\test_logprog.py`（27 组：BasicSR、MMagic、mmcv、tqdm、Lightning、FFA-Net、KAIR、CycleGAN、HF、RT-DETR 等）。
-- 版式（2026-11-28 改成 Clash Verge「连接」页那样的一张表）：顶部 运行中/已结束 切换 + 过滤框，表头可点击排序，斑马纹行，同主机连续行只写一次主机名；列 = 主机 | 显卡（GPU0 胶囊+型号+利用率·显存）| 实验（名字+阶段+一句话说明）| 进度条+说明 | % | 开始 | 预计结束（已结束页：结束）；点一行展开命令/目录/日志。
-- 真服务器验证过（只读）：shang 上的 RT-DETR（总轮数在 include 的配置里，按每轮 eta 推算）、msh3/msh4 上的自定义 dehaze.py（每机 2 个实验、各自 cwd 和日志、GPU 归属、`update n/N`）。WSL 假 nvidia-smi 也跑通。**没验证**：多用户裸机（非 root 读不到别人的 fd，靠 compute-apps）、Windows 主机（直接跳过）、torchrun 多卡、真实 BasicSR/MMagic 日志。
-- **一句话实验说明（可选模型，2026-11-28）**：进度仍不用模型；每个实验提取成功一次说明就存进记录（`note`），不再重复提取，失败按 15 分钟×次数退避、最多 8 次。页头「说明：xxx」菜单选 Haiku（`claude -p --model haiku --effort low --tools ""`）/ GPT-6-Luna（`codex exec -m gpt-6-luna -c model_reasoning_effort="low" --ignore-user-config -s read-only --ephemeral -o 文件`）/ 关闭（设置项 `exp_ai`，默认 haiku）；选的命令行没装就自动换另一个。代码 `py\majing\core\expnote.py`（提示构造、密钥打码、找命令行、自动加 PATH、清理输出）+ expmon 的 `_note_loop`（一次只跑一个）。**省 token**：提示只有 命令（路径缩短）/启动器/目录末两级/配置（去注释、有信息的键优先，≤1000 字）/日志开头（去时间戳、警告、进度条、重复，≤700 字），约 250 字符；claude 调用带环境变量 `CLAUDE_CODE_DISABLE_AUTO_MEMORY / DISABLE_CLAUDE_MDS / DISABLE_NONESSENTIAL_TRAFFIC`（默认开销约 1170→650 token），codex 带 `--ignore-user-config`；在临时空目录里跑、不存会话。**命令行找不到**：先查 PATH，再查 npm 全局目录、~/.local/bin、VS Code/Cursor 的 Codex 扩展目录等，找到就把目录加进当前进程 PATH 并写进用户环境变量 PATH（HKCU\Environment，广播 WM_SETTINGCHANGE）。限制 50 字以内（用户 2026-11-28 定）：模型写超 `MAX_LEN`(50) 就让它自己压缩重写一次，不做硬截断（截出半句很难看），界面一行放不下自动省略；提示词改了要加 `expmon.NOTE_V`，旧说明才会重新生成。真验证：msh4 上两个真实实验，Haiku 约 6 秒、GPT-6-Luna 约 20 秒，重复扫描不再提取。**没验证**：真实注册表写入（测试用假 winreg）、命令行没登录时的界面提示、打包版 exe。
-
-- **订阅 + 邮件通知、账号编辑（2026-11-28）**：实验表最右一列是铃铛，点开确认框（「订阅这个实验？」）→ `api.exp_subscribe(id,on)`，订阅时先查码境账号有已验证邮箱（没有就提示去设置绑定）。实验结束（`_finish`）时若 `rec["sub"]`，排进 `_mail_loop` 调 `account.notify_experiment` → 码境服务器 `POST /api/notify/experiment` 给账号已验证邮箱发固定模板邮件；记录里 `mail`=pending/sent/failed、`mail_err`，已结束的行铃铛位置显示邮件状态；`no_email/email_unverified/unbound/unsupported/...` 不重试，网络/限频/服务器错误按 1/5/15/30/60/120 分钟重试最多 6 次；工具箱重启后 pending 的会接着发（服务器按实验 id 去重，不会重复）。只有工具箱在运行（含托盘）时才会发。设置页码境账号卡片多了「编辑」：头像（本机裁成 256 正方形压到 300KB）、用户名、签名、邮箱（发验证码→输入验证码），全部用 CoderLand 现成接口（`account.py` 的 `detail/set_username/set_bio/set_avatar/email_send/email_verify`）。**服务器侧只新增了 `/api/notify/experiment`**（`/opt/coderland/server.py`，补丁、接口约定和回滚见 `deploy\account-api\`；2026-11-28 经用户授权直接在服务器上改并重启了 coderland 服务，备份 `server.py.bak-expnotify`，git 工作区在改动前是干净的、改动没提交到服务器 git）。真验证过：真账号读详情、真发一封测试邮件、重复 id 去重、非法参数 400；订阅流程用桩测了 成功/不可重试/可重试/重启补发。**没验证**：真实实验结束触发邮件（要等一个订阅的实验真的跑完）、头像上传、改用户名/邮箱的真服务器调用、打包版 exe。
-
-## 日志档位 + 上传日志（2026-12-05，2.0.112）
-- 设置 → 日志：档位 关闭/日志/调试（设置项 `log_level`，立即生效不用重启；`majing\log.py` 的 `apply_level`）。**打包版默认「日志」(INFO)，源码版默认调试**；写 `%APPDATA%\MajingToolbox\app.log`（3MB×2 份旧的），源码版写 `toolbox\logs\debug.log`。`wrap_api` 现在打包版也套：调试档记每次接口调用，任何档位下 ok:false 和异常都记。SSH 握手被掐断这类偶发错误（banner/negotiation/WinError）在「日志」档就记（带第几次尝试、是否经跳板）。
-- 上传：`py\majing\core\logupload.py`（点按钮才传；取最近约 2MB → 再打码一遍 password/token/私钥块 → gzip+base64 ≤190KB → `account._call POST /api/toolbox/log`，要登录码境账号）。API：`log_info / log_set_level / log_upload / log_open`。
-- **服务器侧（2026-12-05 经用户授权，已部署并重启 coderland）**：`deploy\account-api\patch_logs.py`（备份 `/opt/coderland/server.py.bak-toolboxlog`；回滚=放回备份重启）。日志存 `/opt/coderland/data/toolbox-logs/<用户名>-<账号id>/<时间>-v<版本>-<档位>.log.gz`（0600，每账号留最近 40 份，限频每小时 12 次）。**看日志**：`ssh worker 'zcat /opt/coderland/data/toolbox-logs/*/<文件>'`。真联调通过（用户真账号上传一条测试内容、服务器核对后已删）；**没验证**：打包版 exe 里的实际写日志/上传、真实 SSH 握手被掐断时日志里的样子。
-- 注意：新增了 gzip/glob/platform 等标准库导入，运行时 id 变了，2.0.112 是连整包一起发的（37MB）。
-
-## coderland 命令行（2026-12-05，2.0.113，给 Agent 用）
-- 安装版工具箱自带 `coderland` 命令（新开终端生效）；源码里 `python py\coderland.py <命令>`。**入口**：`py\coderland.py`（源码）、`boot.py`（exe 名以 coderland 开头或第一个参数是 `--cli` 就走 `majing.cli.main`，且不写 `.launching` 标记）。代码在 `py\majing\cli\`：`__init__.py`（argparse 中文化、`_Parser`、`_parse`、错误统一输出）、`base.py`（CliError/EXIT/Ctx/表格/unwrap）、`c_hosts.py c_remote.py c_exp.py c_tools.py c_sys.py`（各命令组）、`guide.py`（总览 + 完整教程 `coderland guide`）、`setup.py`（装/卸 coderland.exe + PATH）。
-- **为什么要单独的 exe**：onefile 打包的 GUI exe 在终端里没有输出、也不能等它结束。安装目录里放 `coderland.exe` = 同一个 exe 的拷贝，只把 PE 可选头的 Subsystem（偏移 +68）改成 3（控制台）；旁边 `coderland.stamp` 记来源 exe 的大小/mtime，对不上就重做。装的时机：`installer.install` 末尾、每次启动安装版（main.py 后台线程 `cli_setup.ensure()`，更新换了 exe 后跟着重做）。PATH 写 HKCU\Environment（免管理员）并广播 WM_SETTINGCHANGE；`coderland self uninstall` 或设置项 `cli_enabled=false` 关掉；卸载工具箱时 `installer.uninstall` 也会清。**boot.py 改了 → 运行时 id 变 → 这版是整包发布。**
-- **输出约定**：结果在 stdout、进度/提示在 stderr；`--json`（或环境变量 CODERLAND_JSON=1）出一行 JSON，失败 `{"ok":false,"error":{code,message,hint}}`；退出码 0 成功 / 2 用法 / 3 要 `--yes` / 4 找不到 / 5 连接认证 / 6 网络账号服务器 / 124 超时 / 70 自身错误；`exec` 例外：远端退出码原样传回、自身错误 255。每个错误都带 hint。argparse 的坑：①`nargs='*'` 位置参数会吞后面的词 → `exec` 用 `_norm_exec` 整理成 `选项 主机 -- 命令`；其它命令用 `parse_intermixed_args`（选项和位置参数可混写）；②`parse_intermixed_args` 内部 `format_usage()[7:]` 去 "usage: " 前缀，中文前缀只有 3 字会吃掉 prog 开头，所以解析前先把 `cur.usage` 定死。
-- **覆盖的功能**：hosts（list/show/add/edit/rm/check/key，支持 `--cmd "ssh -p …"`、`--jump`、密码走 `--password-stdin/-env`）、exec、fs（ls cat write mkdir mv cp rm restore upload download find grep archive extract；rm 默认进回收目录、要 `--yes`）、sysinfo、gpu、exp（list/show/log，**只读**，数据来自工具箱后台扫描）、ppt fix、convert/ffmpeg、security check/fix、doctor、account、log（path tail level upload）、feedback（上传日志+说明）、settings（只开放 download_dir/log_level）、update check、self、version、guide。**刻意没做**：密码保险库（不让 Agent 读密码）、实验订阅/改记录（界面进程在用同一份 experiments.json）、共享本机、IP 池编辑、WebRTC 检测（要浏览器环境）。`settings.py` 现在按文件 mtime 重读，界面进程和命令行进程互不覆盖。
-- **PATH 对旧进程不生效（2026-12-05 用户踩到，在他机器上实测）**：资源管理器的环境和注册表对不上——改了用户 PATH 后广播 WM_SETTINGCHANGE 没用，**重启资源管理器也没用**（新进程连用户 PATH 都没有，只有 18 项系统目录），所以 Win+R/开始菜单开的终端找不到 coderland（Claude 应用里的 pwsh7 是单独刷新的所以能用）。唯一在这台机器上验证有效的是在终端里手动 `$env:Path = Machine + ';' + User`。因此 `setup.add_profile` 在两个 PowerShell 的 `profile.ps1`（Windows PowerShell 5.1：`Documents\WindowsPowerShell`，7：`Documents\PowerShell`；Documents 取已知文件夹，可能被重定向）里写一小块，两头有标记：每次开 PowerShell 时“PATH 里没有安装目录就补上”。只追加、不改用户已有内容（保留 BOM/CRLF），幂等，没装的 PowerShell（目录都没有）不凭空建，非 ASCII 的安装路径不写（5.1 读无 BOM 文件按系统编码）；卸载/`self uninstall` 时只删这一块。**cmd 不受影响**（没做）。另外 `setup.link_shim` 在 `WindowsApps` 放了个硬链接——对这台机器的旧环境没用（它的 PATH 里没有 WindowsApps），对别的机器是无害保险。探测“资源管理器进程里的 PATH”要读 PEB（`NtQueryInformationProcess`+`ReadProcessMemory`，偏移 +0x20→+0x80/+0x3F0），`explorer.exe 文件` 是在自己进程里执行，测不准。 **转发文件修复（2026-12-05，用户实测有效；先做过设置页按钮，用户嫌多余，改成自动）**：`setup.run_admin_shim` 用 `ShellExecuteExW("runas")` 拉起 UAC，以管理员身份跑本程序的 `--cli self admin-shim`（GUI exe 窗口隐藏，等最多 90 秒取退出码，取消 UAC 返回 `cancelled`），在 `C:\Windows` 写 `coderland.cmd`（`setup.shim_cmd_text`：`if not exist` 目标就报 9009，否则转调安装目录里的 coderland.exe，装在默认位置用 `%LOCALAPPDATA%` 形式，更新不会过期）。C:\Windows 在任何终端的 PATH 里，所以已打开的终端也立刻可用、不用重启。**自动触发**：`main.py` 启动线程里 `ensure()` 之后 `setup.auto_fix_shell()`——等 8 秒（界面出来后）、仅当“转发文件没有/不是最新 **且** `env_stale()`（资源管理器进程的 PATH 里没有安装目录，读 PEB 判断）**且**设置项 `cli_shim_tried` 没记过”才弹一次管理员确认，弹之前先记 `cli_shim_tried=True`，所以拒绝/失败后不再自动弹；环境没问题的机器不会被打扰。想重试：管理员终端里 `coderland self admin-shim`，或删掉 `cli_shim_tried` 重启工具箱。卸载工具箱时尝试删转发文件（没管理员权限就留着，里面有“找不到就提示”）。**UAC 这一步没法自动测**（安全桌面，我点不了；用户手动点按钮版本验证成功过），触发条件用桩测过 5 个分支。 `coderland self admin-shim [--remove]` 是同一功能的命令行入口。**UAC 这一步没法自动测**（安全桌面，我点不了），转发文件本身在 5.1/cmd 里测过（输出、退出码、找不到时的 9009）。
-- **Git Bash（MSYS）会改写 /xxx 参数（2026-12-05，别的 Claude 会话反馈）**：coderland.exe 是原生 Windows 程序，从 Git Bash 调用时 `/media/x` 会变成 `C:/Program Files/Git/media/x`，`/tmp/x` 变成 `C:/Users/xx/AppData/Local/Temp/x`（`/tmp` 是单独的挂载点，不在 Git 根目录下），远端 Linux 找不到。`base.fix_msys_args`（在 `_parse` 末尾调，只对 `fs`/`exec`，且只在有环境变量 `MSYSTEM` 时）按 `mount` 命令输出建反向表还原**远端路径参数**（path/src/dst/paths/remote/remote_dir/root/cwd、exec 的命令词和 `--env` 值）；本地路径（upload 的本地文件、download --to、write --file）不动；盘符挂载（/c）不收；根目录之下的子挂载（/bin）不收（按根目录还原得到 /usr/bin/x 才准）。注意 `EXEPATH` 可能带 `\bin` 后缀，不能直接当根目录。还原后仍是盘符形式的远端路径找不到时，报错里带上收到的路径并提示 `MSYS_NO_PATHCONV=1` 或双斜杠写法。同一反馈里的中文乱码：stdout/stderr/stdin **不是真控制台**（GetConsoleMode 失败：管道、mintty、winpty）就一律 UTF-8，原先用 isatty 判断，Git Bash 的伪终端会被当成终端而按 GBK 输出。测试时在 Git Bash 里**别加** `MSYS_NO_PATHCONV=1`（那会掩盖这个问题）。
-- **`fs upload` 的并发与续传（2026-12-05，另一个 Claude 会话要传 290GB 数据集提的需求，用户确认要做续传和并发）**：新模块 `py\majing\core\xfer.py`（只给命令行用，界面仍用 `sshhosts.upload`）。一次上传复用连接（`_Conns`，串行建连，断了自动重连），每个 worker 线程独占一条 SFTP 通道（`--parallel` 1~8，默认 4；`--connections` 1~4，默认 1）；每个文件先写 `原名.cl-part`，传完 `stat` 核对大小再 `posix_rename`，所以正式名字一定完整。`--resume`：远端同名且大小一样且远端 mtime ≥ 本地 mtime-2s → 跳过；否则读 `.cl-part`，断点前最后 1MB 与本地一致才从断点接着写（`r+` 打开 + seek），不一致从头；`--skip-existing`/`--overwrite`/默认 rename（同名加序号，文件夹也加序号）。规划阶段每个远端目录只 `listdir_attr` 一次（不逐文件 stat）；写请求 128KB（paramiko 默认 32KB，`SFTPFile.MAX_REQUEST_SIZE`），刚开始就遇到无 errno 的 IOError 退回 32KB；失败重试 4 次（本地读错/远端拒绝不重试），最后汇总失败列表 → `E_REMOTE`（`error.failed`），退出码 1。**实测**（Win11 Wi-Fi → worker 千兆）：全新上传 150MB 约 94 MB/s；续传 130MB 约 72–76 MB/s；600 个 0.5MB 文件单路 45、4 路 71、8 路 81 MB/s；`--connections 2` 没有额外提升；真实中断（强杀进程）后续传 md5 一致；断点处数据被破坏会自动从头重传。**观察到但没查清**：测试中出现过两次持续的极慢（~3 MB/s，一次 145MB 后卡住、一次续传 214MB 用了 71 秒），随后又恢复正常，和代码路径无关（同一路径复测正常），疑似网络（Wi-Fi）或 worker 磁盘写回的偶发停顿。**下载同样支持（同一天做的）**：`xfer.download` 复用同一套驱动 `_run`（并发、重试、进度、汇总都共用），`_plan_down` 规划（远端目录树用一条 `find -L -printf` 列完，失败退回逐层 `listdir_attr`；本地文件名过 `_safe_name`：非法字符换 `_`、去结尾点和空格、避开 CON/NUL 等保留名；`rename` 模式同名加序号），`_get` 用 paramiko 的 `prefetch(size, max_concurrent_requests=max(64, 512//parallel))` 并发读、写本地 `.cl-part`、核对大小后 `os.replace`；续传先比对本地 `.cl-part` 断点前最后 1MB 与远端同段。实测：单个 400MB 文件 100 MB/s；强杀后续传 204MB 用 2.3 秒、md5 一致；600 个 0.5MB 文件 `--parallel 1/4/8` 约 15 秒 / 7.6 秒 / 5.0 秒；Windows 非法文件名（`a:b?c.txt`→`a_b_c.txt`、`CON.txt`→`_CON.txt`、`trail. `→`trail`）正常。**间歇性极慢的真正原因（2026-12-05 查到）**：`sshhosts.connect` 同时去连地址池里所有地址、谁先连上用谁；worker 的首选地址（内网 192.168.1.105:22）握手偶尔被对方 sshd 掐掉（`Error reading SSH protocol banner`，与另一个会话看到的 `drop connection ... past MaxStartups` 吻合），备用地址 `ssh.zuicat.cn:22222`（对端 IP 198.18.x = Clash 假 IP，绕代理）就抢先赢了，之后整次传输只有 ~3 MB/s——连续建连 10 次里有 2 次是这样。`xfer._connect_best`：赢的不是首选地址、而首选地址 TCP 还连得通就关掉重连（最多 4 次），修复后连续 14 次都走内网。**这个问题在共享的 `sshhosts.connect` 里没改**（界面也受影响；建议：地址错开 0.5 秒再试、首选地址握手被掐时先重试一次；还有后台检测限并发——别的会话提的 item 6，用户没确认，等决定）。没做：`--verify`（传完远端校验和）、`--pack`（tar 流式小文件）、共享 `connect` 的连接策略（见上）——对方会话提过，用户只确认了续传和并发。
-- **借鉴 LocalSend 的思路（2026-12-05，用户要求“下载源码、分析、只借鉴思路”，没有搬代码）**：LocalSend（https://github.com/localsend/localsend，Apache-2.0；Rust 核心 `packages/core` 实现协议 v2.2/v3，Flutter 界面，Rust CLI）的局域网互传协议：UDP 组播 224.0.0.167:53317 广播 JSON（alias/version "2.2"/deviceModel/deviceType/fingerprint/port/protocol/download，重复 3 次，间隔 100/500/2000ms，UDP 上不回应，回应是对广播者发 HTTP `POST /api/localsend/v2/register`）；HTTPS 53317，设备自签 RSA-2048 证书，指纹=证书 DER 的 SHA-256 大写十六进制，对方按指纹认人；`prepare-upload`（files: id/fileName/size/fileType/sha256?/preview?/metadata{modified,accessed}）→`{sessionId, files{id→token}}`→按文件 `upload?sessionId&fileId&token`→`cancel`；403 拒绝、409 占线、401/429 PIN（每 IP 连错 3 次锁）；浏览器收发用 `assets/web` 的 HTML。它**没有**协议层的断点续传（没有 Range）和并发策略。用户决定不做互传功能，只借鉴三点：①`xfer._safe_name` 按它的 `util/filename.rs` 补全（NFC 归一、所有控制字符、结尾点/空格→`_`、保留名加前缀、255 字节截断并给 `.cl-part` 留余量、空名→untitled）；②`base.clean_line/clean_text`（借自 `cli/src/sanitize.rs`）：远端来的字符串打到终端前去掉控制字符（ESC、DEL、C1），套在 `table`/`kv`、`fs find`/`grep`、`exp log` 的文本输出里；`exec`/`fs cat` 是原样输出不动，`--json` 不受影响；③`sshserver._Limiter`（借自 `connection_limit.rs`）：共享本机的 SSH 服务同时连接总数 ≤64、同一来源 ≤8，回环地址（中转的访客都从 127.0.0.1 进来）只计总数。另外顺手：管道输出行尾改成 `\n`（原来 Windows 的 `\r\n` 在 Git Bash 里给 cut/awk 带 `^M`）。源码在会话暂存目录里，没入库。
-- **SSH 连接策略改为内网优先、内网不行再公网（2026-12-06，2.0.122）**：共享的 `sshhosts.connect` 不再把内网和公网同时竞速，而是按 `ordered_addrs`（RFC1918 内网 IP 在前、其余保持原顺序）先直连内网（不做单独的 TCP 探测——Clash/Mihomo TUN 会对任何 IP 假 connect 成功 10ms 然后挂起 5s 才 FIN，且真在内网时会给 sshd 多造一条未认证连接），TCP/banner 超时收短到 2 秒（经跳板时放宽）；握手被 sshd 瞬间掐断（`<1s`，如 MaxStartups）快速重试最多 4 次（间隔 0.35/0.7/1.05s），等满超时（不在内网或 Clash TUN 挂起）不重试、~2s 立刻切公网；多个公网地址之间仍竞速；内网认证失败时仍会再试公网（防别的局域网同 IP 误判），公网也不通才报认证错。`probe_all` 同样内网优先且收短内网 banner 超时；`_explain` 把 banner 超时翻译成“连接超时”；`xfer._connect_best` 去掉会被 Clash TUN 误判的 `_tcp_ok` 环回重试，直接复用 `sshhosts.connect`。实测：不在内网+Clash TUN 下 `worker` / `xfer` ~2.47s 切公网、`msh4` 经跳板 2.85s；真局域网 IP 0.09s 直连不碰公网、连续 2 次握手被掐 1.06s 内仍重连内网成功。
-- **私钥和密码在同一条连接里试（2026-12-15，2.0.238）**：用户报 msh2（经跳板 worker）连了一分钟才连上。日志：msh2 没配上通用密钥，原来 `_connect_one` 每种认证方式各开一条连接（同一把钥还因 `~/.ssh/x` 与 `C:\...\x` 路径写法不同被试两遍），加上后台每 45 秒检测、文件列表、终端同时各连一次，失败登录攒多了，msh2 的 OpenSSH（9.8+ 的 PerSourcePenalties）把来源 IP 拉黑——经跳板时所有主机的来源都是 worker 的 IP；之后 TCP 一连上就回 `Not allowed at this time` 断开，paramiko 报 `Error reading SSH protocol banner`，重试多少次都没用，连自动配通用密钥那步也被挡。改：有密码的普通主机把私钥+密码合成一次 `SSHClient.connect(pkey=…, key_filename=…, password=…)`（paramiko 先试钥再试密码，同一条连接），成功后按 `auth_handler.auth_method` 返回 key/password；`_key_candidates` 按规范化路径去重。本地假服务器（拒钥收密码）测：每种情况都只 1 条连接（原来 3 条）。**查这类问题**：在跳板上 `exec 3<>/dev/tcp/IP/端口; head -1 <&3`，看到 `Not allowed at this time` 就是被罚，等几分钟（最长约 10 分钟）自动解除。**没验证**：msh2 解封后真机连接（测时它还在罚）。
-- 命令行的调用也写进工具箱日志（密码参数打码）；意外异常 → `E_INTERNAL`，提示 `coderland feedback`。
-- **验证过**（2026-12-05）：源码版对真主机 worker 的 hosts/exec（超时、cwd、env、stdin、退出码）/fs 全部子命令/sysinfo/gpu；exp list、convert（图片）、security check、doctor、log、settings、update check、account status、各组 --help；打包版 `coderland.exe` 控制台输出、管道、退出码、启动约 1.1 秒；PATH 增删可完全还原。**没验证**：真实安装包→安装→自动装 coderland→新终端里直接敲命令的整条链路、ppt fix、hosts add/edit/rm 对真 ~/.ssh/config 的写入、`fs extract`、`account login` 的真授权、`feedback` 真上传。
-
-## 悬停卡片/实验页的进度识别修正（2026-12-17，2.0.274，用户给三张截图：msh2、msh3、shang）
-- **两条采样链共用 `logprog.analyze`**：SSH 页主机卡片悬停提示 = `gpumon` → `wandbprogress`（W&B）→ `trainprog`（无 W&B 的日志/配置/代码）；实验页 = `expmon`。**悬停提示只认 `expmon.build_groups` 给出的显卡归属**，归属为空就显示“暂无训练进度”（`trainprog` 的 `cards` 为空直接跳过）。
-- 三个问题与修法：① msh3（容器）的 `CUDA_VISIBLE_DEVICES` 写的是显卡 **UUID**（`GPU-9a7ebec6-…`），`build_groups` 只认数字下标 → 归属为空、两张卡都“暂无训练进度”（nvidia-smi 的 compute-apps 给的是宿主 PID，容器里对不上）。现在 UUID（或 ≥12 字符的前缀）也按 `uuid2idx` 映射。② shang 的 RT-DETR：总轮数在 `__include__` 的 `include/optimizer.yml` 里，`trainprog` 只读了 `-c` 那一个文件 → 退化成 `Epoch: [148] [900/1617]` 的轮内进度条（55.6%、预计 3m）。现在 `trainprog` 跟着 `__include__`/`_base_` 读（上一轮读到引用、下一轮去读，最多 14 个文件，复用 `expmon._includes`）；`logprog` 里“有 epoch 计数器却没有 epoch 总数”时，轮内 batch/tqdm 不再当总进度（只显示“epoch 148（总数没识别到）”，卡片显示暂无进度）。③ msh2 的 ConvIR 两阶段训练（`--prior-steps 6000` → `--steps 16000`，日志是续训追加的）：日志行形如 `prior_dual update 100/6000` / `dual update 12700/16000`，只算了当前阶段 78.1%、预计 1m（没有时间戳，退化成“从进程启动到现在的平均速度”，续训时启动时间不代表进度）。现在 `logprog._iter_stages` 按“阶段名 + 总数”识别先后阶段（阶段名取 iter 计数器前面那个单词，按第一次出现排序、总数取最近一次；交替太频繁的 G/D 并行计数器、val/test/log 级别词不算），总进度 = 前面阶段总数 + 当前；label 带“（阶段 2/2）”；没有时间戳时用行里的 `elapsed N s`（本次运行起算，取最后一段不归零的）算速度 → msh2 预计约 28 分钟。**假设**：前面的阶段已经跑完（日志里它先出现）；早停（plateau）会让实际比预计结束得早。
-- 顺手：评测后打印的 `best_stat: {'epoch': 145, …}`（历史最佳）不再当成当前 epoch（`RE_BEST`，shang 上看到卡片停在 145 而实际是 149）；日志里当前 epoch 已超过配置总轮数（续训/改过配置）时丢掉这个总数。
-- 真验证（只读）：msh3 两个训练（vivnet `epoch 38/70`、BFFDNet `epoch 30/1000`）分别归到 GPU0/GPU1；shang `epoch 149/400`；msh2 `iter 19,300/22,000（阶段 2/2）`。离线测试 `tools\test_logprog.py` 加了 4 组（轮内进度不当总进度、best_stat、多阶段 + elapsed 速度、G/D 交替）。真实日志样本在会话 scratchpad（`prog\`），没入库。**没验证**：界面里真的悬停看（用的是同一条采样代码在本机同步跑的）、wandb-symon 辅助进程那条路径。
-
-- **“使用命令添加”认不出写在主机后面的选项（2026-12-21，2.0.275）**：粘贴 `ssh featurize@workspace.featurize.cn -p 17265`（Featurize 给的就是这种写法）时，界面和 `coderland hosts add --cmd` 的解析器读到主机就结束了，后面的 `-p 17265` 被当成“远端要执行的命令”丢掉 → 端口退回 22，连的是别人的 22 口，握手被掐断，报“SSH 握手被中途断开了”。OpenSSH 允许选项写在主机后面，现在继续往后读选项，遇到第一个不是选项的词才算命令（`ssh root@h -p 22 ls -la` 里的 `ls` 仍不当选项）。两处解析器：`ssh.tsx` 的 `parseSshCmd`、`cli/c_hosts.py` 的 `parse_ssh_cmd`，规则要保持一致。
-
-- **自动配置密钥失败：sshd 的 AuthorizedKeysFile 不在默认位置（2026-12-21，2.0.278）**：Featurize 云主机的 `/etc/ssh/sshd_config` 写了 `AuthorizedKeysFile /home/featurize/work/.ssh/authorized_keys`（放在持久化的 work 盘里），公钥写进 `~/.ssh/authorized_keys` sshd 根本不读，验证只能报“公钥已写入，但用密钥登录没成功”。`sshhosts.setup_key_for` 现在写完 `~/.ssh` 验证不过时，再走 `_SH_AKF`：读 `sshd_config.d/*.conf` + `sshd_config`（+ `sshd -T`）里**第一条** AuthorizedKeysFile（sshd 也是第一条生效），展开 `%h/%u`，只把公钥补写到**家目录下**的那几个文件（目录不存在才建并设 700，已有的目录不改权限），再验证。A4000（:17265）、V100（:30171）两台实测配成功。注意这个脚本用 `.replace("{k}", pub)` 而不是 `.format`（脚本里有 shell 的花括号）。Featurize 一个账号多台实例是不同端口，别名各自一条；旧的 `featurize`（:18175）是已关掉的实例，一直“离线”。
-
-## 更新重启与终端自动重连（2026-12-15）
-- 自动更新下载完后只等**本机自己的任务**（`api.busy_text(share=False)`：PPT/转换/PDF/传文件等），别人连着这台电脑（被控、SSH、远程桌面）不再等，直接重启（用户要求）。
-- 内置终端掉线自动重连（`ssh.tsx` 的 `TermSession`）：后端 `term_open` 的 on_close 多带一个 `exited`——收到真实退出码（`chan.exit_status != -1`）或连接仍活着 = shell 自己结束（敲 exit），**不**重连；否则是掉线，前端按 1/2/3/5/5… 秒重试最多 5 分钟，右上角黄色角标显示第几次，连上后在终端里写「[已重新连接]」。**坑**：paramiko 掉线时也会置 `status_event`，所以不能用它判断；掉线时先唤醒通道、后把连接标记失效，所以没有退出码时等 0.5 秒再看 `is_active()`。重连是新 shell，原来跑着的命令没了。mock 里 `window.__termFail=N` + `window.__mockEmit('term:close',{id:window.__tid,exited:false})` 可在浏览器里模拟。本地假 SSH 服务器测 4 种断开×3 轮全对；**没在真实被控端重启时验证**。
-
-## 远程桌面延迟优先：显卡硬编 + 按网络分档封顶码率（2026-12-15）
-- **原来延迟高的原因**（读 622 的 RustDesk 服务端日志查到）：① 我们登录时指定了 VP9 + 4:4:4，被控端明明有 NVENC 也只能用 CPU 软编 VP9 4:4:4；② 前端“画面一停就发 refresh_video”的机制，10 分钟里让被控端重建采集+编码器 133 次（每次卡约 0.35 秒还补一个大关键帧）。
-- **现在**：核心（`rdesk_core/src/main.rs`）`decoding(h265)` 声明 H.264/H.265 优先、4:2:0、**不声明 AV1**（没显卡时 AV1 软编太慢）；被控端没有可用硬编（独显 NVENC 或核显 QSV/AMF）时 RustDesk 自动退回 VP9（内存 ≤4G 时 VP8）。码率上限用 RustDesk 的自定义画质：倍数 b = 码率 / `base_bitrate(宽,高)`（和 RustDesk 1.5.5 同一张表），`custom_image_quality = round(b*50)<<8`；登录时先按 1080p 算，拿到 PeerInfo / SwitchDisplay 的真实分辨率后用 `quality_message` 再发一次。这是上限，被控端检测到延迟升高会自己往下降。
-- **档位**（`rdesk.link_tier`，以 `--max-kbps/--fps` 传给核心）：公网（P2P/中转）1200 kbps / 30 帧（用户给 1.5 Mbps，留两成给突发帧和开销）；同一路由器（对端与本机同一 /24 且是 192.168/172.16）50 Mbps / 60 帧；其它内网直连（BUU 校园网、反向内网桥）30 Mbps / 60 帧。
-- 前端：公网下 `VideoDecoder.isConfigSupported(H.265, prefer-hardware)` 通过就发 `{type:'codec',prefer:'h265'}`（同码率画质更好），H.265 解码出错发 `prefer:'h264'` 退回一次。静止残留方块交给 RustDesk 自带的 `static_refresh`（画面一停就把最后一帧原地重复编码 20～80 次补清晰，不重建管线）；前端只留兜底：画面静止 3 秒且这 3 秒没有鼠标键盘输入才发一次 refresh_video，两次至少隔 20 秒。用户最初就是因为“静止时方块误差不更新”才加的一停就刷新，**别删兜底**；如果还看到方块不消失，再考虑缩短静止时间。
-- **实测（622，2026-12-15）**：校园网内网 → 被控端 `encoder: VRAM ... H264 quality 14.48`，码率稳在约 30 Mbps，往返 2～18 ms，没有 switch to refresh；强制中转 → 切到 H.265，动的时候 1.1～1.4 Mbps、静止约 16 kbps，往返约 13 ms。测试脚本在会话 scratchpad（直接调 `sshhosts.open_remote_desktop` + websocket 收帧统计），没入库。**没验证**：路由器内网 50M 档、没有独显的被控端（核显/软编）、真界面里的观感和静止兜底刷新。读 622 日志：`coderland exec 622 -- powershell -NoProfile -EncodedCommand <UTF-16LE base64>`（622 的默认 shell 是 cmd，管道要放在 PowerShell 里），日志在 `C:\Users\lenovo\AppData\Local\MajingRdeskAgent\rd_home\AppData\Roaming\RustDesk\log\server\`。
-
-- **内网延迟的真正大头：H.264 解码器攒帧（2026-12-15 修）**：在真界面里分段测（源码版 + CDP，临时 APPDATA，包装 WebSocket/VideoDecoder 记到达、解码、绘制耗时）：网络往返 3～17 ms、绘制 <1 ms，但**解码中位 125 ms**。原因：NVENC 编出的 SPS 有 VUI 却没写 `bitstream_restriction`，Chromium 的 H.264 解码器看不到 `max_num_reorder_frames`，就按 Level 4.1 的 DPB 上限先攒 4 帧再出（30 帧/秒 ≈ 130 ms）。`rdesk_core/src/h264sps.rs` 在核心打包 H.264 关键帧时补上 `bitstream_restriction_flag=1, max_num_reorder_frames=0`（Sunshine 也这么做；已有该字段的不动、解析失败的不动；`cargo test h264sps` 4 项，测试向量就是 622 真实的 SPS）。修后同一路径解码中位 **0.8 ms**。H.265 没这个问题（中转实测解码中位 0.8 ms）。界面「串流延迟」= 核心 TestDelay 往返 + 解码平均耗时，以前这 167 ms 绝大部分是解码攒帧。另：622 的 NVENC 是固定码率，静止画面也一直是 30 Mbps（每帧约 126 KB），帧排队中位约 20 ms，偶尔 70～80 ms。
-- **偶发延迟尖峰 / 闪白（2026-12-15 修）**：CPU 剖析（CDP Profiler + `vite build --sourcemap` 映射回源码）发现远控面板每 0.5 秒 `onStats` → `ssh.tsx` 的 `setDeskStats` 让**整个主机页**重渲染一次，主线程每次卡 50～100 ms，正好压在视频解码上（解码 p95 7 ms、最大 108 ms）。现在统计数据走组件外的小仓库（`remote-desktop-pane.tsx` 的 `publishDeskStats` + `LiveStreamStatsBar`，`useSyncExternalStore`，只有统计条自己重绘）：60 秒长任务 69 次 → 0，解码 p95 1 ms。闪白没复现，做了预防：WebGL 画布去掉 `desynchronized`（低延迟直出模式在部分显卡/驱动上会闪）、处理 `webglcontextlost/restored`（丢上下文后自动重建）、上传纹理失败也照样释放帧。码率对比：校园网档 15M 和 30M 的排队时间几乎一样（帧率低是因为画面变化少，不是被限速），所以仍是 30M。`MAJING_RD_KBPS=<kbps>` 环境变量可强制码率上限做对比测试。**另一个会话做的剪贴板同步**连上时会把剪贴板图片（实测一张约 2560 宽的 PNG）走同一条视频连接推过去，大图会短暂堵住画面，留意。
-- **硬编每帧大小恒定 → 拖动发涩（2026-12-15 修）**：RustDesk 1.5.5 的显卡硬编（`vram.rs`/`hwcodec.rs`）码率控制的帧率写死 30、固定码率，**每帧 = 码率/30**，与实际帧率无关（30M 时连拖动图标那点变化也是 126 KB 一帧）。帧大 → Wi-Fi 上单帧慢、被控端测到延迟高 → 帧率被压在 ~20。核心 `custom_quality(kbps,fps,…)` 现在按“目标帧率下总码率不超上限”换算：给编码器 `上限×30/max(帧率,30)`（校园网 30M/60 帧 → 15M，每帧约 62 KB；路由器 50M → 25M；公网 30 帧不变）。实测（只看不操作）每帧 126→68 KB、帧率 19→26、往返 2～16 ms。前端松手/按下前补发一次移动（移动有 14 ms 节流，被控端抬起/按下按键不看坐标）。**测 622 时注意**：用户可能同时在用 622，往它桌面注入鼠标会点到用户的窗口（这次拉选框选中了用户浏览器里的字），注入输入前先截图确认。
-- **4K 被控只显示左上角（2026-12-15 修）**：WebView2（Edge 159）的 H.265 硬解把 `VideoDecoder.configure` 里的尺寸当成可见区域，不给就是默认 1280×720 → worker（3840×2160）在公网（H.265）下只显示左上角 1280×720 并被拉满（解码出的帧 coded 3840×2176、visibleRect 1280×720）。和拖文件无关，公网 + 4K 就会出；H.264 没这个问题（Chromium 自己读 SPS），622 是 1080p 所以没遇到。现在关键帧到了先用 `hevcSpsSize` 读 SPS 尺寸（扣掉 conformance window）写进 configure，尺寸变了重配。查法：解码输出里打印 `codedWidth/visibleRect`。
-- **画面延迟十几秒、鼠标键盘却正常（2026-12-15 修）**：用户报“被远控时画面慢十几秒”。被控端（本机）RustDesk 日志正常（h264_qsv、公网 1200 kbps 档），但 5 分钟里 `switch to refresh` 约 10 次 = 主控界面的解码看门狗反复触发。原因：主控页面收到视频就 `decoder.decode()`，没有积压上限；解码或绘制慢于来帧时（老 WebView2、看门狗把 2K 画面切成软解、主线程忙）画面越积越晚，而核心立刻回 TestDelay，被控端以为网络很好不降速。修：①核心每 0.3 秒在同一条 WebSocket 里发 `{"type":"tick","t":本机毫秒}`，页面用 `Date.now()-t` 得到自己处理落后多久（核心和页面同一台电脑，时钟一致）；落后 >500 ms，或解码器在途帧 ≥6 / 最老一帧等了 >450 ms → 丢增量帧直到下一个关键帧（请求 refresh_video，1 秒最多一次）；关键帧到了还积压就重建解码器扔掉旧帧。②20 秒内积压 ≥2 次 → 新指令 `{"type":"fps","fps":N}` 让核心按当前分辨率重发 `quality_message` 降帧率（30→20→15→10），60 秒不再积压升回一档。③看门狗 60 秒内卡 3 次才切软解（原来一次就切），软解也积压就切回硬解且不再切。日志里搜 `decode backlog` / `fps cap`。**2.0.236 调整**：只有重度积压（在途 ≥15 帧或落后 >1.5 秒）才丢帧等关键帧，轻度积压只降帧率（最低 5 帧）——renbjb 上看到每次丢帧都要一个关键帧，2K 关键帧在 1.2M 线路上传约 1 秒，反复要反而更卡；积压每秒最多记一次。本机测试实例连 622 + 用 CDP 让页面主线程每 250 ms 忙 230 ms，模拟 15 秒：检测到落后 540 ms、帧率 30→20→15，结束后延迟回到约 20 ms。**renbjb 实测（2.0.235 后经它的共享密钥登上去读日志）**：CPU i3 M330（2010）、Intel HD（第一代）+ Radeon HD 5000，WebView2 解 2560×1600 H.264 每帧 140～200 ms（超出老核显硬解能力 → 软解），最多约 5 帧/秒；旧版 11:01 日志 `decoder stall sw=true q=39` 就是十几秒延迟的现场。**真正原因是今天改了编码**：本机被控日志对比，renbjb 以前连进来是 VP9（10:16 那次前 40 秒还是 VPX），2.0.221 起核心声明优先 H.264 后变成 h264_qsv；这台老电脑解 H.264 不论显卡还是软解都慢（Chromium 低延迟模式软解 H.264 基本单线程），libvpx 软解 VP9 多线程快得多（用户确认“以前是软解，比硬解快”）。2.0.237：拿到被控分辨率后，前端用 `isConfigSupported(prefer-hardware, codedWidth/Height)` 查本机能否硬解该分辨率的 H.265/H.264，都不能 → 发 `{type:'codec',prefer:'vp9'}`（核心 `decoding(h265, vp9)`）；能硬解但实测慢（20 秒内积压 ≥3 次且解码平均 >60 ms）也换 VP9，并记在 localStorage `rdesk.preferVp9`，这台主控之后直接要 VP9（想撤销就删这个键）。本机连 622 测过：有硬解时保持 H.264、25 秒无积压；带记忆标记时 622 日志 `used preference: VP9, encoder: VP9`。**测试注意**：inject3.js 每帧 getImageData 会把页面拖慢、误触发积压，测延迟别开它。另：独立弹窗在它上面报 `expected LP__MARGINS instance instead of pointer to _MARGINS`（另一会话的弹窗代码，现在不用弹窗）。**这次远控本机的其实不是 123（rents）**，而是 renbjb（设备 ID 791500747，公网 112.41.112.224，本机 `rdesk_incoming.json` 和 RustDesk 日志 #529 可证；123 上没有 majing_rdesk_core 进程，它的被控日志显示 renbjb 10:15 也连过它）；renbjb 没共享给本机，没法上去看它的日志，修复**没在 renbjb 上实测**。另：123 的 WebView2 还是 117（很老）。
-- **远程桌面改回内嵌（2026-12-15，用户要求）**：另一个会话做的独立弹出窗口（`remote-desktop-window.tsx`、`api.rdesk_open_window`）代码还在，`ssh.tsx` 的 `RD_POPUP_WINDOW = false` 关掉；改成 true 就恢复弹窗。
-- **公网远控每人一条 + 中转配对竞态（2026-12-15）**：中控 jing 上的 `relay-guard.py`（源码 `deploy\rustdesk-relay\`，部署/回滚见那里的 README）改成每人（设备 ID）同时一条、总数 3 条；核心 `--who <设备ID>` 把 `mj1:<ID>` 放进 RequestRelay.token，中转握手失败后 `relay_err` 问中控 `GET /relaycheck?uuid=`，只有确认被拒（busy_person / full）才报 `relay_busy` / `relay_full`，前端显示对应提示且不再自动重连（掉线重连照常）；界面里已开一台公网远控时再开第二台直接提示。**之前“握手被断就当占线”是错的**：用户那次连不上其实是 hbbr 的竞态——两条腿毫秒级同时到达时 hbbr 两边都记成 New relay request、永远配不上，被控端 18 秒后超时；guard 现在让第二条腿晚 0.15 秒接 hbbr。中转连着但 15 秒没数据算残留，同一人再连或满了时清掉。jing 要用 `~/.ssh/jing_ed25519` 登录（通用密钥不行）。
-
-## 被控端悬浮窗（2026-12-15 重做：3B 白卡，Windows 只剩 Rust 一份）
-- **样式 3B**（用户从 8 款里挑的）：白色圆角卡片 + 柔和投影；左上「码境 LOGO + 远控」（悬浮窗这里叫「码境远控」，别处不改），右上浅灰圆角收起按钮（›）；下面 40 DIP 头像 + 绿点、名字、「正在远控 · 计时」、右侧红色「断开」。收起 = 贴右边的小耳朵（‹ + 32 头像），可上下拖。
-- **Windows 只有一份画法**：`rdesk_core/src/hud.rs`。远控代理（622 这类只装了代理的机器）直接调；工具箱进程里 `rdesk_hud.show_hud/hide_hud` 启动 `majing_rdesk_core.exe --hud-serve` 子进程（`_CoreHud`），标准输入每行一条 JSON（`{"op":"show","name","rgb"(base64 RGB24),"size"}` / `{"op":"hide"}` / 测试用 `{"op":"state","collapsed","hover"}`），点「断开」时子进程往标准输出写 `{"ev":"disconnect"}`；关闭 = 发 hide 并关掉标准输入，子进程自己退出。只有头像 URL 时 Python 下载并做成 128px 圆形 RGB 再发。改样子只改 hud.rs，改完 `cargo build --release` 拷到 `py\majing\bin\`，并把 `AGENT_VERSION`（rdesk.py 和 agent.rs 两处）加一。
-- **清晰度**：分层窗口（`WS_EX_LAYERED` + `UpdateLayeredWindow` 逐像素透明度）画圆角和投影，不再用 `SetWindowRgn`（1 位裁切，有锯齿）；形状用有符号距离场抗锯齿，投影是 erf 近似的高斯边；文字 GDI ClearType（卡片不透明，所以可以）。主控发 128px 头像（`AVATAR_SEND_SIZE`），被控端按显示尺寸重采样 + 抗锯齿圆形蒙版（往里收 0.6 像素切掉预混的暗边）。**LOGO 是矢量**：`tools/gen_brand_vec.py` 把 `brand/SVG-02.svg`（M 标 + 「码境」，别用 SVG-05 那个 CODERLAND）展平成多边形写进 `rdesk_core/src/brand_vec.rs`，运行时按实际像素高度用非零环绕扫描线（每像素 16 条子扫描线）直接画，任何缩放都清晰；改了 LOGO 重跑脚本。
-- 看样子/测试：`majing_rdesk_core.exe --hud-demo 6 测试用户`；或者起 `--hud-serve` 发上面的 JSON，用 `state` 切悬停/收起，`ImageGrab` 抓窗口矩形（分层窗口用 PrintWindow 抓不到）。150% 缩放下截图验证过展开/悬停收起按钮/小耳朵/小耳朵悬停/无头像首字母，工具箱路径验证过显示、改名、点断开回调、关闭后子进程退出、再开换新进程。
-- **macOS（JXA，`MAC_HUD_VER`）和 Linux（GTK，`LINUX_HUD_VER`）还是旧的深色双层样式**（用 `brand_logo_dark.png`），没改；缩放取主屏 DPI（`GetDpiForSystem`），不跟随所在显示器。**没在 622 这类只装了代理的真机上看过新样子**（代理 1.1.2 会随下次远控自动更新）。
-
-## 主机密码明文保存（2026-12-14，2.0.202，用户明确要求）
-- 主机密码存 `%APPDATA%\MajingToolbox\hosts_pw.json`（**明文**，用户要求编辑主机时点小眼睛能反复看到）；旧版 DPAPI 加密的 `hosts.bin` 第一次读时自动迁过来并删掉（`sshhosts._load_pw`）。编辑框打开时 `api.ssh_password(alias)` 读出已存密码填进密码框；清空密码框保存 = 删掉密码（`clear_password`）。编辑框里「私钥文件（可选）」栏已去掉（用户要求；已有的 IdentityFile 保存时原样保留）。
-
-## 一键装 VS Code Server（2026-11-24，未发布）
-SSH管理右上角 `</>` 按钮 → `py\majing\core\vscserver.py`：读本机 `code --version` 的提交号 → 本机下载 `update.code.visualstudio.com/commit:<提交>/server-linux-<架构>/stable`（缓存在 %APPDATA%\MajingToolbox\vscode-server）→ SFTP 上传 → 服务器解压到 `~/.vscode-server/bin/<提交>/` 并清掉卡住的安装锁。只支持 Linux 主机。事件 `vsc:progress` / `vsc:done`。测试用 `MAJING_VSC_URL` 指到本地 http 服务 + WSL。真微软下载、真服务器未验证。本机 VS Code 更新后提交号会变，要再点一次。
-
-## SSH 文件页压缩/解压、命令行多会话、中文乱码（2026-11-24，未发布）
-- 文件页右键：压缩为 ZIP / TAR.GZ、解压到“同名文件夹”/当前文件夹（`sshhosts.fs_archive/fs_extract`，在服务器上做）。zip 优先用服务器的 python3 解/压：解时按 cp437→UTF-8/GB18030 还原没有 UTF-8 标志的 GBK 文件名并防 zip-slip，压时给中文名打 UTF-8 标志（Info-ZIP 在 POSIX 语言环境下不打，Windows 里会乱码）。解压不覆盖已有内容，可 Ctrl+Z 撤销。
-- 命令行：一台主机可开多个会话（`TermPane` 管标签、`TermSession` 各自一个 xterm + 一条 SSH 通道，最多 8 个）。
-- 中文乱码三处：① 终端按登录 shell 的 `locale charmap` 选解码（GBK→gb18030；POSIX 无语言→开 shell 时要求 LANG=C.UTF-8，服务器拒绝环境变量就补发 export）；② paramiko 严格按 UTF-8 解文件名，GBK 名字会让整个目录读不出来 → `_patch_paramiko_names` 改成 GB18030 兜底显示 + `_RAW` 记原始字节，路径还原成原字节，重命名/删除/下载照常；③ 上面的 zip 处理。
-- Windows 主机终端乱码（“鍏”“鎴”那种）：exec 通道里 `chcp` 报的代码页（常 936）≠ 交互 shell 实际输出（ConPTY 常是 UTF-8）。`_TermCodec` 在第一次出现非 ASCII 字节时判一次：合法 UTF-8 就按 UTF-8，否则按代码页，之后固定；输入也用同一个编码。Linux 不猜。
-- 测试：WSL Ubuntu 真 Linux 跑通（含 GBK 命名的 zip、zip-slip、重名序号、坏包）。真服务器、真终端里 locale 为 GBK/POSIX 的场景没验证。
-
-## 服务器没有 SFTP 的一键修复（2026-11-24，未发布）
-- 现象：命令行/GPU 采样正常，文件页报 “EOF during negotiation”。msh2/msh3 是 Ubuntu 20.04 容器 + 自编译 sshd（/usr/local/openssh），`Subsystem sftp /usr/lib/openssh/sftp-server` 指向的文件不存在。
-- `sshhosts._session` 开 SFTP 失败但连接还活着 → **自动**静默修复（`_auto_fix_sftp`，用户要求不要按钮不要提示；同一台 10 分钟内只自动试一次）→ 修好就重连；修不好抛 `NoSftp`，文件页只显示一条带原因的普通错误。（`ssh_fix_sftp` 接口还在，界面没用。）脚本：从 sshd 主进程找 sshd 程序和配置文件 → 找得到 sftp-server 就指过去，找不到就用 `internal-sftp`（不装任何包）→ 备份配置 → 在第一个 Match 之前写入 → `sshd -t` 与 `sshd -T` 校验（不过就还原）→ `kill -HUP` 主进程 → 再试一次真开 SFTP。要 root（或免密 sudo）。
-- GPU 采样等只跑命令的地方用 `sshhosts.exec_client`（不开 SFTP），所以没 SFTP 的主机也能采样。
-- 测试：WSL + 假 sshd 跑通 4 个分支；真服务器上的修复**没跑过**（要用户在文件页点按钮）。
-
-## 新布局 demo：顶部功能栏 + VS Code 式工作区（2026-11-24，未发布，试用）
-- 设置 → 外观 →「新布局（试用）」切「顶部栏」（设置项 `layout_demo`；浏览器里调试用 `?layout=ide` / `?layout=side`）。现在**默认就是顶部栏**（`layout_demo` 没设或为 true），设置里可切回侧边栏；顶部栏里每项只显示两个字（`App.tsx` 的 `SHORT`，悬停显示全名）。`App.tsx` 里 `top` 为真时渲染顶部一行导航 + 整块内容区，SSH 页收到 `ide` 属性。
-- **SSH 页新布局（2026-11-27 定型）**：试过把整块 VS Code 工作台（monaco-vscode-api）嵌进来，bug 太多（搜索服务把远程目录整棵索引拖慢展开、状态栏/标题栏布局、拖出下载等），**已整体撤掉**，回到自己的轻量方案：`web/src/ide/`（`ide-pane.tsx` 一台主机一份：左资源管理器 `explorer.tsx`、右上 Monaco 编辑器标签页 `editor-panel.tsx`、右下停靠终端；`monaco.ts` 是 monaco-editor 0.52 的装配，`file-icon.tsx`+`seti/` 是文件图标）。要用完整 VS Code 就点主机头部蓝色「VS Code」按钮 → `api.open_vscode(alias)` 调本机 `code --folder-uri vscode-remote://ssh-remote+<别名>`（走本机 Remote-SSH，别名来自 ~/.ssh/config，所以要先同步过）。主机头部：别名、`SysInfoBadge`、说明、`SysInfoBar`（CPU/内存/硬盘/数据卷）、VS Code 按钮、系统终端按钮。左边主机列表宽 244。
-- **这几个文件是从 Claude 会话记录里重放 Write/Edit 恢复的**（撤销嵌入时本地没有旧版副本），可能和撤销前最后一版有细微出入。**没验证**：VS Code 按钮真点击、上传按钮/拖入上传、Monaco 打开-编辑-Ctrl+S、打包版 exe。拖出下载的后端（`api.ssh_drag` / `vclip.drag`：`DoDragDrop` 必须在界面线程、数据对象建在专用 STA 线程用 `CoMarshalInterThreadInterfaceInStream` 带过去、`ClipSource.prefetch` 用一条 `find -printf` 提前列清单）还在，**前端没接**，单文件验证过，文件夹没查清。
-- **教训（嵌入 VS Code 时踩的）**：`monaco-vscode-search-service-override` 的默认搜索服务启动时递归索引整个工作区，在远程主机上瞬间几千次 `ssh_ls` 占满 SFTP 通道；定位方法：CDP `Debugger.enable` + `setAsyncCallStackDepth(128)` + 在 `pywebview.api.ssh_ls` 包装里写 `debugger;`，看 `Debugger.paused` 的 `asyncStackTrace`。**并发坑仍适用**：paramiko 的 `SFTPClient` 不能被多线程同时用，`sshhosts._lease(alias)` 每次借一条独立的 SFTP 通道（最多借 4、缓存 2，因为 sshd 默认 `MaxSessions=10`）。WebView2 的权限请求全部放行（`api.allow_clipboard_read` 里的 `PermissionRequested` 处理器，不弹任何权限框）。
-- **VS Code Server 自动安装 + 镜像（2026-11-26）**：连上主机后（`sshhosts.on_session` 回调，长连接第一次建好）后台自动装（`api._auto_vsc` → `vscserver.install`，已装好的几秒就过；非 Linux/本机没有 VS Code/失败都静默，失败 30 分钟后重试，一次只装一台；测试用 `MAJING_NO_AUTO_VSC=1` 关掉），主机头部有一行小字显示进度，手动安装按钮已删。服务器装好后自带 ripgrep，搜索更快（路径随版本变：旧版 `node_modules/@vscode/ripgrep/bin/rg`，1.148 起是 `@vscode/ripgrep-universal/bin/linux-x64/rg`，`fs_search_text` 的探测两种都认）。2026-11-26 在 msh4 上完整跑通过：镜像下载→上传→解压→校验，128 秒，占 692MB。下载：先 `https://www.zuicat.cn/toolbox/vscode-server/<提交>/vscode-server-linux-<架构>.tar.gz`（码境服务器预取的镜像），404 就回退微软；支持断点续传和自动重试（`.part`，跨源通用），装完清掉旧版本缓存。**镜像在码境服务器（`ssh worker` 主机名就是 zuicat，与发布通道是同一台）**：`deploy/vsc-mirror/`（vsc-mirror.py + systemd timer `tb-vsc-mirror`，每天 04:30 预取最新稳定版 x64+arm64，保留 4 个版本，**是服务器主动预取不是按请求触发**；用户的 VS Code 版本不在里面就回退微软，可手动 `vsc-mirror.py commit <40位提交号>` 补）。nginx 没改（`/toolbox/` 本来就是静态 alias）。**该服务器的 Clash（Clash Verge Rev，mihomo+TUN）此前把 4 个 VS Code 下载域名指到代理，2026-11-26 已改直连**：改的是 Clash Verge Rev 的 profile 覆写（rules 覆写，持久）和运行时 `clash-verge.yaml`，经 `PUT /configs?force=true`（unix socket `/tmp/verge/verge-mihomo.sock`）热加载；备份是同目录 `*.bak-20261126-msdirect`；服务器到微软从 ~0.13 提到 ~0.4MB/s（校园网出口上限）。国内没有 VS Code Server 的镜像（阿里/清华/腾讯/npmmirror 探测都是 404；Azure 中国 CDN 在这台电脑上连不上）。
-- **上传速度（2026-11-26）**：`sshhosts._connect_one` 连上后把 TCP 发送缓冲 `SO_SNDBUF` 设成 8MB。Windows 默认缓冲下 paramiko 上传（本机→服务器）只有 ~28MB/s（CPU 只用三成、在等对端；`sftp.put`/pipelined/NODELAY 都没用），放大后 622 实测 2GB 用 23 秒≈89MB/s（和原生 scp 一致）。上传在 SSH 页资源管理器里（`ide/explorer.tsx` 的上传按钮 + 拖文件进窗口的 `files:ssh` 事件）。测上传用 622 的 `/D:/Desktop/_uptest`，测完要删。
-- 主机列表：连得通的在上，其中按总显存从大到小排（`ssh.tsx` 的 `vram`）；**不显示地址**（用户明确不要），每项只有名字/徽章、显卡型号、GPU 和显存两条（字号比最初大约 +1px）。
-
-## 托盘 + 单实例 + 启动动画（2026-11-24，未发布）
-- **关闭窗口 = 缩到托盘继续运行，托盘右键“退出”才真退出**（`py\majing\tray.py` + `main.py`）。托盘是 ctypes 自写的：独立线程里一个隐藏的顶层窗口（类名 `MajingToolboxTray`，不能用 HWND_MESSAGE，它收不到 `TaskbarCreated`，资源管理器重启后要重新加图标）；左键=打开，右键=原生菜单（打开/退出）。`main.py` 的 `closing` 处理器：`window.hide()` 并返回 False；第一次会弹气泡提示（设置项 `tray_tip_shown`）。托盘没起来（`tray_icon._added` 为假）就退回老行为（有任务在跑才确认）。退出（`really_quit`）：有任务在跑先把窗口叫出来确认 → `tray.remove()` → `window.destroy()`；`webview.start` 返回后 **`os._exit(0)`**（不然后台线程会拖住进程约 10 秒，期间托盘窗口还在，再点开会叫不回来）。更新重启路径 `api._update_once` 在 `os._exit` 前也调 `tray.remove()`。
-- **单实例**：命名互斥量 `Local\MajingToolbox-<key>`，key = sha1(APPDATA + 程序目录)，所以测试时把 APPDATA 指到临时目录就不会和用户正在用的那个冲突。第二次启动 → `signal_existing` 给托盘窗口发注册消息 `MajingToolbox.Show` → 旧窗口 show + `api.win_front()`，自己退出；`--after-update` 启动最多等旧进程 15 秒释放互斥量。
-- **启动动画**：`web\index.html` 里 `#splash`（内联 SVG + CSS，页面 JS 加载前就显示）。图形来自 `brand\SVG-02.svg`（前 4 个 path 是 LOGO 四块，飞入拼合；后 7 个是“码境”，从左往右擦出）；SVG-05 的字是 CODERLAND，别用。生成脚本不在库里：改动画直接改 index.html 里的 CSS。`App.tsx` 在界面就绪后、且动画已放满 1.1 秒（从 `window.__splashT0` 算）再淡出并 `remove()`，同时按真实主题校正深浅色（先按系统深浅色猜）；`?nosplash=1` 可跳过（浏览器调试）。只在启动时出现，从托盘叫回不会重放。**启动时不闪系统标题栏（2026-11-24）**：`create_window(hidden=True)` 先藏着创建；`main.py` 的 `reveal_when_ready` 线程等窗体句柄和 WebView 控件建好，先 `api.win_borderless(True)`（`_hwnd()` 在窗口还藏着时退到 `window.native.Handle`）、把 WebView 的 `DefaultBackgroundColor` 设成开屏底色，再 `window.show()`。试过“全透明（Opacity=0）显示→渲染好再不透明”：不行，WebView2 把透明窗口当被遮挡、不出画面；也别让动画等后端触发（`__splashGo` 在页面里立刻调；曾因 `location.protocol` 判断写错，动画在窗口还藏着时就放完，用户只看到后半段）。**测开屏动画别拿窗口左上角抓屏**：LOGO 在窗口正中（约 y=585 物理像素），抓错区域会误以为动画没出来；用 CDP 读 `#splash` 状态 + `performance.timeOrigin` 对齐屏幕帧最可靠。`main.py` 的 `_dark_theme()` 让窗口初始底色与动画一致，避免深色主题启动时先闪一下白。
-- 测试：真窗口里验证了——关闭→窗口隐藏进程还在；第二次启动→退出码 0 且叫回窗口；托盘右键菜单出现（3 项）、选“退出”→进程约 2 秒内结束、托盘窗口消失；动画帧截图（拼合→码境擦出→副标题）。**没验证**：托盘图标在任务栏里的真实样子、气泡提示、鼠标真点菜单（测试里是给菜单窗口发消息选的）、有任务在跑时退出的确认框、打包版 exe、资源管理器重启后图标恢复。注意别用键盘事件测托盘菜单（会发给前台的别的窗口），向菜单窗口 `#32768` 发消息即可。
-
-## 共享设备：9 位用户 ID / 用户名双路由 + 无密码弹窗授权 + 长期开启记忆（2026-12-10 升级，原 2026-11-25）
-- **用户 ID（设置页可见可复制）**：每台设备由持久化 Ed25519 主机密钥 `%APPDATA%\MajingToolbox\share_host_ed25519` 推导固定 9 位数字用户 ID（`100000000–999999999`，重启不变、无法冒充，公式客户端与 `tb-relay` 一致；兼容旧版 `d`+8hex）。`web\src\pages\settings.tsx` 的 `UserIdCard` 随时展示并提供一键复制（`api.share_device_id()`）。
-- **角色拆分与弹窗**：点共享图标弹出「共享设备」双页签（`web\src\pages\ssh.tsx`：`ShareDialog`）：**我是被控** / **我是主控**。
-  - **我是被控**（无密码、免登录）：短说明 + 「开启共享」按钮 + 一次确认弹窗，确认后显示固定远控命令 `coderland -ssh <用户ID>`（登录码境账号时同时显示 `coderland -ssh <用户名>`），底部有「长期开启」开关（`share_auto_start`）和「已授权用户」列表（支持一键「取消授权」`api.share_revoke`）。
-  - **我是主控**：输入对方用户 ID、码境用户名或 `coderland -ssh <ID/用户名>` + 填主机备注（无需密码）→ `api.ssh_connect_share` 校验码境登录（未登录时弹窗内提供「去登录」一键跳浏览器授权，授权后自动续连）→ 触发被控端弹窗授权 → 保存备注 → 自动配置免密密钥。
-  - **添加主机彩蛋**：`HostDialog` 的「SSH 命令」输入框（不写提示）静默兼容完整 `coderland -ssh <ID或用户名>`，识别后下面只显示「主机备注」（无密码框），连上后自动保存备注并配好免密密钥。
-- **无密码 + 弹窗确认授权 + 长期开启例外**：
-  - `tb-relay`（`deploy\share-relay\relay.py`，已备份并部署在 `worker` 的 `tb-relay.service`）核验主控码境凭证（`/api/auth/me`）拿到真实 `uid / username / display_name / avatar_url`：
-    - 主动连接（`\x00cl2\x00<token>`，由 `connect_share` 发起，`auth_timeout=75`）转发 `relay-ask` 给被控端；后台检测/常规复用（`\x00cl2c\x00<token>`，`allow_ask=False`）仅已授权放行、**绝不弹窗**。
-    - 被控端 `ShareServer._auth_relay_ask` 若该 `uid` 尚未授权，发出 `share:ask` 事件并由 `api._wake_window` 唤起窗口，全局 `ShareApprovalDialog`（`components/share-people.tsx`，挂在 `App.tsx` 最外层）弹出显示主控**头像与用户名**等待点击「允许连接 / 拒绝」（60 秒超时；并发同用户请求自动合并）。
-    - 点击允许后，本次共享期间该用户不再弹窗，自动配置免密密钥（`_bindkey` 绑定公钥到主控码境账号 + 写 `~/.ssh/authorized_keys` + 同步 `[code.zuicat.cn]:41764` 到 `~/.ssh/known_hosts`），工具箱、原生 `ssh <备注>`、VS Code、Claude 均可免密直连。
-    - **关闭后自动删除密钥 & 重开需重授权**：关闭共享 / 退出工具箱 / 崩溃恢复时，`cleanup_temp_keys()` **总是**删除 `~/.ssh/authorized_keys` 中共享期间新增的公钥（保留本机原有公钥）；未开「长期开启」时同时清空已授权列表，下次重开仍需重新点击授权。开启「长期开启」时，已授权用户及其已验证公钥持久化存在 `%APPDATA%\MajingToolbox\share_approved.json`，工具箱重启或重开后无需再次弹窗授权（取消授权或关闭「长期开启」时立即清除）。
-- **被控双路由（ID / 用户名均可连）**：`ShareTunnel` 以 `_device` + 主机密钥公钥认证上线，并在 `tcpip-forward` 附带可选的本机码境凭证（`j:{"s":secret,"t":token}`）；未登录时只注册 9 位用户 ID，已登录时中转核实后同时注册码境用户名别名（两台电脑登录同一账号时互不顶掉各自的 9 位 ID 连接）。
-- **`coderland -ssh <ID或用户名>` 命令行**（`py\majing\cli\__init__.py` + `c_hosts.py`）：主控在终端运行后自动检查码境登录（未登录提示并 3 秒后自动跳浏览器授权），交互填主机备注（无需密码），等待对方点击允许后自动保存 `~/.ssh/config` 并配好免密密钥（支持 `--alias`/`--shell`）。
-- **验证过（2026-12-10）**：本地隔离中转 12 项端到端测试全通（免登录固定 9 位用户 ID、未登录拦截、静默检测不弹窗、弹窗收到真实用户名和头像、点击拒绝拦截、点击允许自动配免密密钥 + 原生 Windows `ssh.exe` `StrictHostKeyChecking=yes` 直连、已授权不再弹窗、关闭删临时密钥保留原有密钥且重开需重授权、被控登录码境后 ID 与用户名双路由均可连、长期开启退出清 `authorized_keys` 且重启后免重授权直连、单个用户取消授权立即生效、`coderland -ssh` CLI 端到端）；`worker` 线上 `tb-relay` 已备份并重启验证运行正常。**没验证**：公网经 SakuraFrp 隧道两台真机互连、打包版 exe 里的弹窗真机点击。
-- 公网入口：SakuraFrp 节点 46 的 TCP 隧道 `tb_share_ssh`（code.zuicat.cn:41764 → 服务器 127.0.0.1:22301，systemd 服务 `natfrp-share`，启动脚本 `/root/frpc/natfrp-share-start.sh` 复制 natfrp-ssh 的写法）。SakuraFrp 账号令牌在服务器的 ini/进程参数里，**别打印、别写进仓库**（API `https://api.natfrp.com/v4/*`，Bearer 令牌）。
-- 限制：不支持 `ssh -L/-J`（设备端内置 SSH 不支持端口转发）；中转处会解开会话再转发，不是端到端加密。
-- **别拿真实设备/线上中转做破坏性测试**：本地测试一律用独立 `LISTEN_PORT` 的本地 `relay.py` + 临时 `APPDATA`/`USERPROFILE`/`CLAUDE_SSH_DIR` + 打桩 `AUTH_ME_URL`。
-- **中转泄漏教训（2026-11-25，仍适用）**：`relay.serve` 必须用 `try/finally` 无条件关闭 `iface.up_tr` 和 `t`；公钥认证阶段必须等 `t.is_authenticated()` 后才进入会话循环，且探测阶段复用 `self.up_tr` 避免 OpenSSH 两阶段探测重复建连。
-- 共享图标右下角有人数角标（`PeopleBadge`）；有新的人连上，`App.tsx` 里全局的 `ShareToast`（`components/share-people.tsx`）在右上角弹提示“码境用户 xxx 连上了你的电脑”。
-- 添加主机对话框顶部有「使用命令添加」：粘贴 `ssh -p 端口 用户@主机`（解析函数 `parseSshCmd`），并静默兼容 `coderland -ssh <设备码>` 彩蛋（`parseCoderlandShare`）。
-- 旧的“设备 ID 中转”（`/opt/claude-gate`、`majing-remote.exe`）已不用；组件仍保留在 `py\res`，不随程序启动、不进负载包。
-- 本机经 Clash 虚拟网卡时，对任何远端端口 `connect` 都会先成功，“端口开着”的探测结果不可信，要读到真实 banner 才算数。
-
-## 文献翻译（工具页「文献」卡片，2026-11-27）
-- **2026-11-27 用户要求暂时关闭、不接入发布**：2.0.71/2.0.72 曾发布过，之后用总开关关掉了——`litrans.ENABLED = False`（不注册热键、已开过的也会撤掉）+ `online.tsx` 的 `LIT_ENABLED = false`（卡片不显示）。代码和文档都留着；恢复就把这两个开关改成 True。以下是功能本身的说明。
-- 移植自开源项目 FlashTrans（chai1220，MIT，许可证放在 `web\LICENSE-FlashTrans-MIT`）的**在线 API 路径**：输入即译工作台 + 全局划词热键 + 鼠标旁弹窗。**没移植**本地模型（NLLB/GGUF）、截图 OCR、对话、F2 打字弹窗。用户自己填接口地址/模型/密钥（默认 `api.deepseek.com` / `deepseek-flash`）。
-- 后端 `py\majing\core\litrans.py`：`Translator`（requests.Session 复用连接、DeepSeek 域名带 `thinking:disabled`、SSE 按字节切行再转 UTF-8、LRU 缓存 200 条、失败重试一次、warmup 预热 TLS）；`Hotkey`（独立线程 RegisterHotKey + 消息循环）；`grab_selection`（keybd_event 模拟 Ctrl+C，用 `GetClipboardSequenceNumber` 判断复制完成）；弹窗定位/置顶/不抢焦点的 ctypes 辅助（**用自己的 `ctypes.WinDLL` 句柄**，不和别处的 user32 函数对象互相覆盖 argtypes）。
-- **密钥**：用 `account._protect`（DPAPI）加密后存在设置文件的 `lit_key`，`app_info` 不把它发给前端；前端只知道 `has_key`。别把用户在聊天里贴的密钥写进任何文件。
-- 弹窗是 `api._lit_popup_win` 懒创建的第二个 pywebview 窗口（无边框、置顶、`focus=False`，再补 WS_EX_NOACTIVATE|TOOLWINDOW 和 Win11 圆角），藏着备用；地址 = 主窗口 `real_url` 去掉查询再加 `?lit=popup`，`main.tsx` 看到它只渲染 `pages\lit-popup.tsx`。**不能先建窗再改地址**：`create_window` 在非主线程一调用就开始加载了。退出时 `_shutdown` 要销毁弹窗窗口，不然 `webview.start` 不返回。`_hwnd()` 按标题 `码境工具箱` 找主窗口，弹窗标题叫“文献翻译”，互不干扰。
-- 前端 `pages\literature.tsx`（工作台+设置），`online.tsx` 里第一张卡片切换到它；`mock.ts` 有 `lit_*` 的模拟。
-- 测试：假 SSE 服务（流式、汉字被劈开、缓存、401、密钥不明文落盘）已跑通；真窗口里（临时 APPDATA + CDP + `win_front` 把自己的窗口放前台，再用 keybd_event 发 Ctrl+Alt+F9）验证了：热键触发→弹窗在鼠标旁出现（置顶、不抢焦点、不进任务栏）→流式译文→`lit_popup_hide`。**测热键前必须先让自己的窗口在前台**，否则 Ctrl+C 会落到别的程序。**没验证**：真 DeepSeek 接口、真划词（在浏览器/PDF 阅读器里）、停留秒数自动收起、热键被别的程序占用时的提示、打包版 exe。
-
-## 文件处理合并入口 + PDF 划词修复（2026-12-10）
-- 顶栏/侧栏原先独立的「PPT定图」和「格式转换」与新增的「PDF划词修复」合并为单个入口 **「文件处理」（顶栏简写「文件」）**：前端 `web\src\pages\files.tsx`（顶部 3 标签保活切换，记忆 `files_tab`，拖入文件按扩展名自动切到对应子页：PDF→`files:pdf`、PPT→`files:ppt`、音视频图片→`files:convert`）。
-- **PDF 划词修复**（`web\src\pages\pdffix.tsx` + `py\majing\core\pdffix.py` + `py\majing\core\wpsfix.py`）：
-  - `wpsfix.py` 原样独立存放，后续有新版脚本直接覆盖即可；`pdffix.py` 负责封装（只读打开源 PDF，按页回报进度、支持取消、校验页数后原子落盘到下载目录 `<原名>_划词修复.pdf`，不修改源文件，WPS 正在打开原文件也能正常修复）。
-  - 依赖：`pymupdf==1.27.2.3`（零额外依赖；不要升到 2.x，否则会拉入 onnxruntime/numpy 等近百 MB）+ `fonttools`；`MajingToolbox.spec` 已补充 `collect_submodules` 收全 `fontTools.ttLib.tables` 等按表名动态 import 的子模块。新增依赖会使运行时 id 变化，发布需连整包一起发。
-  - **已修复检测与界面**：预检及运行前扫各页字体资源，出现 `WOV*`（或 `OverlayTT/OverlayCID`）自动跳过；无文字层（扫描件）或全部字体不支持时跳过。界面与 PPT 定图/格式转换完全统一（全部沿用 Clash Verge Rev 模板 MUI 图标与主题配色，左侧上输入→箭头→下输出可拖出，右侧单句黑字说明 + 默认开启的「完成时自动打开」直接用默认程序打开新生成的 PDF）。PPT 定图（`ppt_auto_open`）和格式转换（`cv_auto_open`）均提供默认开启的「完成时打开位置」开关。
-  - **鲁棒打开/定位**（`py\majing\core\winopen.py`）：`api.reveal` 改用三级降级（独立 STA 线程调用 Win32 `SHOpenFolderAndSelectItems` 兼容逗号/长路径并前置窗口 → `explorer.exe /select,"<path>"` + `DEVNULL` → 打开父目录）；`api.open_path` 按 `os.startfile` → `ShellExecuteW(None)` → `reveal` 兜底，解决部分设备自动打开文件位置失效问题。
-
-## 内置远程桌面 + 常开共享 + 开机自启（2026-12-10）
-- **定位与入口**：合并到现有「共享设备」与主机列表，继续共用固定 9 位用户 ID / 码境用户名。工具箱启动常开共享（不再提供手动关闭共享按钮，也不显示 `coderland -ssh` 远控命令及灰字提示；「我是被控」面板仅展示 `用户 ID` 和自动生成的 6 位**临时密码**——每次连接结束自动更新并支持手动刷新）。有人连接时全局弹窗显示对方码境头像与用户名，点击「允许」才放行，另支持在「我是被控」里设置可选**长期密码**（PBKDF2-HMAC-SHA256 存 `%APPDATA%\MajingToolbox\share_unattended.json`）；主控填临时密码或长期密码均经 `tb-relay` 的 `\x00cl2p\x00` 校验，免弹窗直连。「我是主控」顺序为：第 1 行「被控备注」→ 第 2 行「用户 ID / 用户名」→ 第 3 行「密码（选填）」。
-- **内置 RustDesk 1.5.5（AGPL-3.0）**（`py\majing\core\rdesk.py` + `NOTICE-RUSTDESK.txt`）：
-  - `stage\rustdesk\rustdesk-1.5.5-x86_64.exe`（25 MB，`.gitignore` 不入库）在 `MajingToolbox.spec` 进运行时层（`sys._MEIPASS\rustdesk\`），不进日常负载包；运行时隔离在 `%LOCALAPPDATA%\MajingToolbox\rustdesk_home\`（覆盖 `USERPROFILE/APPDATA/LOCALAPPDATA`），不触碰用户原有 RustDesk 配置。
-  - **纯便携零管理员（已取消系统服务模式）**：被控端空闲时 0 进程；启动 12 秒后后台静默预解压内置 RustDesk（`_warmup_rdesk`，仅首次且不驻留），避免第一次远控时等待 15–25 秒解压；主控经已授权 SSH 通道发内部指令 `__MAJING_RDESK_PREP__`（在 `sshserver.py._exec` 直接拦截，超时放宽至 55s）时按需隐藏拉起 `rustdesk.exe --server`，生成随机一次性会话密码写进隔离 `RustDesk.toml` 并只经加密 SSH 返回给主控，零二次密码。连接全程通过 `ssh:sharestep` + `rdesk:progress` 在「共享设备 → 我是主控」和主机页头展示实时进度条与等待秒数。撤销授权或退出工具箱时立刻停进程并清空临时密码。
-  - **双向内网直连（含跨路由校园网反向内网桥）**：在同网段先正向探测对端 `:21118`；在跨路由器/校园网对称 NAT 下（如本机 `10.12.x.x` 对称 NAT 访问 `10.11.x.x` 路由器下的 `622` / `worker`，公网 P2P 会被拒绝而落到 5 Mbps 中转），主控端自动在 `rdesk.RevBridge` 监听带 32 字节随机令牌的内网端口，被控端（Windows 工具箱或 Linux 工作站）反连主控内网 IP 并直通本机 `127.0.0.1:21118`，实测跑满 BUU 校园网 60–65 Mbps / 2–3 ms、0 占用 `jing` 中转带宽；不在同内网时 1.5s 内无感回退公网 P2P / 中转。
-  - **兼容局域网 Windows OpenSSH 与 Linux 工作站**：工具箱启动后在 Session-1 监听本机回环桥 `127.0.0.1:<随机端口>`（纯 socket 实现，`%LOCALAPPDATA%\MajingToolbox\rdesk_local.json` 随机密钥保护），支持经 Windows OpenSSH 直连的局域网主机（如 `622`）直接唤醒桌面会话并走局域网直连；若检测到远端 Windows 主机未安装/未更新/未运行工具箱，前端弹窗询问确认后，自动经 SSH 下载校验最新整包与增量包、全自动安装或更新并通过 `InteractiveToken` 一次性计划任务在 Session-1 静默启动后直接打开远程桌面。对装有 RustDesk 的 Linux 工作站（如 `worker`），`sshhosts.open_remote_desktop` 自动读取远端 ID、局域网/公网 IP 并经 SSH 注入一次性随机密码免二次密码直连。连接前自动写入 `RustDesk_default.toml` 与 `peers/<id>.toml` 的 `view_style = 'adaptive'` 实现自适应窗口缩放。
-- **自建中控（`jing`，`todesk.zuicat.cn` / `82.157.113.47`）**：
-  - `rustdesk-hbbs.service`（21115/21116，P2P/直连完全不限并发）、`rustdesk-hbbr.service`（内部 21127）、`rustdesk-relay-guard.service`（`/opt/rustdesk-server/relay-guard.py`，监听 21117 转发到 `10.2.0.6:21127`，`MAX_RELAY_SESSIONS=1` 单路中转并发锁保 5 Mbps 满速，并复用 `:21117` 提供 `GET /myip` 回显客户端真实出口 IP；注意 `hbbr` 把 `127.0.0.1` 当内部管理口，所以转发目标必须走非回环地址 `10.2.0.6`）。
-- **静默自动绕过 Clash/Mihomo TUN 热修复（公网 P2P 打洞关键）**：
-  - 客户端用 AliDNS（`223.5.5.5`）直解 `todesk.zuicat.cn` 拿到真实 IP 避开 Fake-IP（`198.18.x.x`）；启动 3 秒后后台静默检测（无界面按钮），若开启了 TUN 且尚未绕过则自动触发 Windows UAC 临时写入 `ActiveStore` `/32` 物理网卡路由（中控 IP + 对端公网 IP，不改 Clash 配置、重启失效）；同时自动清理 `peers/<ID>.toml` 里可能残留的 `force-always-relay` 标记。
-- **开机自启**（`py\majing\installer.py` + `py\main.py` + `web\src\pages\settings.tsx`）：设置页「常规与外观」提供开关（默认关闭），写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ClaudeToolbox` = `"<exe>" --autostart`，开机静默驻留托盘（点托盘或收到连接授权弹窗时自动唤起），卸载时自动清理。
-
-## 远控剪贴板双向同步（2026-12-14）
-- 内置远程桌面（`web\src\components\remote-desktop-pane.tsx` + `rdesk_core`）：本机 → 被控端：连上后每 0.7 秒 `api.clip_poll(seq)`（`py\majing\core\clip.py`，Windows 用 `GetClipboardSequenceNumber` 判断变化，只有变了才读文本），有新文本就发 `{type:'clipboard'}`；按 Ctrl+V 时先同步再发按键（按键走 `keyQRef` 队列保证顺序）。被控端 → 本机：核心转来的 `clipboard` 消息用 `api.clip_set` 写（失败再退到 `navigator.clipboard`）。`clipLastRef` 防回声。只同步文本（≤2MB），图片/文件不同步。clip.py 用自己的 `WinDLL` 句柄。**没验证**：真机两端实际复制粘贴（测试时用户剪贴板里有富文本，没敢写入测试，只做了只读测试）。
-
-## 同账号设备自动发现 + 系统 sshd（2026-12-14）
-- **自动发现**（`py\majing\core\devdisco.py`）：登录同一码境账号的设备向 `www.zuicat.cn/toolbox/api/vault?ns=presence` 长轮询（20 秒）上报内网 IP、内置 SSH 的内网监听端口（`sshserver` 在 0.0.0.0 随机端口，只认同账号公钥/通用密钥，不认密码）、通用密钥公钥；自动在主机列表建主机（地址池：内网 → 反向直连 `<设备ID>.rev.majing:1` → 中转 code.zuicat.cn，中转限速 1 Mbps），不进 hostsync 云同步，用户删掉的不再加回（`%APPDATA%\MajingToolbox\devdisco.json`）。
-- **删除主机同步到所有同账号设备（2.0.179）**：普通主机本来就靠 hostsync 墓碑（`deleted` 表）同步删除；自动发现的设备各机别名不同，`api.ssh_delete` 改记 `@dev:<设备ID>` 墓碑（`hostsync.mark_device_deleted / hidden_devices`），其它设备合并后 `devdisco._sync_hosts` 删掉并不再加回（主循环的 sig 带上这组 ID）。安卓端原样保留 `deleted` 表，所以不会丢。`devdisco.unhide` 用 `mark_host_updated("@dev:…")` 盖过（只在本机）。删除按钮加了确认框：登录码境账号时写「将在所有同账号设备上同步删除」，没登录写「只删除本机的这条主机记录」。隔离测试（两台设备子进程 + 快照文件当云端）16 项通过，没在两台真机上验证。
-- **地址池每个地址可以有自己的用户名**（`sshhosts._norm_addrs` 保留 `user`，`_at(p,a)` 连接时用它）：同账号设备的系统 sshd 用系统账号，中转/内置用设备 ID。
-- **系统 sshd**（`py\majing\core\syssshd.py`，「共享设备 → 我是被控 → 系统 SSH」开关，设置项 `sys_sshd`）：被控端退出工具箱后同账号设备仍能用原生 ssh/VS Code 内网直连。Windows 用 ShellExecuteEx runas 跑临时 ps1（一次 UAC）：没有 OpenSSH 服务端就装并设自动；**新装的**才设防火墙只放行 RFC1918。**密码登录一律保持开着，以后也不要关（2026-12-14 用户明确要求，2.0.201 起）**：旧版给新装的 sshd 写过 `# Majing Toolbox: key-only login` + `PasswordAuthentication no`（macOS 是 `sshd_config.d/100-majing.conf`），现在开启时会删掉，启动工具箱 10 秒后若检测到这两行（`syssshd.pw_locked`）也会自动弹一次管理员确认删掉（`auto_open_password`，设置项 `sshd_pw_reopen_tried` 只试一次）；用户自己写的 PasswordAuthentication 不动；已有的 sshd 配置/防火墙不动。管理员账号写 `C:\ProgramData\ssh\administrators_authorized_keys`（按 SID 设 ACL），否则写 `~/.ssh/authorized_keys`；我们的行都以 `majing-devdisco` 结尾，关闭只删这些。主机公钥用 paramiko 握手 127.0.0.1 拿（普通用户读不到公钥文件）。macOS 走 osascript 管理员密码框 + launchctl（**没验证**）。
-- **提权脚本的临时目录不能用系统 TEMP（2026-12-14 用户真机踩到）**：工具箱有时在 `TEMP=C:\Windows\TEMP` 的环境里运行（用户那次是自动更新重启后的进程，PowerShell 事件日志里能看到脚本路径），管理员进程在那里写的 result.json 归 Administrators 所有，普通权限读不到 → 报「管理员脚本没有返回结果」。现在放 `%APPDATA%\MajingToolbox\tmp\mjsshd_*`，脚本以退出码（0 成功 / 2 失败 / 3 没有 OpenSSH 组件）兜底，powershell 用绝对路径，每次提权在日志记一行（等待结果/退出码/用时）。查这类问题：`Get-WinEvent -LogName 'Windows PowerShell'` 的 400/403 事件带命令行和起止时间。
-- **同账号设备互当跳板（2.0.190）**：内置 SSH（`sshserver._forward_open`）只对会话 uid 等于本机码境账号的连接开放 `direct-tcpip`，目标解析后必须是内网（RFC1918/回环/链路本地/100.64/10/IPv6 ULA），**排除 198.18/15**（Clash fake-IP：域名会被解析到这里再由代理去公网）；「共享设备」授权进来的其他账号仍一律拒绝。paramiko 在检查通过后才建通道，所以 `_fwd_pump` 用 `t._channels.get(chanid)` 等通道出现再双向搬数据。主机编辑框的「跳板主机」可以直接选自动发现的设备；系统 ssh 的 ProxyJump 走配置里那台设备的第一个地址（没有系统 sshd 时是中转，限速 1 Mbps）。同步：跳板是本机没有的主机时（典型：别的电脑把“这台自己”设成跳板）本机去掉跳板直连，但记在 hostsync 元数据 `jump_hint`，上传时带回去，云端那份不会丢。隔离测试 16 项（含系统 ssh.exe 经 ProxyJump）在会话 scratchpad，没入库；**没在 Windows↔macOS 两台真机上验证**。
-- **主机同步秒级推送（2.0.194，服务端 2026-12-14 已部署）**：有设备上传主机列表后，同步服务经设备发现的长轮询推 `hosts` 事件，对端 `hostsync.on_remote_rev` 立即同步（本地测两台约 0.7 秒；原来最多等 45 秒轮询）。同时修了快照永远对不上导致每次同步都重复上传：远端没写 `use_common_key` 字段才按旧规则猜、同一秒生成的不同通用密钥按公钥文本取大的。`Monitor.on_push_event` 1 分钟内超过 8 次推送就退回定时轮询，防两台无限来回。**改合并逻辑时要保证两台导出的快照能收敛**（测法：两台各自同步后 `_export_local_snapshot` 应完全相同）。
-- **通用密钥被同步换掉的事故（2026-12-14，2.0.194 引入、2.0.198 修）**：622 新装后在拉到账号密钥之前自己 `ensure_key` 生成了一把（时间戳=当时），和本机的钥时间戳相同、内容不同；2.0.194 为了收敛加了“同时间取公钥大的”，本机就换成了 622 那把，原来配在各服务器上的钥丢了（本机没有备份，服务器全部认证失败）。现在的规则：**只在本机没钥或远端时间戳更新时才换，换前一定备份 `claude_toolbox_ed25519.bak-时间`（留 5 份）**；时间相同内容不同 → 保留本机的，比较快照时不算差异（`_cmp_snapshot`），不再反复上传；`ensure_key` 登录了就先 `pull_account_key`，离线生成的钥时间戳记 1（账号里已有的一律优先）；把钥配到主机（`ssh_key_all/one/connect_share`）不再刷新时间戳。**绝不要再写会自动替换本机密钥的规则**。同一台机器手动配过（地址在对端 lan_ips 里、用户名对得上）就不再自动加“同账号设备”那条。
-- **主机列表隐藏本机、同账号设备置顶（2026-12-14）**：`api.ssh_hosts` 调 `devdisco.annotate_hosts` 给每台主机标 `self_host`（地址是本机 IP、端口是本机 sshd 端口、用户名是本机登录账号——典型：Windows 上配的“622”同步到 622 自己）和 `same_account`（自动发现的设备，或手动加的、地址在某台同账号设备的 lan_ips 里且用户名对得上；记在 devdisco.json 的 `same` 里，对方离线也照样标）。前端 `ssh.tsx` 过滤掉 `self_host`，`same_account` 排最前并在名字旁显示小人徽标（悬停「同账号登录」）。只是本机不显示，主机记录本身还在、照常同步。隔离测试 6 项通过，**没在 622 真机上看过**。
-- **UPnP**（`py\majing\core\upnp.py`）：路由器外侧是内网地址（如 BUU 10.x）时，被控端自动 AddPortMapping（不需要路由器密码），外侧“IP:端口”随在线表上报；不扫描端口。shang（TP-LINK 后面）上实测：映射 10.11.46.219:23107 → 本机原生 ssh 0.31 秒登录、删映射干净。
-- **主控**：对端上报了 sshd 就并发握手它的各内网地址和映射地址，ed25519 主机公钥对得上才用 → 写进 ~/.ssh/config 第一个地址（User=对方系统账号）+ known_hosts；这次核对不通则中转排第一、旧地址留池；对方关闭/重装 sshd 则删掉。每 5 分钟、对端信息变化或本机换网时重新核对。
-- **服务端**：`deploy\host-sync\host_sync_server.py`（线上文件名 `/opt/vaultsync/vault_sync_server.py`），2026-12-14 经用户授权部署，`TasksMax=512`，备份见 `deploy\host-sync\README.md`。
-- 隔离测试（会话 scratchpad，没入库）：发现 21 项 + 系统 sshd 23 项全过（用本机现成 sshd 当被控核对指纹、写 config/known_hosts、原生 ssh 主机公钥校验通过）。**没验证**：UAC 那一步真机点击、全新安装 OpenSSH、macOS、两台真机互连。
-
-## 状态（2.0.4，2026-11-22 已发布）
-已验证：PPT 真 PowerPoint 导出、格式转换、SSH 管理、安装→运行→卸载、自动更新替换重启、真实资源管理器拖放（框变色、入队正常）、转换历史写入/重启保留、长文件名下布局无横向滚动。
-**没验证**：WPS 引擎、共享本机时有人来连的审批弹窗、SmartScreen 行为、公网访问共享本机（需网关开端口，用户未决定）、码境账号完整授权链路（2026-11-24 起设置页已显示，`SHOW_ACCOUNT`；服务器 device/start 实测可用，网页授权点“授权”这一步还没走过）。
-
-## 平台范围与 macOS 适配（2026-12-10 新增双架构 Intel + Apple Silicon）
-- **同时支持 Windows (x64) 与 macOS (Apple Silicon `arm64` + Intel `x86_64`)**：
-  - macOS 使用两层打包 `toolbox/MajingToolbox-mac.spec` + `toolbox/tools/build_mac.sh` + GitHub Actions `.github/workflows/macos-build.yml`（`macos-15` 构建 `arm64`，`macos-15-intel` 构建 `x86_64`，自动下载对应架构 `rustdesk-1.5.5-{aarch64,x86_64}.dmg` 内置进运行时层，执行 `--strict-selftest` 并产出 `.dmg` + `.sha256`）。
-  - 临时云 Mac 调试一键环境脚本：`toolbox/tools/setup_mac.sh`（自动探测国内镜像、安装 Python 3.11 `.venv`、下载并预解压隔离 `RustDesk.app`）。
-  - **跨平台双向远控（Windows ↔ macOS SSH + 远程桌面）**：
-    - `py/majing/core/rdesk.py`：macOS 隔离 `HOME=~/Library/Application Support/MajingToolbox/rustdesk_home`（配置在 `Library/Preferences/com.carriez.RustDesk/`，不触碰用户原有 RustDesk），首次自动挂载内置 DMG 拷出保留官方签名的 `RustDesk.app`，按需零 root 启动 `RustDesk --server`（等 3s 可选 `ipc_service` 后自动监听 `[::]:21118` 并向 `todesk.zuicat.cn` 注册，Apple Silicon 自动启用 `hevc_videotoolbox` 硬编）；同时开启 `rdesk_local.json`（`0600`）本机回环桥，`RevBridge` 在 macOS 直接绑定 `127.0.0.1:0`；内置 `CGPreflightScreenCaptureAccess` / `AXIsProcessTrusted` 权限检测与一键跳转系统设置。
-    - `py/majing/core/sshhosts.py`：新增 `_SYS_DARWIN`（macOS 系统信息、APFS 真实已用空间）及 `Darwin` OpenSSH 远程桌面分支（优先本机回环桥，回退独立 `RustDesk.app`）；`sshserver.py` 补全 macOS `ipconfig` 内网 IP 获取与 `setsid`+`TIOCSCTTY` `zsh -l` 交互终端；`installer.py` 支持 macOS `LaunchAgent` 开机自启；`App.tsx` / `main.py` / `api.py` 在 macOS 使用原生红绿灯标题栏与深浅色 `NSAppearance`。
-    - **Windows 运行时 ID 保洁**：macOS 专用模块（`AppKit`、`plistlib`）采用 `__import__(...)` 动态导入（并在 `MajingToolbox-mac.spec` 显式列入 `hiddenimports`），确保 `build_payload.py` 扫出的 Windows `runtime.txt` 保持不变，Windows 端继续走轻量负载包增量更新。
-  - **2026-12-10 真机验证（租用云主机 Apple M2 · macOS 27.2.1 `arm64`）**：`build_mac.sh --strict-selftest` 51/51 模块 0 失败并成功产出 `CoderBox-2.0.137-macos-arm64.dmg`（94 MB）；实测 Windows ↔ macOS 双向 SSH、SFTP、交互终端、系统信息与 `__MAJING_RDESK_PREP__` / `rdesk_local.json` 远程桌面全链路通过。
-
-## 码境工具箱 Android 手机端（2026-12-10，目录 `android/`）
-- **定位与架构**：包名 `cn.zuicat.majing`（显示名「码境工具箱」，GPL-3.0），UI 100% 基于 `tiann/KernelSU` Manager 最新架构（Kotlin + Jetpack Compose + Miuix 0.9.5 澎湃液态玻璃默认 + Material 3 Expressive 自由切换 + 完整调色板/莫奈取色/AMOLED/平板 NavigationRail/4 Tab `HorizontalPager`）。不包含 PPT/格式转换/PDF 本地文件处理（保留网页版在线工具入口）。
-- **核心模块**：
-  - **Tab 1 主机**：本机 9 位用户 ID（BouncyCastle Ed25519，与 PC `sharetunnel.py` 算法一致）、多地址局域网优先 + ProxyJump + 通用 Ed25519 密钥 SSH/SFTP/交互终端（`mwiede:jsch` + BouncyCastle）、GPU/系统信息实时采样、共享设备连接（`code.zuicat.cn:41764` `tb-relay`）、**一步到位内置 RustDesk 1.5.5 远程桌面渲染**（Flutter Add-to-App AAR + 官方 `librustdesk.so` + 零依赖 `RdClipboardManager` + `rustls-platform-verifier-0.1.1.aar` + `RDeskBridge` 反向内网桥/AliDNS 直解 `todesk.zuicat.cn`，同时支持手机端被控屏幕共享）。
-  - **Tab 2 实验**：通过 SSH 扫描 Linux+NVIDIA 训练进程与 `/proc` fd，1:1 移植 `logprog.py` 纯规则进度解析（`LogProg.kt`）、日志实时查看、邮件结束提醒订阅（`POST /api/notify/experiment`）及底部栏运行数角标。
-  - **Tab 3 工具**：19 项 Claude 设备安全检测（`DevSecEngine.kt`，含纯 UDP STUN 泄露探测）+ 6 个内置 `OnlineWebActivity` 在线工具卡片。
-  - **Tab 4 设置**：码境账号 Device Flow 登录、**方式 B（零改服务器）PC ↔ 手机端到端加密 SSH 主机与通用密钥同步**（复用 `/toolbox/api/vault`，`schema: "majing-hosts-v1"`，Argon2id `t=3/m=64MiB/p=4` + AES-256-GCM，PC 端实现在 `toolbox/py/majing/core/hostsync.py` + `settings.tsx`；原 PC 密码保险库 `vault.py`/`vsync.py`/`SHOW_VAULT=false` 已正式标记废弃，不再启用维护）。
-- **构建与真机验证**：
-  - 巨型二进制（`android/rustdesk-repo/`、`android/app/src/main/jniLibs/arm64-v8a/*.so`、`*.apk`）均已 `.gitignore` 不入库；重建 RustDesk AAR 见 `android/scripts/build_rustdesk_aar.ps1`；未放 `rustdesk-repo/` 时主工程仍可独立编译通过。
-  - **2026-12-10 已验证**：5/5 Kotlin 单元测试通过（含 PC `hostsync.py` 真实密文向量跨端解密、9 位设备 ID 跨端一致性、BouncyCastle Ed25519 签验、`LogProg` 规则解析、SSH 命令解析）；PC `tsc --noEmit` 与 `py_compile` 0 错；在真机 `PLQ110`（Android 17 / API 37 `arm64-v8a`）ADB 安装并实测 4 个主界面（Miuix 液态玻璃）、内置 `RemoteDesktopActivity`（RustDesk 1.5.5 引擎启动与返回）均 0 崩溃。
+## 测试时要守的
+- **别碰用户正在用的工具箱**：不要用 `FindWindow(标题)` 找窗口；测试实例把 `APPDATA` 指到临时目录、单独的 `WEBVIEW2_USER_DATA_FOLDER`，测完只关自己起的。
+- 别抢用户的鼠标键盘；往 622、worker 桌面注入输入前先截图确认（用户可能正在用）。
+- 不拿真实设备和线上中转做破坏性测试；真服务器上只读，要写就写在自己建的 `/tmp` 临时目录里，测完删掉。
+- 真窗口调试用 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` + CDP。
+- 源码版日志在 `toolbox\logs\debug.log`，已装版在 `%APPDATA%\MajingToolbox\app.log`。
 
 ## 用户偏好
-- 追求界面好看、操作少；文案简短，中文。小功能先做出来给他看。
-- 他自己做真人测试；你要做真机验证时别抢他的鼠标/键盘太久，别留后台进程（测完 kill 自己起的测试实例，别动他正在用的那个）。
-- 不要把他在聊天里贴的密码/密钥写进文件。
-
-## 官网 www.zuicat.cn（2026-12-10，目录 `website\`）
-- 用户要求：www.zuicat.cn **只做官网**，产品级（参考 cc-switch 的 ccswitch.io），不做产品截图而是**可点击的演示**，并且**用现成标杆模板，不自己写组件**。底子是 AstroWind（MIT，Astro 7 + Tailwind 4，许可证在 `website\LICENSE.md`，保留）；只改了配置、导航、Logo、品牌色（深蓝 #172b4c + 天蓝 #5db7fd）、中文字体栈、首页 `src\pages\index.astro`、下载页 `download.astro`、隐私页 `privacy.md`，删掉了博客/定价/示例页。
-- **演示 = 工具箱真实网页界面（mock 数据）**：`npm run build:demo` 把 `toolbox\web` 用 vite 构建到 `website\public\demo\`（已 gitignore，9MB），首页用 iframe（1180×740 按容器宽缩放）嵌入，章节按钮切换 `?page=`，主题跟官网（`&dark=1`）。改了工具箱界面后要重新 `build:demo`。`toolbox\web\src\mock.ts` 里的演示数据已脱敏（IP、用户名、用户 ID 都是虚构的），别再放真实信息，因为它会进公开网站。
-- 下载页：Windows 链接 `/toolbox/MajingToolbox.exe`；版本号/大小/SHA-256/更新说明在页面加载时读 `/toolbox/version.json`；macOS 的 .dmg 链接从 GitHub `releases/latest` 的资产里取（读不到用页面里的兜底版本）。
-- 部署：`website\deploy.sh`（`ssh worker`）——先在服务器 `~` 备份整个 `/var/www/zuicat` 为 `zuicat-www-backup-<时间>.tgz`，再只覆盖官网自己的文件（index.html、download、privacy、demo、_astro、robots、sitemap）。**不动** agg/ me/ pay/ birthday/ assets/ nav.css nav.js（它们还活着，只是首页不再链接）和 nginx。回滚：解开备份的 tgz。2026-12-10 已上线并验证。
-- 本地预览：`npx astro preview` 在这台机器上监听不通，改用 `python -m http.server 4322 --bind 127.0.0.1`（在 `dist\` 里）；截图用 puppeteer-core + Edge（`[class*="intersect"]` 的进入动画要强制显示才拍得全）。
-
-## SSH 编辑器：对齐、预加载、收起按钮、Python 代码语义（2026-12-16）
-- **文件树**：文件夹图标改用 `FolderGlyph`（`ide\file-icon.tsx`，外框和 `FileIcon` 一样 22×20 居中），同一层的文件夹和文件图标左边才对得齐（原来文件夹 17px、文件 22px 居中，差了一截）。
-- **预加载一层**（`explorer.tsx`）：展开着的文件夹里，下一层的子文件夹提前在后台 `ssh_ls` 读好（同时最多 2 个，跳过 node_modules/.git/__pycache__/.venv/site-packages 等；失败静默），点开直接显示；已缓存的文件夹点开时先用缓存、后台再悄悄刷新一次。
-- **收起**：主机列表有收起按钮（`ide\panel-toggle.tsx`，带侧栏的窗口图标），收起成 44px 窄条（**不记住**：2026-12-17 起每次启动都展开，即使退出前收起了——用户要求；旧设置项 `ide.hostlist_open` 已不读不写）。**文件栏没有收起按钮（2026-12-16 用户要求）**，标题改叫「文件」，靠拖分隔条：往左拽到最窄 160 就卡住，再往左拽超过 70px（`COLLAPSE_PULL`）才收起，收起后左边留一个展开图标，也可以从那条分隔条往右拽出来。分隔条（`ide-pane.tsx` 的 `Splitter`）是 VS Code 式的一条细线（2026-12-16，`ide\splitter.tsx`）：可抓取区域仍是 4px 宽，中间画 1px 的 `::before` 线（分隔色），悬停/拖动时变主色并加粗到 2px（MUI sx 里宽度要写 `'1px'`，数字 1 = 100%）；做过三点把手，用户嫌不好看，已去掉。新建文件/文件夹图标是自己画的（`ide\action-icons.tsx`，轮廓 + 右下角带圈加号）。
-- **Python 代码语义（用户要求全部在本机，别做到远端）**：`ide\pysem.ts`（分析器，不依赖 Monaco，离线测试 `cd web; node ../tools/test_pysem.mjs`，13 项）+ `ide\pysem-monaco.ts`（接 Monaco：DefinitionProvider = Ctrl+点击/F12，HoverProvider = 悬停显示签名/文档/类型/定义位置，`registerEditorOpener` 接管跳到别的文件）。分析器自己解析源码（逻辑行、类/函数/变量/导入、docstring），按需用 `api.ssh_read_file` / `api.ssh_ls` 读被导入的模块（按模块缓存 45 秒；已打开标签优先用编辑器里的内容），支持相对导入、`__init__` 重新导出、`from x import *`、继承链、`self.xxx`、参数类型注解、`x = Foo(...)` 推断；第三方库（torch 等）在远端 `sys.path` 里找（`api.ssh_py_paths` → `sshhosts.py_paths`：服务器上只跑一次 `bash -lic python3 -c 'print(sys.path)'`，缓存 10 分钟，是唯一碰服务器的地方）。`editor-panel.tsx` 记跳转来路，**Alt+← / Alt+→** 前后走。做不到的：真正的类型推断（运行时类型、装饰器改写的签名、动态属性），找不到就不显示。没做 TS/JS（Monaco 自带的 TS 语言服务要多打 4MB 进负载包）和“查找所有引用”。mock.ts 里有 model.py / utils.py / semantic_demo.py 三个互相引用的示例文件。**没验证**：真服务器上 `bash -lic` 取 sys.path（conda 环境、带欢迎语的登录脚本）、大项目里的响应速度、打包版 exe。
-- **悬停提示、语义着色、shiki 着色引擎已全部去掉（2026-12-16，用户嫌丑）**：编辑器只留 **Ctrl+点击 / F12 跳转定义** 和 **Alt+← / Alt+→**；代码颜色是 Monaco 自带的 Monarch 语法 + `editor-panel.tsx` 里 `majing-dark`（调亮过的暗色，底色 #282A36）和内置浅色 `vs`。不要再加这几样，除非用户重新提起。`pysem.ts` 里 `analyze()` 仍给跳转用（它也算得出悬停信息，但 UI 不用）。自动保存不显示“正在保存…”提示（只在保存失败时显示错误条）。
-- **文件树比较紧凑（用户要求）**：行高 21、字号 12、文件/文件夹图标 17（`FileIcon` / `FolderGlyph` 有 `size` 参数）、缩进每层 10px、箭头 15px；主机列表收起按钮是小箭头（`panel-toggle.tsx`，朝左收起、朝右展开）。
-- **文件栏拖出来（2026-12-16）**：收起后按住分隔条往右拽，拽出一点就弹出，接着往外拽一路拉宽（`ide-pane.tsx` 的 `exDrag`，用鼠标绝对位置减去面板左边算宽度；`Splitter` 的 `onDragTotal` 第三个参数是鼠标绝对位置）。
-
-## 编辑器设置 + 全局动画（2026-12-16）
-- **设置 → 编辑器 → 编辑器设置**（二级窗口 `components\editor-settings.tsx`）：配色主题（跟随界面/浅色/深色/高对比度）、字号、行高、字体、自动换行、行号、缩略图、空白字符、Tab 宽度、光标样式、平滑滚动、自动保存（开关 + 停手几秒）、恢复默认。存在设置里（键 `ed.xxx`，没设过 = 默认；`ide\editor-prefs.ts` 管读写和默认值），改一项发 `editor:prefs` 事件，打开着的编辑器立刻刷新（`editor-panel.tsx` 的 `applyPrefs`）。关掉自动保存后，关有改动的标签页会先问一句。
-- **去掉的说明文字**：账号卡片里的“SSH 设备已自动三端同步（N 台）”、系统 SSH 卡片里的“工具箱退出后…”和“用户@本机:22 · 只允许密钥登录”（失败/运行异常的提示还在）；SSH 页文件栏里“接入训练监控”图标和 `TrainingSetup` 组件已删。
-- **动画都定义在 `theme.ts` 注入的 CSS 里**（类名：`mj-tab` 编辑器标签、`mj-fade`；`.MuiDialog-paper` / `.MuiAlert-root` 弹出放大；按钮按下回弹；文件树箭头旋转）。**用户明确不要：切页面/子标签的淡入上浮、文件树展开时行从左滑入（2026-12-16 去掉了），别再加。**曲线 `cubic-bezier(.2,.8,.2,1)`，时间 0.12～0.2 秒；系统开了“减少动态效果”全部关掉。**`.MuiBackdrop-root` 的过渡仍然关着**（原生顶栏要和遮罩同一帧压暗，见前面 DWM 那几条），别给遮罩加淡入。
-- **主机列表可以左右拖宽度**（2026-12-16）：`ide\splitter.tsx`（`Splitter`，文件栏和主机列表共用），宽度 190～460，太窄先卡住、再往左拽 70px 才收起，收起后按住往右拽一路拉出；宽度记在 `ide.hostlist_w`。拖的时候不能有宽度过渡（`hostDragging`）。编辑器缩略图默认开。文件树行距 24、字号 12.5、图标 20，行是圆角、选中用主色半透明；全局滚动条改成细的（`theme.ts`）。
-- **暗色开屏时顶栏右上角/空白拖动区色差（2026-12-16 修，2.0.255）**：开屏动画盖着整个页面时底色是 #2E303D，而原生那几块（空白拖动区 + 三个按钮，GDI 画的）一直用顶栏底色 #282A36，所以动画期间顶上露出一条/一块更深的色。现在 `main.py` 显示窗口前设 `api._cap_splash = True`，`_cap_bg()` 在暗色 + 开屏期间返回 #2E303D；前端 `App.tsx` 给开屏加 `leaving` 的同一刻调 `api.win_splash(false)` 换回顶栏色（后端 12 秒兜底定时器也会换回）。**测法**：`scratchpad\splash_test.py`——隔离 APPDATA 启动源码版，按进程树（venv 的 python.exe 会再起子进程，PID 不是同一个）找本进程窗口，每 0.15 秒 PrintWindow 取页面 / 空白区 / 按钮区 / 左上角的像素，开屏期间应全部相同。
-- **开屏淡出那一瞬的色差（2026-12-16 再修，2.0.256）**：上面那版在淡出开始时就把原生块换成顶栏色，但此时网页顶栏还被开屏盖着（淡出 0.28 秒里网页顶栏是“开屏色×不透明度 + 顶栏色”的混合色），原生块先变深就又对不上。现在 `win_splash(x)` 的 x 可以是 0~1 的不透明度：`App.tsx` 在 `leaving` 之后每帧读开屏当前不透明度（`getComputedStyle(el).opacity`，约 30ms 一次）报给后端，`_cap_bg()` 在开屏色和顶栏色之间按同样比例混色；开屏撤掉再调 `win_splash(false)`。真窗口 PrintWindow 每 20ms 采样，淡出期间原生块和网页顶栏只差 1~2 个色阶。
-
-## 更新提示改成“只在版本号处提示”（2026-12-16，2.0.257）
-- 每次启动 2.5 秒后自动检查一次更新（`api._update_loop`）。**发现新版只发 `update:state`（顶栏版本号变成“v2.0.x · 有新版 v2.0.y”的小胶囊），不再弹窗**；点胶囊才弹确认窗（`App.tsx` 的 `updatePrompt`），点“立即更新”才下载安装。用户自己点“检查更新”（`manual=True`）发现新版时仍直接弹窗（`update:prompt` 只在 manual 时发）。macOS/Linux 的整包下载提示同理（`update:state` 的 `download` 状态带 version/url，胶囊点开是 `macRelease` 对话框）。伪造旧版本测试：`MAJING_FAKE_VERSION=1.0.0`，直接 `api.Api.__new__(api.Api)` + 替换 `_emit` 调 `_update_check_run(manual)` 看发出的事件。
-- **设置页的“关于”卡片已删**（版本号、检查更新按钮、macOS 下载页按钮、RustDesk AGPL-3.0 链接都在里面；版本号和检查更新在顶栏右上角，RustDesk 的许可说明文件 `NOTICE-RUSTDESK.txt` 仍随程序打包）。
-
-## 主机同步报 429 的原因（2026-12-16 查到，2.0.258）
-- 设置页曾显示“SSH 设备自动同步失败：同步服务不可用（429）”。**原因**：服务器 nginx 给 `/toolbox/api/vault` 配了 `limit_req_zone $binary_remote_addr zone=vaultsync rate=60r/m`（`burst=20 nodelay`，见 `/etc/nginx/conf.d/vaultsync-limits.conf` 和 `snippets/toolbox.conf`），但 www.zuicat.cn 的请求经隧道进来，nginx 看到的来源 IP 全是 127.0.0.1（error.log 里 307 条限流全是 `client: 127.0.0.1`，每小时 40~70 条），所以**所有用户、所有设备共用一份 60 次/分钟**；设备在线表长轮询（ns=presence）、主机同步轮询/推送（ns=hosts）加起来就容易撞上。nginx 的 429 是 HTML，客户端当成“同步服务不可用”。
-- 已做（客户端）：`hostsync._req` 遇到 429 错开几秒自动重试（最多 4 次，间隔 4/9/14/19 秒 + 随机），设置页不再显示同步状态提示。**没做（服务器侧，要用户授权才能动 nginx）**：把限流 key 换成按用户（`$http_authorization`）或真实来源，或把额度调大；回滚备份见 `deploy\host-sync\README.md`。
-- **服务器限流已改（2026-12-16，用户授权 `ssh worker` 改 nginx）**：`vaultsync-limits.conf` 改成两个区——按来源 IP 兜底 600 次/分钟（burst 100）+ 按 `Authorization` 令牌每设备 90 次/分钟（burst 40），`toolbox.conf` 里 `/toolbox/api/vault` 两个都用。验证：70 个不同令牌各发 1 次全通过；同一令牌 70 次快速请求前 41 次通过。备份和回滚见 `deploy\host-sync\README.md`。**注意**：读 nginx 的 access.log（里面有访客 IP）被权限分类器拦了，查限流只看了 error.log 的统计；来源 IP 为什么是 127.0.0.1（隧道没带 X-Real-IP？）没继续查。
-- **主机卡片收紧（2026-12-16，2.0.259）**：卡片里负载/显存条右边的温度和“显存用量”文字去掉了，只留百分比（悬停提示里还有详情）；左右留白收窄。主机列表**默认宽度 = 能拽到的最小宽度**（`HOST_MIN = 180`，`ssh.tsx`），用户往右拉才变宽，宽度记在 `ide.hostlist_w2`（只在用户拖动后才保存——旧键 `ide.hostlist_w` 曾在启动时被自动写入 257，已弃用）。
-- **主机页头部不再显示小字（2026-12-16，2.0.260）**：主机名旁边原来会出现的灰色小字（`note`：“已打开 xxx 远程桌面”“没能打开 VS Code”等结果提示；`vscNote`：后台装 VS Code Server 的进度）都去掉了，`setNote/setVscNote` 的状态还在、只是头部不渲染。**失败原因因此看不到了**（用户要求，别再加回头部）；以后要提示失败请用别的方式（右上角提示条等）。
-
-## VS Code 打开后 SSH 连不上（2026-12-16，2.0.261）+ 自动切到 VS Code 窗口
-- 症状：msh2（经跳板）在工具箱里一切正常，点“在 VS Code 打开”后 VS Code 弹出来但 Remote-SSH 连不上。**查法**：看 `%APPDATA%\Code\logs\<最新>\window1\exthost\output_logging_*\1-Remote - SSH.log`——里面有 `> 拒绝访问。`，并且连接命令是 `type "C:\Windows\TEMP\vscode-linux-multi-line-command-msh2-….sh" | ssh.exe …`。**原因**：工具箱进程的 `TEMP` 是 `C:\Windows\TEMP`（和前面“提权脚本临时目录”那条同一个来历：进程在非用户环境里被拉起，比如自动更新重启后），`code` 继承了它，Remote-SSH 的脚本写到系统目录、本机再读就拒绝访问；PATH 里还有已不存在的 `_MEIxxxx` 目录（日志里一串 `spawn …\_MEI…\ssh.exe ENOENT`）。系统 ssh 本身连 msh2 是好的（`ssh -v msh2 true` 验证）。
-- **修法**：`winopen.clean_env()` 给启动 `code` 用：去掉 `_PYI*`、PATH 里的 `_MEI` 目录，`TEMP/TMP` 不可用（在 Windows 目录下或写不了）就换成 `%LOCALAPPDATA%\Temp`；`api._open_vscode_run` 用它启动。别的外部程序（系统终端等）如果也遇到相同症状可以复用。
-- **打开后自动切到 VS Code 窗口**：`winopen.focus_vscode(alias, before)`——启动前记下已有的 VS Code 窗口，启动后轮询（最多 30 秒）找标题带 `[SSH: 别名]` 的窗口或新出现的窗口，按一下 Alt（让后台进程能抢前台）+ `SetForegroundWindow`，只切一次。真机验证：新开空 VS Code 窗口 0.8 秒内被切到前台（测试窗口测完关掉了）。**没验证**：msh2 真的连上（要用户点一次）。
-- **缩略图把手（2026-12-16，2.0.262→265）**：用户要的是“缩略图宽度不变，右边那块‘当前位置’把手在垂直方向拉高”。2.0.262 曾用 Monaco 的 `minimap.scale` 放大，结果缩略图变宽，**用户骂了，别再用 scale**。现在 scale 保持 1，把手高度靠 CSS：`theme.ts` 里 `.monaco-editor .minimap-slider{contain:none!important}`（Monaco 给它设了 contain:strict，会裁掉缩放出来的部分）+ `.minimap-slider-horizontal{transform:scaleY(var(--mj-grip,3));transform-origin:50% var(--mj-grip-y)}`。`--mj-grip` 由设置 `ed.minimapGrip`（小 2 / 中 3 / 大 4，默认 3，设置 → 编辑器设置 → 显示 → 缩略图把手高度）经 `editor-panel.tsx` 的 `applyPrefs` 写到编辑器容器上；伸展用 `transform-origin:50% 50%`（以把手中心放大，所以把手中心永远等于真实位置，拖动/点击和鼠标严格同步；2.0.265 曾按滚动位置变伸展方向，结果视觉中心和真实位置错开，用户说“滑块和鼠标不同步”，已去掉，**别再改回去**）。滑块默认隐藏（`showSlider:'mouseover'`），鼠标移到缩略图上才显示。浏览器里量过：宽 45 不变、高 18→54；拖动 64px，把手中心也移动 64px；悬停前 opacity 0、悬停后 1。顶部/底部时把手会有一截伸到缩略图外被裁掉（可接受）。
-
-## 小文件缓存（2026-12-16，2.0.263）
-- `ide\file-cache.ts`：代码/配置这类小文本文件（扩展名白名单，单个 ≤256KB，最多 500 个 / 4000 万字符，LRU）的内容缓存。**点开时有缓存就秒开**（`editor-panel.tsx` 的 `openFile`：先用缓存建模型，再后台 `ssh_read_file` 校对，内容变了且用户没改过就 `setValue` 换成新的，光标/滚动位置保留；`F.applying` 标记防止这次换内容触发自动保存），没缓存就照旧读。来源：打开过的、保存过的（`saveFile` 写缓存）。**2.0.265 起去掉了“展开文件夹时后台预读小文件”（用户嫌效果一般，别加回来）**。删除/重命名/移动时 `dropCached`。验证（浏览器 mock，读一次 150ms）：展开文件夹后点 model.py，50ms 出内容，随后只多一次后台校对读取。
-- **加载圈延迟显示（2026-12-16，2.0.265）**：`ide\delayed.tsx` 的 `Delayed`，子内容挂上 1 秒后才显示；编辑器“正在打开…”转圈（`editor-panel.tsx`，按路径 `key`）和 `preview.tsx` 的 `CenterLoading` 都包了，1 秒内加载完就不闪转圈。
-- **VS Code 安装的锁（2026-12-16，2.0.266）**：以前 `api._vsc_lock` 是全局锁，点“在 VSCode 打开”一台没装服务端的 Windows 主机（要下 170MB 的 win32 包 + 上传，约 2 分钟），期间点别的主机（哪怕服务端早装好）都排队转圈（用户踩到：622 装包时 msh2/msh3 一直转）。现在 `api._vsc_lock` 是 `nullcontext`，真正的锁在 `vscserver._lock_for(kind)`，只包“下载+上传+解压”那段，按 linux / win 分两把；已装好的主机不经过锁，排队时界面显示“另一台主机正在安装…”（step=`wait`）。**没验证**：真机两台同时装。
-- **“在 VSCode 打开”的进度条（2026-12-16，2.0.268）**：点按钮后主机头部下面出现一条进度条（和远程桌面准备那条同款，`ssh.tsx` 的 `vscProg`/`vscBusy`），文字 + 百分比；各步骤折成一条 0~100%（检查 0–8 → 下载 8–55 → 上传 55–88 → 解压 88–94 → 确认 94–98 → 打开 100，只增不减），没装服务端时下载/上传/解压几步统一写成“正在安装 VSCode Server：…”；已装好的主机只会很快走过 检查→确认→打开。后台自动装（`auto`）仍只写 `vscNote`，不出进度条。头部那行小字依旧不显示（用户要求），进度条是点按钮才有的。浏览器 mock 里按真实步骤名模拟过一遍。
-- **拖到根文件夹（2026-12-16，2.0.268）**：用户从子文件夹往根文件夹拖，“拽不出来”——以前只有落在某一行（文件夹/文件/根标题）上才算目标，松在文件树下面的空白处没有目标。现在 `explorer.tsx` 的 `dirAt`：松在树下方空白（滚动区 `data-exblank`）= 移到根文件夹，拖动时根标题行会高亮。浏览器 mock 里验证：configs/warmup.yaml 拖到空白处后出现在根层。拖出窗口外下载（`api.ssh_drag`）的前端是接着的，**真窗口里按住左键拖出窗口时页面收不收得到 mousemove 没测成**（测试脚本在会话里缺 websocket 模块，`.venv` 里要 `pip install websocket-client` 才能跑）。
-- **终端收起时和状态栏合成一行（2026-12-16，2.0.269）**：终端面板收起后不再多出一条 30px 的“终端 ^”标题行；`ide-pane.tsx` 里终端区 `flexBasis` 收成 0（带 `overflow:hidden`），展开箭头挪到编辑器底部状态栏（路径/行列/系统信息那一行）的最右边（`editor-panel.tsx`，props `dockOpen/onOpenDock`，提示“展开终端”），箭头所在盒子宽度 0→26px 过渡，左边的文字跟着平滑往左挪。高度过渡只在展开/收起的 300ms 内开（`dockAnim`），拖分隔条时不能有过渡，否则跟手滞后。状态栏文字区 `flex:1;minWidth:0;overflow:hidden`，窄窗口时被裁掉的是文字而不是箭头。浏览器里验证：收起后一行、箭头在最右，点箭头展开恢复。
-- **F11 全屏（2026-12-16，2.0.270）**：`App.tsx` 在 window 捕获阶段监听 F11（终端/编辑器抢不走），调 `api.win_fs()` 取当前状态再 `api.win_fullscreen(!cur)`——和远程桌面全屏**共用同一套后端**（`api.win_fullscreen`：去掉窗口边框样式、清掉标题栏挖孔、铺满整块显示器含任务栏；退出时按进入前的最大化/位置/样式还原，`_apply_caption_hole` 在 `_fs_on` 时直接不挖孔）。全屏时顶栏右边那块原生按钮区让给网页：`pr` 去掉预留、右侧出现“退出全屏（F11）”按钮；窗口大小变化（resize）时重新同步一次 `win_fs`（远程桌面退出全屏也会改状态）。远程桌面自己全屏时在 `<html data-rd-fs>` 上打标记，此时 F11 不处理，免得抢状态（`remote-desktop-pane.tsx`）。mock 里 `win_fs/win_fullscreen` 用 `window.__mockFs` 模拟，浏览器里发 F11 键盘事件验证过开/关/远控时跳过。真窗口验证过（隔离实例 + CDP 发 F11：最大化状态下进入全屏=铺满显示器含任务栏、出现退出按钮，再按 F11 精准还原到最大化矩形、按钮消失）。**没验证**：顶栏在全屏里拖动/双击的表现、打包版 exe。
-- **F11 进入全屏不再闪（2026-12-17，2.0.271）**：用户反馈进入全屏时布局大幅闪一下。真窗口 2ms 间隔采样窗口矩形：原来从最大化进入全屏是 最大化 → `SW_RESTORE` 缩回普通大小（界面按小窗口重排）→ 多出 26px 高度抖动 → 全屏，三步约 40ms。现在 `win_fullscreen` 进入时**不再 SW_RESTORE**：`_fs_on` 先置位，`WM_GETMINMAXINFO` 钩子就放行整块显示器大小，最大化状态下直接 `SetWindowPos` 铺满，一步到位（最大化/普通两种起始状态都实测只有一次矩形跳变，退出也是一步）。以后改全屏别再加会改变窗口状态的中间步骤；测法：`fs_test2.py` 那种 CDP 发 F11 + 线程 2ms 轮询 `GetWindowRect/IsZoomed` 看变化序列。
-- **编辑器默认设置改成用户当前的配置（2026-12-17，2.0.272）**：`editor-prefs.ts` 的 `PREF_DEFAULTS`：字号 17（窄预览 compact 未设过仍是 13）、缩略图把手高度 小（`minimapGrip: 2`，CSS 兜底值也是 2）、自动保存停手 0.5 秒；其余（跟随界面主题、行高标准 1.6、自动换行默认、行号/缩略图开、空白字符选中时、Tab 4、竖线光标、平滑滚动、自动保存开）本来就是默认。用户没动过的项会跟着新默认走，动过的保留自己的值，“恢复默认”回到这一组。
+- 追求界面好看、操作少；文案简短，中文。小功能先做出来给他看，他自己做真人测试。
+- 不要把他在聊天里贴的密码、密钥写进任何文件。

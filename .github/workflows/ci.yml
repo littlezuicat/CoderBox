@@ -7,6 +7,7 @@ on:
       - 'toolbox/py/**'
       - 'toolbox/web/**'
       - 'toolbox/tools/**'
+      - 'toolbox/tests/**'
       - 'toolbox/requirements*.txt'
       - '.github/workflows/ci.yml'
   pull_request:
@@ -34,6 +35,8 @@ jobs:
           npm ci
           npx tsc --noEmit -p .
           npm run build
+          node ../tests/web.test.mjs
+          node ../tools/test_pysem.mjs
 
   py-check:
     name: Python 语法与离线单测
@@ -45,8 +48,12 @@ jobs:
           python-version: '3.11'
       - name: 编译检查全部 Python 源码
         run: python -m compileall -q toolbox/py toolbox/tools
-      - name: 运行 logprog 离线单测
-        run: python toolbox/tools/test_logprog.py
+      - name: 接口类型是否最新
+        run: python toolbox/tools/gen_api_types.py --check
+      - name: 离线测试
+        run: |
+          pip install -q paramiko requests cryptography PyYAML
+          python toolbox/tools/run_tests.py
       - name: 统计待适配 macOS 的顶层 Windows 依赖
         run: |
           python - <<'PY'

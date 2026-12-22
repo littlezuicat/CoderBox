@@ -136,9 +136,9 @@ coderland fs archive gpu4 /data/out --tgz     coderland fs extract gpu4 /data/in
 ```
 coderland sysinfo gpu4 --json        # CPU 型号/核数/占用、内存、磁盘
 coderland gpu --json                 # 所有在线主机的每张卡：利用率、显存、温度（现采一次）
-coderland exp list --running --json  # 工具箱自动记录的实验：进度、预计结束、命令、日志路径
-coderland exp show fc55              # 编号写前几位就行
-coderland exp log fc55 -n 100        # 实验日志最后 100 行
+coderland exp list --json            # 现场看各主机上正在跑的训练：进度、预计结束、命令、日志路径
+coderland exp show gpu4:12345         # 编号 = 主机:进程号
+coderland exp log gpu4:12345 -n 100   # 日志最后 100 行
 ```
 - `exp` 数据来自工具箱后台每分钟的自动扫描，所以**工具箱要在运行**（最小化到托盘也行）。它只读：订阅邮件通知、删除记录请在界面里点。
 - `gpu` 不写主机 = 所有“上次连得通”的主机；没有 NVIDIA 显卡的会标出来。

@@ -19,7 +19,7 @@ from majing.core.sshconf import (  # noqa: F401
     _load_pw, _load_temp_shares, _norm_addrs, _old_pw_path, _patch_paramiko_names, _pool_path, _probe_server_key, _put_status, _pw_path,
     _read_lines, _save_host_meta, _save_temp_shares, _set_key, _status_path, _store_pool, _store_pw, _temp_shares_path, _unique_alias,
     _unquote, _write_lines, clear_password, export_share_hosts, get_password, import_shared_hosts, is_internal, is_temp_share, key_path,
-    list_hosts, load_status, mark_temp_share, save_host, set_identity, set_pinned, set_remark,
+    list_hosts, load_os, load_status, mark_temp_share, put_os, save_host, set_identity, set_pinned, set_remark,
     ssh_dir, unmark_temp_share)
 from majing.core.sshconn import (  # noqa: F401
     AuthError, BlockedError, JumpError, NeedLoginError, RELAY_ASK_PREFIX, RELAY_ASK_PW_PREFIX, RELAY_CHK_PREFIX, RELAY_TOKEN_PREFIX, _JUMPING, _OS_CACHE,
@@ -51,7 +51,7 @@ from majing.core.sshfs import (  # noqa: F401
     fs_read_text, fs_remove_path, fs_rename, fs_rename_path, fs_restore, fs_rm_paths, fs_rmdir, fs_search_files, fs_search_text,
     fs_stat, fs_trash, fs_write_bytes, fs_write_text, upload)
 from majing.core.sshsys import (  # noqa: F401
-    CONTAINER_DISK_BYTES, CONTAINER_GPU_DISK_BYTES, _SYS_DARWIN, _SYS_LINUX, _SYS_WIN, _fnum, _num_or, sysinfo)
+    CONTAINER_DISK_BYTES, CONTAINER_GPU_DISK_BYTES, _SYS_DARWIN, _SYS_LINUX, _SYS_WIN, _fnum, _num_or, os_brief, sysinfo)
 from majing.core.sshshare import (  # noqa: F401
     _SHARE_FINISH_LOCK, _SHARE_WAITS, _SHARE_WAIT_LOCK, _query_share_mode, _remove_pub_fallback, cancel_share_connect, cleanup_temp_shares, connect_share, disconnect_temp_share)
 

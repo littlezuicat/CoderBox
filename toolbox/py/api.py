@@ -1890,6 +1890,9 @@ class Api:
                 devdisco.annotate_hosts(hosts)               # self_host：本机自己（不显示）；same_account：同账号设备（置顶+徽标）
             except Exception as e:                           # noqa: BLE001
                 logging.getLogger("majing.ssh").warning("主机列表标注失败：%s", e)
+            known = sshhosts.load_os()
+            for h in hosts:
+                h["os"] = known.get(h["alias"])              # {family, name}；没认出来过是 None
             return {"ok": True, "hosts": hosts, "key": sshhosts.key_status(), "status": sshhosts.load_status(),
                     "config": os.path.join(sshhosts.ssh_dir(), "config")}
         except Exception as e:

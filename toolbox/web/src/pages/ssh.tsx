@@ -26,7 +26,6 @@ import { HostManageDialogs, useHostManage } from './ssh/host-manage'
 import { useDesktop } from './ssh/use-desktop'
 import { ViewSwitch } from './ssh/view-switch'
 import { useCheckLoop, useHostCheck } from './ssh/use-host-check'
-import { type Goto, WS } from '../ide/workspace'
 
 export default function SshPage({ active, initialHost = '', initialFile }: { active?: boolean; initialHost?: string; initialFile?: string }) {
   const dark = useTheme().palette.mode === 'dark'
@@ -76,16 +75,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
   useEvent('ssh:keyauto', (e: any) => { if (e?.ok && e?.alias) { load().then(() => checkOne(e.alias)) } })
   useEffect(() => { api.share_info().then(setShare) }, [])
   useEffect(() => { if (sel) setIdeHosts((l) => (l.includes(sel) ? l : [...l, sel])) }, [sel])
-  useEffect(() => { WS.host = sel; if (sel && !preview) putSetting('ide.last_host', sel) }, [sel])
-  // 快速跳转（Ctrl+K）：切主机，顺便打开文件 / 终端 / 远程桌面 / VS Code
-  const [gotos, setGotos] = useState<Record<string, Goto>>({})
-  useEvent('ssh:goto', (g: Goto) => {
-    setSel(g.alias)
-    if (g.path || g.term) { setDeskView((m) => ({ ...m, [g.alias]: false })); setGotos((m) => ({ ...m, [g.alias]: { ...g } })) }
-    if (g.desktop && !deskView[g.alias]) void openDesktop(g.alias)
-    if (g.vscode) void openVscode(g.alias)
-  })
-
+  useEffect(() => { if (sel && !preview) putSetting('ide.last_host', sel) }, [sel])
   // ---- 用 VS Code 打开
   const [vscProg, setVscProg] = useState<Record<string, { pct: number; text: string }>>({})      // 点“在 VSCode 打开”后的进度（含需要时安装 VSCode Server）
   const [vscBusy, setVscBusy] = useState<Record<string, boolean>>({})      // 正在“准备环境并用 VS Code 打开”的主机
@@ -221,7 +211,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
             <Box sx={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
               {ideHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => (
                 <IdePane key={a} alias={a} active={!!active && a === sel && (!deskView[a] || !!deskClosing[a])} dark={dark} info={a === sel ? sysInfo : null}
-                  preview={preview} initialFile={a === initialHost ? initialFile : undefined} goto={gotos[a]}
+                  preview={preview} initialFile={a === initialHost ? initialFile : undefined}
                   renderTerm={(v, collapse, tabsSlot, req) => <TermPane alias={a} active={v} onResult={paneResult} onEmpty={collapse} tabsSlot={tabsSlot} req={req} />}
                   onResult={(al, ok, conn, e) => paneResult(al, ok, conn, e)} />
               ))}

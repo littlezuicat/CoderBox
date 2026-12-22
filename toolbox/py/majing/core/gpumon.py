@@ -44,6 +44,7 @@ class Monitor:
         self.emit = lambda t, d=None: None
         self.samples = {}                  # alias -> 最近一次采样
         self.os = {}                       # alias -> "linux"/"windows"
+        self._os_seen = {}                 # alias -> 认过系统的那条连接（换了连接再认一次，别名可能换成了另一台机器）
         self.nogpu = {}                    # alias -> 到期时间
         self._misses = {}                  # alias -> 认出过显卡之后，连着几次没查到
         self._lock = threading.RLock()
@@ -78,6 +79,19 @@ class Monitor:
                 self._busy = False
         return True
 
+    def _learn_os(self, alias, c):
+        """顺手认一下操作系统给主机卡片用：借采样这条现成的连接，每条连接只认一次。"""
+        if self._os_seen.get(alias) == id(c):
+            return
+        self._os_seen[alias] = id(c)
+        try:
+            info = sshhosts.os_brief(c)
+            if info and sshhosts.put_os(alias, info):
+                log.info("主机 %s 的系统：%s", alias, info["name"])
+                self.emit("hosts:os", {"alias": alias, "os": info})
+        except Exception as e:                               # noqa: BLE001
+            log.info("认不出 %s 的系统：%s", alias, e)
+
     def poll_one(self, alias):
         now = time.time()
         if self.nogpu.get(alias, 0) > now:
@@ -89,6 +103,7 @@ class Monitor:
                 log.info("采样 %s 第一次连接失败（%s），重试一次", alias, e)
                 time.sleep(1.5)
                 c = sshhosts.exec_client(alias)
+            self._learn_os(alias, c)
             sysname = self.os.get(alias)
             if sysname is None:
                 sysname = "windows" if sshhosts.detect_os(c) == "Windows" else "linux"

@@ -11,7 +11,6 @@ import PanelToggleButton from './panel-toggle'
 import { Splitter } from './splitter'
 import type { OpenReq } from './editor-panel'
 import SearchPanel from './search-panel'
-import type { Goto } from './workspace'
 
 const EditorPanel = lazy(() => import('./editor-panel'))           // Monaco 比较大，用到时才加载
 
@@ -21,8 +20,8 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 
 const MIN_EX = 160, MAX_EX = 520, COLLAPSE_PULL = 70      // 文件栏最窄 160；再往左拽超过 70 像素才收起（中间是“卡住”的手感）
 
-export default function IdePane({ alias, active, dark, info, preview = false, initialFile, goto, renderTerm, onResult }: {
-  alias: string; active: boolean; dark: boolean; info?: SysInfo | null; preview?: boolean; initialFile?: string; goto?: Goto | null
+export default function IdePane({ alias, active, dark, info, preview = false, initialFile, renderTerm, onResult }: {
+  alias: string; active: boolean; dark: boolean; info?: SysInfo | null; preview?: boolean; initialFile?: string
   renderTerm: (visible: boolean, collapse: () => void, tabsSlot: HTMLElement | null, req: { dir: string; n: number } | null) => React.ReactNode; onResult?: (alias: string, ok: boolean, conn: boolean, err?: string) => void
 }) {
   const [exW, setExW] = useState(preview ? 164 : 250)
@@ -52,12 +51,6 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
   }
 
   const openAt = (path: string, line?: number, col?: number, len?: number) => setReq({ path, line, col, len, n: ++n.current })
-  // 快速跳转（Ctrl+K）要求打开某个文件，或新开一个终端
-  useEffect(() => {
-    if (!goto) return
-    if (goto.path) openAt(goto.path, goto.line)
-    if (goto.term) { setDockOpen(true); setTermReq({ dir: '', n: ++nt.current }) }
-  }, [goto])
   const [searching, setSearching] = useState(0)             // 0 = 文件树；大于 0 = 搜索面板（每次按快捷键加一，让输入框重新获得焦点）
   const openSearch = () => { exOpenRef.current = true; setExOpen(true); setSearching((v) => v + 1) }
   useEffect(() => {

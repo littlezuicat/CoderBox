@@ -134,7 +134,7 @@ class Merge(unittest.TestCase):
         self.assertEqual(hs.sshhosts._load_pw(), {"a": "p1"})
         self.assertFalse(self.hosts()["a"]["common_key"])                  # 还没配：连上后由 _auto_setup_key 来
         self.assertFalse(os.path.exists(hs.sshhosts.key_path()))
-        self.assertFalse(os.path.isdir(hs.sshhosts.shared_keys_dir()))
+        self.assertEqual(self.hosts()["a"]["identity"], "")
 
     def test_existing_key_untouched_and_binding_kept(self):
         kp = hs.sshhosts.key_path()

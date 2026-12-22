@@ -86,11 +86,30 @@ class ImportTest(Base):
         self.assertEqual((r["added"], r["failed"]), (["ok"], ["a", "b", "c", "d", "e", "f"]))
         self.assertNotIn("calc", self.read("config"))
 
-    def test_handwritten_host_gets_no_key(self):
+    def test_incoming_private_key_is_ignored(self):
+        """旧版对方还会带私钥来：不用、不落盘。"""
         with open(os.path.join(sshconf.ssh_dir(), "config"), "w", encoding="utf-8") as f:
             f.write("Host hand\n    HostName 1.1.1.1\n    User root\n")
-        sshconf.import_shared_hosts([shared(host="1.1.1.1", password="", private_key_pem="-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----")], "bob")
+        pem = "-----BEGIN PRIVATE KEY-----\nLEAK\n-----END PRIVATE KEY-----"
+        r = sshconf.import_shared_hosts([shared(host="1.1.1.1", password="", private_key_pem=pem), shared("new", "10.0.0.7", private_key_pem=pem)], "bob")
+        self.assertEqual(r["added"], ["new"])
         self.assertNotIn("Identit", self.read("config"))
+        for root, _, names in os.walk(sshconf.ssh_dir()):
+            for n in names:
+                with open(os.path.join(root, n), encoding="utf-8") as f:
+                    self.assertNotIn("LEAK", f.read(), n)
+
+
+class ExportTest(Base):
+    def test_password_only(self):
+        with open(sshconf.key_path(), "w", encoding="utf-8") as f:
+            f.write("-----BEGIN OPENSSH PRIVATE KEY-----\nMYKEY\n-----END OPENSSH PRIVATE KEY-----")
+        self.assertTrue(sshconf.key_path().startswith(sshconf.ssh_dir()))
+        sshconf.save_host({"alias": "jump", "host": "10.0.0.1", "port": 22, "user": "root", "password": "pj", "identity": sshconf.key_path()})
+        sshconf.save_host({"alias": "gpu", "host": "10.0.0.9", "port": 22, "user": "root", "password": "pg", "identity": sshconf.key_path(), "jump": "jump"})
+        out = sshconf.export_share_hosts(["gpu"])
+        self.assertEqual([(h["alias"], h["password"], h["jump"]) for h in out], [("jump", "pj", ""), ("gpu", "pg", "jump")])
+        self.assertNotIn("PRIVATE KEY", repr(out))
 
 
 class TakeTest(Base):
@@ -102,6 +121,9 @@ class TakeTest(Base):
         a = self.api = api.Api.__new__(api.Api)
         a._share_in_lock = mock.MagicMock()
         a._ui_visible = lambda: True
+        self.keyed = []
+        a._auto_setup_key = lambda al: self.keyed.append(al)
+        a._thread = lambda fn, *args: fn(*args)
         a._emit = lambda t, d=None: self.events.append((t, d))
         for obj, name, val in ((devdisco, "hostshare_req", lambda body, timeout=0: self.replies.pop(0)), (api.time, "sleep", lambda s: None),
                                (hostsync, "mark_host_updated", lambda al: None), (hostsync.monitor, "trigger_now", lambda: None)):
@@ -119,6 +141,12 @@ class TakeTest(Base):
         self.assertEqual(self.take({"ok": True, "offer": self.offer}), ["hosts:synced", "hostshare:added"])
         self.assertEqual(self.events[-1][1], {"from": "Bob", "error": "", "added": 1, "merged": 0, "skipped": 0, "failed": 0})
         self.assertIn("gpu", self.hosts())
+        self.assertEqual(self.keyed, ["gpu"], "收到就用密码去配自己的密钥")
+
+    def test_no_password_no_key_setup(self):
+        self.offer["hosts"] = [shared(password="")]
+        self.take({"ok": True, "offer": self.offer})
+        self.assertEqual(self.keyed, [])
 
     def test_other_device_took_it(self):
         self.assertEqual(self.take({"ok": False, "gone": True, "error": "已处理"}), [])

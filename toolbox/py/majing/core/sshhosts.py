@@ -19,7 +19,7 @@ from majing.core.sshconf import (  # noqa: F401
     _load_pw, _load_temp_shares, _norm_addrs, _old_pw_path, _patch_paramiko_names, _pool_path, _probe_server_key, _put_status, _pw_path,
     _read_lines, _save_host_meta, _save_temp_shares, _set_key, _status_path, _store_pool, _store_pw, _temp_shares_path, _unique_alias,
     _unquote, _write_lines, clear_password, export_share_hosts, get_password, import_shared_hosts, is_internal, is_temp_share, key_path,
-    list_hosts, load_status, mark_temp_share, save_host, save_shared_key_pem, set_identity, set_pinned, set_remark, shared_keys_dir,
+    list_hosts, load_status, mark_temp_share, save_host, set_identity, set_pinned, set_remark,
     ssh_dir, unmark_temp_share)
 from majing.core.sshconn import (  # noqa: F401
     AuthError, BlockedError, JumpError, NeedLoginError, RELAY_ASK_PREFIX, RELAY_ASK_PW_PREFIX, RELAY_CHK_PREFIX, RELAY_TOKEN_PREFIX, _JUMPING, _OS_CACHE,

@@ -1,114 +1,98 @@
 # -*- coding: utf-8 -*-
-"""coderland exp：实验记录（只读）。数据来自工具箱后台每分钟的自动扫描（%APPDATA%\\MajingToolbox\\experiments.json）。
-为什么只读：这份记录同时被运行中的工具箱界面读写，命令行再去改会互相覆盖；订阅邮件、删除记录请在界面里点。"""
+"""coderland exp：现场查看各台主机上正在跑的训练（只读）。每次都真的去主机上看，不依赖工具箱在不在运行，也不存历史。"""
+import shlex
 import time
 
 from majing.cli.base import CliError, clean_text, dur_h, kv, table, time_h
 
 
-def _items():
-    from majing.core import expmon
-    expmon.monitor._load()
-    return expmon.monitor.items, expmon.monitor.hosts
+def _online():
+    from majing.core import sshhosts
+    st = sshhosts.load_status()
+    return [h["alias"] for h in sshhosts.list_hosts() if (st.get(h["alias"]) or {}).get("ok")]
 
 
-def _status_word(r):
-    return {"running": "运行中", "done": "已完成", "failed": "出错", "stopped": "中途退出"}.get(r.get("status"), r.get("status") or "?")
-
-
-def _pub(r):
-    return {"id": r["id"], "host": r.get("alias"), "name": r.get("name"), "status": r.get("status"), "stage": r.get("stage"), "progress": r.get("frac"),
-            "label": r.get("label"), "gpus": r.get("gpus"), "gpu_model": r.get("gpu_model"), "start": r.get("start"), "end": r.get("end"),
-            "eta": r.get("eta_ts"), "note": r.get("note"), "cmd": r.get("cmd"), "cwd": r.get("cwd"), "log": r.get("log"), "error": r.get("error"),
-            "last_line": r.get("last_line"), "metrics": r.get("metrics") or {}, "user": r.get("user")}
-
-
-def _pick(items, rid):
-    hit = [r for r in items if r["id"] == rid or r["id"].startswith(rid)]
+def _pick(rid):
+    from majing.core import sshhosts, trainscan
+    host, _, pid = rid.rpartition(":")
+    if not host or not pid.isdigit():
+        raise CliError("E_USAGE", "编号 %s 格式不对。" % rid, "编号是 主机:进程号，运行 coderland exp list 查看（第一列）。")
+    if host not in [h["alias"] for h in sshhosts.list_hosts()]:
+        raise CliError("E_NOT_FOUND", "没有叫 %s 的主机。" % host, "运行 coderland hosts list 查看主机。")
+    try:
+        rows = trainscan.scan(host)
+    except ConnectionError as e:
+        raise CliError("E_CONNECT", str(e), "运行 coderland hosts check %s 看主机在不在线。" % host)
+    hit = next((r for r in rows if r["id"] == rid), None)
     if not hit:
-        raise CliError("E_NOT_FOUND", "没有编号为 %s 的实验记录。" % rid, "运行 coderland exp list 查看编号（第一列）。")
-    if len(hit) > 1:
-        raise CliError("E_USAGE", "编号 %s 匹配到多条记录，请写得更完整一些。" % rid)
-    return hit[0]
+        raise CliError("E_NOT_FOUND", "%s 上没有进程号 %s 的训练，可能已经结束了。" % (host, pid), "运行 coderland exp list --host %s 看现在在跑的。" % host)
+    return hit
+
+
+def _pct(r):
+    return "%d%%" % round(r["progress"] * 100) if isinstance(r["progress"], (int, float)) else "-"
 
 
 def cmd_list(ctx, a):
-    items, _hosts = _items()
-    rows = list(items)
-    if a.running:
-        rows = [r for r in rows if r.get("status") == "running"]
-    if a.ended:
-        rows = [r for r in rows if r.get("status") != "running"]
-    if a.host:
-        rows = [r for r in rows if r.get("alias") == a.host]
-    rows.sort(key=lambda r: -(float(r.get("start") or 0)))
-    rows = rows[:a.limit]
-    pub = [_pub(r) for r in rows]
-    last = 0
-    try:
-        from majing.core import expmon
-        last = expmon.monitor.last_poll
-    except Exception:                                        # noqa: BLE001
-        pass
+    from majing.core import trainscan
+    hosts = [a.host] if a.host else _online()
+    rows, errs = trainscan.scan_many(hosts)
+    if a.host and errs:
+        raise CliError("E_CONNECT", errs[a.host], "运行 coderland hosts check %s 看主机在不在线。" % a.host)
 
     def text():
-        t = table([{"id": p["id"], "host": p["host"], "st": ("运行中" if p["status"] == "running" else _status_word(p)), "pr": ("%d%%" % round(p["progress"] * 100)) if isinstance(p["progress"], (int, float)) else "-",
-                    "name": (p["name"] or "")[:48], "start": time_h(p["start"]), "eta": time_h(p["eta"]) if (p["status"] == "running" and p["eta"]) else (time_h(p["end"]) if p["end"] else "")} for p in pub],
-                   [("id", "编号"), ("host", "主机"), ("st", "状态"), ("pr", "进度"), ("name", "实验"), ("start", "开始"), ("eta", "预计结束/结束")])
-        return t + "\n\n共 %d 条。数据来自工具箱后台的自动扫描（需工具箱在运行；最近一次扫描：%s）。" % (len(pub), time_h(last) if last else "未知")
-    ctx.out({"count": len(pub), "last_poll": last, "experiments": pub}, text)
+        t = table([{"id": r["id"], "gpu": ",".join(map(str, r["gpus"])) or "?", "pr": _pct(r), "label": r["label"], "name": (r["name"] or "")[:48],
+                    "start": time_h(r["start"]), "eta": time_h(r["eta"]) if r["eta"] else ""} for r in rows],
+                  [("id", "编号"), ("gpu", "显卡"), ("pr", "进度"), ("label", "当前"), ("name", "训练"), ("start", "开始"), ("eta", "预计结束")])
+        tail = "\n\n现场查了 %d 台主机，%d 个训练在跑。" % (len(hosts), len(rows))
+        return t + tail + ("".join("\n没查成 %s：%s" % kv_ for kv_ in errs.items()))
+    ctx.out({"count": len(rows), "scanned_at": int(time.time()), "hosts": hosts, "errors": errs, "experiments": rows}, text)
 
 
 def cmd_show(ctx, a):
-    items, _ = _items()
-    r = _pick(items, a.id)
-    p = _pub(r)
-    ctx.out({"experiment": p}, lambda: kv([
-        ("编号", p["id"]), ("主机", p["host"]), ("状态", _status_word(r) + ((" · " + p["stage"]) if p["stage"] else "")), ("实验", p["name"]), ("说明", p["note"]),
-        ("进度", ("%d%%  %s" % (round(p["progress"] * 100), p["label"] or "")) if isinstance(p["progress"], (int, float)) else (p["label"] or "没认出进度")),
-        ("显卡", "%s %s" % (p["gpus"], p["gpu_model"] or "")), ("开始", time_h(p["start"])), ("结束/预计", time_h(p["end"]) if p["end"] else (time_h(p["eta"]) if p["eta"] else "")),
-        ("已运行", dur_h((p["end"] or time.time()) - float(p["start"])) if p["start"] else ""), ("命令", p["cmd"]), ("目录", p["cwd"]), ("日志", p["log"]), ("最后一行", p["last_line"]),
-        ("指标", "  ".join("%s=%s" % kv_ for kv_ in (p["metrics"] or {}).items())), ("报错", p["error"])]))
+    r = _pick(a.id)
+    ctx.out({"experiment": r}, lambda: kv([
+        ("编号", r["id"]), ("训练", r["name"]), ("进度", ("%s  %s" % (_pct(r), r["label"])) if r["progress"] is not None else "没认出进度"),
+        ("显卡", "%s %s" % (r["gpus"], r["gpu_model"] or "")), ("用户", r["user"]), ("开始", time_h(r["start"])), ("已运行", dur_h(time.time() - r["start"]) if r["start"] else ""),
+        ("预计结束", time_h(r["eta"]) if r["eta"] else ""), ("命令", r["cmd"]), ("目录", r["cwd"]), ("日志", r["log"])]))
 
 
 def cmd_log(ctx, a):
-    from majing.core import expmon
-    items, _ = _items()
-    r = _pick(items, a.id)
-    if not r.get("log"):
-        raise CliError("E_NOT_FOUND", "这个实验没有找到日志文件。", "它可能是直接输出到终端的；看 coderland exp show %s 里的目录，再用 coderland fs find/grep 找。" % r["id"])
-    res = expmon.monitor.tail_log(r["id"], a.lines)
-    if not res.get("ok"):
-        raise CliError("E_CONNECT" if "连不上" in str(res.get("error")) else "E_REMOTE", str(res.get("error")), "运行 coderland hosts check %s 看主机在不在线。" % r.get("alias"))
-    ctx.out({"id": r["id"], "host": r.get("alias"), "path": res["path"], "text": res["text"]}, clean_text(res["text"]))
+    from majing.core import logprog, sshhosts
+    r = _pick(a.id)
+    if not r["log"]:
+        raise CliError("E_NOT_FOUND", "这个训练没有把输出写到文件里。", "它可能直接输出到终端；看 coderland exp show %s 里的目录，再用 coderland fs find 找。" % r["id"])
+    code, out, err = sshhosts._run(sshhosts.exec_client(r["host"]), "tail -c 400000 -- %s | tr '\\r' '\\n' | tail -n %d" % (shlex.quote(r["log"]), max(1, a.lines)), 20)
+    if code:
+        raise CliError("E_REMOTE", "读不了日志：%s" % (err.strip() or code), "路径：%s" % r["log"])
+    txt = logprog._clean(out)
+    ctx.out({"id": r["id"], "host": r["host"], "path": r["log"], "text": txt}, clean_text(txt))
 
 
 def register(sub, parent, Fmt):
-    e = sub.add_parser("exp", help="实验记录（只读）：list / show / log", formatter_class=Fmt, parents=[parent],
-                       description="查看工具箱自动记录的深度学习实验（各台 Linux+NVIDIA 主机上占显存的训练进程，不调用任何模型，从日志里算进度和预计结束时间）。\n"
-                                   "数据来自工具箱后台每分钟的自动扫描，所以工具箱要在运行（最小化到托盘也行）；这里只读，订阅邮件通知、删除记录请在工具箱界面里操作。",
-                       epilog="示例：\n  coderland exp list --running\n  coderland exp show fc55ab32\n  coderland exp log fc55ab32 --lines 100\n")
+    e = sub.add_parser("exp", help="正在跑的训练（只读）：list / show / log", formatter_class=Fmt, parents=[parent],
+                       description="现场查看各台 Linux+NVIDIA 主机上正在占用显卡的训练：进度、预计结束、命令、日志路径（从日志、配置和 W&B 本地文件里算，不调用任何模型）。\n"
+                                   "每次都真的连到主机上看，工具箱不用开着；只显示正在跑的，不保存历史。",
+                       epilog="示例：\n  coderland exp list\n  coderland exp show gpu4:12345\n  coderland exp log gpu4:12345 --lines 100\n")
     e.set_defaults(_group=e)
     s = e.add_subparsers(dest="sub", metavar="<子命令>", parser_class=type(e))
 
-    q = s.add_parser("list", help="实验列表（最新的在前）", formatter_class=Fmt, parents=[parent],
-                     description="列出实验记录。状态：运行中 / 已完成 / 出错 / 中途退出。进度是 0~1 的小数（--json）。",
-                     epilog="示例：coderland exp list --ended --host gpu4 --json\n--json 输出：{\"ok\":true,\"count\",\"last_poll\",\"experiments\":[{id,host,name,status:running|done|failed|stopped,stage,progress,label,gpus,gpu_model,start,end,eta,note,cmd,cwd,log,error,last_line,metrics}]}（时间是 Unix 秒）\n")
-    q.add_argument("--running", action="store_true", help="只看运行中的")
-    q.add_argument("--ended", action="store_true", help="只看已结束的")
+    q = s.add_parser("list", help="正在跑的训练（最新的在前）", formatter_class=Fmt, parents=[parent],
+                     description="列出正在跑的训练。不写主机 = 所有上次连得通的主机。进度是 0~1 的小数（--json），认不出就是 null。",
+                     epilog="示例：coderland exp list --host gpu4 --json\n--json 输出：{\"ok\":true,\"count\",\"scanned_at\",\"hosts\",\"errors\",\"experiments\":[{id,host,pid,user,name,gpus,gpu_model,progress,label,eta,start,cmd,cwd,log}]}（时间是 Unix 秒）\n")
     q.add_argument("--host", metavar="别名", help="只看某台主机的")
-    q.add_argument("--limit", type=int, default=50, help="最多列多少条（默认 50）")
+    q.add_argument("--running", action="store_true", help="兼容旧写法：现在只有正在跑的")
     q.set_defaults(func=cmd_list)
 
-    q = s.add_parser("show", help="一个实验的详细信息", formatter_class=Fmt, parents=[parent],
-                     description="显示一个实验的命令、目录、日志路径、进度、指标、报错等。编号写前几位就行（唯一即可）。",
-                     epilog="示例：coderland exp show fc55 --json\n--json 输出：{\"ok\":true,\"experiment\":{...同 list 里的一项}}\n")
-    q.add_argument("id", help="实验编号（可只写前几位）")
+    q = s.add_parser("show", help="一个训练的详细信息", formatter_class=Fmt, parents=[parent],
+                     description="显示一个训练的命令、目录、日志路径、进度等。编号是 主机:进程号。",
+                     epilog="示例：coderland exp show gpu4:12345 --json\n--json 输出：{\"ok\":true,\"experiment\":{...同 list 里的一项}}\n")
+    q.add_argument("id", help="编号，如 gpu4:12345")
     q.set_defaults(func=cmd_show)
 
-    q = s.add_parser("log", help="看一个实验日志的最后几行", formatter_class=Fmt, parents=[parent],
-                     description="连到实验所在的主机，读它日志文件的最后 N 行（进度条的回车会换成换行）。需要那台主机连得上。",
-                     epilog="示例：coderland exp log fc55 --lines 200\n--json 输出：{\"ok\":true,\"id\",\"host\",\"path\",\"text\"}\n")
-    q.add_argument("id", help="实验编号（可只写前几位）")
+    q = s.add_parser("log", help="看一个训练日志的最后几行", formatter_class=Fmt, parents=[parent],
+                     description="读这个训练日志文件的最后 N 行（进度条的回车会换成换行）。",
+                     epilog="示例：coderland exp log gpu4:12345 --lines 200\n--json 输出：{\"ok\":true,\"id\",\"host\",\"path\",\"text\"}\n")
+    q.add_argument("id", help="编号，如 gpu4:12345")
     q.add_argument("-n", "--lines", type=int, default=100, help="取最后多少行（默认 100）")
     q.set_defaults(func=cmd_log)

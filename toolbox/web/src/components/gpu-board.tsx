@@ -207,7 +207,7 @@ export function modelSummary(g: Gpu[]) {
   return [...m].map(([n, c]) => (c > 1 ? `${c} × ${n}` : n)).join(' + ')
 }
 
-// 主机列表里：第二行是负载和显存（多卡取平均，颜色 = 压力，悬停看每张卡），第三行是显卡型号。没有显卡的只写 plain（操作系统）
+// 主机列表里：第二行是显卡型号，下面负载、显存各一条细条加数字（多卡取平均，颜色 = 压力，悬停看每张卡）。没有显卡的只写 plain（操作系统）
 export function GpuLine({ sample, plain, watchAlias }: { sample?: Sample; plain: string; watchAlias?: string }) {
   if (!sample || sample.state !== 'ok' || !sample.gpus.length) {
     return <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary', lineHeight: 1.4 }}>{sample?.state === 'error' ? '采样失败' : plain || (sample ? '没有 NVIDIA 显卡' : '等待采样…')}</Typography>
@@ -215,17 +215,21 @@ export function GpuLine({ sample, plain, watchAlias }: { sample?: Sample; plain:
   const g = sample.gpus
   const util = Math.round(g.reduce((a, x) => a + x.util, 0) / g.length)
   const mem = Math.round((g.reduce((a, x) => a + x.mem_used, 0) / (g.reduce((a, x) => a + x.mem_total, 0) || 1)) * 100)
-  const num = (label: string, v: number) => (
-    <Box component="span" sx={{ display: 'inline-flex', alignItems: 'baseline', gap: 0.5, whiteSpace: 'nowrap' }}>
-      <Box component="span" sx={{ fontSize: 12, color: 'text.secondary' }}>{label}</Box>
-      <Box component="span" sx={{ fontSize: 14, fontWeight: 700, color: barColor(v), fontVariantNumeric: 'tabular-nums', transition: 'color .4s' }}>{v}%</Box>
+  const bar = (label: string, v: number) => (
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, height: 18 }}>
+      <Typography component="span" sx={{ fontSize: 12, color: 'text.secondary', flexShrink: 0 }}>{label}</Typography>
+      <Box sx={{ flex: 1, minWidth: 0, height: 6, borderRadius: 3, bgcolor: 'action.selected', overflow: 'hidden' }}>
+        <Box sx={{ width: `${v}%`, height: '100%', borderRadius: 3, bgcolor: barColor(v), transition: 'width .5s ease, background-color .4s' }} />
+      </Box>
+      <Typography component="span" sx={{ width: 37, textAlign: 'right', fontSize: 12.5, fontWeight: 700, color: barColor(v), fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>{v}%</Typography>
     </Box>
   )
   return (
     <GpuTooltip sample={sample} watchAlias={watchAlias}>
       <Box sx={{ opacity: stale(sample) ? 0.45 : 1 }}>
-        <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', alignItems: 'baseline', lineHeight: 1.4 }}>{num('负载', util)}{num('显存', mem)}</Box>
-        <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.4, mt: 0.35 }}>{modelSummary(g)}</Typography>
+        <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.4, mb: 0.4 }}>{modelSummary(g)}</Typography>
+        {bar('负载', util)}
+        {bar('显存', mem)}
       </Box>
     </GpuTooltip>
   )

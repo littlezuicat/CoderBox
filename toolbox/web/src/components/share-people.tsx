@@ -56,10 +56,12 @@ export function ShareToast() {
 export function ShareApprovalDialog() {
   const [reqs, setReqs] = useState<ShareAskReq[]>([])
   const [busy, setBusy] = useState(false)
+  const [end, setEnd] = useState(0)                          // 这次共享到什么时候结束
   const [now, setNow] = useState(() => Date.now() / 1000)
 
   useEffect(() => {
     api.share_info().then((d: any) => {
+      setEnd(d?.share_until || 0)
       if (d?.on && Array.isArray(d.pending) && d.pending.length) setReqs(d.pending)
     }).catch(() => { /* */ })
   }, [])
@@ -72,6 +74,7 @@ export function ShareApprovalDialog() {
 
   useEvent('share:state', (d: any) => {
     if (!d?.on) { setReqs([]); setBusy(false); return }
+    setEnd(d.share_until || 0)
     if (Array.isArray(d.pending)) {
       setReqs(d.pending)
       if (!d.pending.length) setBusy(false)
@@ -87,6 +90,7 @@ export function ShareApprovalDialog() {
 
   if (!cur) return null
   const left = Math.max(0, Math.ceil((cur.expires || (cur.since + 60)) - now))
+  const until = end ? ` ${new Date(end * 1000).toTimeString().slice(0, 5)} ` : '这次共享结束'
   const displayName = cur.name || cur.username || '码境用户'
 
   const reply = async (allow: boolean) => {
@@ -117,10 +121,10 @@ export function ShareApprovalDialog() {
           </Box>
         </Box>
         <Typography variant="body2" sx={{ lineHeight: 1.75 }}>
-          该码境用户正在请求远程连接你的电脑（允许后可使用命令行、读写文件及远程桌面）。
+          想连接你的电脑。允许后对方能用终端、读写文件和控制桌面，只允许你信得过的人。
         </Typography>
         <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.8 }}>
-          允许后，本次会话期间该用户无需再次确认，退出工具箱后自动撤销（剩余 {left} 秒）。
+          允许后到{until}为止，时间一到自动断开（剩余 {left} 秒）。
         </Typography>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2, gap: 1 }}>

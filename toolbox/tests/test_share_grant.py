@@ -1,0 +1,202 @@
+# -*- coding: utf-8 -*-
+"""点了「开始共享」别人才能连，一小时后真的全部断开（连接、命令、远程桌面密码、公钥）；自己账号的设备不受影响。
+后半部分起一个真的本地 SSH 服务（只监听回环，不碰中转），用 paramiko 当对方。"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+TMP = tempfile.mkdtemp(prefix="mjgrant_")
+os.environ["APPDATA"] = TMP                                  # 必须在导入前：绝不能写到用户真实的设置和 authorized_keys
+os.environ["CLAUDE_SSH_DIR"] = os.path.join(TMP, "ssh")
+os.makedirs(os.environ["CLAUDE_SSH_DIR"])
+
+import sftpstub  # noqa: E402,F401  （把 py 目录放进 sys.path）
+import paramiko  # noqa: E402
+from majing.core import devdisco, rdesk, sharetunnel, sshserver  # noqa: E402
+from majing.settings import settings  # noqa: E402
+
+GUEST, ME = "u-guest", "u-me"
+KEY = "ssh-ed25519 AAAAGUESTKEY"
+AK = os.path.join(os.environ["CLAUDE_SSH_DIR"], "authorized_keys")
+
+
+def tearDownModule():
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.stop_desk = mock.Mock()
+        for p in (mock.patch.object(devdisco, "my_uid", lambda: ME), mock.patch.object(rdesk, "stop_host", self.stop_desk),
+                  mock.patch.object(rdesk, "host_status", lambda: {}),
+                  mock.patch.object(sharetunnel.ShareTunnel, "start", lambda *a, **k: None), mock.patch.object(sharetunnel.ShareTunnel, "stop", lambda *a, **k: None)):
+            p.start()
+            self.addCleanup(p.stop)
+        settings.set("share_lan_enabled", False)
+        if os.path.exists(AK):
+            os.remove(AK)
+        self.srv = sshserver.ShareServer()
+        self.asked = []
+        self.srv.on_ask = self.asked.append
+        self.assertTrue(self.srv.start()["ok"])
+        self.addCleanup(self.srv.stop)
+
+    def approve(self):
+        self.srv._pending["r"] = {"id": "r", "uid": GUEST, "username": "guest", "name": "G", "avatar": "", "since": 0, "expires": 0, "ev": mock.Mock(), "decision": None}
+        return self.srv.respond("r", True)
+
+    def user(self):
+        return next((u for u in self.srv.info()["approved"] if u["uid"] == GUEST), None)
+
+
+class Rules(Base):
+    def test_off_until_opened(self):
+        i = self.srv.info()
+        self.assertTrue(i["on"])                               # 服务常开，给自己账号的设备用
+        self.assertEqual((i["sharing"], i["temp_pw"]), (False, ""))
+        self.assertFalse(self.srv._temp_pw_ok(""))
+        self.assertFalse(self.srv.reset_password()["ok"])
+        i = self.srv.open_share()
+        self.assertTrue(i["sharing"] and len(i["temp_pw"]) == 6)
+        self.assertAlmostEqual(i["share_until"], time.time() + 3600, delta=5)
+
+    def test_opening_again_does_not_extend(self):
+        a = self.srv.open_share()
+        b = self.srv.open_share()
+        self.assertEqual((a["share_until"], a["temp_pw"]), (b["share_until"], b["temp_pw"]))
+
+    def test_new_password_next_time(self):
+        a = self.srv.open_share()["temp_pw"]
+        self.srv.close_share()
+        self.assertNotEqual(a, self.srv.open_share()["temp_pw"])
+
+    def test_desktop_password_changes_even_with_other_guests(self):
+        self.srv.open_share()
+        self.approve()
+        self.srv._approved[GUEST]["desk"] = True
+        self.srv.sessions[9] = {"uid": "u-other", "who": "other", "auth_mode": "permanent", "since": 0, "transport": mock.Mock(), "ip": "127.0.0.1", "kinds": {}}
+        self.srv.revoke(GUEST)
+        self.stop_desk.assert_called()
+
+    def test_guest_without_desktop_does_not_stop_it(self):
+        self.srv.open_share()
+        self.approve()
+        self.srv.revoke(GUEST)
+        self.stop_desk.assert_not_called()
+
+    def test_my_own_keys_survive(self):
+        with open(AK, "w") as f:
+            f.write("ssh-ed25519 AAAAMYOWN me@pc\n")             # 工具箱开着时用户自己加的
+        self.srv.open_share()
+        self.srv.close_share()
+        self.srv.stop()
+        with open(AK) as f:
+            self.assertIn("AAAAMYOWN", f.read())
+
+    def test_own_device_never_expires_but_not_after_account_change(self):
+        self.srv._approve_locked(ME, "me", "me", "", mode="permanent")
+        self.srv.open_share()
+        self.srv.close_share()
+        self.assertTrue(self.srv._grant(ME))
+        with mock.patch.object(devdisco, "my_uid", lambda: "u-new"):
+            self.assertIsNone(self.srv._grant(ME))
+
+    def test_old_long_term_password_is_gone(self):
+        p = os.path.join(TMP, "MajingToolbox", "share_unattended.json")
+        with open(p, "w") as f:
+            f.write("{}")
+        sshserver.ShareServer()
+        self.assertFalse(os.path.exists(p))
+
+
+class Live(Base):
+    def dial(self, user="relay-chk", uid=GUEST, **meta):
+        """像中转那样登录：密码 = 中转密钥 + 换行 + 中转核实过的身份。"""
+        t = paramiko.Transport(("127.0.0.1", self.srv.port))
+        self.addCleanup(t.close)
+        t.start_client(timeout=10)
+        t.auth_password(user, self.srv._relay_secret + "\n" + json.dumps({"uid": uid, "username": uid[2:], "name": uid, **meta}))
+        return t
+
+    def refused(self, *a, **k):
+        with self.assertRaises(paramiko.AuthenticationException):
+            self.dial(*a, **k)
+
+    def run_cmd(self, t, cmd):
+        ch = t.open_session(timeout=10)
+        ch.settimeout(10)
+        ch.exec_command(cmd)
+        return ch.makefile().read().decode("utf-8", "replace")
+
+    def until(self, cond, secs=12):
+        end = time.time() + secs
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_closed_means_no_password_no_popup(self):
+        self.refused("relay-ask")
+        self.refused("relay-ask", pw="")
+        self.refused("relay-ask", pw="abcdef")
+        self.assertEqual(self.asked, [])
+        self.dial(uid=ME)                                      # 自己的设备不用共享
+
+    def test_everyone_out_when_the_hour_is_up(self):
+        pw = self.srv.open_share()["temp_pw"]
+        t, t2, mine = self.dial("relay-ask", pw=pw), self.dial("relay-ask", uid="u-two", pw=pw), self.dial(uid=ME)
+        self.assertEqual(json.loads(self.run_cmd(t, "__MAJING_SHARE_MODE__"))["auth_mode"], "temp")
+        self.assertIn("hi", self.run_cmd(t, "echo hi"))
+        ch = t.open_session(timeout=10)
+        ch.exec_command('"%s" -c "import time; time.sleep(60)"' % sys.executable)
+        self.assertTrue(self.until(lambda: self.srv._procs.get(GUEST)))
+        p = next(iter(self.srv._procs[GUEST]))
+        self.srv.share_until = time.time()                     # 到点了，由后台每秒的检查来收
+        self.assertTrue(self.until(lambda: not t.is_active() and not t2.is_active()))
+        self.assertTrue(self.until(lambda: p.poll() is not None))
+        self.assertTrue(self.until(lambda: self.srv.info()["share_until"] == 0))
+        self.assertTrue(mine.is_active())
+        self.refused()
+        self.refused("relay-ask", pw=pw)
+        self.srv.open_share()                                  # 再开一次也不认上次的密码和授权
+        self.refused()
+        self.refused("relay-ask", pw=pw)
+
+    def test_reconnect_within_the_hour(self):
+        pw = self.srv.open_share()["temp_pw"]
+        self.dial("relay-ask", pw=pw).close()
+        self.assertTrue(self.until(lambda: not self.srv.sessions))
+        self.dial("relay-ask", pw=pw)
+        self.dial()
+
+    def test_revoke_one(self):
+        pw = self.srv.open_share()["temp_pw"]
+        t, t2 = self.dial("relay-ask", pw=pw), self.dial("relay-ask", uid="u-two", pw=pw)
+        self.srv.revoke(GUEST)
+        self.assertTrue(self.until(lambda: not t.is_active()))
+        self.refused("relay-ask", pw=pw)                       # 他知道的那个密码也换掉了
+        self.assertTrue(t2.is_active())
+
+    def test_guest_key_does_not_stay_in_authorized_keys(self):
+        with open(AK, "w") as f:
+            f.write("ssh-ed25519 AAAAMYOWN me@pc\n")
+        self.srv.open_share()
+        self.approve()
+        with open(AK, "a") as f:
+            f.write(KEY + " guest\n")
+        self.dial("relay-key+guest", key=KEY)
+        with open(AK) as f:
+            self.assertEqual(f.read(), "ssh-ed25519 AAAAMYOWN me@pc\n")
+        self.dial("relay-key+guest", key=KEY)                  # 共享期间照样免密
+        self.srv.close_share()
+        self.refused("relay-key+guest", key=KEY)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -639,11 +639,11 @@ def _connect_try(p, timeout=10, use_password=True, use_key=True, retry_slow=True
             pass
         if allow_ask:
             if (p.get("unattended_pw") or "").strip():
-                raise AuthError("密码不正确、对方未开启共享，或用户 ID / 用户名不对。")
+                raise AuthError("密码不对或已过期、对方没在共享，或设备 ID 不对。请让对方点「开始共享」，用新的临时密码再连。")
             if ask_elapsed >= 55 or "timeout" in str(last).lower():
                 raise AuthError("等待对方点击「允许」超时（60 秒），请提醒对方确认后重试。")
-            raise AuthError("连接未通过：对方拒绝了连接、未开启共享，或用户 ID / 用户名不对。")
-        raise AuthError("对方不在线或要重新点一次允许（在「添加主机 → 设备 ID」里再连一次）。")
+            raise AuthError("连接未通过：对方没有点「开始共享」、拒绝了连接，或设备 ID / 用户名不对。")
+        raise AuthError("对方不在线，或共享已经结束。请让对方重新点「开始共享」，再在「添加主机 → 设备 ID」里连一次。")
     raise AuthError(_explain(last, host, port))
 
 

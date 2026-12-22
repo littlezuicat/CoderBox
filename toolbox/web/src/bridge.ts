@@ -18,9 +18,10 @@ const realReady = new Promise<void>((resolve) => {
 
 export const isReal = () => !!(window as any).pywebview?.api
 
+import type { Api } from './api-types'
 import { mock } from './mock'
 
-export const api: any = new Proxy({}, {
+export const api: Api = new Proxy({} as Api, {
   get: (_t, name: string) => async (...args: any[]) => {
     await realReady
     const real = (window as any).pywebview?.api

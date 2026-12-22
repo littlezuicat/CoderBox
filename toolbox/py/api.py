@@ -10,7 +10,7 @@ import threading
 import time
 
 from majing import APP_VERSION, history, installer
-from majing.core import account, clashfix, devsec, ffsetup, gpumon, media, ppt_engine, rdesk, sshhosts, sshserver, updater, vscserver
+from majing.core import account, clashfix, devsec, ffsetup, gpumon, hostcheck, media, ppt_engine, rdesk, sshhosts, sshserver, updater, vscserver
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -1947,9 +1947,30 @@ class Api:
         p.setdefault("port", 22)
         return sshhosts.test(p)
 
-    def ssh_check(self, alias):
-        r = sshhosts.check(alias)
-        if r and r.get("ok"):
+    def _ui_visible(self):
+        """窗口是不是真的开在屏幕上（没缩到托盘、没最小化）。界面的定时轮询在看不见时没有意义，直接跳过。"""
+        if sys.platform != "win32":
+            return True
+        now = time.time()
+        t, v = getattr(self, "_vis_cache", (0, True))
+        if now - t < 2:
+            return v
+        try:
+            import ctypes
+            u = ctypes.WinDLL("user32")
+            h = ctypes.c_void_p(self._hwnd() or 0)
+            v = not h.value or bool(u.IsWindowVisible(h) and not u.IsIconic(h))
+        except Exception:                                    # noqa: BLE001
+            v = True
+        self._vis_cache = (now, v)
+        return v
+
+    def ssh_check(self, alias, auto=False):
+        """测一台主机。auto=True：界面定时复测，窗口看不见时不测，看得见时按 hostcheck 的规则复用连接、失败退避。"""
+        if auto and not self._ui_visible():
+            return {"ok": False, "skipped": True}
+        r = hostcheck.check(alias, bool(auto))
+        if r and r.get("ok") and not r.get("cached"):
             self._maybe_auto_key(alias, r.get("via"))
         return r
 
@@ -2055,7 +2076,9 @@ class Api:
         return gpumon.monitor.state()
 
     def gpu_sample_now(self):
-        """采样一次所有已连接的主机，结果走 gpu:sample 事件推给界面。同一时间只跑一轮。"""
+        """采样一次所有已连接的主机，结果走 gpu:sample 事件推给界面。同一时间只跑一轮；窗口缩到托盘或最小化时不采。"""
+        if not self._ui_visible():
+            return {"ok": True, "busy": False, "skipped": True}
         if getattr(self, "_gpu_running", False):
             return {"ok": True, "busy": True}
         self._gpu_running = True

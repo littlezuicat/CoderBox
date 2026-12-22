@@ -1,0 +1,11 @@
+[
+  ["ssh featurize@workspace.featurize.cn -p 17265", {"host": "workspace.featurize.cn", "port": 17265, "user": "featurize", "identity": ""}],
+  ["ssh -p 2222 -i ~/.ssh/k root@1.2.3.4", {"host": "1.2.3.4", "port": 2222, "user": "root", "identity": "~/.ssh/k"}],
+  ["ssh root@h:2200", {"host": "h", "port": 2200, "user": "root", "identity": ""}],
+  ["ssh root@h -p 22 ls -la /tmp", {"host": "h", "port": 22, "user": "root", "identity": ""}],
+  ["ssh -p2 u@h", {"host": "h", "port": 2, "user": "u", "identity": ""}],
+  ["ssh h -o Port=99 -l bob", {"host": "h", "port": 99, "user": "bob", "identity": ""}],
+  ["root@10.0.0.5", {"host": "10.0.0.5", "port": 22, "user": "root", "identity": ""}],
+  ["ssh -J jump u@h", {"host": "h", "port": 22, "user": "u", "identity": ""}],
+  ["ssh", null]
+]

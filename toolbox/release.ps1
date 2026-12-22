@@ -9,6 +9,11 @@
 param([switch]$Bump, [string]$Notes = "", [switch]$NoUpload, [switch]$Full, [switch]$Ffmpeg)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
+"== 检查（接口类型、离线测试）"
+.venv\Scripts\python.exe tools\gen_api_types.py --check
+if ($LASTEXITCODE) { throw '接口类型不是最新的' }
+.venv\Scripts\python.exe tools\run_tests.py
+if ($LASTEXITCODE) { throw '测试没通过，没有发布' }
 $init = 'py\majing\__init__.py'
 $txt = [IO.File]::ReadAllText("$PSScriptRoot\$init", [Text.Encoding]::UTF8)
 if ($txt -notmatch 'APP_VERSION = "(\d+)\.(\d+)\.(\d+)"') { throw "$init 里找不到 APP_VERSION" }
@@ -59,6 +64,16 @@ if ($needExe) {
   if (-not (Test-Path $st) -or -not ((Get-Content $st) -match 'RESULT OK')) { Get-Content $st -ErrorAction SilentlyContinue; throw '自检没通过：打进 exe 的运行时缺依赖，先别发布' }
   "自检通过"
 }
+"== 签名"
+$py = '.venv\Scripts\python.exe'
+$pSig = & $py tools\sign_update.py payload $pj.zip $ver $pj.runtime
+if ($LASTEXITCODE -or -not $pSig) { throw '负载包签名失败（没签名的更新客户端不会装）' }
+$eSig = ''
+if ($needExe) { $eSig = & $py tools\sign_update.py exe $exe $ver $pj.runtime }
+elseif (-not $online.exe_sig -and (Test-Path $exe) -and (Get-FileHash $exe -Algorithm SHA256).Hash -eq $online.sha256) {
+  $eSig = & $py tools\sign_update.py exe $exe $online.exe_version $online.runtime      # 线上整包是签名之前发的：本地这份和它一模一样，补签
+}
+if ($LASTEXITCODE) { throw '整包签名失败' }
 if ($NoUpload) { "只在本地打包，没上传。负载包 stage\payload-$ver.zip，整包 dist\MajingToolbox.exe"; return }
 
 $cfgPath = Join-Path $PSScriptRoot 'release.config.json'
@@ -73,7 +88,8 @@ if ($LASTEXITCODE) { throw '上传服务器脚本失败' }
 $rPayload = "/tmp/payload-$ver.zip"
 scp @scpArgs $pj.zip "$($cfg.ssh_target):$rPayload"
 if ($LASTEXITCODE) { throw '上传负载包失败' }
-$args2 = "--version $ver --payload $rPayload --runtime $($pj.runtime)"
+$args2 = "--version $ver --payload $rPayload --payload-sig $pSig --runtime $($pj.runtime)"
+if ($eSig) { $args2 += " --exe-sig $eSig" }
 if ($needExe) {
   $rExe = "/tmp/MajingToolbox-$ver.exe"
   scp @scpArgs $exe "$($cfg.ssh_target):$rExe"
@@ -103,7 +119,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
       git -C $top add -A 2>$null | Out-Null
       git -C $top diff --cached --quiet 2>$null
       if ($LASTEXITCODE) {
-        $msg = "发布 ${ver}: " + $(if ($Notes) { $Notes } else { '更新' }) + "`n`nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+        $msg = "发布 ${ver}: " + $(if ($Notes) { $Notes } else { '更新' }) + "`n`nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
         git -C $top commit -q -m $msg 2>$null | Out-Null
         "已提交 git：发布 $ver"
       }

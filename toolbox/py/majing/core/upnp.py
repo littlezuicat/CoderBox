@@ -168,40 +168,6 @@ def discover(local_ips, timeout=2.5):
     return None
 
 
-def ensure_mapping(gw, int_port, tag, prefer_port, tries=12):
-    """让路由器把一个外侧 TCP 端口映射到本机 int_port，返回 (外侧IP, 外侧端口)。
-    tag 写进映射说明（“Majing sshd <设备ID>”），据此认出“自己以前加的”（本机内网 IP 变了也能接着用同一个外侧端口）。"""
-    ext_ip = gw.external_ip()
-    if not is_private(ext_ip):
-        raise UpnpError("路由器外侧是公网地址（%s），为了安全不做映射。" % (ext_ip or "未知"))
-    desc = DESC_PREFIX + tag
-    port = prefer_port
-    last = None
-    for _ in range(tries):
-        cur = gw.get_mapping(port)
-        if cur and cur["client"] == gw.local_ip and cur["port"] == int_port:
-            return ext_ip, port                                   # 已经是我们的映射
-        if cur and cur["desc"] != desc:
-            port = 20000 + (port - 20000 + 7919) % 40000          # 被别的设备/程序占了：换一个
-            continue
-        if cur:                                                  # 自己以前加的，但内网 IP/端口变了：先删再加
-            try:
-                gw.delete_mapping(port)
-            except UpnpError:
-                pass
-        for lease in (0, 7 * 86400):                             # 0 = 不过期；有的路由器只收有限租期
-            try:
-                gw.add_mapping(port, int_port, desc, lease)
-                log.info("UPnP 映射已加：%s:%d → %s:%d（租期 %s）", ext_ip, port, gw.local_ip, int_port, lease or "不过期")
-                return ext_ip, port
-            except UpnpError as e:
-                last = e
-                if e.code == 718:                                # ConflictInMappingEntry
-                    break
-        port = 20000 + (port - 20000 + 7919) % 40000
-    raise UpnpError("路由器不接受端口映射：%s" % (last or "外侧端口都被占了"))
-
-
 def remove_mapping(gw, ext_port, tag):
     """只删自己加的那条（说明对得上才删）。"""
     cur = gw.get_mapping(ext_port)

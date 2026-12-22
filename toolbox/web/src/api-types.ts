@@ -185,10 +185,6 @@ export interface Api {
   ssh_write_file(alias: any, path: any, text: any, encoding?: string, base_rev?: any): Promise<any>
   /** 把输出文件从窗口里用鼠标拖出去（拖到资源管理器、桌面、聊天窗口都行）：在窗口线程上发起系统拖放，只允许复制。前端在鼠标按下并移动后调用。 */
   start_drag(paths: any): Promise<any>
-  syssshd_disable(): Promise<any>
-  /** 开启（后台做，会弹一次管理员确认）；进度 syssshd:progress {text}，结果 syssshd:done {ok,error?,cancelled?}。 */
-  syssshd_enable(): Promise<any>
-  syssshd_status(): Promise<any>
   term_close(tid: any): Promise<any>
   term_input(tid: any, data: any): Promise<any>
   term_open(alias: any, cols: any, rows: any): Promise<any>

@@ -12,7 +12,7 @@ import time
 import paramiko
 from majing.core import account
 from majing.core.sshconf import (
-    _at, _is_rev, _key_candidates, _known_hosts, _load_pw, _norm_addrs, _put_status, is_internal, key_path, list_hosts,
+    _LOCK, _at, _is_rev, _key_candidates, _known_hosts, _load_pw, _norm_addrs, _put_status, is_internal, key_path, list_hosts,
     ssh_dir)
 
 log = logging.getLogger("majing.ssh")
@@ -75,6 +75,10 @@ def _explain(e, host, port):
 
 class AuthError(ConnectionError):
     """认证失败（密码/密钥不对）或没有凭据：换地址也没用，不再往下试。"""
+
+
+class BlockedError(ConnectionError):
+    """前面登录失败了好几次，现在连都连不上：多半是对方暂时把本机挡住了。"""
 
 
 class NeedLoginError(AuthError):
@@ -383,7 +387,86 @@ def _jump_channel(p, host, port, timeout):
         stack.pop()
 
 
+# ---- 密码不对时别反复去登：文件栏、终端、状态检测会同时连同一台主机，每处再各自重试，一个错密码几秒就能攒出十来次失败登录，
+# 对方（fail2ban、OpenSSH 的 PerSourcePenalties）会把本机挡住一阵，之后输对了也连不上。
+REFUSED_GAP = 15                          # 同一组账号密码刚被拒绝过，这么多秒内不再真的去登
+BLOCK_WINDOW, BLOCK_FAILS = 900, 4        # 15 分钟内被拒绝过这么多次，随后又连不上 → 提示可能被挡住了
+_REFUSED = {}                             # 登录信息指纹 -> (时间, 错误文字)；只在内存里
+_REFUSALS = {}                            # (host, port) -> [被拒绝的时间…]
+_GOOD = set()                             # 登录成功过的指纹：可以同时开多条
+_LOGIN_LOCKS = {}                         # 指纹 -> 锁：没成功过的先让一条去试，别的等它的结果
+
+
+def _login_sig(p):
+    return hash((p["host"], int(p.get("port") or 22), p.get("user"), p.get("jump"), p.get("identity"), p.get("password")))
+
+
+def _login_stop(e):
+    """这个错误再试一遍也没用（账号密码不对、被对方挡住）。"""
+    return isinstance(e, (AuthError, BlockedError))
+
+
+def _fresh_fail(e):
+    """是“新建连接没成功”，不是“用着的长连接断了”。前者 _connect_one 里已经重试过，外层不用再来一遍。"""
+    return type(e) is ConnectionError or isinstance(e, (AuthError, BlockedError, JumpError))
+
+
 def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True, banner_timeout=None, auth_timeout=None):
+    """连一个地址（见 _connect_try）。带密码登录时：同样的账号密码刚被拒绝过就直接报错；几处同时要连、又还没登录成功过，就等第一条的结果。
+    只用私钥的不拦：自动配密钥时会“试一次、写进去、马上再试”。"""
+    host, port = p["host"], int(p.get("port") or 22)
+    args = (p, timeout, use_password, use_key, retry_slow, banner_timeout, auth_timeout)
+    if is_share_relay(host, port):
+        return _connect_try(*args)
+    guard = bool(use_password and p.get("password"))
+    sig = _login_sig(p) if guard else None
+
+    def recent():
+        r = _REFUSED.get(sig)
+        if r and time.time() - r[0] < REFUSED_GAP:
+            raise AuthError(r[1])
+
+    lock = None
+    if guard:
+        recent()
+        if sig not in _GOOD:
+            with _LOCK:
+                lock = _LOGIN_LOCKS.setdefault(sig, threading.Lock())
+            if not lock.acquire(timeout=6):
+                lock = None
+    try:
+        if guard:
+            recent()
+        try:
+            r = _connect_try(*args)
+        except AuthError as e:
+            now = time.time()
+            with _LOCK:
+                _REFUSALS[(host, port)] = [t for t in _REFUSALS.get((host, port), []) if now - t < BLOCK_WINDOW] + [now]
+                if guard:
+                    _GOOD.discard(sig)
+                    _REFUSED[sig] = (now, str(e))
+            raise
+        except JumpError:
+            raise
+        except ConnectionError as e:
+            now = time.time()
+            n = len([t for t in _REFUSALS.get((host, port), []) if now - t < BLOCK_WINDOW])
+            if n >= BLOCK_FAILS:
+                raise BlockedError("%s:%d 没有响应。刚才登录失败了 %d 次，对方可能暂时把本机挡住了，请过十几分钟再试。" % (host, port, n)) from e
+            raise
+        with _LOCK:
+            _REFUSALS.pop((host, port), None)
+            if guard:
+                _REFUSED.pop(sig, None)
+                _GOOD.add(sig)
+        return r
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def _connect_try(p, timeout=10, use_password=True, use_key=True, retry_slow=True, banner_timeout=None, auth_timeout=None):
     """连一个地址。握手被掐断这类偶发错误会重试；retry_slow=False 时只重试“很快就被断开”的（sshd 的 MaxStartups 拒绝是立刻断，共试 4 次），
     等满超时才失败的不重试（多半是这个地址根本到不了，比如经 Clash TUN 的假连接），好让调用方快点换地址。"""
     host, port = p["host"], int(p.get("port") or 22)

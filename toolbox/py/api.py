@@ -103,7 +103,9 @@ class Api:
         self._mac_update_notified = None
         self._web_index = None            # main.py 填：界面入口文件（划词弹窗要另开一个窗口）
         self._vsc_opening = set()          # 正在“准备环境并打开 VS Code”的主机
-        self._upd_lock = threading.Lock()                 # 同一时间只允许一轮更新（检查+下载）
+        self._upd_lock = threading.Lock()                 # 同一时间只检查一轮
+        self._inst_lock = threading.Lock()                # 同一时间只装一次；和检查互不影响
+        self._inst_state = {"state": "busy", "text": "正在准备更新…"}
         self._acct_code = None
         self._made = set()                # 这个会话里转换生成的输出文件（重新转换时只允许删这些）
         self._dragging = False            # 正在把输出文件拖出窗口
@@ -2034,12 +2036,23 @@ class Api:
         gpumon.monitor.sample_training_now(alias)
 
     def ssh_save(self, h, old_alias=None):
+        def login(alias):
+            try:
+                p = sshhosts._params(alias)
+            except ConnectionError:
+                return None
+            return [p.get(k) for k in ("addrs", "host", "port", "user", "password", "identity", "jump")]
+
+        before = login(old_alias or (h or {}).get("alias") or "")
         try:
             saved = sshhosts.save_host(h, old_alias)
         except ValueError as e:
             return {"ok": False, "error": str(e)}
         except OSError as e:
             return {"ok": False, "error": "写入 ssh 配置失败：%s" % e}
+        if before is not None and login(saved.get("alias") or "") != before:
+            for a in {old_alias, saved.get("alias")} - {None, ""}:
+                sshhosts.host_changed(a)
         note = ""
         self._key_auto.pop(saved.get("alias") or "", None)
         if old_alias and old_alias != saved.get("alias"):
@@ -3156,12 +3169,14 @@ class Api:
             self._update_check_once(False)
 
     def _update_check_once(self, manual=False):
-        """仅检查是否有新版本并弹窗提示，不自动下载。"""
-        if not self._upd_lock.acquire(blocking=False):
-            ulog.info("已经有一轮更新在进行，这次检查忽略")
+        """仅检查是否有新版本并弹窗提示，不自动下载。用户点的检查要等到结果，不能因为后台正好也在查就没下文。"""
+        if self._inst_lock.locked():                         # 正在装：把进度再报一次就行
+            self._emit("update:state", self._inst_state)
             return
-        if self._update_pending:
-            self._upd_lock.release()
+        if not self._upd_lock.acquire(timeout=25 if manual else 0):
+            ulog.info("已经有一轮检查在进行，这次忽略")
+            if manual:
+                self._emit("update:state", {"state": "err", "text": "检查更新失败"})
             return
         try:
             self._update_check_run(manual=manual)
@@ -3230,6 +3245,8 @@ class Api:
             return
         ulog.info("发现新版本 %s（当前 %s），更新方式：%s，等待用户确认", info.version, cur, mode)
         self._update_available = (info, mode)
+        if self._inst_lock.locked():                         # 查的时候用户已经点了更新：别用“有新版”盖掉下载进度
+            return
         size = int(info.payload["size"]) if (mode == "payload" and info.payload) else int(info.size or 0)
         payload = {
             "state": "available",
@@ -3245,23 +3262,34 @@ class Api:
         if manual:
             self._emit("update:prompt", payload)         # 启动时自动检查只在版本号那里提示，不弹窗；用户自己点“检查更新”才弹
 
+    def _inst(self, state, text, pct=None):
+        """报告安装进度，并记住最后一次：界面重复点了或重新打开弹窗时再报一遍。"""
+        self._inst_state = {"state": state, "text": text, **({} if pct is None else {"pct": pct})}
+        self._emit("update:state", self._inst_state)
+
     def _update_install_once(self):
-        if not self._upd_lock.acquire(blocking=False):
-            ulog.info("已经有一轮更新在进行，忽略重复安装请求")
-            return
-        if self._update_pending:
-            self._upd_lock.release()
+        """装更新。只和“另一次安装”互斥，不受后台检查影响（原来共用一把锁：启动时的自动检查没收尾，点更新会被悄悄丢掉，界面一直停在“更新中”）。
+        不管走到哪一步，最后都要给界面一个结果。"""
+        if not self._inst_lock.acquire(blocking=False):
+            ulog.info("已经在更新，忽略重复的安装请求")
+            self._emit("update:state", self._inst_state)
             return
         try:
-            self._update_install_run()
+            self._inst("busy", "正在准备更新…")
+            if self._update_pending or self._update_install_run():
+                self._update_restart()
+        except Exception:                                    # noqa: BLE001
+            ulog.exception("更新失败")
+            self._inst("err", "更新失败，请稍后重试")
         finally:
-            self._upd_lock.release()
+            self._inst_lock.release()
 
     def _update_install_run(self):
+        """下载并放好新版。成功返回 True；没成功的原因已经报给界面。"""
         cur = os.environ.get("MAJING_FAKE_VERSION") or APP_VERSION
         if not updater.exe_path():
-            self._emit("update:state", {"state": "err", "text": "源码开发模式不支持自动安装"})
-            return
+            self._inst("err", "源码开发模式不支持自动安装")
+            return False
         avail = self._update_available
         info, mode = avail if avail else (None, None)
         if info is None or mode is None:
@@ -3269,42 +3297,41 @@ class Api:
                 info = updater.check(cur)
                 mode = updater.plan(info, cur) if info else None
             except Exception:
-                self._emit("update:state", {"state": "err", "text": "获取更新信息失败，请稍后重试"})
-                return
+                self._inst("err", "获取更新信息失败，请稍后重试")
+                return False
         if not info or mode is None:
-            self._emit("update:state", {"state": "ok", "text": "最新"})
-            return
+            self._inst("ok", "最新")
+            return False
         ulog.info("用户确认更新至 %s（当前 %s），方式：%s", info.version, cur, mode)
-        self._emit("update:state", {"state": "busy", "pct": 0, "text": "正在下载更新 0%"})
-        try:
-            last = [-1]
+        self._inst("busy", "正在下载更新 0%", 0)
+        last = [-1]
 
-            def prog(g, t):
-                pct = g * 100 // max(1, t)
-                if pct != last[0]:
-                    last[0] = pct
-                    self._emit("update:state", {"state": "busy", "pct": pct, "text": "更新中 %d%%" % pct})
-            if mode == "payload":
-                updater.download_payload(info, prog)
-            else:
-                f = updater.download(info, prog)
-                updater.replace(f, updater.exe_path())
-        except Exception:
-            ulog.exception("更新失败")
-            self._emit("update:state", {"state": "err", "text": "更新失败，请稍后重试"})
-            return
+        def prog(g, t):
+            pct = g * 100 // max(1, t)
+            if pct != last[0]:
+                last[0] = pct
+                self._inst("busy", "更新中 %d%%" % pct, pct)
+        if mode == "payload":
+            updater.download_payload(info, prog)
+        else:
+            f = updater.download(info, prog)
+            updater.replace(f, updater.exe_path())
         self._update_pending = info
+        return True
+
+    def _update_restart(self):
         while True:                                   # 本机有任务在跑就等做完；别人连着（被控）不等，重启后对方会自动重连
             busy = self.busy_text(share=False)
             if not busy:
                 break
-            self._emit("update:state", {"state": "busy", "pct": 100, "text": "已更新，任务结束后重启"})
+            self._inst("busy", "已更新，任务结束后重启", 100)
             time.sleep(2)
-        self._emit("update:state", {"state": "busy", "pct": 100, "text": "已更新，正在重启"})
+        self._inst("busy", "已更新，正在重启", 100)
         try:
             updater.relaunch(sys.argv[1:])
         except Exception:
-            self._emit("update:state", {"state": "err", "text": "新版已就位，下次启动生效"})
+            ulog.exception("更新后重启失败")
+            self._inst("err", "新版已就位，下次启动生效")
             return
         self._shutdown()
         from majing import tray

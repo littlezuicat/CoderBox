@@ -29,7 +29,7 @@ export function useMorph(key: unknown, liquid = false) {
     if (last.current === key) return
     last.current = key
     const n = el.current
-    if (!n || performance.now() - born.current < 80 || matchMedia('(prefers-reduced-motion: reduce)').matches) return      // 刚打开时在摆初始内容，不算切换
+    if (!n || !size.current.h || performance.now() - born.current < 80 || matchMedia('(prefers-reduced-motion: reduce)').matches) return      // 刚打开时在摆初始内容，不算切换
     const from = { ...size.current }
     runs.current.forEach((a) => a.cancel()); runs.current = []
     const to = { w: n.offsetWidth, h: n.offsetHeight }, r = getComputedStyle(n).borderRadius

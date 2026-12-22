@@ -15,7 +15,7 @@ import VsCodeIcon from '../components/vscode-icon'
 import { groupSessions } from '../components/share-people'
 import { getSetting, putSetting, useEvent } from '../hooks'
 import { type Host, target } from './ssh/shared'
-import { HostDialog } from './ssh/host-dialog'
+import { FirstHost, HostDialog } from './ssh/host-dialog'
 import { TermPane } from './ssh/term-pane'
 import { ShareDialog } from './ssh/share-dialog'
 import { notify } from '../components/notice'
@@ -33,11 +33,12 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
   const preview = Boolean(initialFile)
   const [ideHosts, setIdeHosts] = useState<string[]>([])         // 打开过的主机（各自保留文件树、编辑器、终端）
   const [hosts, setHosts] = useState<Host[]>([])
+  const [loaded, setLoaded] = useState(false)                      // 列表读到过一次（没读到之前不能当成“没有主机”）
   const [err, setErr] = useState('')
   const [sel, setSel] = useState(initialHost)
   const { samples: gpuSamples } = useGpu(!!active)
   const [sysInfo, setSysInfo] = useState<SysInfo | null>(null)     // 当前主机的系统信息（头部名称 + 下面一行的 CPU/内存/硬盘）
-  const [dlg, setDlg] = useState<null | { host: Host | null }>(null)
+  const [dlg, setDlg] = useState<null | { host: Host | null; way?: 'ssh' | 'device' }>(null)
   const [share, setShare] = useState<any>({ on: false })
   const [shareOpen, setShareOpen] = useState(false)
   const people = groupSessions(share.sessions || []).length          // 现在连着的人数（不是连接数）
@@ -50,7 +51,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
   const load = async (keep?: string) => {
     const r = await api.ssh_hosts()
     if (!r.ok) { setErr(r.error); return }
-    setErr(''); setHosts((r.hosts as Host[]).filter((h) => !h.self_host))      // 本机自己（如 622 上同步下来的“622”）不显示
+    setErr(''); setLoaded(true); setHosts((r.hosts as Host[]).filter((h) => !h.self_host))      // 本机自己（如 622 上同步下来的“622”）不显示
     seed(r.hosts, r.status)
     // 第一次加载：回到上次用的那台（上次就连不上的不自动选，免得一开就去等超时）
     const last = !restored.current && !keep && !preview ? String(getSetting('ide.last_host', '')) : ''
@@ -175,7 +176,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
       <Splitter dir="v" onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
-        {!cur ? null : (
+        {!cur ? (loaded && !hosts.length && !preview ? <FirstHost onPick={(way) => setDlg({ host: null, way })} /> : null) : (
           <>
             <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
             {!onDesk && (
@@ -246,7 +247,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
           </>
         )}
       </Box>
-      <HostDialog open={!!dlg} host={dlg?.host || null} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
+      <HostDialog open={!!dlg} host={dlg?.host || null} startWay={dlg?.way} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
       <ShareDialog open={shareOpen} st={share} onClose={() => setShareOpen(false)} />
       <DesktopSetupDialog {...desk} />
       <HostManageDialogs m={manage} hosts={hosts} dark={dark} onEdit={(h) => setDlg({ host: h })} />

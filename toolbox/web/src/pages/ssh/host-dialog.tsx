@@ -6,14 +6,14 @@ import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
 import ComputerRounded from '@mui/icons-material/ComputerRounded'
 import DnsRounded from '@mui/icons-material/DnsRounded'
-import { alpha, Alert, Box, Button, ButtonBase, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, MenuItem, TextField, Typography } from '@mui/material'
+import { alpha, Alert, Box, Button, ButtonBase, Divider, IconButton, InputAdornment, MenuItem, TextField, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../bridge'
 import { Switch } from '../../components/base-switch'
-import { HostDialogLayout, InfoTip, rounded } from '../../components/common'
+import { AskDialog, HostDialogLayout, InfoTip, rounded } from '../../components/common'
 import { useMorph } from '../../components/morph'
 import { useEvent } from '../../hooks'
-import { type Host, isPrivate, field } from './shared'
+import { deleteEffect, type Host, isPrivate, field } from './shared'
 import { parseSshCmd, parseCoderlandShare, isTypingCoderland } from './parse'
 import { useConnectDevice } from './connect-device'
 
@@ -44,7 +44,28 @@ function WayPicker({ way, disabled, onPick }: { way: 'ssh' | 'device'; disabled:
   )
 }
 
-export function HostDialog({ open, host, hosts, onClose, onSaved, onDevice }: { open: boolean; host: Host | null; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
+/** 还没有主机时，右边整块就是这两张卡，点了直接打开对应的填写框。 */
+export function FirstHost({ onPick }: { onPick: (w: 'ssh' | 'device') => void }) {
+  return (
+    <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, p: 3, overflow: 'auto' }}>
+      <Typography sx={{ fontSize: 22, fontWeight: 700 }}>添加第一台主机</Typography>
+      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 240px))', gap: 2 }}>
+        {WAYS.map(({ way, icon: Icon, title, sub }) => (
+          <ButtonBase key={way} onClick={() => onPick(way)} sx={(th) => ({
+            display: 'flex', flexDirection: 'column', px: 2, pt: 3.4, pb: 3, borderRadius: 3, border: '1.5px solid', borderColor: 'divider', bgcolor: th.palette.mode === 'dark' ? '#282a36' : '#ffffff', transition: 'border-color .15s, background-color .15s',
+            '&:hover, &:focus-visible': { borderColor: 'primary.main', bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.14 : 0.05) },
+          })}>
+            <Box sx={(th) => ({ width: 64, height: 64, borderRadius: '50%', mb: 1.8, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(th.palette.primary.main, 0.12) })}><Icon sx={{ fontSize: 30 }} /></Box>
+            <Typography sx={{ fontSize: 16.5, fontWeight: 700 }}>{title}</Typography>
+            <Typography sx={{ fontSize: 12.5, color: 'text.secondary', mt: 0.6 }}>{sub}</Typography>
+          </ButtonBase>
+        ))}
+      </Box>
+    </Box>
+  )
+}
+
+export function HostDialog({ open, host, startWay = 'device', hosts, onClose, onSaved, onDevice }: { open: boolean; host: Host | null; startWay?: 'ssh' | 'device'; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
   const edit = !!host
   const [f, setF] = useState({ alias: '', user: '', password: '', identity: '' })
   const [jump, setJump] = useState('')                       // 跳板主机的别名（空 = 直连）
@@ -73,7 +94,7 @@ export function HostDialog({ open, host, hosts, onClose, onSaved, onDevice }: { 
 
   useEffect(() => {
     if (!open) return
-    setWay('device')
+    setWay(startWay)
     setCmd(''); setCmdHint(''); setNeedLogin(false); setLoginBusy(false); setShareStep('')
     setJump(host?.jump || '')
     setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
@@ -311,11 +332,7 @@ export function HostDialog({ open, host, hosts, onClose, onSaved, onDevice }: { 
           </>
           )}
         </Box>
-        <Dialog open={delAsk} onClose={() => setDelAsk(false)} PaperProps={{ sx: { borderRadius: 3, minWidth: 360 } }}>
-          <DialogTitle sx={{ fontWeight: 700 }}>删除主机“{host?.alias}”？</DialogTitle>
-          <DialogContent><Typography sx={{ lineHeight: 1.8 }}>{delSync ? '将在所有同账号设备上同步删除。' : '只删除本机的这条主机记录。'}</Typography></DialogContent>
-          <DialogActions sx={{ px: 3, pb: 2 }}><Button onClick={() => setDelAsk(false)} sx={rounded}>取消</Button><Button color="error" variant="contained" sx={rounded} onClick={del}>删除</Button></DialogActions>
-        </Dialog>
+        <AskDialog open={delAsk} onClose={() => setDelAsk(false)} title={`删除 ${host?.alias || ''}？`} text={deleteEffect(delSync)} ok="删除" okColor="error" onOk={del} />
     </HostDialogLayout>
   )
 }

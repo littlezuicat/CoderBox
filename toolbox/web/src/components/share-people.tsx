@@ -1,9 +1,10 @@
-import { Alert, Avatar, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Typography } from '@mui/material'
+import { Avatar, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { CornerNotice, rounded } from './common'
 import { useEvent } from '../hooks'
+import { notify } from './notice'
 
 export type ShareAskReq = {
   id: string
@@ -130,152 +131,12 @@ export function ShareApprovalDialog() {
   )
 }
 
-export type SharedHostItem = {
-  alias: string
-  remark?: string
-  host: string
-  port: number
-  user: string
-  addrs?: { host: string; port: number }[]
-  password?: string
-  private_key_pem?: string
-}
-
-export type HostShareOffer = {
-  id: string
-  from_uid: string
-  from_user: string
-  from_name: string
-  from_avatar: string
-  hosts: SharedHostItem[]
-  created_at: number
-}
-
-// 收到他人跨账号分享主机配置时，全局弹出接受确认框（所有登录同一账号的设备同时弹出，任一设备处理后其余自动关闭）
-export function HostShareOfferDialog() {
-  const [offers, setOffers] = useState<HostShareOffer[]>([])
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const [toast, setToast] = useState<{ open: boolean; text: string; severity: 'success' | 'info' | 'error' }>({ open: false, text: '', severity: 'success' })
-
-  useEffect(() => {
-    api.ssh_share_pending().then((r: any) => {
-      if (r?.ok && Array.isArray(r.offers) && r.offers.length) {
-        setOffers((prev) => {
-          const ids = new Set(prev.map((x) => x.id))
-          return [...prev, ...r.offers.filter((o: HostShareOffer) => o?.id && !ids.has(o.id))]
-        })
-      }
-    }).catch(() => { /* */ })
-  }, [])
-
-  useEvent('hostshare:offer', (offer: HostShareOffer) => {
-    if (!offer?.id) return
-    setErr('')
-    setOffers((prev) => (prev.some((x) => x.id === offer.id) ? prev : [...prev, offer]))
+// 别人分享来的主机由后端直接加进列表，这里只说一声是谁发来的
+export function HostShareNotice() {
+  useEvent('hostshare:added', (d: any) => {
+    if (d?.error) { notify(`${d.from} 分享的主机没能加入：${d.error}`); return }
+    const parts = [d.added && `新增 ${d.added} 台`, d.merged && `${d.merged} 台已有的补了新地址`, d.skipped && `${d.skipped} 台已经有了`, d.failed && `${d.failed} 台信息不合法没有加入`].filter(Boolean)
+    if (parts.length) notify(`${d.from} 分享了主机给你：${parts.join('，')}`, d.failed ? 'warning' : 'success')
   })
-
-  useEvent('hostshare:done', (d: any) => {
-    if (!d?.id) return
-    setOffers((prev) => prev.filter((x) => x.id !== d.id))
-    setBusy(false)
-    setErr('')
-  })
-
-  const cur = offers[0] || null
-  const displayName = cur ? (cur.from_name || cur.from_user || '码境用户') : ''
-
-  const respond = async (accept: boolean) => {
-    if (!cur || busy) return
-    setBusy(true)
-    setErr('')
-    try {
-      const r: any = await api.ssh_share_respond(cur.id, accept)
-      if (!r?.ok) {
-        setErr(r?.error || '处理分享请求失败，请稍后重试')
-        setBusy(false)
-        return
-      }
-      setOffers((prev) => prev.filter((x) => x.id !== cur.id))
-      if (accept) {
-        const parts: string[] = []
-        const addN = (r.added || []).length
-        const mrgN = (r.merged || []).length
-        const skpN = (r.skipped || []).length
-        if (addN) parts.push(`新增 ${addN} 台`)
-        if (mrgN) parts.push(`合并 IP 池 ${mrgN} 台`)
-        if (skpN) parts.push(`过滤同主机 ${skpN} 台`)
-        setToast({
-          open: true,
-          severity: 'success',
-          text: `已接受来自 ${displayName} 的主机分享（${parts.join('，') || '已完成'}），正在同步至所有设备`,
-        })
-      }
-    } catch (e: any) {
-      setErr(e?.message || '处理分享请求失败')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <>
-      {cur && (
-        <Dialog open maxWidth="xs" fullWidth disableEscapeKeyDown PaperProps={{ sx: { borderRadius: 3 } }}>
-          <DialogTitle sx={{ fontWeight: 700, pb: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span>收到主机配置分享</span>
-            {offers.length > 1 && <Typography variant="caption" color="text.secondary">还有 {offers.length - 1} 条待处理</Typography>}
-          </DialogTitle>
-          <DialogContent sx={{ pt: '8px !important' }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, p: 1.4, mb: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
-              <Avatar src={cur.from_avatar || undefined} sx={{ width: 46, height: 46, bgcolor: 'primary.main', fontWeight: 700, fontSize: 18 }}>
-                {displayName[0]?.toUpperCase() || '?'}
-              </Avatar>
-              <Box sx={{ minWidth: 0 }}>
-                <Typography noWrap sx={{ fontWeight: 700, fontSize: 15 }}>{displayName}</Typography>
-                <Typography noWrap variant="caption" color="text.secondary">
-                  {cur.from_user ? `@${cur.from_user} · ` : ''}向你分享了 {cur.hosts.length} 台主机
-                </Typography>
-              </Box>
-            </Box>
-            <Box sx={{ maxHeight: 190, overflowY: 'auto', mb: 1.4, border: 1, borderColor: 'divider', borderRadius: 2, px: 1.2, py: 0.8 }}>
-              {cur.hosts.map((h, idx) => {
-                const addrCnt = (h.addrs || []).length
-                return (
-                  <Box key={`${h.alias}-${idx}`} sx={{ py: 0.65, borderBottom: idx < cur.hosts.length - 1 ? 1 : 0, borderColor: 'divider' }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, flexWrap: 'wrap' }}>
-                      <Typography sx={{ fontWeight: 700, fontSize: 13.5 }}>{h.remark || h.alias}</Typography>
-                      {h.remark && h.remark !== h.alias && (
-                        <Typography variant="caption" color="text.secondary">({h.alias})</Typography>
-                      )}
-                      {addrCnt > 1 && <Chip size="small" label={`${addrCnt} 个地址`} sx={{ height: 18, fontSize: 11 }} />}
-                      {(h.private_key_pem || h.password) && (
-                        <Chip size="small" color="success" variant="outlined" label="可直连" sx={{ height: 18, fontSize: 11 }} />
-                      )}
-                    </Box>
-                    <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'Consolas, monospace' }}>
-                      {h.user || 'root'}@{h.host}{h.port && h.port !== 22 ? `:${h.port}` : ''}
-                    </Typography>
-                  </Box>
-                )
-              })}
-            </Box>
-            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.65 }}>
-              接受后将自动更新你账号下的所有设备；若已存在同一台主机将自动过滤重复，不同地址会自动合并到 IP 池。
-            </Typography>
-            {err && <Alert severity="error" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}>{err}</Alert>}
-          </DialogContent>
-          <DialogActions sx={{ px: 3, pb: 2, gap: 1 }}>
-            <Button variant="outlined" color="inherit" sx={rounded} disabled={busy} onClick={() => respond(false)}>拒绝</Button>
-            <Button variant="contained" sx={rounded} disabled={busy} onClick={() => respond(true)}>
-              {busy ? '处理中…' : '接受并同步'}
-            </Button>
-          </DialogActions>
-        </Dialog>
-      )}
-      <CornerNotice open={toast.open} severity={toast.severity} onClose={() => setToast((t) => ({ ...t, open: false }))}>
-        {toast.text}
-      </CornerNotice>
-    </>
-  )
+  return null
 }

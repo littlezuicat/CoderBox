@@ -61,7 +61,7 @@ def hostshare_req(body, timeout=15):
     try:
         r = requests.post(hostshare_url(), json=body, timeout=timeout, headers=_headers(tok))
     except requests.RequestException:
-        return {"ok": False, "error": "连不上服务器，请检查网络。"}
+        return {"ok": False, "offline": True, "error": "连不上服务器，请检查网络。"}
     try:
         j = r.json()
     except ValueError:
@@ -69,9 +69,9 @@ def hostshare_req(body, timeout=15):
     if r.status_code == 401:
         return {"ok": False, "need_login": True, "error": "码境账号登录已失效，请重新登录。"}
     if not isinstance(j, dict):
-        return {"ok": False, "error": "服务器返回异常（%d）。" % r.status_code}
+        return {"ok": False, "offline": True, "error": "服务器返回异常（%d）。" % r.status_code}
     if r.status_code >= 400 or not j.get("ok"):
-        return {"ok": False, "error": j.get("error") or ("操作失败（%d）。" % r.status_code)}
+        return {"ok": False, "gone": r.status_code == 404, "error": j.get("error") or ("操作失败（%d）。" % r.status_code)}
     return j
 
 
@@ -738,11 +738,12 @@ class Monitor:
             if not tok or not dev:
                 with self._lock:
                     self._peers, self._uid = {}, ""
+                self._share_checked_uid = ""
                 self._wake.wait(30)
                 self._wake.clear()
                 continue
             try:
-                j = self._report(tok, dev, WAIT_SECS)
+                j = self._report(tok, dev, WAIT_SECS if self._share_checked_uid else 0)      # 刚上线那次不等，马上去领离线期间收到的主机
                 backoff = 5
                 peers = {p["device_id"]: p for p in (j.get("peers") or []) if p.get("device_id") and p["device_id"] != dev}
                 with self._lock:
@@ -764,12 +765,7 @@ class Monitor:
                             self._emit("hostshare:offer", ev["offer"])
                         except Exception:                    # noqa: BLE001
                             pass
-                    elif ev.get("type") == "hostshare_done":
-                        try:
-                            self._emit("hostshare:done", {"id": ev.get("id"), "decision": ev.get("decision")})
-                        except Exception:                    # noqa: BLE001
-                            pass
-                # 首次上线或切换账号时拉一次待处理的离线主机分享邀请
+                # 首次上线、断线重连或切换账号时，领取离线期间别人发来的主机
                 cur_uid = str(j.get("user") or "")
                 if cur_uid and cur_uid != self._share_checked_uid:
                     self._share_checked_uid = cur_uid
@@ -802,6 +798,7 @@ class Monitor:
                 with self._lock:
                     self._error = str(e)
                 log.info("设备发现上报失败：%s", e)
+                self._share_checked_uid = ""
                 self._wake.wait(backoff)
                 self._wake.clear()
                 backoff = min(backoff * 2, 120)

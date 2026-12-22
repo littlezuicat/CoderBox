@@ -710,12 +710,52 @@ def _unique_alias(base, taken, suffix=""):
         i += 1
 
 
+_SHARE_BAD = re.compile(r"[\x00-\x20\x7f'\"#;&|<>`$(){}*?!,]")
+
+
+def _check_shared(user, addrs):
+    """别人发来的主机不经确认就写进 ssh config，所以比手填的查得严：不许有空白、引号和命令行特殊字符，也不许用 - 开头冒充 ssh 参数。"""
+    for v in [user] + [a["host"] for a in addrs]:
+        if _SHARE_BAD.search(v) or v.startswith("-"):
+            raise ValueError("分享来的主机地址或用户名不合法。")
+
+
+def _verified_addrs(info, new_addrs, hk_map):
+    """分享里“同一台主机的另一个地址”，要当场连上去、主机公钥和本机已知的一致才能并进已有主机。
+    不核对的话，随便谁发个假地址过来，下次连接就会把已存的密码交给它。对方自称的公钥不算数。"""
+    if not new_addrs:
+        return []
+    if not info["keys"]:
+        info["keys"].update(_collect_host_keys(info["addrs"], hk_map, probe=True))
+    good = []
+    for a in new_addrs[:6]:
+        k = _probe_server_key(a["host"], a["port"]) if info["keys"] else ""
+        if k and k in info["keys"]:
+            _remember_host_key(a["host"], a["port"], k)      # 记下来：这个地址以后换了公钥会被拒绝
+            good.append(a)
+    return good
+
+
+def _remember_host_key(host, port, line):
+    name = host if port == 22 else "[%s]:%d" % (host, port)
+    try:
+        with _LOCK:
+            hk = paramiko.HostKeys()
+            if os.path.exists(_known_hosts()):
+                hk.load(_known_hosts())
+            e = paramiko.hostkeys.HostKeyEntry.from_line("%s %s" % (name, line))
+            hk.add(name, e.key.get_name(), e.key)
+            hk.save(_known_hosts())
+    except Exception as e:                                   # noqa: BLE001
+        logging.getLogger("majing.ssh").info("记录主机公钥失败：%s", e)
+
+
 def import_shared_hosts(shared_hosts, from_user=""):
-    """接收他人分享的主机列表：
+    """接收他人分享的主机列表（收到就自动导入，没有确认这一步，所以内容一律当不可信的处理）：
     · 同主机过滤：若已有主机的地址重叠，或 SSH 主机公钥指纹一致（即使地址不同，也是同一台物理机），
       则不会新建重复主机；
     · IP 池合并：若是同一台机器但分享带来了新的地址（如对方有内网 IP、本机只有公网 IP），
-      自动合并到已有主机的地址池（IP 池）里；
+      核对过主机公钥后合并到已有主机的地址池（IP 池）里，核对不了的不合并；
     · 完整凭证：若带有私钥，独立保存到 ~/.ssh/shared_keys/，不覆盖本机通用密钥。
     """
     incoming = [h for h in (shared_hosts or []) if isinstance(h, dict) and (h.get("host") or h.get("addrs"))]
@@ -743,16 +783,17 @@ def import_shared_hosts(shared_hosts, from_user=""):
         }
 
     alias_remap = {}
-    added, merged, skipped = [], [], []
+    added, merged, skipped, failed = [], [], [], []
 
-    for sh in incoming:
+    def one(sh):
         raw_alias = str(sh.get("alias") or "").strip() or "shared-host"
         in_user = str(sh.get("user") or "root").strip()
         in_user_l = in_user.lower()
         in_addrs = _norm_addrs(sh.get("addrs") or [{"host": sh.get("host"), "port": sh.get("port", 22)}])
         in_addrs = [a for a in in_addrs if not _is_rev(a["host"])]
         if not in_addrs:
-            continue
+            return
+        _check_shared(in_user, in_addrs)
         in_addr_set = {(a["host"].lower(), a["port"]) for a in in_addrs}
         in_keys = set(str(k).strip() for k in (sh.get("host_keys") or []) if str(k).strip())
         if not in_keys:
@@ -795,12 +836,12 @@ def import_shared_hosts(shared_hosts, from_user=""):
             alias_remap[raw_alias] = match_alias
             info = local_info[match_alias]
             lh = info["host"]
-            new_addrs = [a for a in in_addrs if (a["host"].lower(), a["port"]) not in info["addr_set"]]
+            new_addrs = _verified_addrs(info, [a for a in in_addrs if (a["host"].lower(), a["port"]) not in info["addr_set"]], hk_map)
             need_cred = (not lh.get("has_password") and not lh.get("identity")) and (bool(sh_pw) or bool(sh_pem))
             if new_addrs or need_cred:
                 merged_addrs = list(info["addrs"]) + new_addrs
                 ident = lh.get("identity") or ""
-                if not ident and sh_pem:
+                if not ident and sh_pem and lh.get("managed"):       # 用户自己写在 ssh config 里的主机不塞私钥（会附带 IdentitiesOnly，可能弄坏原来的登录）
                     ident = save_shared_key_pem(sh_pem)
                 payload = {
                     "alias": match_alias,
@@ -817,14 +858,13 @@ def import_shared_hosts(shared_hosts, from_user=""):
                 info["host"] = saved
                 info["addrs"] = merged_addrs
                 info["addr_set"] |= {(a["host"].lower(), a["port"]) for a in new_addrs}
-                info["keys"] |= in_keys
                 if new_addrs:
                     merged.append(match_alias)
                 else:
                     skipped.append(match_alias)
             else:
                 skipped.append(match_alias)
-            continue
+            return
 
         new_alias = _unique_alias(raw_alias, taken_aliases, suffix=from_user)
         taken_aliases.add(new_alias)
@@ -858,7 +898,14 @@ def import_shared_hosts(shared_hosts, from_user=""):
         }
         added.append(new_alias)
 
-    return {"ok": True, "added": added, "merged": merged, "skipped": skipped, "aliases": added + merged}
+    for sh in incoming:
+        try:
+            one(sh)
+        except ValueError as e:                              # 一台不合法不影响其它的
+            failed.append(str(sh.get("alias") or "")[:64])
+            logging.getLogger("majing.ssh").warning("分享来的主机没有加入：%s", e)
+
+    return {"ok": True, "added": added, "merged": merged, "skipped": skipped, "failed": failed, "aliases": added + merged}
 
 
 # ------------------------------------------------------------------ 密码（明文保存，2026-12-14 用户要求：编辑主机时要能反复看到）

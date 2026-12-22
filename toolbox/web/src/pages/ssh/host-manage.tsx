@@ -85,8 +85,8 @@ export function useHostManage(load: () => Promise<any>, onGone: (gone: Set<strin
       const who = r.to_name || r.to_user || target
       notify(
         r.online_devices > 0
-          ? `已向 ${who} 的 ${r.online_devices} 台在线设备发送 ${r.count} 台主机分享请求`
-          : `已向 ${who} 发送 ${r.count} 台主机分享请求，对方上线后将弹出确认`,
+          ? `已把 ${r.count} 台主机发给 ${who}`
+          : `已把 ${r.count} 台主机发给 ${who}，对方上线后自动收到`,
         'success',
       )
     } catch (e: any) {
@@ -178,7 +178,7 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
         <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>分享主机配置</DialogTitle>
         <DialogContent sx={{ pt: '8px !important' }}>
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.8 }}>
-            将分享以下 {shareHostDlg?.aliases.length || 0} 台主机的完整连接配置（对方接受后可直接连接并同步到其所有设备）：
+            将分享以下 {shareHostDlg?.aliases.length || 0} 台主机的完整连接配置（直接出现在对方的主机列表里，不用对方确认）：
           </Typography>
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.6, mb: 1.6, maxHeight: 96, overflowY: 'auto' }}>
             {(shareHostDlg?.aliases || []).map((al) => {

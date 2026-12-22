@@ -15,7 +15,7 @@ import { api, emitLocal, isReal } from './bridge'
 import { NavIcon } from './components/nav-icons'
 import { initSettings, useEvent } from './hooks'
 import { previewExperiment } from './mock'
-import { HostShareOfferDialog, ShareApprovalDialog, ShareToast } from './components/share-people'
+import { HostShareNotice, ShareApprovalDialog, ShareToast } from './components/share-people'
 import RemoteDesktopWindow from './components/remote-desktop-window'
 import FilesPage from './pages/files'
 import { ErrorBoundary } from './components/error-boundary'
@@ -553,7 +553,7 @@ export default function App() {
       {!windowsPreview && <ErrorBoundary name="快速跳转"><QuickOpen pages={NAV} onPage={(k) => { const i = NAV.findIndex((n) => n.key === k); if (i >= 0) setPage(i) }} /></ErrorBoundary>}
       <ShareToast />
       <ShareApprovalDialog />
-      <HostShareOfferDialog />
+      <HostShareNotice />
     </ThemeProvider>
   )
 }

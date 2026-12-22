@@ -170,11 +170,7 @@ export interface Api {
   ssh_set_pinned(alias: any, pinned?: boolean): Promise<any>
   /** 设置或清空主机的显示备注，并同步到同账号其他设备。 */
   ssh_set_remark(alias: any, remark?: string): Promise<any>
-  /** 拉取发给当前账号且尚未处理的跨账号主机分享邀请。 */
-  ssh_share_pending(): Promise<any>
-  /** 接受或拒绝他人发来的主机分享邀请：接受后执行同主机过滤 + IP 池合并，并立即同步到本账号所有设备。 */
-  ssh_share_respond(offer_id: any, accept?: boolean): Promise<any>
-  /** 把选中的主机完整连接配置分享给目标用户名或设备 ID 的所有登录设备。 */
+  /** 把选中的主机完整连接配置发给目标用户名或设备 ID，对方不用确认，直接出现在他的主机列表里。 */
   ssh_share_send(aliases: any, target: any): Promise<any>
   /** 主机的系统、CPU、内存、系统盘（型号和占用）。界面点开主机或点刷新时调用一次，不定时。 */
   ssh_sysinfo(alias: any): Promise<any>

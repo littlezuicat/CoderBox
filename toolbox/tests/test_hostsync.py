@@ -37,11 +37,15 @@ class Settle(unittest.TestCase):
         self.assertEqual([h["alias"] for h in got["hosts"]], ["new", "other"])
         self.assertEqual(got["deleted"], {"old": 20})
 
-    def test_key(self):
-        old, new = snap(key=("A", "a", 5)), snap(key=("B", "b", 6))
-        self.assertEqual(hs._settle(old, new)["ssh_key"]["private_pem"], "B")
-        self.assertEqual(hs._settle(new, old)["ssh_key"]["private_pem"], "B")
-        self.assertEqual(hs._settle(new, snap(key=("", "", 9)))["ssh_key"]["private_pem"], "B")
+    def test_private_keys_never_go_up(self):
+        got = hs._settle(snap(host("fz", 9)), snap(host("fz", 9, shared_key_pem="PEM"), host("only_remote", 3, shared_key_pem="PEM")))
+        self.assertFalse(hs._has_keys(got))
+        self.assertEqual(len(got["hosts"]), 2)
+
+    def test_key_differences_are_not_changes(self):
+        a = snap(host("fz", 9, use_common_key=True), key=("A", "a", 5))
+        b = snap(host("fz", 9, shared_key_pem="PEM"), key=("", "", 0))
+        self.assertEqual(hs._canonical_hash(a), hs._canonical_hash(b))
 
 
 class Converge(unittest.TestCase):
@@ -53,7 +57,7 @@ class Converge(unittest.TestCase):
         self.local = {"A": snap(host("fz", 9, use_common_key=True)), "B": snap(host("fz", 9))}
         self.state = {"A": {}, "B": {}}
         self.who = "A"
-        for name, val in (("_req", self.req), ("_merge_remote", lambda r: (False, False)), ("_export_local_snapshot", lambda: self.local[self.who]),
+        for name, val in (("_req", self.req), ("_merge_remote", lambda r: False), ("_export_local_snapshot", lambda: self.local[self.who]),
                           ("_load_state", lambda: dict(self.state[self.who])), ("_save_state", lambda st: self.state.__setitem__(self.who, st))):
             p = mock.patch.object(hs, name, val)
             p.start()
@@ -79,6 +83,25 @@ class Converge(unittest.TestCase):
             self.sync("B")
         self.assertEqual(self.puts, 1)
 
+    def test_strip_keys_but_do_not_fight_old_versions(self):
+        """旧版会把私钥再传上来：新版一天只清一次，不和它来回。"""
+        k = b"k" * 32
+        old = snap(host("fz", 9), host("other", 9, shared_key_pem="PEM"), key=("PRIV", "ssh-ed25519 AAA", 5))
+        self.local = {"A": snap(host("fz", 9)), "B": snap(host("fz", 9))}
+        self.cloud = {"rev": 7, "blob": hs.seal(k, old)}
+        self.sync("A")
+        self.assertEqual(self.puts, 1)
+        got = hs.unseal(k, self.cloud["blob"])
+        self.assertFalse(hs._has_keys(got))
+        self.assertEqual([h["alias"] for h in got["hosts"]], ["fz", "other"])
+        for _ in range(4):
+            self.cloud = {"rev": self.cloud["rev"] + 1, "blob": hs.seal(k, old)}      # 旧版又传了上来
+            self.sync("A")
+        self.assertEqual(self.puts, 1)
+        self.state["A"]["stripped"] -= hs.STRIP_GAP + 1
+        self.sync("A")
+        self.assertEqual(self.puts, 2)
+
     def test_real_change_uploads_once(self):
         self.sync("A")
         self.local["B"] = snap(host("fz", 12, user="me"))
@@ -87,6 +110,45 @@ class Converge(unittest.TestCase):
             self.sync("A")
         self.assertEqual(self.puts, 2)
         self.assertEqual(hs.unseal(b"k" * 32, self.cloud["blob"])["hosts"][0]["user"], "me")
+
+
+class Merge(unittest.TestCase):
+    """真的写一遍 ssh config（临时目录）：密码要落地，密钥文件一个字节都不许动。"""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        env = {"APPDATA": self.d, "CLAUDE_SSH_DIR": os.path.join(self.d, "ssh"), "USERPROFILE": self.d, "HOME": self.d}
+        p = mock.patch.dict(os.environ, env)
+        p.start()
+        self.addCleanup(p.stop)
+        os.makedirs(env["CLAUDE_SSH_DIR"])
+        self.assertTrue(hs.sshhosts.key_path().startswith(self.d))         # 绝不能碰到用户真实的密钥
+
+    def hosts(self):
+        return {h["alias"]: h for h in hs.sshhosts.list_hosts()}
+
+    def test_new_computer_gets_password_not_key(self):
+        r = snap(host("a", 9, password="p1", use_common_key=True, shared_key_pem="PEM"), key=("PRIV", "ssh-ed25519 AAA", 99))
+        self.assertTrue(hs._merge_remote(r))
+        self.assertEqual(hs.sshhosts._load_pw(), {"a": "p1"})
+        self.assertFalse(self.hosts()["a"]["common_key"])                  # 还没配：连上后由 _auto_setup_key 来
+        self.assertFalse(os.path.exists(hs.sshhosts.key_path()))
+        self.assertFalse(os.path.isdir(hs.sshhosts.shared_keys_dir()))
+
+    def test_existing_key_untouched_and_binding_kept(self):
+        kp = hs.sshhosts.key_path()
+        for p, t in ((kp, "MINE"), (kp + ".pub", "ssh-ed25519 MINE me")):
+            with open(p, "w") as f:
+                f.write(t)
+        hs.sshhosts.save_host({"alias": "a", "host": "10.0.0.1", "port": 22, "user": "root", "identity": kp, "password": "old"})
+        hs._save_meta({"updated": {"a": 5}, "deleted": {}})
+        self.assertTrue(hs._merge_remote(snap(host("a", 9, password="new"), key=("PRIV", "ssh-ed25519 AAA", 2 ** 31))))
+        self.assertTrue(self.hosts()["a"]["common_key"])
+        self.assertEqual(hs.sshhosts._load_pw(), {"a": "new"})
+        with open(kp) as f:
+            self.assertEqual(f.read(), "MINE")
+        self.assertFalse(hs._has_keys(hs._export_local_snapshot()))
 
 
 class Replace(unittest.TestCase):

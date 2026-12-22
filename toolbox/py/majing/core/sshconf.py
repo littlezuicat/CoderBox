@@ -516,43 +516,6 @@ def clear_password(alias):
 
 
 # ------------------------------------------------------------------ 跨账号主机配置分享（导出 + 同主机去重 + IP 池合并）
-def shared_keys_dir():
-    return os.path.join(ssh_dir(), "shared_keys")
-
-
-def save_shared_key_pem(pem_text):
-    """把接收到的私密 SSH 密钥保存到 ~/.ssh/shared_keys/shared_<hash>.key（0600），绝不碰本机通用密钥。"""
-    pem = (pem_text or "").strip()
-    if not pem:
-        return ""
-    d = shared_keys_dir()
-    os.makedirs(d, exist_ok=True)
-    if sys.platform != "win32":
-        try:
-            os.chmod(d, 0o700)
-        except OSError:
-            pass
-    import hashlib
-    tag = hashlib.sha256(pem.encode("utf-8")).hexdigest()[:12]
-    kp = os.path.join(d, "shared_%s.key" % tag)
-    if not os.path.isfile(kp):
-        tmp = kp + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            f.write(pem + "\n")
-        if sys.platform != "win32":
-            try:
-                os.chmod(tmp, 0o600)
-            except OSError:
-                pass
-        os.replace(tmp, kp)
-    elif sys.platform != "win32":
-        try:
-            os.chmod(kp, 0o600)
-        except OSError:
-            pass
-    return kp
-
-
 def _load_all_known_host_keys():
     """读取工具箱及 ~/.ssh/known_hosts 中的全部主机公钥映射：(host_lower, port) -> set('<type> <b64>')。"""
     hk_map = {}
@@ -630,7 +593,8 @@ def _collect_host_keys(addrs, hk_map, probe=False):
 
 
 def export_share_hosts(aliases):
-    """导出指定主机的完整直连配置（含 IP 池、密码、可用私钥、跳板机与主机公钥指纹），供跨账号分享。"""
+    """导出指定主机的连接配置（IP 池、密码、跳板机、主机公钥指纹），供跨账号分享。
+    私钥绝不发出去：它能登录所有配过的主机，发了就收不回。对方用密码连上后，他的工具箱会配他自己的密钥。"""
     wanted = [str(a or "").strip() for a in (aliases or []) if str(a or "").strip()]
     if not wanted:
         raise ValueError("请选择要分享的主机。")
@@ -666,15 +630,6 @@ def export_share_hosts(aliases):
                  if a.get("host") and not _is_rev(a.get("host"))]
         if not addrs:
             continue
-        priv_pem = ""
-        for cand in _key_candidates(h):
-            try:
-                raw = open(cand, "r", encoding="utf-8").read().strip()
-                if "PRIVATE KEY" in raw and len(raw) <= 16000:
-                    priv_pem = raw
-                    break
-            except OSError:
-                continue
         hkeys = _collect_host_keys(addrs, hk_map, probe=True)
         out.append({
             "alias": al,
@@ -685,7 +640,6 @@ def export_share_hosts(aliases):
             "addrs": addrs,
             "jump": h.get("jump") or "",
             "password": pw_map.get(al) or "",
-            "private_key_pem": priv_pem,
             "host_keys": hkeys,
         })
     if not out:
@@ -756,7 +710,7 @@ def import_shared_hosts(shared_hosts, from_user=""):
       则不会新建重复主机；
     · IP 池合并：若是同一台机器但分享带来了新的地址（如对方有内网 IP、本机只有公网 IP），
       核对过主机公钥后合并到已有主机的地址池（IP 池）里，核对不了的不合并；
-    · 完整凭证：若带有私钥，独立保存到 ~/.ssh/shared_keys/，不覆盖本机通用密钥。
+    · 登录只用对方给的密码，旧版对方带来的私钥一律不用；连上后由 api._auto_setup_key 配本机自己的密钥。
     """
     incoming = [h for h in (shared_hosts or []) if isinstance(h, dict) and (h.get("host") or h.get("addrs"))]
     if not incoming:
@@ -830,26 +784,22 @@ def import_shared_hosts(shared_hosts, from_user=""):
                             break
 
         sh_pw = str(sh.get("password") or "")
-        sh_pem = str(sh.get("private_key_pem") or "").strip()
 
         if match_alias is not None:
             alias_remap[raw_alias] = match_alias
             info = local_info[match_alias]
             lh = info["host"]
             new_addrs = _verified_addrs(info, [a for a in in_addrs if (a["host"].lower(), a["port"]) not in info["addr_set"]], hk_map)
-            need_cred = (not lh.get("has_password") and not lh.get("identity")) and (bool(sh_pw) or bool(sh_pem))
+            need_cred = bool(sh_pw) and not lh.get("has_password") and not lh.get("identity")
             if new_addrs or need_cred:
                 merged_addrs = list(info["addrs"]) + new_addrs
-                ident = lh.get("identity") or ""
-                if not ident and sh_pem and lh.get("managed"):       # 用户自己写在 ssh config 里的主机不塞私钥（会附带 IdentitiesOnly，可能弄坏原来的登录）
-                    ident = save_shared_key_pem(sh_pem)
                 payload = {
                     "alias": match_alias,
                     "host": merged_addrs[0]["host"],
                     "port": merged_addrs[0]["port"],
                     "user": lh.get("user") or in_user,
                     "addrs": merged_addrs,
-                    "identity": ident,
+                    "identity": lh.get("identity") or "",
                     "keep_jump": True,
                 }
                 if sh_pw and not pw_map.get(match_alias):
@@ -869,7 +819,6 @@ def import_shared_hosts(shared_hosts, from_user=""):
         new_alias = _unique_alias(raw_alias, taken_aliases, suffix=from_user)
         taken_aliases.add(new_alias)
         alias_remap[raw_alias] = new_alias
-        ident = save_shared_key_pem(sh_pem) if sh_pem else ""
         raw_jump = str(sh.get("jump") or "").strip()
         mapped_jump = alias_remap.get(raw_jump, raw_jump)
         if mapped_jump and mapped_jump not in taken_aliases:
@@ -881,7 +830,7 @@ def import_shared_hosts(shared_hosts, from_user=""):
             "user": in_user,
             "addrs": in_addrs,
             "jump": mapped_jump,
-            "identity": ident,
+            "identity": "",
         }
         if sh_pw:
             payload["password"] = sh_pw

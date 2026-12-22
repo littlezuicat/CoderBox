@@ -2481,6 +2481,10 @@ class Api:
     def share_respond(self, req_id, allow):
         return self._share.respond(req_id, bool(allow))
 
+    def share_revoke(self, uid):
+        """断开某个用户的全部连接并取消授权，下次他再连要重新点允许。"""
+        return self._share.revoke(uid) if str(uid or "").strip() else {"ok": False, "error": "没有指定用户。"}
+
     # 系统自带 sshd（被控端：工具箱退了，同账号设备也能用原生 ssh 内网直连）
     def syssshd_status(self):
         from majing.core import syssshd

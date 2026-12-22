@@ -1,5 +1,4 @@
 // 主机页：左边主机列表，右边每台主机一个工作区（文件树、编辑器、终端）或远程桌面。各部分在 ./ssh/ 下
-import DesktopWindowsOutlined from '@mui/icons-material/DesktopWindowsOutlined'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
 import { Alert, Box, Button, CircularProgress, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
@@ -25,6 +24,7 @@ import { DesktopSetupDialog } from './ssh/desktop-setup-dialog'
 import { HostList } from './ssh/host-list'
 import { HostManageDialogs, useHostManage } from './ssh/host-manage'
 import { useDesktop } from './ssh/use-desktop'
+import { ViewSwitch } from './ssh/view-switch'
 import { useCheckLoop, useHostCheck } from './ssh/use-host-check'
 import { type Goto, WS } from '../ide/workspace'
 
@@ -182,9 +182,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
                 <Typography sx={{ fontWeight: 700, fontSize: 14.5 }}>{cur.remark || cur.alias}</Typography>
                 <SysInfoBadge info={sysInfo} addr={addrOf(cur)} />
                 <Box sx={{ flex: 1, minWidth: 8 }} />
-                <Tooltip title={(deskPopWins[cur.alias] || deskSessions[cur.alias]) ? '切回已打开的远程桌面' : '在右侧打开远程桌面（也可双击左侧主机卡片）'}><span>
-                  <Button size="small" variant="text" color={deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} aria-label="远程桌面" startIcon={rdBusy[cur.alias] || deskReconn[cur.alias]?.active ? <CircularProgress size={14} color={deskReconn[cur.alias]?.active ? 'warning' : 'inherit'} /> : <DesktopWindowsOutlined sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!rdBusy[cur.alias] || !!deskClosing[cur.alias]} onClick={() => openDesktop(cur.alias)}><span className="host-action-label">{rdBusy[cur.alias] ? '准备桌面…' : deskReconn[cur.alias]?.active ? '重连中…' : (deskPopWins[cur.alias] || deskSessions[cur.alias]) ? '切回桌面' : '远程桌面'}</span></Button>
-                </span></Tooltip>
+                <ViewSwitch desk={desk} cur={cur} sysInfo={sysInfo} disabled={chk[cur.alias]?.st === 'checking'} />
                 {deskPopWins[cur.alias] && (
                   <Tooltip title="关闭该主机的远程桌面窗口"><span>
                     <Button size="small" color="error" disabled={!!deskClosing[cur.alias]} startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">关闭远控</span></Button>
@@ -247,8 +245,8 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
           </>
         )}
       </Box>
-      <HostDialog open={!!dlg} host={dlg?.host || null} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} />
-      <ShareDialog open={shareOpen} st={share} hosts={hosts} onClose={() => setShareOpen(false)} onConnected={(h, _n, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
+      <HostDialog open={!!dlg} host={dlg?.host || null} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
+      <ShareDialog open={shareOpen} st={share} onClose={() => setShareOpen(false)} />
       <DesktopSetupDialog {...desk} />
       <HostManageDialogs m={manage} hosts={hosts} dark={dark} onEdit={(h) => setDlg({ host: h })} />
     </Box>

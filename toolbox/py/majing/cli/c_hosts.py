@@ -339,7 +339,7 @@ def _ensure_coderland_login(ctx, timeout=300, no_browser=False):
     expired = bool(st.get("expired"))
     interactive = (not ctx.json) and bool(sys.stdin and sys.stdin.isatty())
     if not interactive:
-        raise CliError("E_NOT_BOUND", "码境账号登录已过期。" if expired else "连接共享设备需要先登录码境账号。",
+        raise CliError("E_NOT_BOUND", "码境账号登录已过期。" if expired else "连别人的电脑要先登录码境账号。",
                        "先运行 coderland account login 登录码境账号。")
     tip = "码境账号登录已过期，3 秒后自动打开浏览器重新登录…（按 Ctrl+C 取消）" if expired else "未登录码境账号，3 秒后自动打开浏览器前往登录…（按 Ctrl+C 取消）"
     print(tip, file=sys.stderr, flush=True)

@@ -167,7 +167,7 @@ def connect_share(code, alias="", password="", on_step=None):
 
     # 1) 强制校验主控码境账号登录
     if not account.token():
-        return {"ok": False, "need_login": True, "error": "连接共享设备需要先登录码境账号。"}
+        return {"ok": False, "need_login": True, "error": "连别人的电脑要先登录码境账号。"}
     st = account.status(APP_VERSION)
     if not st.get("bound"):
         return {"ok": False, "need_login": True, "error": "码境账号登录已失效，请重新登录。"}

@@ -174,7 +174,7 @@ export interface Api {
   ssh_set_pinned(alias: any, pinned?: boolean): Promise<any>
   /** 设置或清空主机的显示备注，并同步到同账号其他设备。 */
   ssh_set_remark(alias: any, remark?: string): Promise<any>
-  /** 把选中的主机完整连接配置发给目标用户名或设备 ID，对方不用确认，直接出现在他的主机列表里。 */
+  /** 把选中的主机（地址、密码、跳板）发给目标用户名或设备 ID，对方不用确认，直接出现在他的主机列表里。 */
   ssh_share_send(aliases: any, target: any): Promise<any>
   /** 主机的系统、CPU、内存、系统盘（型号和占用）。界面点开主机或点刷新时调用一次，不定时。 */
   ssh_sysinfo(alias: any): Promise<any>

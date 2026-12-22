@@ -10,7 +10,7 @@ import threading
 import time
 
 from majing import APP_VERSION, history, installer
-from majing.core import account, clashfix, devsec, ffsetup, gpumon, hostcheck, media, ppt_engine, rdesk, sshhosts, sshserver, updater, vscserver
+from majing.core import account, clashfix, devsec, ffsetup, gpumon, hostcheck, media, ppt_engine, rdesk, sshhosts, sshpool, sshserver, updater, vscserver
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -86,7 +86,7 @@ class Api:
         self._vsc_lock = contextlib.nullcontext()  # 原来的全局锁会让 Windows 主机的大安装包堵住所有主机；锁挪进 vscserver，按系统类型只锁下载上传那一段
         self._key_auto = {}               # 主机别名 -> {ok, t, run}：连接后后台自动配置通用密钥的记录
         self._key_lock = threading.Lock()
-        sshhosts.on_session = self._on_ssh_session
+        sshpool.on_session = self._on_ssh_session
         self._ppt_stop = False
         self._cv_job = None
         self._cv_stop = False
@@ -94,8 +94,8 @@ class Api:
         self.mode = "app"                  # app / installer / uninstaller，由 main.py 按启动方式决定
         self._ssh_stop = False
         self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i), on_ask=self._on_share_ask)
-        sshhosts.on_route = lambda alias, info: self._emit("ssh:route", {"alias": alias, **info})       # 长连接自动换到优先级更高的地址
-        sshhosts.on_sftp_progress = lambda alias, info: self._emit("sftp:progress", {"alias": alias, **info})  # SFTP 自动配置/重连进度
+        sshpool.on_route = lambda alias, info: self._emit("ssh:route", {"alias": alias, **info})       # 长连接自动换到优先级更高的地址
+        sshpool.on_sftp_progress = lambda alias, info: self._emit("sftp:progress", {"alias": alias, **info})  # SFTP 自动配置/重连进度
         self._agent = RemoteAgent()
         self._agent.on_event = lambda ev: self._emit("remote:event", ev)
         self._update_pending = None

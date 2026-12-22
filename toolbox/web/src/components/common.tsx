@@ -1,7 +1,9 @@
 // 通用小件：拖放高亮、分段选择、设置行。样式沿用 Clash Verge 的 MUI 主题。
 import InfoRounded from '@mui/icons-material/InfoRounded'
-import { Alert, Box, Button, ButtonGroup, Dialog, DialogActions, DialogContent, DialogTitle, Snackbar, Tooltip, Typography, type DialogProps } from '@mui/material'
+import { Alert, Box, Button, ButtonBase, Dialog, DialogActions, DialogContent, DialogTitle, Snackbar, Tooltip, Typography, type DialogProps } from '@mui/material'
 import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
+
+import { Glide } from './glide'
 
 export function CornerNotice({ open, onClose, severity, children }: {
   open: boolean; onClose: () => void; severity: 'info' | 'success' | 'error'; children: ReactNode
@@ -25,7 +27,7 @@ export function HostDialogLayout({ heading, headingAction, children, actions, pa
         {headingAction && <><Box sx={{ flex: 1 }} />{headingAction}</>}
       </DialogTitle>
       <DialogContent>{children}</DialogContent>
-      <DialogActions sx={{ px: 3, pb: 2 }}>{actions}</DialogActions>
+      <DialogActions disableSpacing sx={{ px: 3, pb: 2.4, display: 'grid', gridAutoFlow: 'column', gridAutoColumns: '1fr', gap: 1.2, '& .MuiButton-root': { ...rounded, py: 0.8 } }}>{actions}</DialogActions>
     </Dialog>
   )
 }
@@ -83,12 +85,17 @@ export function useDropHighlight(box: React.MutableRefObject<HTMLElement | null>
 
 export type StateChip = { label: string; color: 'default' | 'primary' | 'success' | 'error' | 'warning' }
 
-/** Clash Verge 的按钮组：描边小按钮，选中的是实心主色。 */
+/** 几选一：选中的是实心主色，换选项时色块滑过去。 */
 export function Segment({ value, options, onChange, disabled, fullWidth }: { value: number; options: string[]; onChange: (i: number) => void; disabled?: boolean; fullWidth?: boolean }) {
   return (
-    <ButtonGroup size="small" disabled={disabled} fullWidth={fullWidth} sx={{ '& .MuiButton-root': { textTransform: 'none', fontWeight: 600, px: 2, minWidth: 56 } }}>
-      {options.map((o, i) => <Button key={o} variant={i === value ? 'contained' : 'outlined'} disableElevation onClick={() => onChange(i)}>{o}</Button>)}
-    </ButtonGroup>
+    <Glide role="radiogroup" pill={{ borderRadius: 1.5, bgcolor: 'primary.main' }}
+      sx={{ display: fullWidth ? 'flex' : 'inline-flex', p: '2px', borderRadius: 2, border: 1, borderColor: 'divider', opacity: disabled ? 0.5 : 1, flexShrink: 0 }}>
+      {options.map((o, i) => (
+        <ButtonBase key={o} role="radio" aria-checked={i === value} data-on={i === value ? '1' : '0'} disabled={disabled} onClick={() => onChange(i)}
+          sx={{ flex: fullWidth ? 1 : undefined, height: 27, minWidth: 54, px: 1.6, borderRadius: 1.5, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap',
+            color: i === value ? 'primary.contrastText' : 'text.secondary', '&:hover': i === value ? {} : { color: 'text.primary' } }}>{o}</ButtonBase>
+      ))}
+    </Glide>
   )
 }
 

@@ -7,11 +7,12 @@ import HorizontalRuleRounded from '@mui/icons-material/HorizontalRuleRounded'
 import ErrorOutline from '@mui/icons-material/ErrorOutline'
 import SyncRounded from '@mui/icons-material/SyncRounded'
 import SystemUpdateAltRounded from '@mui/icons-material/SystemUpdateAltRounded'
-import { Alert, alpha, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, LinearProgress, Paper, ThemeProvider, Typography } from '@mui/material'
+import { Alert, alpha, Box, LinearProgress, Paper, ThemeProvider, Typography } from '@mui/material'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import Logo from './components/logo'
 import { api, emitLocal, isReal } from './bridge'
+import { Glide } from './components/glide'
 import { NavIcon } from './components/nav-icons'
 import { initSettings, useEvent } from './hooks'
 import { previewExperiment } from './mock'
@@ -20,6 +21,8 @@ import RemoteDesktopWindow from './components/remote-desktop-window'
 import FilesPage from './pages/files'
 import { ErrorBoundary } from './components/error-boundary'
 import { NoticeHost } from './components/notice'
+import { AskDialog } from './components/common'
+import { useMorph } from './components/morph'
 import { QuickOpen } from './components/quick-open'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 import LibraryPage from './pages/library'
@@ -241,94 +244,38 @@ export default function App() {
     setUpd((u: any) => ({ ...u, text: '正在准备更新…', pct: undefined }))
     api.update_install().catch(() => { setUpdBusy(false); setUpdErr('发起更新失败，请稍后重试') })
   }
+  const notes = String(updatePrompt?.notes || '修复已知问题。').split(/[；\n]/).map((x) => x.trim()).filter(Boolean)
+  const updMorph = useMorph(`${updBusy}${updErr}${updatePrompt?.version}`)
   const updateDialog = (
-    <Dialog
-      open={!!updatePrompt}
-      onClose={() => { if (!updBusy) setUpdatePrompt(null) }}
-      maxWidth="xs"
-      fullWidth
-      PaperProps={{ sx: { borderRadius: 3 } }}
-    >
-      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, pb: 1, fontWeight: 700 }}>
-        <SystemUpdateAltRounded color="primary" sx={{ fontSize: 22 }} />
-        <span>发现新版本 v{updatePrompt?.version}</span>
-      </DialogTitle>
-      <DialogContent sx={{ pt: 0.5 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, flexWrap: 'wrap', mb: 1.5 }}>
-          {updatePrompt?.current && (
-            <Chip size="small" label={`当前 v${updatePrompt.current}`} variant="outlined" sx={{ height: 22, fontSize: 12 }} />
-          )}
-          {updatePrompt && updatePrompt.size > 0 && (
-            <Chip
-              size="small"
-              color="primary"
-              variant="outlined"
-              label={`${updatePrompt.mode === 'payload' ? '增量更新' : '完整安装包'} · ${fmtUpdSize(updatePrompt.size)}`}
-              sx={{ height: 22, fontSize: 12 }}
-            />
-          )}
-        </Box>
-        <Box sx={{
-          p: 1.4, borderRadius: 2, bgcolor: 'action.hover', border: 1, borderColor: 'divider',
-          maxHeight: 180, overflowY: 'auto',
-        }}>
-          <Typography variant="body2" sx={{ color: 'text.primary', whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>
-            {updatePrompt?.notes || '修复若干已知问题并优化使用体验。'}
-          </Typography>
-        </Box>
-        {updBusy && (
-          <Box sx={{ mt: 2 }}>
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
-              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-                {upd.text || '正在下载更新…'}
-              </Typography>
-              {typeof upd.pct === 'number' && (
-                <Typography variant="caption" color="primary" sx={{ fontFamily: 'Consolas, monospace', fontWeight: 700 }}>
-                  {upd.pct}%
-                </Typography>
-              )}
-            </Box>
-            <LinearProgress
-              variant={typeof upd.pct === 'number' ? 'determinate' : 'indeterminate'}
-              value={typeof upd.pct === 'number' ? upd.pct : undefined}
-              sx={{ height: 6, borderRadius: 999 }}
-            />
+    <AskDialog open={!!updatePrompt} paperRef={updMorph} width={400} center onClose={() => { if (!updBusy) setUpdatePrompt(null) }}
+      top={<Box sx={({ palette }) => ({ width: 60, height: 60, borderRadius: '50%', mx: 'auto', mb: 1.6, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(palette.primary.main, 0.12) })}><SystemUpdateAltRounded sx={{ fontSize: 28 }} /></Box>}
+      title={`新版本 v${updatePrompt?.version}`}
+      text={[updatePrompt?.current && `现在是 v${updatePrompt.current}`, updatePrompt && updatePrompt.size > 0 && `下载 ${fmtUpdSize(updatePrompt.size)}`].filter(Boolean).join(' · ')}
+      cancel={updBusy ? '后台更新' : '暂不更新'} onCancel={() => setUpdatePrompt(null)}
+      ok={updBusy ? '更新中…' : updErr ? '重试' : '立即更新'} okDisabled={updBusy || !updatePrompt?.can_install} onOk={startUpdate}>
+      <Box data-morph-scroll sx={{ maxHeight: 190, overflowY: 'auto', px: 1.8, py: 1.3, borderRadius: 2, bgcolor: 'action.hover', userSelect: 'text' }}>
+        {notes.map((t, i) => (
+          <Box key={i} sx={{ display: 'flex', gap: 1, py: 0.35, fontSize: 13.5, lineHeight: 1.6 }}>
+            {notes.length > 1 && <Box component="span" sx={{ width: 5, height: 5, borderRadius: '50%', bgcolor: 'primary.main', flexShrink: 0, mt: '8.5px' }} />}<span>{t}</span>
           </Box>
-        )}
-        {updErr && (
-          <Alert severity="error" sx={{ mt: 1.5, borderRadius: 2, py: 0.25 }}>{updErr}</Alert>
-        )}
-        {updatePrompt && !updatePrompt.can_install && (
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.2 }}>
-            当前为源码开发模式，暂不支持自动替换安装。
-          </Typography>
-        )}
-      </DialogContent>
-      <DialogActions sx={{ px: 2.5, pb: 2, pt: 0.5 }}>
-        <Button onClick={() => setUpdatePrompt(null)} sx={{ borderRadius: 2, textTransform: 'none' }}>
-          {updBusy ? '后台更新' : '暂不更新'}
-        </Button>
-        {updatePrompt?.can_install && (
-          <Button
-            variant="contained"
-            disabled={updBusy}
-            onClick={startUpdate}
-            sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 600, px: 2 }}
-          >
-            {updBusy ? '更新中…' : updErr ? '重试更新' : '立即更新'}
-          </Button>
-        )}
-      </DialogActions>
-    </Dialog>
+        ))}
+      </Box>
+      {updBusy && (
+        <Box data-morph-in sx={{ mt: 1.8 }}>
+          <Box sx={{ display: 'flex', fontSize: 12.5, fontWeight: 600, color: 'text.secondary', mb: 0.6 }}>
+            <Box component="span" sx={{ flex: 1 }}>{upd.text || '正在下载更新…'}</Box>
+            {typeof upd.pct === 'number' && <Box component="span" sx={{ color: 'primary.main', fontVariantNumeric: 'tabular-nums' }}>{upd.pct}%</Box>}
+          </Box>
+          <LinearProgress variant={typeof upd.pct === 'number' ? 'determinate' : 'indeterminate'} value={typeof upd.pct === 'number' ? upd.pct : undefined} sx={{ height: 6, borderRadius: 999 }} />
+        </Box>
+      )}
+      {updErr && <Alert severity="error" sx={{ mt: 1.5, borderRadius: 2, py: 0.25 }}>{updErr}</Alert>}
+      {updatePrompt && !updatePrompt.can_install && <Typography sx={{ fontSize: 12.5, color: 'warning.main', textAlign: 'center', mt: 1.2 }}>源码版不能自动更新</Typography>}
+    </AskDialog>
   )
-  const releaseDialog = <Dialog open={!!macRelease} onClose={() => setMacRelease(null)}>
-    <DialogTitle>{macRelease?.text}</DialogTitle>
-    <DialogContent><DialogContentText>{platform.startsWith('linux') ? '打开发布页，下载最新版 .deb 或 .AppImage 安装包更新工具箱。' : '打开发布页，下载 Apple 芯片或 Intel 的安装包，然后替换「应用程序」里的工具箱。'}</DialogContentText></DialogContent>
-    <DialogActions>
-      <Button onClick={() => setMacRelease(null)}>稍后</Button>
-      <Button variant="contained" onClick={() => { if (macRelease) void api.open_url(macRelease.url); setMacRelease(null) }}>打开下载页</Button>
-    </DialogActions>
-  </Dialog>
+  const releaseDialog = <AskDialog open={!!macRelease} onClose={() => setMacRelease(null)} width={380} title={macRelease?.text}
+    text={platform.startsWith('linux') ? '在发布页下载最新的 .deb 或 .AppImage 安装。' : '在发布页下载 Apple 芯片或 Intel 的安装包，替换「应用程序」里的工具箱。'}
+    cancel="稍后" ok="打开下载页" onOk={() => { if (macRelease) void api.open_url(macRelease.url); setMacRelease(null) }} />
 
   // 拖进窗口的文件：SSH 页直接上传；其余页面按文件类型自动切到「文件处理」里对应的子功能（PDF / 演示文稿 / 音视频图片）
   useEvent('drop:files', async (paths: string[]) => {
@@ -428,13 +375,15 @@ export default function App() {
           sx={{ flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 1.5, pr: fs ? 1.5 : cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
             ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *:not(.btns)': { WebkitAppRegion: 'no-drag' } } : {}) }}>
           <Logo dark={mode === 'dark'} height={17} style={{ display: 'block', marginRight: 12, flexShrink: 0 }} />
+          <Glide pill={({ palette: { mode: m, primary } }) => ({ borderRadius: 1.5, bgcolor: alpha(primary.main, m === 'light' ? 0.1 : 0.25) })} sx={{ display: 'flex', alignItems: 'center', gap: 0.3, flexShrink: 0 }}>
           {NAV.map((n, i) => (
-            <Box key={n.key} onClick={() => setPage(i)}
-              sx={({ palette: { mode: m, primary } }) => ({ display: 'flex', alignItems: 'center', gap: 0.6, px: 1.1, height: 28, borderRadius: 1.5, cursor: 'pointer', flexShrink: 0, whiteSpace: 'nowrap', fontSize: 13, fontWeight: 600, color: 'text.primary',
-                '& svg': { fontSize: 15 }, bgcolor: i === page ? alpha(primary.main, m === 'light' ? 0.1 : 0.25) : 'transparent', '&:hover': { bgcolor: i === page ? undefined : 'action.hover' } })}>
+            <Box key={n.key} data-on={i === page ? '1' : '0'} onClick={() => setPage(i)}
+              sx={{ display: 'flex', alignItems: 'center', gap: 0.6, px: 1.1, height: 28, borderRadius: 1.5, cursor: 'pointer', flexShrink: 0, whiteSpace: 'nowrap', fontSize: 13, fontWeight: 600, color: 'text.primary',
+                '& svg': { fontSize: 15 }, '&:hover': { bgcolor: i === page ? undefined : 'action.hover' } }}>
               {n.icon}{n.label}
             </Box>
           ))}
+          </Glide>
           {!windowsPreview && (
             <Box component="button" type="button" aria-label="快速跳转" title="快速跳转：主机、文件、页面（Ctrl+K）" onMouseDown={(e) => e.stopPropagation()} onClick={() => window.dispatchEvent(new Event('mj-quick-open'))}
               sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 28, ml: 0.3, border: 0, borderRadius: 1.5, bgcolor: 'transparent', cursor: 'pointer', flexShrink: 0, color: 'text.secondary', '&:hover': { bgcolor: 'action.hover', color: 'text.primary' } }}>

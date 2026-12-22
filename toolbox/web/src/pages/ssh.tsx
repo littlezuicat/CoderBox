@@ -15,7 +15,7 @@ import VsCodeIcon from '../components/vscode-icon'
 import { groupSessions } from '../components/share-people'
 import { getSetting, putSetting, useEvent } from '../hooks'
 import { type Host, target } from './ssh/shared'
-import { FirstHost, HostDialog } from './ssh/host-dialog'
+import { FirstHost, HostDialog, PickHost } from './ssh/host-dialog'
 import { TermPane } from './ssh/term-pane'
 import { ShareDialog } from './ssh/share-dialog'
 import { notify } from '../components/notice'
@@ -176,7 +176,8 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
       <Splitter dir="v" onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
-        {!cur ? (loaded && !hosts.length && !preview ? <FirstHost onPick={(way) => setDlg({ host: null, way })} /> : null) : (
+        {!cur ? (loaded && !hosts.length && !preview ? <FirstHost onPick={(way) => setDlg({ host: null, way })} />
+          : loaded && !preview && sorted.every((h) => chk[h.alias] && chk[h.alias].st !== 'checking') ? <PickHost hosts={sorted} live={(a) => chk[a]?.st === 'ok'} onPick={setSel} /> : null) : (
           <>
             <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
             {!onDesk && (

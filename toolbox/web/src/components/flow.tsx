@@ -1,7 +1,6 @@
 // 文件页三个功能（PPT 定图 / 格式转换 / PDF 划词修复）共用的版式：没文件时整页是拖放区，放进来就收成一张列表卡，
 // 每个文件在自己那一行里从等待走到完成，设置和开始按钮在卡片底部。完成的行可以直接拖出窗口保存。
 import AddRounded from '@mui/icons-material/AddRounded'
-import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
@@ -14,6 +13,7 @@ import { useRef, type ReactNode } from 'react'
 import { api } from '../bridge'
 import { Switch } from './base-switch'
 import { rounded, StateChip, useDropHighlight } from './common'
+import { DoneTick, useFlip } from './glide'
 import { useMorph } from './morph'
 
 /** 一行文件。done = 转好了（out 是输出文件的路径）。 */
@@ -35,16 +35,16 @@ function FlowRow({ f, busy, onRemove }: { f: FlowFile; busy: boolean; onRemove: 
     window.addEventListener('mousemove', move, true); window.addEventListener('mouseup', cleanup, true)
   }
   return (
-    <Box onMouseDown={onDown} title={f.out ? '按住拖到别处保存' : undefined}
+    <Box data-flip={f.key} onMouseDown={onDown} title={f.out ? '按住拖到别处保存' : undefined}
       sx={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 1.5, px: 1.2, py: 1, borderRadius: 2, userSelect: 'none', cursor: f.out ? 'grab' : 'default', '&:hover': { bgcolor: 'action.hover' } }}>
       <Box sx={{ width: 40, height: 40, borderRadius: 1.5, bgcolor: alpha(tint, 0.14), color: `${f.color}.main`, fontWeight: 800, fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{f.chip}</Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Typography sx={{ fontWeight: 600, fontSize: 14 }} noWrap title={f.name}>{f.name}</Typography>
         <Typography variant="caption" color={f.state?.color === 'error' ? 'error' : 'text.secondary'} sx={{ display: 'block' }} noWrap title={f.state?.color === 'error' ? f.meta : undefined}>{f.meta || ' '}</Typography>
-        {f.progress != null && <LinearProgress variant="determinate" value={f.progress} sx={{ mt: 0.4, height: 4, borderRadius: 2 }} />}
+        {f.progress != null && <LinearProgress variant="determinate" value={f.progress} sx={{ mt: 0.4, height: 4, borderRadius: 2, '& .MuiLinearProgress-bar': { transition: 'transform .3s linear' } }} />}
       </Box>
       {f.done
-        ? <CheckCircleRounded className="mj-fade" titleAccess="完成" sx={{ fontSize: 21, color: 'success.main' }} />
+        ? <Box sx={{ color: 'success.main', mx: 0.3 }}><DoneTick /></Box>
         : f.state && <Chip size="small" label={f.state.label} color={f.state.color} variant={f.state.color === 'default' ? 'outlined' : 'filled'} sx={{ fontWeight: 700, borderRadius: 1.5 }} />}
       {f.out && <Tooltip title="打开文件位置"><IconButton size="small" onMouseDown={(e) => e.stopPropagation()} onClick={() => api.reveal(f.out!)}><FolderOpenOutlined fontSize="small" /></IconButton></Tooltip>}
       {!busy && <Tooltip title="从列表移除"><IconButton size="small" onMouseDown={(e) => e.stopPropagation()} onClick={onRemove}><CloseRounded fontSize="small" /></IconButton></Tooltip>}
@@ -61,6 +61,7 @@ export function FileFlow({ title, files, busy, text, percent, pending, startLabe
   const box = useRef<HTMLElement | null>(null)
   const active = useDropHighlight(box, busy)
   const morph = useMorph(Math.min(files.length, 12))           // 行数变了就变形（多到要滚动以后高度不再变）
+  const list = useFlip(files.map((f) => f.key).join('\n'))        // 移掉一个，下面的补上来
   const empty = !files.length
   return (
     <Box ref={box} sx={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
@@ -81,7 +82,7 @@ export function FileFlow({ title, files, busy, text, percent, pending, startLabe
             <Button size="small" disabled={busy} startIcon={<AddRounded />} sx={rounded} onClick={onPick}>添加</Button>
             <Button size="small" color="inherit" disabled={busy} startIcon={<DeleteOutline />} sx={{ ...rounded, color: 'text.secondary' }} onClick={onClear}>清空</Button>
           </Box>
-          <Box data-morph-scroll sx={{ flex: '0 1 auto', minHeight: 0, overflowY: 'auto', px: 1.2, pb: 1 }}>
+          <Box ref={list} data-morph-scroll sx={{ flex: '0 1 auto', minHeight: 0, overflowY: 'auto', px: 1.2, pb: 1 }}>
             {files.map((f, i) => <FlowRow key={f.key} f={f} busy={busy} onRemove={() => onRemove(i)} />)}
           </Box>
           <Box sx={{ position: 'relative', flexShrink: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 2.4, rowGap: 1.2, px: 2.4, py: 1.6, borderTop: 1, borderColor: 'divider' }}>

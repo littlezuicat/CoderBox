@@ -439,21 +439,22 @@ export const mock: any = {
   share_device_id: () => ({ ok: true, id: '100200300' }),
   share_info: () => S.share || {
     on: true, port: 41873, user: 'demo', device_id: '100200300', device_code: '100200300',
-    enabled_pref: true, temp_pw: S.tempPw || 'k7M9pQ', has_unattended_pw: !!S.unattendedPw,
+    enabled_pref: true, sharing: false, share_until: 0, temp_pw: '',
     public: { host: 'code.zuicat.cn', port: 41764, user: '100200300', code: '100200300', username: S.acct ? 'demo' : '' },
     rdesk: { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
     approved: [], pending: [], sessions: [],
   },
-  share_start: async (sec: number) => {
-    S.share = {
-      on: true, port: 41873, user: 'demo', device_id: '100200300', device_code: '100200300',
-      enabled_pref: true, temp_pw: S.tempPw || 'k7M9pQ', has_unattended_pw: !!S.unattendedPw,
-      public: { host: 'code.zuicat.cn', port: 41764, user: '100200300', code: '100200300', username: S.acct ? 'demo' : '' },
-      rdesk: (S.share?.rdesk) || { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
-      expires: sec ? Date.now() / 1000 + sec : 0, started: Date.now() / 1000, sessions: [], approved: [], pending: [],
-      log: [{ t: Date.now() / 1000, text: '已开启，用户 ID 100200300，端口 41873' }],
-    }
-    setTimeout(() => emitLocal('share:state', S.share), 50)
+  share_open: () => {
+    S.share = { ...mock.share_info(), sharing: true, share_until: Date.now() / 1000 + ((window as any).__mockShareSecs || 3600), temp_pw: 'k7M9pQ' }
+    clearTimeout(S.shareT)
+    S.shareT = setTimeout(() => mock.share_close(), (S.share.share_until - Date.now() / 1000) * 1000)
+    setTimeout(() => emitLocal('share:state', S.share), 20)
+    return { ok: true, ...S.share }
+  },
+  share_close: () => {
+    clearTimeout(S.shareT)
+    S.share = { ...mock.share_info(), sharing: false, share_until: 0, temp_pw: '', approved: [], pending: [], sessions: [] }
+    setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },
   share_reset_password: () => {
@@ -464,12 +465,6 @@ export const mock: any = {
     return { ok: true, ...S.share }
   },
   share_set_auto: (on: boolean) => ({ ok: true, ...(S.share || {}), enabled_pref: !!on }),
-  share_set_unattended_pw: (pw: string) => {
-    S.unattendedPw = (pw || '').trim()
-    S.share = { ...(S.share || mock.share_info()), has_unattended_pw: !!S.unattendedPw }
-    setTimeout(() => emitLocal('share:state', S.share), 20)
-    return { ok: true, ...S.share }
-  },
   rdesk_status: () => (S.share?.rdesk) || { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
   rdesk_open: async (alias: string) => {
     emitLocal('rdesk:progress', { alias, pct: 18, text: `正在通过 SSH 连接 ${alias}…`, done: false }); await sleep(260)

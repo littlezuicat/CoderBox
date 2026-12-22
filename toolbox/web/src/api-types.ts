@@ -119,15 +119,17 @@ export interface Api {
   /** Win11：把系统标题栏染成和页面同色；macOS：切换原生 NSWindow 深浅色外观。 */
   set_titlebar(mode: any): Promise<any>
   settings_set(key: any, value: any): Promise<any>
+  share_close(): Promise<any>
   /** 取消正在等待对方授权的共享连接申请。 */
   share_connect_cancel(code?: string): Promise<any>
   share_device_id(): Promise<any>
   share_info(): Promise<any>
+  /** 「开始共享」：生成临时密码，一小时内别人可以连进来，到点全部断开。 */
+  share_open(): Promise<any>
   share_reset_password(): Promise<any>
   share_respond(req_id: any, allow: any): Promise<any>
   /** 断开某个用户的全部连接并取消授权，下次他再连要重新点允许。 */
   share_revoke(uid: any): Promise<any>
-  share_set_unattended_pw(pw: any): Promise<any>
   /** 右键“压缩”：在服务器上把所选压成 zip 或 tar.gz。 */
   ssh_archive(alias: any, parent: any, names: any, kind?: string): Promise<any>
   ssh_cancel(): Promise<any>

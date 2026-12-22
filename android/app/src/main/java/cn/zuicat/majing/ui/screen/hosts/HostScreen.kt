@@ -681,7 +681,7 @@ fun ShareConnectDialog(
                     TextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = "临时/长期密码（不填则对端弹窗允许）",
+                        label = "临时密码（不填则对端弹窗允许）",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,

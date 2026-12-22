@@ -12,13 +12,14 @@ import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import RouterOutlined from '@mui/icons-material/RouterOutlined'
 import ShieldOutlined from '@mui/icons-material/ShieldOutlined'
 import WarningAmberRounded from '@mui/icons-material/WarningAmberRounded'
-import { alpha, Box, Button, CircularProgress, Collapse, IconButton, LinearProgress, Tooltip, Typography } from '@mui/material'
+import { alpha, Box, Button, CircularProgress, IconButton, LinearProgress, Tooltip, Typography } from '@mui/material'
 import type { ReactElement } from 'react'
 import { useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { rounded } from '../components/common'
+import { Reveal } from '../components/reveal'
 import { DoneTick } from '../components/glide'
 
 type St = 'idle' | 'run' | 'pass' | 'warn' | 'fail' | 'info' | 'unknown'      // idle = 还没检测（不自动检测，用户点“开始检测”才跑）
@@ -290,7 +291,7 @@ export default function SecurityPage({ active }: { active?: boolean }) {
         {running && <LinearProgress variant="determinate" value={Math.max(4, (vals.filter((v) => v.state !== 'run').length * 100) / TOTAL)} sx={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, '& .MuiLinearProgress-bar': { transition: 'transform .3s' } }} />}
       </Box>
 
-      {issues.length > 0 && (
+      <Reveal show={issues.length > 0}>
         <Box sx={{ ...card, mt: 1.5, px: 2.6, py: 0.6 }}>
           {issues.map((id, i) => {
             const it = items[id], fm = fixMsg[id]
@@ -307,7 +308,7 @@ export default function SecurityPage({ active }: { active?: boolean }) {
             )
           })}
         </Box>
-      )}
+      </Reveal>
 
       <Box sx={{ ...card, mt: 1.5, px: 1.2, py: 0.6 }}>
         {GROUPS.map((g, gi) => {
@@ -321,9 +322,9 @@ export default function SecurityPage({ active }: { active?: boolean }) {
                 <Typography sx={{ fontSize: 14.5, fontWeight: 600 }}>{g.title}</Typography>
                 <Typography noWrap sx={{ flex: 1, minWidth: 0, textAlign: 'right', fontSize: 13.5, color: 'text.secondary' }}>{summary(g)}</Typography>
                 <Tooltip title="重新检测这一组"><span><IconButton size="small" disabled={gRun} onClick={(e) => { e.stopPropagation(); runGroup(g.key) }}>{gRun ? <CircularProgress size={18} /> : <RefreshRounded fontSize="small" />}</IconButton></span></Tooltip>
-                <ExpandMoreRounded sx={{ fontSize: 22, color: 'text.secondary', transition: 'transform .18s', transform: open ? 'rotate(180deg)' : 'none' }} />
+                <ExpandMoreRounded sx={{ fontSize: 22, color: 'text.secondary', transition: 'transform .26s cubic-bezier(.2,.8,.2,1)', transform: open ? 'rotate(180deg)' : 'none' }} />
               </Box>
-              <Collapse in={open} timeout={180} unmountOnExit>
+              <Reveal show={open}>
                 <Box sx={{ px: 1.4, pb: 1.2 }}>
                   {g.ids.map((id) => {
                     const it = items[id]
@@ -339,7 +340,7 @@ export default function SecurityPage({ active }: { active?: boolean }) {
                     )
                   })}
                 </Box>
-              </Collapse>
+              </Reveal>
             </Box>
           )
         })}

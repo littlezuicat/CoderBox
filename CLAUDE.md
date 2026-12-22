@@ -33,7 +33,7 @@ toolbox\
   py\majing\cli\             coderland 命令行
   rdesk_core\                远程桌面核心（Rust），编译结果放 py\majing\bin\
   web\src\pages\ssh.tsx      主机页，各部分在 pages\ssh\；工作区（文件树、编辑器、搜索、终端面板）在 ide\
-  web\src\components\        公用组件：notice（失败提示条）、error-boundary（错误隔离）、quick-open（Ctrl+K）…
+  web\src\components\        公用组件：notice（失败提示条）、error-boundary（错误隔离）、glide（滑动色块、列表移动动画）…
   web\src\api-types.ts       由 tools\gen_api_types.py 生成，不要手改；mock.ts 是浏览器里调界面用的假后端（会进公开官网，别放真实信息）
   tests\                     离线测试；tools\run_tests.py 一次跑完
   deploy\                    服务器侧脚本和说明（改线上服务要用户授权）

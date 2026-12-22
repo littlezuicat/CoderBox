@@ -70,6 +70,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
   useEvent('share:state', (d: any) => setShare(d))
   // 多端云同步拉到远端变更后自动无感刷新主机列表
   useEvent('hosts:merged', (d: any) => setSel((c) => (c === d?.from ? d.to : c)))
+  useEvent('hosts:os', (d: any) => setHosts((l) => l.map((h) => (h.alias === d.alias ? { ...h, os: d.os } : h))))      // 采样时认出了操作系统
   useEvent('hosts:synced', () => { load().then((l) => { if (l && active) checkAll(l, true) }) })
   // 后台自动配好通用密钥后静默刷新主机与密钥徽标
   useEvent('ssh:keyauto', (e: any) => { if (e?.ok && e?.alias) { load().then(() => checkOne(e.alias)) } })

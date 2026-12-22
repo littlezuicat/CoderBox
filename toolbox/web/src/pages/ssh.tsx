@@ -174,7 +174,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
       <Splitter dir="v" onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
-        {!cur ? <Typography color="text.secondary" sx={{ textAlign: 'center', pt: 10 }}>{hosts.length ? '从左边选一台主机开始' : '添加一个主机开始'}</Typography> : (
+        {!cur ? null : (
           <>
             <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
             {!onDesk && (

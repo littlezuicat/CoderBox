@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { Switch } from '../components/base-switch'
-import { InfoTip, pageGrid, rounded, Row, Segment, StateChip } from '../components/common'
+import { pageGrid, rounded, Row, Segment, StateChip } from '../components/common'
 import { EnhancedCard } from '../components/enhanced-card'
 import { FlowArrow, InputBox, OutFile, OutputBox } from '../components/flow'
 import { human, useEvent, useSetting } from '../hooks'
@@ -88,16 +88,16 @@ export default function PptPage({ titleSlot, onBusyChange }: { titleSlot?: React
   const arrowText = busy ? (cur ? `正在转换 ${Math.min(batch.done + 1, batch.n)} / ${batch.n}：${cur.name}` : '准备中…') : status
 
   return (
-    <BasePage contentStyle={{ height: '100%' }} title={titleSlot || 'PPT定图'} info="使用本机演示文稿引擎把每页渲染成高清图片并装回 PPT，可保留备注。文件不上传。转完一个，上面就清掉一个，转好的文件在下面，按住可以拖出去保存。" header={engine === undefined ? null : <Chip color={engine ? 'success' : 'warning'} variant="outlined" label={engine ? `已检测到 ${engine}` : '未找到演示文稿引擎'} sx={{ fontWeight: 700 }} />}>
+    <BasePage contentStyle={{ height: '100%' }} title={titleSlot || 'PPT定图'} info="把每页变成高清图片装回 PPT，换电脑也不会乱版。" header={engine === undefined || engine ? null : <Chip color="warning" variant="outlined" label="没找到能打开 PPT 的软件" sx={{ fontWeight: 700 }} />}>
       <Box sx={{ ...pageGrid, height: '100%', gridTemplateRows: 'minmax(0, 1fr)', alignItems: 'stretch' }}>
         <Box sx={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
-          <InputBox title="把 PPT 拖到这里" hint="或点击选择 · .pptx .ppt .ppsx" disabled={busy} files={items.map((x) => ({ key: x.path, chip: 'PPT', color: 'warning', name: x.name, meta: x.meta || x.info, state: x.state === 'idle' ? undefined : chipOf(x.state, x.progress), progress: x.state === 'run' ? x.progress : null }))}
+          <InputBox title="拖入或点击选择 PPT" disabled={busy} files={items.map((x) => ({ key: x.path, chip: 'PPT', color: 'warning', name: x.name, meta: x.meta || x.info, state: x.state === 'idle' ? undefined : chipOf(x.state, x.progress), progress: x.state === 'run' ? x.progress : null }))}
             onPick={async () => { const f = await api.pick_files('ppt'); if (f?.length) add(f) }} onClear={() => { setItems([]); setStatus('') }} onRemove={(i) => setItems((a) => a.filter((_, k) => k !== i))} />
           <FlowArrow busy={busy} canStart={items.length > 0} onStart={start} text={arrowText} percent={percent} />
-          <OutputBox files={outs} disabled={busy} onClear={() => setResults([])} hint="转换好的 PPT 会出现在这里，可以直接拖出去保存" />
+          <OutputBox files={outs} disabled={busy} onClear={() => setResults([])} />
         </Box>
         <EnhancedCard title="输出设置" icon={<SettingsOutlined />}>
-          <Box sx={{ display: 'flex', alignItems: 'center', mb: 0.6 }}><Typography variant="caption" color="text.secondary">清晰度</Typography><InfoTip text="每页图片的宽度：越大越清晰，文件也越大。" /></Box>
+          <Typography variant="caption" color="text.secondary" sx={{ mb: 0.6 }}>清晰度</Typography>
           <Segment disabled={busy} value={res} options={RES} onChange={setRes} />
           <Box sx={{ mt: 1.5 }}>
             <Row label="保留演讲者备注"><Switch checked={notes} disabled={busy} onChange={(_, v) => setNotes(v)} /></Row>

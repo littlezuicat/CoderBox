@@ -164,7 +164,7 @@ function Account() {
           {st.expired && <Typography variant="caption" color="warning.main" sx={{ display: 'block', mb: 1 }}>登录已过期，请重新登录。</Typography>}
           <Button variant="contained" size="large" disabled={busy} startIcon={<OpenInNew />} sx={rounded} onClick={login}>用码境账号登录</Button>
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-            登录后自动在 Windows / macOS / Android 三端同步主机和密码；密钥不上传，每台电脑用密码自己配
+            登录后会同步主机和密码
           </Typography>
         </Box>
       )}

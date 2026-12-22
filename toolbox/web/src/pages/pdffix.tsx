@@ -2,13 +2,13 @@
 import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded'
 import SettingsOutlined from '@mui/icons-material/SettingsOutlined'
 import StopRounded from '@mui/icons-material/StopRounded'
-import { Box, Button, Chip, Typography } from '@mui/material'
+import { Box, Button } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { Switch } from '../components/base-switch'
-import { InfoTip, pageGrid, rounded, Row, StateChip } from '../components/common'
+import { pageGrid, rounded, Row, StateChip } from '../components/common'
 import { EnhancedCard } from '../components/enhanced-card'
 import { FlowArrow, InputBox, OutFile, OutputBox } from '../components/flow'
 import { human, useEvent, useSetting } from '../hooks'
@@ -179,14 +179,12 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
     <BasePage
       contentStyle={{ height: '100%' }}
       title={titleSlot || 'PDF 划词修复'}
-      info="解决 WPS 中拖选 PDF 文字跳到上/下一行的问题，外观不变。文件不上传；自动跳过含 WOV 标记的已修复文件。修好一个上面就清掉一个，新文件出现在下面，按住可以直接拖出去保存。"
-      header={<Chip color="success" variant="outlined" label="修复组件已就绪" sx={{ fontWeight: 700 }} />}
+      info="修复 WPS 里选 PDF 文字会跳行的问题，外观不变。"
     >
       <Box sx={{ ...pageGrid, height: '100%', gridTemplateRows: 'minmax(0, 1fr)', alignItems: 'stretch' }}>
         <Box sx={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
           <InputBox
-            title="把 PDF 拖到这里"
-            hint="或点击选择 · .pdf"
+            title="拖入或点击选择 PDF"
             disabled={busy}
             files={items.map((x) => ({
               key: x.path, chip: 'PDF', color: 'error', name: x.name,
@@ -197,13 +195,10 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
             onRemove={(i) => setItems((a) => a.filter((_, k) => k !== i))}
           />
           <FlowArrow busy={busy} canStart={pending.length > 0} onStart={start} text={arrowText} percent={percent} />
-          <OutputBox files={outs} disabled={busy} onClear={() => setResults([])} hint="修复好的 PDF 会出现在这里，可以直接拖出去保存" />
+          <OutputBox files={outs} disabled={busy} onClear={() => setResults([])} />
         </Box>
         <EnhancedCard title="修复设置" icon={<SettingsOutlined />}>
-          <Typography sx={{ fontSize: 13.5, lineHeight: 1.7, color: 'text.primary', mb: 1.2 }}>
-            修复 WPS 中划选 PDF 文字跳行的问题，页面外观不变。
-          </Typography>
-          <Row label={<>完成时自动打开<InfoTip text="修复完成后自动用默认程序打开新生成的 PDF。" /></>}>
+          <Row label="完成时自动打开">
             <Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} />
           </Row>
           <Box sx={{ flex: 1, minHeight: 24 }} />

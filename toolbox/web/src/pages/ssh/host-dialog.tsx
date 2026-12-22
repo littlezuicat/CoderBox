@@ -6,12 +6,14 @@ import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
 import ComputerRounded from '@mui/icons-material/ComputerRounded'
 import DnsRounded from '@mui/icons-material/DnsRounded'
-import { alpha, Alert, Box, Button, ButtonBase, Divider, IconButton, InputAdornment, MenuItem, TextField, Typography } from '@mui/material'
+import { alpha, Alert, Box, Button, ButtonBase, Divider, Fade, IconButton, InputAdornment, MenuItem, TextField, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../bridge'
 import { Switch } from '../../components/base-switch'
 import { AskDialog, HostDialogLayout, InfoTip, rounded } from '../../components/common'
+import { useFlip } from '../../components/glide'
 import { useMorph } from '../../components/morph'
+import { Reveal } from '../../components/reveal'
 import { useEvent } from '../../hooks'
 import { deleteEffect, type Host, isPrivate, field, OsIcon } from './shared'
 import { parseSshCmd, parseCoderlandShare, isTypingCoderland } from './parse'
@@ -91,13 +93,20 @@ export function FirstHost({ onPick }: { onPick: (w: 'ssh' | 'device') => void })
   )
 }
 
+// IP 池里的一行；id 只在界面上用，删行、拖动时动画要认得是哪一行
+let addrSeq = 0
+const newAddr = (host: string, port: string) => ({ id: `a${++addrSeq}`, host, port })
+
 export function HostDialog({ open, host, startWay = 'device', hosts, onClose, onSaved, onDevice }: { open: boolean; host: Host | null; startWay?: 'ssh' | 'device'; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
   const edit = !!host
   const [f, setF] = useState({ alias: '', user: '', password: '', identity: '' })
   const [jump, setJump] = useState('')                       // 跳板主机的别名（空 = 直连）
   const jumpOpts = hosts.filter((h) => h.alias !== host?.alias)
   const jumpValid = !jump || jumpOpts.some((h) => h.alias === jump)       // ssh config 里手写的 ProxyJump 不是别名时（如 user@host:port），不在这里改它
-  const [addrs, setAddrs] = useState<{ host: string; port: string }[]>([{ host: '', port: '22' }])
+  const [addrs, setAddrs] = useState(() => [newAddr('', '22')])
+  const [leaving, setLeaving] = useState<string[]>([])       // 正在收起、马上删掉的行
+  const fresh = useRef('')                                   // 刚点「添加地址」加的那一行：展开着进来
+  const addrList = useFlip(addrs.map((a) => a.id).join())
   const [adv, setAdv] = useState(false)
   const [over, setOver] = useState(-1)
   const overRef = useRef(-1)
@@ -125,7 +134,7 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
     setJump(host?.jump || '')
     setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
     const list = host ? (host.addrs?.length ? host.addrs : [{ host: host.host, port: host.port }]) : [{ host: '', port: 22 }]
-    setAddrs(list.map((a) => ({ host: a.host, port: String(a.port) }))); setAdv(list.length > 1 || !!host?.jump)
+    setLeaving([]); setAddrs(list.map((a) => newAddr(a.host, String(a.port)))); setAdv(list.length > 1 || !!host?.jump)
     setRes(null); setErr(''); setShow(false); setSavedPw('')
     if (host?.has_password) {
       let live = true
@@ -152,7 +161,7 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
     const r = parseSshCmd(v)
     if (!r) { setCmdHint('没认出主机，格式像：ssh -p 2222 用户名@主机'); return }
     setF((o) => ({ ...o, user: r.user || o.user, identity: r.identity || o.identity }))
-    setAddrs((l) => [{ host: r.host, port: String(r.port) }, ...l.slice(1)])
+    setAddrs((l) => [{ ...l[0], host: r.host, port: String(r.port) }, ...l.slice(1)])
     setRes(null)
     setCmdHint('')
   }
@@ -172,7 +181,7 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
     }
     document.addEventListener('mousemove', move); document.addEventListener('mouseup', up)
   }
-  const filled = addrs.filter((a) => a.host.trim())
+  const filled = addrs.filter((a) => a.host.trim() && !leaving.includes(a.id))
   const defAlias = () => { const h = filled[0]?.host.trim() || ''; const pt = Number(filled[0]?.port) || 22; return (pt === 22 ? h : `${h}-${pt}`).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64) }      // 别名没填就用主机地址（非 22 端口加上端口号）
   const payload = () => ({ ...f, user: f.user.trim() || 'root', alias: f.alias.trim() || defAlias(), addrs: filled.map((a) => ({ host: a.host.trim(), port: Number(a.port) || 22 })), old_alias: host?.alias, clear_password: !!savedPw && !f.password, ...(jumpValid ? { jump } : { jump: host?.jump || '', keep_jump: true }) })
 
@@ -250,20 +259,20 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
 
   return (
     <HostDialogLayout open={open} paperRef={paperRef} onClose={() => !busy && !dev.busy && onClose()} heading={edit ? '编辑主机' : '添加主机'}
-      headingAction={!byId && !shareCode && advSwitch}
+      headingAction={<Fade in={!byId && !shareCode} timeout={180}>{advSwitch}</Fade>}
       actions={byId ? <>
         <Button variant="outlined" color="inherit" onClick={onClose} disabled={dev.busy}>取消</Button>
         <Button variant="contained" onClick={dev.connect} disabled={!dev.canConnect}>连接</Button>
       </> : <>
         {edit && <Button variant="outlined" color="error" onClick={askDel}>删除</Button>}
         <Button variant="outlined" color="inherit" onClick={onClose} disabled={!!busy}>取消</Button>
-        {!edit && !shareCode && res && !res.ok && <Button variant="outlined" onClick={save} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
+        {!edit && !shareCode && res && !res.ok && <Button className="mj-fade" variant="outlined" onClick={save} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
         <Button variant="contained" onClick={edit ? save : connectSave} disabled={!!busy || loginBusy || (!shareCode && filled.length === 0)}>
           {busy ? (busy === 'share' ? (shareStep === 'key' ? '配置密钥中…' : shareStep === 'save' ? '保存备注…' : '等待对方授权…') : busy === 'test' ? '连接中…' : '保存中…')
             : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
         </Button>
       </>}>
-        {!edit && !shareCode && <WayPicker way={way} disabled={!!busy || dev.busy} onPick={setWay} />}
+        <Reveal show={!edit && !shareCode}><WayPicker way={way} disabled={!!busy || dev.busy} onPick={setWay} /></Reveal>
         {byId && <Box data-morph-in>{dev.form}</Box>}
         {dev.dialog}
         <Box data-morph-in sx={{ pt: edit || shareCode ? 1 : 0, display: byId ? 'none' : 'block' }}>
@@ -271,79 +280,75 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
             <>
               <TextField {...field} label="SSH 命令" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={(e) => onCmd(e.target.value)} autoFocus disabled={!!busy || loginBusy}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && (shareCode || filled.length)) { e.preventDefault(); connectSave() } }}
-                inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13 } }} sx={{ ...field.sx, mb: cmdHint ? 0.3 : 1.2 }} />
-              {cmdHint && <Typography variant="caption" color="error" component="div" sx={{ mb: 1.2, ml: 0.5 }}>{cmdHint}</Typography>}
-              {!shareCode && (
+                inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13 } }} />
+              <Reveal show={!!cmdHint}><Typography variant="caption" color="error" component="div" sx={{ mt: -0.7, mb: 1.2, ml: 0.5 }}>{cmdHint}</Typography></Reveal>
+              <Reveal show={!shareCode}>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1.6, color: 'text.disabled', fontSize: 12, userSelect: 'none' }}>
                   <Divider sx={{ flex: 1 }} />或者<Divider sx={{ flex: 1 }} />
                 </Box>
-              )}
+              </Reveal>
             </>
           )}
-          {shareCode ? (
-            <>
-              <TextField {...field} label="主机备注" placeholder={`如 bro2（用于 ssh bro2，留空用 ${shareCode}）`} value={f.alias} onChange={set('alias')} disabled={!!busy || loginBusy}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy) { e.preventDefault(); connectShare() } }} />
-              {busy === 'share' && shareStep === 'approve' && (
-                <Alert severity="info" sx={{ borderRadius: 2, mb: 1 }}>正在等待对方在码境工具箱中点击「允许」确认授权…</Alert>
-              )}
-              {needLogin && (
-                <Alert severity="warning" sx={{ borderRadius: 2, mb: 1 }} action={
-                  <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
-                    {loginBusy ? '等待授权…' : '去登录'}
-                  </Button>
-                }>
-                  {loginBusy ? '请在浏览器里完成码境账号授权，授权后会自动继续连接…' : (err || '连别人的电脑要先登录码境账号。')}
-                </Alert>
-              )}
-              {!needLogin && err && <Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert>}
-            </>
-          ) : (
-          <>
+          <Reveal show={!!shareCode}>
+            <TextField {...field} label="主机备注" placeholder={`如 bro2（用于 ssh bro2，留空用 ${shareCode}）`} value={f.alias} onChange={set('alias')} disabled={!!busy || loginBusy}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy) { e.preventDefault(); connectShare() } }} />
+            <Reveal show={busy === 'share' && shareStep === 'approve'}>
+              <Alert severity="info" sx={{ borderRadius: 2, mb: 1 }}>正在等待对方在码境工具箱中点击「允许」确认授权…</Alert>
+            </Reveal>
+          </Reveal>
+          <Reveal show={!shareCode}>
           {edit && <TextField {...field} label="别名" placeholder="比如 nas、公司服务器" value={f.alias} onChange={set('alias')} />}
-          {!(adv && edit) ? (
+          <Reveal show={!(adv && edit)}>
             <Box sx={{ display: 'flex', gap: 1.5 }}>
               <TextField {...field} label="IP / 域名" value={addrs[0].host} onChange={setAddr(0, 'host')} />
               <TextField {...field} label="端口" value={addrs[0].port} onChange={setAddr(0, 'port')} sx={{ ...field.sx, width: 110 }} />
             </Box>
-          ) : (
+          </Reveal>
+          <Reveal show={adv && edit}>
             <Box sx={{ mb: 1.2 }}>
               <Box sx={{ display: 'flex', alignItems: 'center', mb: 0.8 }}><Typography variant="body2" color="text.secondary">IP 池</Typography><InfoTip text="先试内网，不通再走公网；同类的从上到下试。" /></Box>
-              {addrs.map((a, i) => (
-                <Box key={i} ref={(el: HTMLElement | null) => { rowRefs.current[i] = el }}
-                  sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.8, p: 0.4, borderRadius: 2, border: 1, borderColor: over === i ? 'primary.main' : 'transparent', bgcolor: over === i ? 'action.hover' : 'transparent' }}>
-                  <Box title="按住拖动调整顺序" onMouseDown={startDrag(i)}
-                    sx={{ cursor: 'grab', display: 'flex', color: 'text.disabled', '&:hover': { color: 'text.primary' } }}><DragIndicatorRounded fontSize="small" /></Box>
-                  <TextField size="small" fullWidth placeholder="IP / 域名" value={a.host} onChange={setAddr(i, 'host')} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
-                  <TextField size="small" value={a.port} onChange={setAddr(i, 'port')} sx={{ width: 84, flexShrink: 0, '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
-                  <Box sx={{ width: 40, flexShrink: 0, textAlign: 'center' }}>{isPrivate(a.host) ? <Typography variant="caption" sx={{ fontWeight: 700, color: 'success.main' }}>内网</Typography> : i === 0 ? null : null}</Box>
-                  <IconButton size="small" disabled={addrs.length <= 1} onClick={() => { setAddrs((l) => l.filter((_, j) => j !== i)); setRes(null) }}><CloseRounded fontSize="small" /></IconButton>
-                </Box>
-              ))}
-              {res?.rows && res.rows.length > 1 && (
+              <Box ref={addrList} sx={{ position: 'relative' }}>
+                {addrs.map((a, i) => (
+                  <Box key={a.id} data-flip={a.id}>
+                    <Reveal show={!leaving.includes(a.id)} appear={a.id === fresh.current} onGone={() => { setAddrs((l) => l.filter((x) => x.id !== a.id)); setLeaving((l) => l.filter((x) => x !== a.id)) }}>
+                      <Box ref={(el: HTMLElement | null) => { rowRefs.current[i] = el }}
+                        sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.8, p: 0.4, borderRadius: 2, border: 1, borderColor: over === i ? 'primary.main' : 'transparent', bgcolor: over === i ? 'action.hover' : 'transparent', transition: 'background-color .15s, border-color .15s' }}>
+                        <Box title="按住拖动调整顺序" onMouseDown={startDrag(i)}
+                          sx={{ cursor: 'grab', display: 'flex', color: 'text.disabled', '&:hover': { color: 'text.primary' } }}><DragIndicatorRounded fontSize="small" /></Box>
+                        <TextField size="small" fullWidth placeholder="IP / 域名" value={a.host} onChange={setAddr(i, 'host')} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
+                        <TextField size="small" value={a.port} onChange={setAddr(i, 'port')} sx={{ width: 84, flexShrink: 0, '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
+                        <Box sx={{ width: 40, flexShrink: 0, textAlign: 'center' }}>{isPrivate(a.host) && <Typography variant="caption" sx={{ fontWeight: 700, color: 'success.main' }}>内网</Typography>}</Box>
+                        <IconButton size="small" disabled={addrs.length - leaving.length <= 1} onClick={() => { setLeaving((l) => [...l, a.id]); setRes(null) }}><CloseRounded fontSize="small" /></IconButton>
+                      </Box>
+                    </Reveal>
+                  </Box>
+                ))}
+              </Box>
+              <Reveal show={(res?.rows?.length || 0) > 1}>
                 <Box sx={{ mb: 0.8, display: 'flex', flexDirection: 'column', gap: 0.3 }}>
-                  {res.rows.map((x: any, i: number) => (
+                  {(res?.rows || []).map((x: any, i: number) => (
                     <Typography key={i} variant="caption" color={x.ok ? 'success.main' : 'error.main'} sx={{ wordBreak: 'break-all' }}>
                       {x.ok ? '✓' : '✗'} {x.host}:{x.port} · {x.ok ? `${x.via === 'key' ? '密钥' : '密码'}登录 · ${x.ms} ms${x.internal ? ' · 内网' : ''}` : x.error}
                     </Typography>
                   ))}
                 </Box>
-              )}
-              <Button size="small" startIcon={<AddRounded />} onClick={() => setAddrs((l) => [...l, { host: '', port: '22' }])}>添加地址</Button>
+              </Reveal>
+              <Button size="small" startIcon={<AddRounded />} onClick={() => { const a = newAddr('', '22'); fresh.current = a.id; setAddrs((l) => [...l, a]) }}>添加地址</Button>
             </Box>
-          )}
+          </Reveal>
           <TextField {...field} label="用户名" placeholder="留空默认 root" value={f.user} onChange={set('user')} />
           <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="密码" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
             InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
-          {adv && (
+          <Reveal show={adv}>
             <TextField {...field} select label="跳板主机（可选）" value={jumpValid ? jump : '__raw'} disabled={!jumpValid}
               onChange={(e) => { setJump(e.target.value); setRes(null) }}
               helperText={jumpValid ? undefined : `ssh config 里写的是“${host?.jump}”，在配置文件里改。`}>
               {jumpValid ? [<MenuItem key="" value="">不用，直接连</MenuItem>, ...jumpOpts.map((h) => <MenuItem key={h.alias} value={h.alias}>{h.alias}</MenuItem>)] : [<MenuItem key="__raw" value="__raw">{host?.jump}</MenuItem>]}
             </TextField>
-          )}
-          {res && <Alert severity={res.ok ? 'success' : 'error'} sx={{ borderRadius: 2, mb: 1 }}>{res.text}</Alert>}
-          {needLogin && (
+          </Reveal>
+          <Reveal show={!!res}><Alert severity={res?.ok ? 'success' : 'error'} sx={{ borderRadius: 2, mb: 1 }}>{res?.text}</Alert></Reveal>
+          </Reveal>
+          <Reveal show={needLogin}>
             <Alert severity="warning" sx={{ borderRadius: 2, mb: 1 }} action={
               <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
                 {loginBusy ? '等待授权…' : '去登录'}
@@ -351,10 +356,8 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
             }>
               {loginBusy ? '请在浏览器里完成码境账号授权…' : (err || '连别人的电脑要先登录码境账号。')}
             </Alert>
-          )}
-          {!needLogin && err && <Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert>}
-          </>
-          )}
+          </Reveal>
+          <Reveal show={!needLogin && !!err}><Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert></Reveal>
         </Box>
         <AskDialog open={delAsk} onClose={() => setDelAsk(false)} title={`删除 ${host?.alias || ''}？`} text={deleteEffect(delSync)} ok="删除" okColor="error" onOk={del} />
     </HostDialogLayout>

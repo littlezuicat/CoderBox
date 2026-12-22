@@ -9,6 +9,7 @@ import { Alert, Box, Button, Chip, Divider, ListItemIcon, ListItemText, Menu, Me
 import { useState } from 'react'
 import { api } from '../../bridge'
 import { AskDialog } from '../../components/common'
+import { Reveal } from '../../components/reveal'
 import { deleteEffect, type Host } from './shared'
 import { notify } from '../../components/notice'
 
@@ -169,7 +170,7 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
           inputProps={{ maxLength: 80, 'aria-label': '备注' }}
           sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
         />
-        {remarkDlg?.err && <Alert severity="error" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}>{remarkDlg.err}</Alert>}
+        <Reveal show={!!remarkDlg?.err}><Alert severity="error" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}>{remarkDlg?.err}</Alert></Reveal>
       </AskDialog>
 
       <AskDialog open={!!shareHostDlg} onClose={() => !shareHostDlg?.busy && setShareHostDlg(null)} width={380}
@@ -190,15 +191,15 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
           inputProps={{ spellCheck: false, style: { fontFamily: 'Consolas, Menlo, Monaco, monospace', fontSize: 20, fontWeight: 600 } }}
           sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
         />
-        {noPw.size > 0 && (
+        <Reveal show={noPw.size > 0}>
           <Alert severity="warning" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}>{[...noPw].join('、')} 没存密码，对方会登不上。先在「编辑」里补上再分享。</Alert>
-        )}
-        {shareHostDlg?.err && (
+        </Reveal>
+        <Reveal show={!!shareHostDlg?.err}>
           <Alert severity="error" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}
-            action={shareHostDlg.needLogin ? <Button size="small" color="inherit" onClick={() => { void api.account_login() }}>去登录</Button> : undefined}>
-            {shareHostDlg.err}
+            action={shareHostDlg?.needLogin ? <Button size="small" color="inherit" onClick={() => { void api.account_login() }}>去登录</Button> : undefined}>
+            {shareHostDlg?.err}
           </Alert>
-        )}
+        </Reveal>
       </AskDialog>
 
       <AskDialog open={!!delBatchDlg} onClose={() => !delBatchDlg?.busy && setDelBatchDlg(null)}

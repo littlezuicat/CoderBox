@@ -265,7 +265,7 @@ export function useConnectDevice({ open, hosts, onConnected }: { open: boolean; 
                 size="small"
                 fullWidth
                 autoFocus
-                placeholder="输入临时密码或长期密码"
+                placeholder="输入对方的临时密码"
                 type={ctlPwShow ? 'text' : 'password'}
                 autoComplete="new-password"
                 value={ctlPw}

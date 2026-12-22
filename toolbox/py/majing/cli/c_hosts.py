@@ -415,7 +415,7 @@ def cmd_share_ssh(ctx, a):
         if r.get("need_login"):
             raise CliError("E_NOT_BOUND", err, "运行 coderland account login 重新登录码境账号。")
         ecode = "E_AUTH" if ("拒绝" in err or "认证" in err or "授权" in err or "密码" in err) else "E_USAGE" if ("占用" in err or "格式" in err or "别名" in err) else "E_CONNECT"
-        raise CliError(ecode, err, "确认对方已开启共享、在弹窗里点击「允许」（或无人值守密码正确），且用户 ID / 用户名正确。")
+        raise CliError(ecode, err, "确认对方点了「开始共享」（一小时有效）、在弹窗里点击「允许」，且设备 ID / 用户名正确。")
 
     rd = None
     if getattr(a, "desktop", False):

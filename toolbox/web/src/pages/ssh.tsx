@@ -161,7 +161,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
   const onDesk = Boolean(cur && deskView[cur.alias] && deskSessions[cur.alias] && !deskClosing[cur.alias])
 
   const hostList = (
-    <HostList hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} people={people} refreshing={refreshing} desk={desk} manage={manage}
+    <HostList hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} people={people} sharing={!!share.sharing} refreshing={refreshing} desk={desk} manage={manage}
       onChoose={setSel} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} onShare={() => setShareOpen(true)} onRefresh={refresh} onCollapse={toggleHostList} />
   )
 

@@ -20,13 +20,13 @@ import type { HostManage } from './host-manage'
 import type { Chk } from './use-host-check'
 import type { Desktop } from './use-desktop'
 
-export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people, refreshing, desk, manage: m, onChoose, onEdit, onAdd, onShare, onRefresh, onCollapse }: {
-  hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: ReturnType<typeof useGpu>['samples']; active: boolean; preview: boolean; people: number; refreshing: boolean; desk: Desktop; manage: HostManage
+export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people, sharing, refreshing, desk, manage: m, onChoose, onEdit, onAdd, onShare, onRefresh, onCollapse }: {
+  hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: ReturnType<typeof useGpu>['samples']; active: boolean; preview: boolean; people: number; sharing: boolean; refreshing: boolean; desk: Desktop; manage: HostManage
   onChoose: (alias: string) => void; onEdit: (h: Host) => void; onAdd: () => void; onShare: () => void; onRefresh: () => void; onCollapse: () => void
 }) {
   const { deskPopWins, deskSessions, deskReconn } = desk
   const { multiMode, multiSel } = m
-  const actions = <Box sx={{ display: 'flex' }}><Tooltip title="让别人连这台电脑"><IconButton size="small" onClick={() => onShare()}><PeopleBadge n={people}><RemoteControlIcon size={19} /></PeopleBadge></IconButton></Tooltip><Tooltip title="添加主机"><IconButton size="small" onClick={() => onAdd()}><AddRounded fontSize="small" /></IconButton></Tooltip><Tooltip title="同步并测试连接"><span><IconButton size="small" disabled={refreshing} onClick={onRefresh}><RefreshRounded fontSize="small" sx={refreshing ? { animation: 'mj-spin 0.9s linear infinite', '@keyframes mj-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } } : undefined} /></IconButton></span></Tooltip></Box>
+  const actions = <Box sx={{ display: 'flex' }}><Tooltip title={sharing ? '正在共享这台电脑' : '让别人连这台电脑'}><IconButton size="small" color={sharing ? 'success' : 'default'} onClick={() => onShare()}><PeopleBadge n={people}><RemoteControlIcon size={19} /></PeopleBadge></IconButton></Tooltip><Tooltip title="添加主机"><IconButton size="small" onClick={() => onAdd()}><AddRounded fontSize="small" /></IconButton></Tooltip><Tooltip title="同步并测试连接"><span><IconButton size="small" disabled={refreshing} onClick={onRefresh}><RefreshRounded fontSize="small" sx={refreshing ? { animation: 'mj-spin 0.9s linear infinite', '@keyframes mj-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } } : undefined} /></IconButton></span></Tooltip></Box>
   const allSelectableAliases = hosts.map((h) => h.alias)
   const allChecked = allSelectableAliases.length > 0 && allSelectableAliases.every((a) => multiSel.includes(a))
   const body = (

@@ -2478,6 +2478,13 @@ class Api:
     def share_info(self):
         return self._share.info()
 
+    def share_open(self):
+        """「开始共享」：生成临时密码，一小时内别人可以连进来，到点全部断开。"""
+        return self._share.open_share()
+
+    def share_close(self):
+        return self._share.close_share()
+
     def share_respond(self, req_id, allow):
         return self._share.respond(req_id, bool(allow))
 
@@ -2519,9 +2526,6 @@ class Api:
 
     def share_reset_password(self):
         return self._share.reset_password()
-
-    def share_set_unattended_pw(self, pw):
-        return self._share.set_unattended_password(pw)
 
     def rdesk_mac_perms(self):
         return rdesk.mac_permissions()

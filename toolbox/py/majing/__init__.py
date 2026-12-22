@@ -1,3 +1,3 @@
 APP_NAME = "码境工具箱"
-APP_VERSION = "2.0.293"
+APP_VERSION = "2.0.294"
 SITE = "https://www.zuicat.cn/"

@@ -70,6 +70,77 @@ def _candidates(h, p):
     return [{"host": ip, "port": int(h.get("port") or 22)} for ip in sorted(ips, key=lambda x: x.lower() not in old)]
 
 
+# ------------------------------------------------------------------ 选路：能直连就直连，不能就借一台在内网里够得着它的主机转，都不行才走公网中转
+_ROUTE = {}                               # 设备 ID -> (条件, 结果, 失败时下次再试的时间)
+
+
+def _is_device(key, dev):
+    """这把主机公钥是不是这台设备的（设备 ID 就是由它推出来的）。"""
+    from majing.core import sharetunnel
+    return bool(key) and sharetunnel.device_id(paramiko.hostkeys.HostKeyEntry.from_line("x " + key).key) == dev
+
+
+def _helpers(alias, orig_jump):
+    """可能在对方内网里的主机：原来的跳板、别的主机在用的跳板、填了内网地址的主机。自动设备不算（它自己多半也走中转）。"""
+    from majing.core import sshconf, sshhosts
+    hosts = {h["alias"]: h for h in sshhosts.list_hosts()}
+    st = sshconf.load_status()
+    names = [orig_jump] + [h.get("jump") for h in hosts.values()] + [a for a, h in hosts.items() if any(sshconf.is_internal(x["host"]) for x in h["addrs"])]
+    out = []
+    for n in names:
+        h = hosts.get(n or "")
+        if not h or n in out or n == alias or h.get("auto") or h.get("temp_share") or h.get("jump") == alias or (st.get(n) or {}).get("ok") is False:
+            continue
+        out.append(n)
+    return out[:6]
+
+
+def route(p, alias, st):
+    """到这台设备的内网路：{host, port, via, key}，via 是借道的主机（"" 是直连）；没有就 None。条件不变就用上次的结果。
+    学校 WiFi 常把设备互相隔开：两台都在 BUU 也连不上，但有线那边的 worker 两头都够得着，速度是公网中转的几十倍。"""
+    from majing.core import devdisco, sshconf, sshpool
+    dev, port = p.get("device_id") or "", int(p.get("lan_port") or 0)
+    ips = [str(x) for x in p.get("lan_ips") or [] if x][:3]
+    if not port or not ips:
+        return None
+    orig = (moved(st).get(dev) or {}).get("jump") or ""
+    helpers = _helpers(alias, orig)
+    sig = (ips, port, devdisco._my_lan_ips(), helpers)
+    old = _ROUTE.get(dev)
+    if old and old[0] == sig and (old[1] or time.time() < old[2]):
+        return old[1]
+    found, lock = {}, threading.Lock()
+
+    def look(via):
+        t0 = time.time()
+        try:
+            c = sshpool.exec_client(via) if via else None
+            for ip in ips:
+                k = _key_via(c, ip, port) if via else sshconf._probe_server_key(ip, port, timeout=2)
+                if _is_device(k, dev):
+                    with lock:
+                        found[via] = (time.time() - t0, {"host": ip, "port": port, "via": via, "key": k})
+                    return
+        except Exception as e:                               # noqa: BLE001
+            log.info("选路：借 %s 连设备 %s 没成：%s", via or "直连", dev, e)
+
+    look("")
+    if not found:
+        ts = [threading.Thread(target=look, args=(v,), daemon=True) for v in helpers]
+        for t in ts:
+            t.start()
+        end = time.time() + 15
+        for t in ts:
+            t.join(max(0, end - time.time()))
+    with lock:
+        best = min(found.items(), key=lambda x: (x[0] != orig, x[1][0]))[1][1] if found else None
+    _ROUTE[dev] = (sig, best, time.time() + RETRY)
+    if best:
+        _trust(best["host"], best["port"], best["key"])
+    log.info("到同账号设备 %s 的内网路：%s", dev, "%s:%d%s" % (best["host"], best["port"], "，经 " + best["via"] if best["via"] else "，直连") if best else "没有，走公网中转")
+    return best
+
+
 def _with_new(h, a, by_jump):
     """把旧的内网地址换成 a（域名、公网地址不动）。"""
     from majing.core import sshconf
@@ -97,13 +168,19 @@ def moved_aliases(dev=None):
     return {o.get("cloud") for d, o in moved(devdisco._load_state()).items() if dev in (None, d)} - {None, ""}
 
 
-def _changed_address(alias, a, key):
-    from majing.core import hostsync, sshconf, sshhosts
-    sshconf._remember_host_key(a["host"], a["port"], key)
-    try:                                                     # 原生 ssh / VS Code 第一次连新地址不用再敲 yes
-        sshhosts._trust_openssh_known_host(a["host"], a["port"], paramiko.hostkeys.HostKeyEntry.from_line("x " + key).key)
+def _trust(host, port, key):
+    """核对过的主机公钥记下来：以后换了公钥会被拒绝，原生 ssh / VS Code 第一次连也不用敲 yes。"""
+    from majing.core import sshconf, sshhosts
+    sshconf._remember_host_key(host, port, key)
+    try:
+        sshhosts._trust_openssh_known_host(host, port, paramiko.hostkeys.HostKeyEntry.from_line("x " + key).key)
     except Exception as e:                                   # noqa: BLE001
         log.info("写 known_hosts 失败：%s", e)
+
+
+def _changed_address(alias, a, key):
+    from majing.core import hostsync
+    _trust(a["host"], a["port"], key)
     hostsync.mark_host_updated(alias)
 
 
@@ -163,7 +240,8 @@ def _later(dev, ips):
 
 def want_retry(devs):
     """在线的设备里有没有上次没成功、现在该再试的。"""
-    return any(time.time() >= _NEXT[d][1] for d in devs if d in _NEXT)
+    now = time.time()
+    return any(now >= _NEXT[d][1] for d in devs if d in _NEXT) or any(not _ROUTE[d][1] and now >= _ROUTE[d][2] for d in devs if d in _ROUTE)
 
 
 def _in_use(alias):
@@ -252,7 +330,7 @@ def _merge_one(p, st, save, hk):
     else:
         moved(st)[dev] = {"alias": alias, "cloud": alias, "keys": sorted(keys), **{k: h.get(k) for k in FIELDS}}
         save()
-        _save(alias, {**{k: auto.get(k) for k in FIELDS}, "jump": ""})
+        _save(alias, {k: auto.get(k) for k in FIELDS})
         log.info("主机 %s 就是同账号设备 %s，新地址连不上，先走设备通道", alias, dev)
     for x in sshhosts.list_hosts():                          # 别的主机拿自动那条当跳板的，改指过来
         if x.get("jump") == auto["alias"] and x["alias"] != alias:

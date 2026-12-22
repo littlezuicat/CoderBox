@@ -120,10 +120,10 @@ def connect(p, timeout=10, use_password=True, use_key=True, on_better=None):
         raise ConnectionError("没有可用的地址。")
     inner = [i for i, a in enumerate(addrs) if is_internal(a["host"]) is True]
     if inner and len(inner) < len(addrs):
-        jump = (p.get("jump") or "").strip().lower() not in ("", "none")
         inner_err = None
         for i in inner:
             a = addrs[i]
+            jump = (_at(p, a).get("jump") or "").strip().lower() not in ("", "none")
             t0 = time.time()
             # 经跳板时要等跳板建连，超时放宽；直连内网时收短 TCP/banner 超时，不在内网或经 Clash TUN 时 ~2s 快速切公网
             t_conn = min(timeout, 6) if jump else min(timeout, 2.0)
@@ -746,10 +746,10 @@ def probe_all(p, timeout=6):
         return {"ok": False, "error": "请先填主机的 IP 或域名。"}, []
     rows = [None] * len(addrs)
     clients = [None] * len(addrs)
-    jump = (p.get("jump") or "").strip().lower() not in ("", "none")
 
     def one(i, a):
         t0 = time.time()
+        jump = (_at(p, a).get("jump") or "").strip().lower() not in ("", "none")
         try:
             if len(addrs) > 1 and not jump and is_internal(a["host"]) is True:
                 c, via = _connect_one(_at(p, a), min(timeout, 2.0),

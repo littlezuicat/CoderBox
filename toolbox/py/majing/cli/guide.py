@@ -3,7 +3,7 @@
 
 OVERVIEW = """coderland —— 码境工具箱的命令行（给 Agent 和习惯终端的人用）。
 
-和工具箱界面用同一套后端、同一份数据：主机列表（~/.ssh/config）、SSH 连接逻辑（IP 池、跳板、通用密钥）、实验记录、日志、码境账号都是共享的，
+和工具箱界面用同一套后端、同一份数据：主机列表（~/.ssh/config）、SSH 连接逻辑（IP 池、跳板、通用密钥）、日志、码境账号都是共享的，
 所以在界面里加的主机，命令行里马上能用；反过来也一样。
 
 命令一览（每个命令都能加 --help 看参数和示例）：
@@ -13,7 +13,7 @@ OVERVIEW = """coderland —— 码境工具箱的命令行（给 Agent 和习惯
          fs      远程文件：ls cat write mkdir mv cp rm restore upload download find grep archive extract
          sysinfo 主机的系统信息（CPU / 内存 / 磁盘）
          gpu     各主机显卡的利用率 / 显存 / 温度
-  实验   exp     工具箱自动记录的深度学习实验：list / show / log（只读）
+  训练   exp     各主机上正在跑的训练：list / show / log（现场查看，只读，不留历史）
   工具   ppt     PPT 定图（每页渲染成图片再装回 PPT）
          convert 视频 / 音频 / 图片格式转换
          ffmpeg  转换组件的安装
@@ -194,7 +194,7 @@ coderland feedback "fs upload 总卡在 99%"    # 同上，更适合“报错反
 ## 10. 刻意没做的
 
 - **共享本机 SSH、内置终端、拖放**：这些依赖运行中的界面进程，命令行不提供。
-- **实验记录的订阅/删除、设置里除 download_dir 和 log_level 以外的项**：这些数据同时被界面进程读写，命令行改了会被界面覆盖，请在界面里操作。
+- **设置里除 download_dir 和 log_level 以外的项**：这些数据同时被界面进程读写，命令行改了会被界面覆盖，请在界面里操作。
 
 ## 11. 给 Agent 的建议流程
 

@@ -54,6 +54,54 @@ class FlowTest(unittest.TestCase):
         t.join(5)
         self.assertEqual(self.download.call_count, 1)
 
+    def test_new_release_reaches_running_clients(self):
+        """一直开着的工具箱：发了新版就提示，不弹窗；没变化不重复查；没查成下一轮再来。"""
+        a, got = self.api, []
+        a._upd_tag, a._upd_full_t = "", 0.0
+        a._emit_hook = lambda t, d: got.append((t, d["state"]))
+        tag, chk = mock.Mock(return_value="v1"), mock.Mock(return_value=None)
+        with mock.patch.object(updater, "feed_tag", tag), mock.patch.object(updater, "check", chk), mock.patch.object(api.sys, "platform", "win32"):
+            a._update_watch()
+            a._update_watch()
+            self.assertEqual((chk.call_count, got), (1, [("update:state", "ok")]))
+            tag.return_value, chk.side_effect = "v2", IOError("版本文件正写到一半")
+            a._update_watch()
+            chk.side_effect, chk.return_value = None, self.info
+            with a._inst_lock:                                    # 正在装更新
+                a._update_watch()
+            del got[:]
+            a._update_watch()
+            a._update_watch()
+            self.assertEqual(got, [("update:state", "available")])
+            tag.side_effect = IOError("断网")
+            a._update_watch()
+            self.assertEqual(len(got), 1)
+
+    def test_feed_tag_uses_not_modified(self):
+        import http.server
+        hits = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                same = self.headers.get("If-None-Match") == '"e1"'
+                hits.append(same)
+                self.send_response(304 if same else 200)
+                self.send_header("ETag", '"e1"')
+                self.send_header("Content-Length", "0" if same else "2")
+                self.end_headers()
+                if not same:
+                    self.wfile.write(b"{}")
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        with mock.patch.object(updater, "BASE_URL", "http://127.0.0.1:%d/" % srv.server_port), mock.patch.dict("os.environ", {"NO_PROXY": "127.0.0.1"}):
+            self.assertEqual(updater.feed_tag(updater.feed_tag()), '"e1"')
+        self.assertEqual(hits, [False, True])
+
     def test_download_error_is_reported_and_retry_works(self):
         self.download.side_effect = IOError("断网")
         self.api._update_install_once()

@@ -81,6 +81,16 @@ class UpdateInfo:
             updatesig.verify(self.exe_sig, "exe", self.exe_version, self.runtime, self.size, self.sha256)
 
 
+def feed_tag(seen=""):
+    """线上 version.json 的标记（ETag），发了新版就会变。带上次的标记去问，没变服务器只回一个空的 304，所以可以问得勤一点。"""
+    r = requests.get(BASE_URL + "version.json", timeout=10,
+                     headers={"User-Agent": "MajingToolbox/" + APP_VERSION, "Cache-Control": "no-cache", **({"If-None-Match": seen} if seen else {})})
+    if r.status_code == 304:
+        return seen
+    r.raise_for_status()
+    return r.headers.get("ETag") or hashlib.sha256(r.content).hexdigest()
+
+
 def check(current=APP_VERSION):
     """有更新返回 UpdateInfo，已是最新返回 None；网络或格式有问题抛异常。"""
     r = requests.get(BASE_URL + "version.json", params={"t": int(time.time())}, timeout=10,

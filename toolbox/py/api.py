@@ -3,6 +3,7 @@
 以下划线开头的是内部实现，不会暴露。后端 → 前端的推送统一走 emit(type, data) → window.__emit(type, data)。"""
 import json
 import os
+import random
 import subprocess
 import sys
 import contextlib
@@ -100,6 +101,7 @@ class Api:
         self._agent.on_event = lambda ev: self._emit("remote:event", ev)
         self._update_pending = None
         self._update_available = None
+        self._upd_tag, self._upd_full_t = "", 0.0         # 上次查成功时线上版本文件的标记和时间
         self._mac_update_notified = None
         self._web_index = None            # main.py 填：界面入口文件（划词弹窗要另开一个窗口）
         self._vsc_opening = set()          # 正在“准备环境并打开 VS Code”的主机
@@ -3181,28 +3183,49 @@ class Api:
         self._thread(self._update_install_once)
         return True
 
+    UPD_POLL = 120             # 隔多久问一次线上有没有新版（秒）
+    UPD_FULL = 1800            # macOS / Linux 的整包单独发布，version.json 不会变，隔这么久完整查一次
+
     def _update_loop(self):
-        # 每次启动检查一次更新：有新版只在顶栏版本号处提示（用户点它才弹确认窗），不静默下载/重启
+        """启动时查一次，之后一直盯着：发了新版，开着的工具箱两分钟左右就知道。只在顶栏版本号处提示，不弹窗、不自动下载。"""
         time.sleep(2.5)
-        if not self._update_pending:
-            self._update_check_once(False)
+        while not self._update_pending:
+            try:
+                self._update_watch()
+            except Exception:                                # noqa: BLE001
+                ulog.exception("自动检查更新出错")
+            time.sleep(self.UPD_POLL * random.uniform(0.85, 1.15))      # 错开，别让所有人同一秒来问
+
+    def _update_watch(self):
+        """线上的版本文件变了才真正检查。没查成（断网、正好在装更新）就不记下标记，下一轮再来。"""
+        try:
+            tag = updater.feed_tag(self._upd_tag)
+        except Exception as e:                               # noqa: BLE001
+            ulog.debug("没连上更新服务器：%s", e)
+            return
+        now = time.monotonic()
+        if tag == self._upd_tag and (sys.platform == "win32" or now - self._upd_full_t < self.UPD_FULL):
+            return
+        if self._update_check_once(False):
+            self._upd_tag, self._upd_full_t = tag, now
 
     def _update_check_once(self, manual=False):
-        """仅检查是否有新版本并弹窗提示，不自动下载。用户点的检查要等到结果，不能因为后台正好也在查就没下文。"""
+        """检查有没有新版本，不自动下载；查成了返回 True。用户点的检查要等到结果，不能因为后台正好也在查就没下文。"""
         if self._inst_lock.locked():                         # 正在装：把进度再报一次就行
             self._emit("update:state", self._inst_state)
-            return
+            return False
         if not self._upd_lock.acquire(timeout=25 if manual else 0):
             ulog.info("已经有一轮检查在进行，这次忽略")
             if manual:
                 self._emit("update:state", {"state": "err", "text": "检查更新失败"})
-            return
+            return False
         try:
-            self._update_check_run(manual=manual)
+            return self._update_check_run(manual=manual) is not False
         finally:
             self._upd_lock.release()
 
     def _update_check_run(self, manual=False):
+        """没查成返回 False。"""
         cur = os.environ.get("MAJING_FAKE_VERSION") or APP_VERSION
         try:
             info = updater.check(cur)
@@ -3218,7 +3241,7 @@ class Api:
                 ulog.exception("获取 macOS 整包版本失败")
                 if manual:
                     self._emit("update:state", {"state": "err", "text": "检查 macOS 整包更新失败"})
-                return
+                return False
             if release:
                 text = "macOS 新版 v%s 可下载" % release["version"]
                 self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"], "version": release["version"]})
@@ -3229,7 +3252,7 @@ class Api:
             if info or feed_error:
                 if manual:
                     self._emit("update:state", {"state": "ok", "text": "暂无可下载的 macOS 新版"})
-                return
+                return not feed_error
         if sys.platform.startswith("linux") and mode != "payload":
             try:
                 release = updater.linux_release(cur)
@@ -3237,7 +3260,7 @@ class Api:
                 ulog.exception("获取 Linux 整包版本失败")
                 if manual:
                     self._emit("update:state", {"state": "err", "text": "检查 Linux 整包更新失败"})
-                return
+                return False
             if release:
                 text = "Linux 新版 v%s 可下载" % release["version"]
                 self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"], "version": release["version"]})
@@ -3248,11 +3271,11 @@ class Api:
             if info or feed_error:
                 if manual:
                     self._emit("update:state", {"state": "ok", "text": "暂无可下载的 Linux 新版"})
-                return
+                return not feed_error
         if feed_error:
             if manual:
                 self._emit("update:state", {"state": "err", "text": "检查更新失败"})
-            return
+            return False
         if not info:
             self._update_available = None
             self._emit("update:state", {"state": "ok", "text": "最新"})

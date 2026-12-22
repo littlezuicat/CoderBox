@@ -188,6 +188,8 @@ export default function App() {
     if (d?.state === 'busy') { setUpdBusy(true); setUpdErr('') }
     else if (d?.state === 'err') { setUpdBusy(false); setUpdErr(d?.text || '更新失败，请稍后重试') }
     else if (d?.state === 'ok') { setUpdBusy(false); setUpdErr('') }
+    // 确认窗开着时又出了更新的版本：换成新的，装的就是它
+    else if (d?.state === 'available') setUpdatePrompt((p) => (p && p.version !== d.version ? { ...p, version: String(d.version), notes: String(d.notes || ''), mode: String(d.mode || 'payload'), size: Number(d.size || 0) } : p))
     if (manualUpdCheckRef.current && d?.state !== 'busy') {
       manualUpdCheckRef.current = false
       if (updMsgTimerRef.current !== null) window.clearTimeout(updMsgTimerRef.current)

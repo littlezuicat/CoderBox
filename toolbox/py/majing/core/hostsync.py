@@ -6,9 +6,10 @@
 · 服务端端点：https://www.zuicat.cn/toolbox/api/vault?ns=hosts（与旧版口令库彻底隔离）。
 · 每账号由服务端主密钥派生独立 32 字节 AES-256-GCM 同步密钥（HTTPS + Bearer token 鉴权下发），
   云端落盘始终为 AES-256-GCM 密文（BLOB_AAD=b"majing-sync-blob-v1"），与 Android 端字节级兼容。
-· Schema "majing-hosts-v1"：同步主机列表、多 IP 池、跳板机（拓扑排序写入）、主机密码、
-  共享设备、通用 Ed25519 密钥（macOS/Linux 自动设 0600 权限并绑定 IdentityFile）及删除墓碑。
-· 自动触发：应用启动、码境账号登录、本地增删改主机/共享设备/通用密钥（1.5s 防抖），
+· Schema "majing-hosts-v1"：同步主机列表、多 IP 池、跳板机（拓扑排序写入）、主机密码、共享设备及删除墓碑。
+· **私钥不上传也不接收**：每台设备用自己的密钥，拿到同步来的密码后由工具箱自己连上去配（api._auto_setup_key）。
+  同步绝不读写本机的密钥文件；云端快照里的 ssh_key 字段留空，只为旧版和安卓端能照常解析。
+· 自动触发：应用启动、码境账号登录、本地增删改主机/共享设备（防抖），
   以及每 45 秒静默轮询（通过 rev + 内容哈希跳过无效 PUT，远端有变更实时推送 hosts:synced 刷新界面）。
 """
 import base64
@@ -37,6 +38,8 @@ POLL_INTERVAL = 45
 DEBOUNCE_SECS = 0.6
 TOMBSTONE_TTL = 90 * 86400
 MAX_TOMBSTONES = 500
+STRIP_GAP = 86400            # 云端还有私钥时隔多久清一次：旧版设备会再传上来，次次都清就会互相来回上传
+NO_KEY = {"private_pem": "", "public_ssh": "", "updated_at": 0}
 _LOCK = threading.RLock()
 
 
@@ -123,11 +126,10 @@ def _load_meta():
         if isinstance(d, dict):
             d.setdefault("updated", {})
             d.setdefault("deleted", {})
-            d.setdefault("key_updated_at", 0)
             return d
     except Exception:                                        # noqa: BLE001
         pass
-    return {"updated": {}, "deleted": {}, "key_updated_at": 0}
+    return {"updated": {}, "deleted": {}}
 
 
 def _save_meta(m):
@@ -214,22 +216,6 @@ def hidden_devices():
             if k.startswith(DEV_PREFIX) and int(v or 0) > int(upd.get(k) or 0)}
 
 
-def mark_key_updated(generated=False):
-    """generated=True：本机刚自动生成的钥（还没配到任何服务器），时间记成 1——账号里已有的钥一律优先，
-    免得新装工具箱的设备自己生成一把、再同步覆盖掉其它设备上已经配好的钥。"""
-    with _LOCK:
-        meta = _load_meta()
-        if generated:
-            meta["key_updated_at"] = 1
-            _save_meta(meta)
-            monitor.schedule()
-            return
-        meta = _load_meta()
-        meta["key_updated_at"] = max(int(time.time()), int(meta.get("key_updated_at") or 0) + 1)
-        _save_meta(meta)
-    monitor.schedule()
-
-
 # ------------------------------------------------------------------ 加密（保持与 Android HostSyncCrypto.kt 字节级兼容）
 def _kdf(password, salt, t=3, m=64, p=4):
     return Argon2id(salt=salt, length=32, iterations=t, lanes=p, memory_cost=m * 1024).derive(password.encode("utf-8"))
@@ -265,7 +251,7 @@ def unseal(k, blob):
 
 
 def _canonical_hash(snap):
-    """计算快照规范化内容的 SHA-256，用于跳过无实质变动的 PUT。"""
+    """计算快照规范化内容的 SHA-256，用于跳过无实质变动的 PUT。密钥相关的不算：那是各设备自己的事，不值得为它上传。"""
     hosts = sorted(
         (
             {
@@ -278,26 +264,18 @@ def _canonical_hash(snap):
                 "proxy_jump": h.get("proxy_jump") or "",
                 "note": h.get("note") or "",
                 "pinned": bool(h.get("pinned")),
-                "shared_key_pem": (h.get("shared_key_pem") or "").strip(),
                 "is_share": bool(h.get("is_share")),
                 "share_code": h.get("share_code") or "",
-                "use_common_key": bool(h.get("use_common_key")),
                 "updated_at": int(h.get("updated_at") or 0),
             }
             for h in (snap.get("hosts") or [])
         ),
         key=lambda x: x["alias"].lower(),
     )
-    rk = snap.get("ssh_key") or {}
     norm = {
         "schema": snap.get("schema") or SCHEMA,
         "hosts": hosts,
         "deleted": {k: int(v or 0) for k, v in sorted((snap.get("deleted") or {}).items())},
-        "ssh_key": {
-            "private_pem": (rk.get("private_pem") or "").strip(),
-            "public_ssh": (rk.get("public_ssh") or "").strip(),
-            "updated_at": int(rk.get("updated_at") or 0),
-        },
     }
     return hashlib.sha256(json.dumps(norm, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
@@ -357,16 +335,6 @@ def _export_local_snapshot():
             if ah:
                 extra.append(ah if ap == 22 else "%s:%d" % (ah, ap))
         is_share = (h.get("host") == "code.zuicat.cn" and int(h.get("port") or 22) == 41764)
-        shared_pem = ""
-        ident = (h.get("identity") or "").strip()
-        if ident and not h.get("common_key"):
-            try:
-                sk_dir = os.path.normcase(os.path.normpath(sshhosts.shared_keys_dir()))
-                id_norm = os.path.normcase(os.path.normpath(os.path.expanduser(ident)))
-                if id_norm.startswith(sk_dir + os.sep) and os.path.isfile(id_norm):
-                    shared_pem = open(id_norm, "r", encoding="utf-8").read().strip()
-            except OSError:
-                pass
         hosts_out.append({
             "alias": alias,
             "host": h.get("host") or "",
@@ -378,38 +346,18 @@ def _export_local_snapshot():
             "note": h.get("remark") or "",
             "pinned": bool(h.get("pinned")),
             "pinned_at": int(h.get("pinned_at") or 0),
-            "shared_key_pem": shared_pem,
+            "shared_key_pem": "",
             "is_share": is_share,
             "share_code": h.get("user") if is_share else "",
             "use_common_key": bool(h.get("common_key")),
             "updated_at": int(upd_map.get(alias) or 1),
         })
 
-    kp = sshhosts.key_path()
-    pub_p = kp + ".pub"
-    priv_pem = ""
-    pub_ssh = ""
-    key_ts = int(meta.get("key_updated_at") or 0)
-    if os.path.isfile(kp):
-        try:
-            with open(kp, "r", encoding="utf-8") as f:
-                priv_pem = f.read().strip()
-            if not key_ts:
-                key_ts = max(1, int(os.path.getmtime(kp)))
-        except OSError:
-            pass
-    if os.path.isfile(pub_p):
-        try:
-            with open(pub_p, "r", encoding="utf-8") as f:
-                pub_ssh = f.read().strip()
-        except OSError:
-            pass
-
     return {
         "schema": SCHEMA,
         "hosts": hosts_out,
         "deleted": {k: int(v or 0) for k, v in (meta.get("deleted") or {}).items()},
-        "ssh_key": {"private_pem": priv_pem, "public_ssh": pub_ssh, "updated_at": key_ts},
+        "ssh_key": dict(NO_KEY),
     }
 
 
@@ -441,19 +389,14 @@ def _topo_order(remote_hosts, existing_aliases):
 
 
 def _merge_remote(remote):
-    """合并远端快照到本地 ~/.ssh/config 与通用密钥。返回 (hosts_changed, key_changed)。"""
+    """合并远端快照到本地 ~/.ssh/config。返回主机有没有变。云端带来的私钥（旧版传的）一律不用。"""
     if not isinstance(remote, dict) or remote.get("schema") != SCHEMA:
-        return False, False
+        return False
     meta = _load_meta()
     _ensure_local_baseline(meta)
     upd_map = meta.setdefault("updated", {})
     del_map = meta.setdefault("deleted", {})
     hosts_changed = False
-    key_changed = False
-
-    if has_local_key_conflict(meta, remote) and not _WARNED.get("key"):
-        _WARNED["key"] = True
-        log.warning("通用密钥和别的设备不一致且时间相同：保留本机的，不自动替换（需要时在设置里手动统一）")
 
     # 1) 合并删除墓碑
     for k, ts in (remote.get("deleted") or {}).items():
@@ -461,36 +404,8 @@ def _merge_remote(remote):
         if ts > int(del_map.get(k) or 0):
             del_map[k] = ts
 
-    # 2) 先同步通用 Ed25519 密钥（必须在写入主机之前，并给 macOS/Linux 设 0600 权限）
-    rk = remote.get("ssh_key") or {}
-    r_priv = (rk.get("private_pem") or "").strip()
-    r_pub = (rk.get("public_ssh") or "").strip()
-    r_kts = int(rk.get("updated_at") or 0)
+    # 2) 筛选需要写入的远端主机并按跳板依赖拓扑排序
     kp = sshhosts.key_path()
-    has_local_key = os.path.isfile(kp)
-    l_kts = int(meta.get("key_updated_at") or (int(os.path.getmtime(kp)) if has_local_key else 0))
-    # 只在本机没有密钥、或远端的明确更新时才换。绝不按别的规则（如公钥大小）去换：本机的钥可能已经配在一堆服务器上
-    if r_priv and (not has_local_key or r_kts > l_kts) and not (has_local_key and _same_key(kp, r_pub)):
-        try:
-            if has_local_key:
-                _backup_key(kp)
-            d = sshhosts.ssh_dir()
-            os.makedirs(d, exist_ok=True)
-            _chmod_private(d, 0o700)
-            with open(kp, "w", encoding="utf-8", newline="\n") as f:
-                f.write(r_priv + "\n")
-            _chmod_private(kp, 0o600)
-            if r_pub:
-                with open(kp + ".pub", "w", encoding="utf-8", newline="\n") as f:
-                    f.write(r_pub + "\n")
-                _chmod_private(kp + ".pub", 0o644)
-            meta["key_updated_at"] = r_kts or int(time.time())
-            has_local_key = True
-            key_changed = True
-        except OSError as e:
-            log.warning("写入同步通用密钥失败：%s", e)
-
-    # 3) 筛选需要写入的远端主机并按跳板依赖拓扑排序
     local_by_alias = {h["alias"]: h for h in sshhosts.list_hosts()}
     pw_map = sshhosts._load_pw()
     to_write = []
@@ -524,18 +439,11 @@ def _merge_remote(remote):
             else:
                 addrs.append({"host": ex, "port": 22})
         existing = local_by_alias.get(alias)
-        use_common = bool(rh.get("use_common_key"))
-        if "use_common_key" not in rh and has_local_key:
-            # 兼容尚未写入 use_common_key 的旧快照：共享设备或无密码主机在无自定义私钥时自动绑定通用密钥
-            if rh.get("is_share") or (not rh.get("password") and not (existing and existing.get("identity"))):
-                use_common = True
-        ident = kp if (use_common and has_local_key) else (existing.get("identity", "") if existing else "")
-        r_shared_pem = (rh.get("shared_key_pem") or "").strip()
-        if r_shared_pem and not use_common:
-            try:
-                ident = sshhosts.save_shared_key_pem(r_shared_pem)
-            except OSError:
-                pass
+        # 用哪把密钥是各设备自己的事：已有的主机保持本机原来的；新来的先用密码连，连上后工具箱自己配（没有密码的只能试本机的通用密钥）
+        if existing:
+            ident = existing.get("identity", "")
+        else:
+            ident = kp if (rh.get("use_common_key") and not rh.get("password") and os.path.isfile(kp)) else ""
         payload = {
             "alias": alias,
             "host": rh.get("host") or "",
@@ -567,7 +475,7 @@ def _merge_remote(remote):
         except Exception as e:                               # noqa: BLE001
             log.warning("合并远端主机 %s 失败：%s", alias, e)
 
-    # 4) 执行远端删除墓碑（同秒删除优先，与 Android isHostDeleted 保持一致）
+    # 3) 执行远端删除墓碑（同秒删除优先，与 Android isHostDeleted 保持一致）
     for alias in list(local_by_alias.keys()):
         if (local_by_alias.get(alias) or {}).get("auto"):
             continue                                         # 自动发现的同账号设备只由本机 devdisco 管
@@ -583,63 +491,20 @@ def _merge_remote(remote):
                 log.warning("删除已移除主机 %s 失败：%s", alias, e)
 
     _save_meta(meta)
-    return hosts_changed, key_changed
+    return hosts_changed
 
 
-_WARNED = {}
-
-
-def _same_key(kp, pub_line):
-    try:
-        with open(kp + ".pub", "r", encoding="utf-8") as f:
-            return f.read().split()[:2] == (pub_line or "").split()[:2]
-    except OSError:
-        return False
-
-
-def _backup_key(kp):
-    """换通用密钥前把本机原来的留一份（claude_toolbox_ed25519.bak-时间），最多留 5 份。"""
-    tag = time.strftime("%Y%m%d-%H%M%S")
-    for suf in ("", ".pub"):
-        src = kp + suf
-        if os.path.isfile(src):
-            dst = "%s.bak-%s%s" % (kp, tag, suf)
-            try:
-                with open(src, "rb") as f, open(dst, "wb") as g:
-                    g.write(f.read())
-                if not suf:
-                    _chmod_private(dst, 0o600)
-            except OSError as e:
-                log.warning("备份通用密钥失败：%s", e)
-    try:
-        d = os.path.dirname(kp)
-        base = os.path.basename(kp) + ".bak-"
-        olds = sorted(n for n in os.listdir(d) if n.startswith(base) and not n.endswith(".pub"))
-        for n in olds[:-5]:
-            for suf in ("", ".pub"):
-                try:
-                    os.remove(os.path.join(d, n + suf))
-                except OSError:
-                    pass
-    except OSError:
-        pass
-    log.warning("通用密钥将被同步来的新钥替换，原来的已备份为 %s.bak-%s", kp, tag)
-
-
-def has_local_key_conflict(meta, remote):
-    rk = (remote or {}).get("ssh_key") or {}
-    kp = sshhosts.key_path()
-    return bool(rk.get("public_ssh") and os.path.isfile(kp) and int(rk.get("updated_at") or 0) == int(meta.get("key_updated_at") or 0)
-                and not _same_key(kp, rk.get("public_ssh")))
+def _has_keys(snap):
+    return bool((snap.get("ssh_key") or {}).get("private_pem") or any(h.get("shared_key_pem") for h in snap.get("hosts") or []))
 
 
 def _settle(local, remote):
-    """准备上传的快照：每一项只有本机确实更新时才用本机的，时间打平或云端更新就原样保留云端那份。
+    """准备上传的快照：每一项只有本机确实更新时才用本机的，时间打平或云端更新就保留云端那份（只去掉里面的私钥）。
     两台设备对同一台主机时间相同、内容不同时（比如一台配好了通用密钥、另一台没有），谁都不会再去盖对方——
     以前这种情况两台会无限互相上传（2026-12-22 查到：每小时约 370 版）。"""
+    out = {**local, "ssh_key": dict(NO_KEY)}
     if not remote:
-        return local
-    out = dict(local)
+        return out
     rdel = {k: int(v or 0) for k, v in (remote.get("deleted") or {}).items()}
     out["deleted"] = dict(rdel)
     for k, v in (local.get("deleted") or {}).items():
@@ -651,11 +516,8 @@ def _settle(local, remote):
         if not alias or (out["deleted"].get(alias) or 0) >= max(1, ts(rh)):
             continue                                         # 已经删掉的不带回去
         if alias not in merged or ts(rh) >= ts(merged[alias]):
-            merged[alias] = rh                               # 本机没写进去的（跟自动设备同名、信息不合法）也原样留在云端
+            merged[alias] = {**rh, "shared_key_pem": ""}     # 本机没写进去的（跟自动设备同名、信息不合法）也原样留在云端
     out["hosts"] = sorted((h for h in merged.values() if (out["deleted"].get(h["alias"]) or 0) < max(1, ts(h))), key=lambda h: h["alias"].lower())
-    lk, rk = local.get("ssh_key") or {}, remote.get("ssh_key") or {}
-    if rk.get("private_pem") and (not lk.get("private_pem") or int(rk.get("updated_at") or 0) >= int(lk.get("updated_at") or 0)):
-        out["ssh_key"] = rk
     return out
 
 
@@ -667,7 +529,6 @@ def _sync_once():
     with _LOCK:
         st = _load_state()
         hosts_changed = False
-        key_changed = False
         for _ in range(4):
             _, remote = _req("GET", token=tok)
             user = str(remote.get("user") or "")
@@ -686,17 +547,20 @@ def _sync_once():
             if exists:
                 remote_snap = unseal(k, remote["blob"])
                 remote_hash = _canonical_hash(remote_snap)
-                if rev != int(st.get("rev") or 0) or st.get("user") != user or not os.path.isfile(sshhosts.key_path()):
-                    hc, kc = _merge_remote(remote_snap)
-                    hosts_changed = hosts_changed or hc
-                    key_changed = key_changed or kc
+                if rev != int(st.get("rev") or 0) or st.get("user") != user:
+                    hosts_changed = _merge_remote(remote_snap) or hosts_changed
 
             local = _export_local_snapshot()
-            snap = _settle(local, remote_snap) if exists else local
+            snap = _settle(local, remote_snap if exists else None)
             local_hash = _canonical_hash(snap)
             now = int(time.time())
+            stripped = int(st.get("stripped") or 0)
+            strip = exists and _has_keys(remote_snap) and now - stripped > STRIP_GAP
+            if strip:
+                stripped = now
+                log.info("云端主机列表里还有私钥，清掉（密钥不再同步）")
 
-            if not exists or local_hash != remote_hash:
+            if not exists or local_hash != remote_hash or strip:
                 blob = seal(k, snap)
                 code, resp = _req("PUT", {"base_rev": rev, "blob": blob}, token=tok)
                 if code == 409:
@@ -704,9 +568,9 @@ def _sync_once():
                     st["rev"] = -1
                     continue
                 new_rev = int(resp.get("rev") or (rev + 1))
-                st = {"user": resp.get("user") or user, "rev": new_rev, "hash": local_hash, "last_ok": now}
+                st = {"user": resp.get("user") or user, "rev": new_rev, "hash": local_hash, "last_ok": now, "stripped": stripped}
             else:
-                st = {"user": user, "rev": rev, "hash": local_hash, "last_ok": now}
+                st = {"user": user, "rev": rev, "hash": local_hash, "last_ok": now, "stripped": stripped}
             _save_state(st)
             return {
                 "ok": True,
@@ -716,7 +580,6 @@ def _sync_once():
                 "count": len(local["hosts"]),
                 "last_ok": now,
                 "changed": hosts_changed,
-                "key_changed": key_changed,
             }
         raise HostSyncError("同步冲突过多，稍后自动重试。")
 
@@ -821,13 +684,12 @@ class Monitor:
                 with self._lock:
                     self._error = ""
                     self._count = int(r.get("count") or 0)
-                if r.get("changed") or r.get("key_changed"):
+                if r.get("changed"):
                     try:
                         self._emit("hosts:synced", {
                             "count": r.get("count", 0),
                             "rev": r.get("rev", 0),
                             "last_ok": r.get("last_ok", 0),
-                            "key_changed": bool(r.get("key_changed")),
                         })
                     except Exception:                        # noqa: BLE001
                         pass
@@ -855,14 +717,6 @@ class Monitor:
 
 
 monitor = Monitor()
-
-
-def pull_account_key():
-    """本机没有通用密钥时：先同步一次，把账号里的那把拿下来。拿到返回 True。"""
-    if not account.token():
-        return False
-    r = monitor._run_once(wait=True)
-    return bool(r and r.get("ok") and os.path.isfile(sshhosts.key_path()))
 
 
 def on_remote_rev(rev):

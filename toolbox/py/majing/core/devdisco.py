@@ -226,7 +226,7 @@ def _own_pub_blob():
 
 
 def trusted_key(blob):
-    """内网直连 / 反向直连时，这把公钥（base64）是不是同账号设备的：本机通用密钥（三端同步同一把）或同账号在线设备上报的。"""
+    """内网直连 / 反向直连时，这把公钥（base64）是不是同账号设备的：本机通用密钥（老设备之间可能是同一把）或同账号在线设备上报的。"""
     blob = str(blob or "").strip()
     if not blob:
         return False

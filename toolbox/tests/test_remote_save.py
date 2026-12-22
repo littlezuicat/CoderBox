@@ -13,10 +13,10 @@ OLD, NEW = "x = 1\n" * 20000, "y = 22\n" * 20000
 
 class SaveTest(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
+        self.dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.dir.cleanup)
         self.r = Remote(self.dir.name)
-        home = tempfile.TemporaryDirectory()
+        home = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(home.cleanup)
         for name, val in (("_lease", self.r.lease), ("_drop", lambda a: None), ("_put_status", lambda *a: None), ("_data_dir", lambda: home.name)):
             p = mock.patch.object(sshhosts, name, val)

@@ -34,7 +34,7 @@ class Remote:
         a, b = socket.socketpair()
         srv = paramiko.Transport(a)
         srv.add_server_key(_KEY)
-        srv.set_subsystem_handler("sftp", SFTPServer, _iface(self))
+        srv.set_subsystem_handler("sftp", SFTPServer, _iface(self, srv))
         srv.start_server(event=threading.Event(), server=_Auth())
         self.server = srv
         self.connects += 1
@@ -62,15 +62,20 @@ class _Auth(paramiko.ServerInterface):
         return paramiko.OPEN_SUCCEEDED
 
 
-def _iface(r):
+def _iface(r, srv):
+    cut = []                             # 这条连接断过没有：断开后还排着队的写请求不能把下一条连接的断线用掉
+
     def err(e):
         return SFTPServer.convert_errno(e.errno or 1)
 
     class Handle(SFTPHandle):
         def write(self, off, data):
+            if cut:
+                return paramiko.SFTP_FAILURE
             if r.cut_after is not None and off + len(data) > r.cut_after:
                 r.cut_after = None
-                r.server.close()
+                cut.append(1)
+                srv.close()
                 return paramiko.SFTP_FAILURE
             if r.disk_left is not None:
                 if len(data) > r.disk_left:

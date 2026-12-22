@@ -88,6 +88,17 @@ def _chmod_private(path, mode=0o600):
             pass
 
 
+def _replace(tmp, dst):
+    """Windows 上目标文件正被读着（界面在查状态、杀毒在扫）时替换会报“拒绝访问”，等一下再试。"""
+    for i in range(20):
+        try:
+            return os.replace(tmp, dst)
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.05)
+
+
 def _load_state():
     try:
         with open(_state_path(), "r", encoding="utf-8") as f:
@@ -102,7 +113,7 @@ def _save_state(st):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(st, f, ensure_ascii=False)
     _chmod_private(tmp, 0o600)
-    os.replace(tmp, _state_path())
+    _replace(tmp, _state_path())
 
 
 def _load_meta():
@@ -130,7 +141,7 @@ def _save_meta(m):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(m, f, ensure_ascii=False)
     _chmod_private(tmp, 0o600)
-    os.replace(tmp, _meta_path())
+    _replace(tmp, _meta_path())
 
 
 def _next_rev(meta, alias):
@@ -622,12 +633,30 @@ def has_local_key_conflict(meta, remote):
                 and not _same_key(kp, rk.get("public_ssh")))
 
 
-def _cmp_snapshot(local, remote):
-    """比较用的本机快照：通用密钥时间相同但内容不同时（两台各自生成过），不当成差异——否则两台会永远互相覆盖上传。"""
-    lk, rk = local.get("ssh_key") or {}, (remote or {}).get("ssh_key") or {}
-    if rk and int(lk.get("updated_at") or 0) == int(rk.get("updated_at") or 0):
-        return dict(local, ssh_key=rk)
-    return local
+def _settle(local, remote):
+    """准备上传的快照：每一项只有本机确实更新时才用本机的，时间打平或云端更新就原样保留云端那份。
+    两台设备对同一台主机时间相同、内容不同时（比如一台配好了通用密钥、另一台没有），谁都不会再去盖对方——
+    以前这种情况两台会无限互相上传（2026-12-22 查到：每小时约 370 版）。"""
+    if not remote:
+        return local
+    out = dict(local)
+    rdel = {k: int(v or 0) for k, v in (remote.get("deleted") or {}).items()}
+    out["deleted"] = dict(rdel)
+    for k, v in (local.get("deleted") or {}).items():
+        out["deleted"][k] = max(int(v or 0), rdel.get(k, 0))
+    ts = lambda h: int(h.get("updated_at") or 0)
+    merged = {h["alias"]: h for h in local.get("hosts") or []}
+    for rh in remote.get("hosts") or []:
+        alias = (rh.get("alias") or "").strip()
+        if not alias or (out["deleted"].get(alias) or 0) >= max(1, ts(rh)):
+            continue                                         # 已经删掉的不带回去
+        if alias not in merged or ts(rh) >= ts(merged[alias]):
+            merged[alias] = rh                               # 本机没写进去的（跟自动设备同名、信息不合法）也原样留在云端
+    out["hosts"] = sorted((h for h in merged.values() if (out["deleted"].get(h["alias"]) or 0) < max(1, ts(h))), key=lambda h: h["alias"].lower())
+    lk, rk = local.get("ssh_key") or {}, remote.get("ssh_key") or {}
+    if rk.get("private_pem") and (not lk.get("private_pem") or int(rk.get("updated_at") or 0) >= int(lk.get("updated_at") or 0)):
+        out["ssh_key"] = rk
+    return out
 
 
 def _sync_once():
@@ -662,8 +691,9 @@ def _sync_once():
                     hosts_changed = hosts_changed or hc
                     key_changed = key_changed or kc
 
-            snap = _export_local_snapshot()
-            local_hash = _canonical_hash(_cmp_snapshot(snap, remote_snap) if exists else snap)
+            local = _export_local_snapshot()
+            snap = _settle(local, remote_snap) if exists else local
+            local_hash = _canonical_hash(snap)
             now = int(time.time())
 
             if not exists or local_hash != remote_hash:
@@ -683,7 +713,7 @@ def _sync_once():
                 "logged_in": True,
                 "user": st["user"],
                 "rev": st["rev"],
-                "count": len(snap["hosts"]),
+                "count": len(local["hosts"]),
                 "last_ok": now,
                 "changed": hosts_changed,
                 "key_changed": key_changed,

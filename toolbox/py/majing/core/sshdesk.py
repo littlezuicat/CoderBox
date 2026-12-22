@@ -16,7 +16,7 @@ import time
 
 from majing.core import account
 from majing.core.sshconf import _LOCK, list_hosts
-from majing.core.sshconn import _run, _run_stdin, detect_os
+from majing.core.sshconn import _run, _run_stdin, _win_cmd, detect_os
 from majing.core.sshpool import _EXEC, _POOL, _drop, drop_exec, exec_client
 
 
@@ -147,7 +147,7 @@ def _spawn_win_rev_fallback(c, lan_ips, rev_port, rev_tok, direct_port):
         chan = None
         try:
             chan = c.get_transport().open_session()
-            chan.exec_command("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + l_enc)
+            chan.exec_command(_win_cmd(c, "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + l_enc))
             chan.sendall(script_b64.encode("ascii"))
             chan.shutdown_write()
             while not chan.exit_status_ready():

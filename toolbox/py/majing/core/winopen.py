@@ -185,6 +185,40 @@ def reveal(path):
 
 # ---------------------------------------------------------------------------------------------
 # 启动 VS Code 用的干净环境 + 把 VS Code 窗口切到前台
+def _reg_path(user):
+    """注册表里登记的 PATH（系统的或当前用户的），变量已展开；读不到返回空串。"""
+    try:
+        import winreg
+        root, sub = ((winreg.HKEY_CURRENT_USER, "Environment") if user else
+                     (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"))
+        with winreg.OpenKey(root, sub) as k:
+            return os.path.expandvars(str(winreg.QueryValueEx(k, "Path")[0]))
+    except (ImportError, OSError):
+        return ""
+
+
+def repair_path(env=None):
+    """本进程的 PATH 里没有 System32 就补全：系统的 + 用户的 + 原来有的。正常的 PATH 一个字不动。返回有没有改。
+    遇到过工具箱从资源管理器启动、更新重启后 PATH 是空的：别人连过来（共享）的终端和命令都继承它，nvidia-smi、powershell 全找不到。"""
+    env = os.environ if env is None else env
+    root = env.get("SystemRoot") or r"C:\Windows"
+    sys32 = root + r"\System32"
+
+    def key(p):
+        return p.strip().strip('"').rstrip("\\/").lower()
+    cur = [p for p in env.get("PATH", "").split(";") if p.strip()]
+    if key(sys32) in map(key, cur):
+        return False
+    out, seen = [], set()
+    must = [sys32, root, sys32 + r"\Wbem", sys32 + r"\WindowsPowerShell\v1.0", sys32 + r"\OpenSSH"]
+    for p in _reg_path(False).split(";") + must + _reg_path(True).split(";") + cur:
+        if p.strip() and key(p) not in seen:
+            seen.add(key(p))
+            out.append(p.strip())
+    env["PATH"] = ";".join(out)
+    return True
+
+
 def clean_env():
     """给外部程序（VS Code 等）用的环境变量：去掉 PyInstaller 的痕迹，临时目录换成当前用户自己的。
     工具箱有时是在 TEMP=C:\\Windows\\TEMP 的环境里运行的（比如自动更新重启后）；VS Code 继承它以后，Remote-SSH 把连接脚本写到

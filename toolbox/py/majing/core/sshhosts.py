@@ -24,7 +24,7 @@ from majing.core.sshconf import (  # noqa: F401
 from majing.core.sshconn import (  # noqa: F401
     AuthError, BlockedError, JumpError, NeedLoginError, RELAY_ASK_PREFIX, RELAY_ASK_PW_PREFIX, RELAY_CHK_PREFIX, RELAY_TOKEN_PREFIX, _JUMPING, _OS_CACHE,
     _TOFU, _connect_one, _drain, _explain, _jump_channel, _load_key, _params, _race, _relay_token,
-    _run, _run_long, _run_stdin, _tag, _trust_openssh_known_host, _winerr, bind_relay_key, check, connect,
+    _run, _run_long, _run_stdin, _tag, _win_cmd, _trust_openssh_known_host, _winerr, bind_relay_key, check, connect,
     detect_os, find_share_host, is_share_relay, ordered_addrs, probe_all, test, unbind_relay_key)
 from majing.core.sshkeys import (  # noqa: F401
     _PS, _PS_ADMIN, _SH, _SH_AKF, _install_pub, _lock_down, _my_sid, _ps_cmd, _pub_line,

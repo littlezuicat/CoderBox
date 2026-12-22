@@ -4,6 +4,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -133,6 +134,21 @@ class Live(Base):
         ch.exec_command(cmd)
         return ch.makefile().read().decode("utf-8", "replace")
 
+    @staticmethod
+    def table():
+        """{进程号: 父进程号}"""
+        if sys.platform == "win32":
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | % { \"$($_.ProcessId) $($_.ParentProcessId)\" }"], capture_output=True, text=True, timeout=30).stdout
+        else:
+            out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=30).stdout
+        return {int(a): int(b) for a, b in (x.split() for x in out.splitlines() if len(x.split()) == 2)}
+
+    def children(self, pid):
+        return [a for a, b in self.table().items() if b == pid]
+
+    def alive(self, pids):
+        return set(pids) & set(self.table())
+
     def until(self, cond, secs=12):
         end = time.time() + secs
         while time.time() < end:
@@ -154,12 +170,20 @@ class Live(Base):
         self.assertEqual(json.loads(self.run_cmd(t, "__MAJING_SHARE_MODE__"))["auth_mode"], "temp")
         self.assertIn("hi", self.run_cmd(t, "echo hi"))
         ch = t.open_session(timeout=10)
-        ch.exec_command('"%s" -c "import time; time.sleep(60)"' % sys.executable)
+        ch.settimeout(10)
+        # 60 秒才完的命令，由外层 shell 再带一个子进程；第一行输出出来才算真的跑起来了
+        ch.exec_command("echo up& ping -n 60 127.0.0.1 & echo done" if sys.platform == "win32" else "echo up; sleep 60; echo done")
+        self.assertIn(b"up", ch.recv(100))
         self.assertTrue(self.until(lambda: self.srv._procs.get(GUEST)))
+        time.sleep(1)
         p = next(iter(self.srv._procs[GUEST]))
+        self.assertIsNone(p.poll())                            # 到点之前一直在跑
+        kids = self.children(p.pid)
+        self.assertTrue(kids)
         self.srv.share_until = time.time()                     # 到点了，由后台每秒的检查来收
         self.assertTrue(self.until(lambda: not t.is_active() and not t2.is_active()))
         self.assertTrue(self.until(lambda: p.poll() is not None))
+        self.assertTrue(self.until(lambda: not self.children(p.pid) and not self.alive(kids)))
         self.assertTrue(self.until(lambda: self.srv.info()["share_until"] == 0))
         self.assertTrue(mine.is_active())
         self.refused()

@@ -18,6 +18,10 @@ import { previewExperiment } from './mock'
 import { HostShareOfferDialog, ShareApprovalDialog, ShareToast } from './components/share-people'
 import RemoteDesktopWindow from './components/remote-desktop-window'
 import FilesPage from './pages/files'
+import { ErrorBoundary } from './components/error-boundary'
+import { NoticeHost } from './components/notice'
+import { QuickOpen } from './components/quick-open'
+import SearchRounded from '@mui/icons-material/SearchRounded'
 import LibraryPage from './pages/library'
 import OnlinePage from './pages/online'
 import { Installer, Uninstaller } from './pages/installer'
@@ -425,6 +429,12 @@ export default function App() {
               {n.icon}{SHORT[n.key] || n.label}
             </Box>
           ))}
+          {!windowsPreview && (
+            <Box component="button" type="button" aria-label="快速跳转" title="快速跳转：主机、文件、页面（Ctrl+K）" onMouseDown={(e) => e.stopPropagation()} onClick={() => window.dispatchEvent(new Event('mj-quick-open'))}
+              sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 28, ml: 0.3, border: 0, borderRadius: 1.5, bgcolor: 'transparent', cursor: 'pointer', flexShrink: 0, color: 'text.secondary', '&:hover': { bgcolor: 'action.hover', color: 'text.primary' } }}>
+              <SearchRounded sx={{ fontSize: 18 }} />
+            </Box>
+          )}
           <Box ref={blankRef} sx={{ flex: 1, alignSelf: 'stretch', ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
           {/* 远程桌面进行中时由主机页通过 Portal 挂入顶栏右侧，省去下方 50px 二级工具栏 */}
           <Box
@@ -523,13 +533,17 @@ export default function App() {
         <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
           {NAV.map((n, i) => (
             <div key={n.key} style={{ display: i === page ? 'block' : 'none', height: '100%' }}>
-              {windowsPreview && n.key === 'ssh'
-                ? <SshPage active={i === page} ide initialHost={previewExperiment.host} initialFile={previewExperiment.file} />
-                : <n.Page pref={pref} setPref={changePref} version={version} active={i === page} ide={n.key === 'ssh'} />}
+              <ErrorBoundary name={`“${n.label}”页`}>
+                {windowsPreview && n.key === 'ssh'
+                  ? <SshPage active={i === page} initialHost={previewExperiment.host} initialFile={previewExperiment.file} />
+                  : <n.Page pref={pref} setPref={changePref} version={version} active={i === page} />}
+              </ErrorBoundary>
             </div>
           ))}
         </Box>
       </Paper>
+      <NoticeHost />
+      {!windowsPreview && <ErrorBoundary name="快速跳转"><QuickOpen pages={NAV} onPage={(k) => { const i = NAV.findIndex((n) => n.key === k); if (i >= 0) setPage(i) }} /></ErrorBoundary>}
       <ShareToast />
       <ShareApprovalDialog />
       <HostShareOfferDialog />

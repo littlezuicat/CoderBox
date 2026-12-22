@@ -1,0 +1,212 @@
+// 内嵌终端：一台主机可以开多个会话
+import AddRounded from '@mui/icons-material/AddRounded'
+import TerminalOutlined from '@mui/icons-material/TerminalOutlined'
+import DeleteOutline from '@mui/icons-material/DeleteOutline'
+import { Box, Button, IconButton, Tooltip, Typography, useTheme } from '@mui/material'
+import { FitAddon } from '@xterm/addon-fit'
+import { Terminal } from '@xterm/xterm'
+import '@xterm/xterm/css/xterm.css'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { api } from '../../bridge'
+import { rounded } from '../../components/common'
+import { useEvent } from '../../hooks'
+import { softMsg, type PaneResult } from './shared'
+
+// ----------------------------------------------------------------------------------- 内嵌命令行（一台主机可以开多个会话）
+// 终端配色：跟着界面主题走（亮色主题用白底，深色主题用深底）
+const TERM_THEME = {
+  // 深色：底色用界面面板色 #282A36（和编辑器一致，不再接近纯黑），16 色用 Dracula 的配色（它的底色就是 #282A36，彩色在这个底上最舒服）
+  dark: {
+    background: '#282A36', foreground: '#f2f2f0', cursor: '#9fc3ff', cursorAccent: '#282A36', selectionBackground: '#44475a',
+    black: '#3b3e50', red: '#ff6e6e', green: '#5af78e', yellow: '#f4f99d', blue: '#8fb4ff', magenta: '#ff92d0', cyan: '#9aedfe', white: '#d8dae6',
+    brightBlack: '#6c7189', brightRed: '#ff8a8a', brightGreen: '#80ffa8', brightYellow: '#fbfdb4', brightBlue: '#b3ccff', brightMagenta: '#ffb0de', brightCyan: '#b9f3ff', brightWhite: '#ffffff',
+  },
+  light: {
+    background: '#ffffff', foreground: '#1f2328', cursor: '#0969da', cursorAccent: '#ffffff', selectionBackground: '#b6d4fe',
+    black: '#24292f', red: '#cf222e', green: '#116329', yellow: '#7d4e00', blue: '#0969da', magenta: '#8250df', cyan: '#1b7c83', white: '#6e7781',
+    brightBlack: '#57606a', brightRed: '#a40e26', brightGreen: '#1a7f37', brightYellow: '#9a6700', brightBlue: '#218bff', brightMagenta: '#a475f9', brightCyan: '#3192aa', brightWhite: '#8c959f',
+  },
+}
+
+function TermSession({ alias, visible, onResult, initCd }: { alias: string; visible: boolean; onResult?: PaneResult; initCd?: string }) {
+  const box = useRef<HTMLDivElement>(null)
+  const S = useRef<{ term?: Terminal; fit?: FitAddon; id: string | null; buf: { id: string; data: string }[]; alive: boolean; started: boolean; lastCols: number; lastRows: number; retry?: { n: number; until: number; timer?: number } }>({ id: null, buf: [], alive: true, started: false, lastCols: 0, lastRows: 0 })
+  const [status, setStatus] = useState<'connecting' | 'on' | 'closed' | 'retry'>('connecting')
+  const [msg, setMsg] = useState('')
+  const termDark = useTheme().palette.mode === 'dark'
+  const darkRef = useRef(termDark)
+
+  const stopRetry = () => { const s = S.current; if (s.retry?.timer) clearTimeout(s.retry.timer); s.retry = undefined }
+  // 连接断了（对方重启、网络断）自动重连：间隔 1、2、3、5 秒…，最多试 5 分钟；shell 自己退出（敲 exit）不重连
+  const autoRetry = () => {
+    const s = S.current
+    if (!s.alive) return
+    const r = s.retry || (s.retry = { n: 0, until: Date.now() + 5 * 60_000 })
+    if (Date.now() > r.until) { stopRetry(); setStatus('closed'); s.term?.write('\x1b[90m[重连超过 5 分钟没成功，已停止]\x1b[0m\r\n'); return }
+    const wait = [1000, 2000, 3000][r.n] ?? 5000
+    r.n++; setStatus('retry'); setMsg(`第 ${r.n} 次重连`)
+    r.timer = window.setTimeout(() => { if (S.current.alive && S.current.retry === r) connect(true) }, wait)
+  }
+  const connect = async (auto = false) => {
+    const s = S.current; const term = s.term!
+    if (!term) return
+    s.started = true
+    if (!auto) stopRetry()
+    setStatus(auto ? 'retry' : 'connecting'); if (!auto) setMsg('')
+    if (box.current && box.current.offsetParent) { try { s.fit?.fit() } catch { /* */ } }
+    s.lastCols = term.cols; s.lastRows = term.rows
+    const r = await api.term_open(alias, term.cols, term.rows)
+    if (!s.alive) { if (r.ok) api.term_close(r.id); return }
+    onResult?.(alias, !!r.ok, !!r.conn, r.error)
+    if (!r.ok) {
+      if (auto && s.retry) { autoRetry(); return }
+      setStatus('closed'); setMsg(r.error || '连接失败'); return
+    }
+    if (auto && term.buffer.active.cursorX > 0) term.write('\r\n')
+    stopRetry(); s.id = r.id; setStatus('on')
+    s.buf.filter((x) => x.id === r.id).forEach((x) => term.write(x.data)); s.buf = []
+    if (initCd && !/^\/[A-Za-z]:/.test(initCd)) { const dir = initCd; api.term_input(r.id, "cd '" + dir.replace(/'/g, "'\\''") + "' && clear\n") }      // 从文件树“在此打开终端”来的：进到那个目录（Windows 主机暂不处理）
+    term.focus()
+  }
+  useEffect(() => {
+    const term = new Terminal({
+      fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace', fontSize: 13.5, cursorBlink: true, scrollback: 5000, allowProposedApi: true,
+      theme: TERM_THEME[darkRef.current ? 'dark' : 'light'],
+    })
+    const fit = new FitAddon(); term.loadAddon(fit); term.open(box.current!)
+    S.current.term = term; S.current.fit = fit; S.current.started = false; S.current.lastCols = 0; S.current.lastRows = 0
+    term.onData((d) => { if (S.current.id) api.term_input(S.current.id, d) })
+    term.onResize(({ cols, rows }) => {
+      const s = S.current
+      if (!s.id || (cols === s.lastCols && rows === s.lastRows)) return
+      s.lastCols = cols; s.lastRows = rows
+      api.term_resize(s.id, cols, rows)
+    })
+    term.attachCustomKeyEventHandler((e) => {      // 选中文字时 Ctrl+C 是复制；Ctrl+Shift+C/V 也可用
+      if (e.type === 'keydown' && e.ctrlKey && (e.key === 'c' || e.key === 'C') && (term.hasSelection() || e.shiftKey)) { navigator.clipboard?.writeText(term.getSelection()); return false }
+      return true
+    })
+    const ro = new ResizeObserver(() => { if (box.current && box.current.offsetParent) { try { fit.fit() } catch { /* 隐藏时忽略 */ } } })
+    ro.observe(box.current!)
+    S.current.alive = true
+    return () => { S.current.alive = false; S.current.started = false; stopRetry(); ro.disconnect(); if (S.current.id) api.term_close(S.current.id); S.current.id = null; term.dispose() }
+  }, [alias])
+  useEffect(() => { darkRef.current = termDark; if (S.current.term) S.current.term.options.theme = TERM_THEME[termDark ? 'dark' : 'light'] }, [termDark])      // 切换主题时终端跟着换
+  useEffect(() => {
+    if (!visible) return
+    const t = window.setTimeout(() => {
+      const s = S.current
+      if (!s.alive) return
+      if (box.current && box.current.offsetParent) { try { s.fit?.fit() } catch { /* */ } }
+      if (!s.started) { void connect(); return }
+      s.term?.focus()
+    }, 30)
+    return () => window.clearTimeout(t)
+  }, [visible, alias])
+
+  useEvent('term:data', (d: any) => { const s = S.current; if (s.id === d.id) s.term?.write(d.data); else if (!s.id) s.buf.push(d) })
+  useEvent('term:close', (d: any) => {
+    const s = S.current
+    if (s.id !== d.id) return
+    s.id = null
+    if (!d.exited && s.alive) {          // 掉线：静默自动重连，不刷提示
+      autoRetry(); return
+    }
+    setStatus('closed'); setMsg(d.reason || '')
+    s.term?.write('\r\n\x1b[90m[连接已关闭]\x1b[0m\r\n')
+  })
+
+  return (
+    <Box sx={{ position: 'absolute', inset: 0, display: visible ? 'flex' : 'none', flexDirection: 'column', minHeight: 0 }}>
+      <Box sx={{ flex: 1, minHeight: 0, bgcolor: TERM_THEME[termDark ? 'dark' : 'light'].background, borderRadius: 2, p: 1, overflow: 'hidden', position: 'relative' }}>
+        <div ref={box} style={{ width: '100%', height: '100%' }} />
+        {status === 'connecting' && <Typography variant="caption" sx={{ position: 'absolute', top: 12, left: 16, color: termDark ? '#9aa0ad' : '#6e7781' }}>正在连接…</Typography>}
+      </Box>
+      {status === 'closed' && (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mt: 1 }}>
+          <Button size="small" variant="contained" sx={rounded} onClick={() => connect()}>重新连接</Button>
+          {msg && <Typography variant="caption" color="text.secondary" sx={{ userSelect: 'text' }}>{softMsg(msg)}</Typography>}
+        </Box>
+      )}
+    </Box>
+  )
+}
+
+const MAX_SESSIONS = 8
+export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req }: { alias: string; active: boolean; onResult?: PaneResult; slot?: HTMLElement | null; onEmpty?: () => void; tabsSlot?: HTMLElement | null; req?: { dir: string; n: number } | null }) {
+  const [list, setList] = useState<number[]>([1])
+  const [cur, setCur] = useState(1)
+  const next = useRef(2)
+  const cds = useRef<Map<number, string>>(new Map())
+  const lastReq = useRef(0)
+  useEffect(() => {
+    if (!req || req.n === lastReq.current) return
+    lastReq.current = req.n
+    if (list.length >= MAX_SESSIONS) return
+    const k = next.current++; cds.current.set(k, req.dir); setList((l) => [...l, k]); setCur(k)
+  }, [req])
+  const add = () => { if (list.length >= MAX_SESSIONS) return; const k = next.current++; setList((l) => [...l, k]); setCur(k) }
+  // 关掉最后一个会话 = 关掉终端并让上层把终端面板收起；再展开时自动开一个新会话
+  const close = (k: number) => {
+    const i = list.indexOf(k), n = list.filter((x) => x !== k)
+    setList(n); if (cur === k && n.length) setCur(n[Math.max(0, i - 1)])
+    if (!n.length) onEmpty?.()
+  }
+  useEffect(() => { if (active && !list.length) { const k = next.current++; setList([k]); setCur(k) } }, [active, list.length])
+  const addBtn = <Tooltip title={list.length >= MAX_SESSIONS ? `最多 ${MAX_SESSIONS} 个会话` : '新建会话（再开一个命令行）'}><span><IconButton size="small" disabled={list.length >= MAX_SESSIONS} onClick={add}><AddRounded fontSize="small" /></IconButton></span></Tooltip>
+  if (slot !== undefined) {
+    // 新布局：“+”放在面板右上角，多个会话缩成右侧一列小图标（只有一个会话时不显示这一列）
+    return (
+      <Box sx={{ display: active ? 'flex' : 'none', height: '100%', minHeight: 0 }}>
+        {slot && createPortal(<>
+          {list.length > 1 && <Tooltip title="关闭当前会话"><IconButton size="small" onClick={() => close(cur)}><DeleteOutline fontSize="small" /></IconButton></Tooltip>}
+          {addBtn}
+        </>, slot)}
+        <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
+          {list.map((k) => <TermSession key={k} alias={alias} visible={active && k === cur} onResult={onResult} />)}
+        </Box>
+        {list.length > 1 && (
+          <Box sx={{ flex: '0 0 32px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.3, pt: 0.5, overflowY: 'auto' }}>
+            {list.map((k) => (
+              <Tooltip key={k} title={`会话 ${k}`} placement="left">
+                <Box onClick={() => setCur(k)} onAuxClick={(e) => { if (e.button === 1) close(k) }}
+                  sx={{ width: 26, height: 26, flexShrink: 0, borderRadius: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: k === cur ? 'primary.main' : 'text.secondary',
+                    bgcolor: k === cur ? 'action.selected' : 'transparent', '&:hover': { bgcolor: k === cur ? 'action.selected' : 'action.hover' } }}>
+                  <TerminalOutlined sx={{ fontSize: 17 }} />
+                </Box>
+              </Tooltip>
+            ))}
+          </Box>
+        )}
+      </Box>
+    )
+  }
+  // 新布局：“+”和“关闭当前会话”放在面板标题行右侧（portal），会话列表是终端右边的一列小图标（像 VS Code 的终端标签栏）
+  const actions = (
+    <>
+      <Tooltip title="关闭当前会话"><IconButton size="small" onClick={() => close(cur)}><DeleteOutline fontSize="small" /></IconButton></Tooltip>
+      {addBtn}
+    </>
+  )
+  return (
+    <Box sx={{ display: active ? 'flex' : 'none', height: '100%', minHeight: 0 }}>
+      {tabsSlot && active && createPortal(actions, tabsSlot)}
+      <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
+        {list.map((k) => <TermSession key={k} alias={alias} visible={active && k === cur} onResult={onResult} initCd={cds.current.get(k)} />)}
+      </Box>
+      <Box sx={{ flex: '0 0 34px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.3, pt: 0.6, overflowY: 'auto' }}>
+        {!tabsSlot && actions}
+        {list.map((k) => (
+          <Tooltip key={k} title={`会话 ${k}`} placement="left">
+            <Box onClick={() => setCur(k)} onAuxClick={(e) => { if (e.button === 1) close(k) }}
+              sx={{ width: 28, height: 28, flexShrink: 0, borderRadius: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: k === cur ? 'primary.main' : 'text.secondary',
+                bgcolor: k === cur ? 'action.selected' : 'transparent', '&:hover': { bgcolor: k === cur ? 'action.selected' : 'action.hover' } }}>
+              <TerminalOutlined sx={{ fontSize: 18 }} />
+            </Box>
+          </Tooltip>
+        ))}
+      </Box>
+    </Box>
+  )
+}

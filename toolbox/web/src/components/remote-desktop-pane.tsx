@@ -1773,6 +1773,7 @@ export default function RemoteDesktopPane({
         <div
           ref={rdWrapRef}
           tabIndex={0}
+          data-rdesk="1"
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           onKeyDown={(e) => handleRdKey(e, true)}

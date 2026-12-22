@@ -1,14 +1,19 @@
 # -*- coding: utf-8 -*-
 """同一台电脑换了网络（网线换 WiFi）：认得出是手动加的那台，只留一条，地址跟着换；认不准的绝不动。"""
 import os
+import shlex
 import shutil
+import socket
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
 import paramiko
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
-from majing.core import devdisco, devsame, hostsync, sshconf, sshhosts, sshpool
+from majing.core import devdisco, devsame, hostsync, sharetunnel, sshconf, sshconn, sshhosts, sshpool
 
 
 def _key():
@@ -16,8 +21,9 @@ def _key():
     return "%s %s" % (k.get_name(), k.get_base64())
 
 
-MINE, OTHER = _key(), _key()
-DEV, OLD, NEW = "552321102", "192.168.1.101", "10.90.93.31"
+MINE, OTHER, BOX = _key(), _key(), _key()              # 系统 sshd 的公钥、别的机器的、工具箱内置 SSH 的
+DEV = sharetunnel.device_id(paramiko.hostkeys.HostKeyEntry.from_line("x " + BOX).key)
+OLD, NEW = "192.168.1.101", "10.90.93.31"
 
 
 class MoveTest(unittest.TestCase):
@@ -27,18 +33,23 @@ class MoveTest(unittest.TestCase):
         self.direct, self.jumped = {}, {}                    # 直连 / 经跳板时，哪个地址上能拿到哪把主机公钥
         self.inside, self.who = MINE, "desktop-x\\lenovo"    # 从设备通道进去看到的
         self.synced, self.asked = [], 0
+        self.box = {}                                        # (经哪台, 地址) -> 工具箱内置 SSH 端口上拿到的公钥；"" 是直连
 
         def via(c, host, port):
             if c == "PC":
                 self.asked += 1
                 return self.inside if (host, port) == ("127.0.0.1", 22) else ""
-            return self.jumped.get(host, "")
+            return self.box.get((c, host), "") if port == 45519 else self.jumped.get(host, "")
+
+        def probe(host, port, timeout=1):
+            return self.box.get(("", host), "") if port == 45519 else self.direct.get(host, "")
         for obj, name, val in (
                 (sshconf, "_data_dir", lambda: d), (sshconf, "ssh_dir", lambda: d), (devdisco, "_data_dir", lambda: d), (hostsync, "_load_meta", lambda: {}),
                 (hostsync, "mark_host_updated", lambda a: self.synced.append("+" + a)), (hostsync, "mark_host_deleted", lambda a: self.synced.append("-" + a)),
-                (sshconf, "_probe_server_key", lambda h, p, timeout=1: self.direct.get(h, "")), (devsame, "_key_via", via),
+                (sshconf, "_probe_server_key", probe), (devsame, "_key_via", via),
                 (sshpool, "exec_client", lambda a: a if a == "worker" else "PC"), (sshhosts, "_run", lambda c, cmd, timeout=0: (0, self.who + "\r\n", "")),
-                (sshhosts, "_trust_openssh_known_host", lambda *a: None), (sshhosts, "ensure_key", lambda *a: None), (devsame, "_NEXT", {}), (sshpool, "_POOL", {})):
+                (sshhosts, "_trust_openssh_known_host", lambda *a: None), (sshhosts, "ensure_key", lambda *a: None), (devsame, "_NEXT", {}), (devsame, "_ROUTE", {}), (devdisco, "_my_lan_ips", lambda: ["10.90.50.245"]),
+                (sshpool, "_POOL", {})):
             p = mock.patch.object(obj, name, val)
             p.start()
             self.addCleanup(p.stop)
@@ -85,6 +96,33 @@ class MoveTest(unittest.TestCase):
                 self.assertEqual((self.names(), [a["host"] for a in h["addrs"]], h["user"], h["jump"]), (["622", "worker"], [NEW], "lenovo", want))
                 self.assertIn("+622", self.synced)
                 self.assertEqual(devdisco._load_state()["hidden"], [])
+
+    def way(self):
+        h = self.host()
+        return h["host"], h["port"], h["jump"], {a["host"]: sshconf._at({"jump": h["jump"]}, a)["jump"] for a in h["addrs"]}
+
+    def test_isolated_wifi_goes_through_worker(self):
+        self.box["worker", NEW] = BOX                        # 两台都在部分 WiFi，互相不通，worker 够得着
+        self.sync(NEW)
+        host, port, jump, each = self.way()
+        self.assertEqual((host, port, jump), (NEW, 45519, "worker"), "系统的 ssh 也走这条")
+        self.assertEqual(each, {NEW: "worker", "code.zuicat.cn": "", DEV + ".rev.majing": ""}, "只有这一个地址借道")
+        self.assertEqual(sshconn.ordered_addrs(self.host())[0]["host"], NEW)
+        self.sync(NEW)
+        self.assertEqual(self.way()[2], "worker")
+        self.box.clear()                                     # 换到够不着的地方：回到公网中转
+        self.sync("10.99.0.1")
+        self.assertEqual((self.way()[0], self.way()[2]), ("code.zuicat.cn", ""))
+
+    def test_direct_beats_helper(self):
+        self.box.update({("worker", NEW): BOX, ("", NEW): BOX})
+        self.sync(NEW)
+        self.assertEqual(self.way()[:3], (NEW, 45519, ""))
+
+    def test_wrong_box_is_not_a_route(self):
+        self.box["worker", NEW] = OTHER
+        self.sync(NEW)
+        self.assertEqual((self.way()[0], self.way()[2]), ("code.zuicat.cn", ""))
 
     def test_not_the_same_machine(self):
         for inside, who in ((OTHER, "lenovo"), (MINE, "someone")):      # 主机公钥不同；同一台但登录的是另一个用户
@@ -136,6 +174,57 @@ class MoveTest(unittest.TestCase):
         with mock.patch.object(hostsync, "_save_meta", lambda m: None):
             hostsync._merge_remote(remote)
         self.assertTrue(self.host()["auto"])
+
+
+class DialBackTest(unittest.TestCase):
+    """借道的主机真的跑那段程序（在本机起子进程代替），两头真的走 TCP。"""
+
+    def setUp(self):
+        self.procs, self.ips = [], ["127.0.0.1"]
+        for obj, name, val in ((devdisco, "_my_lan_ips", lambda: self.ips), (devsame, "_NO_BACK", {})):
+            p = mock.patch.object(obj, name, val)
+            p.start()
+            self.addCleanup(p.stop)
+        self.srv = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(self.srv.close)
+
+    def exec_command(self, cmd, timeout=0):
+        a = shlex.split(cmd.split(" </dev/null")[0])
+        self.assertEqual(a[:3], ["exec", "python3", "-c"])
+        self.procs.append(subprocess.Popen([sys.executable] + a[2:], stderr=subprocess.DEVNULL))
+
+    def test_bridge_carries_data_and_exits(self):
+        got = []
+
+        def far():
+            c, _ = self.srv.accept()
+            while True:
+                d = c.recv(65536)
+                if not d:
+                    break
+                got.append(len(d))
+                c.sendall(d)
+            c.close()
+        threading.Thread(target=far, daemon=True).start()
+        s = devsame.dial_back(self, "worker", *self.srv.getsockname())
+        data, back = os.urandom(3_000_000), bytearray()
+        threading.Thread(target=s.sendall, args=(data,), daemon=True).start()
+        s.settimeout(10)
+        while len(back) < len(data):
+            back += s.recv(65536)
+        self.assertTrue(bytes(back) == data)
+        s.close()
+        self.assertEqual(self.procs[0].wait(10), 0, "断开后那边的程序要自己退出")
+
+    def test_cannot_reach_us_falls_back_and_remembers(self):
+        with mock.patch.object(devdisco, "wait_back", side_effect=ConnectionError("x")):
+            self.assertIsNone(devsame.dial_back(self, "worker", *self.srv.getsockname()))
+        n = len(self.procs)
+        self.assertIsNone(devsame.dial_back(self, "worker", *self.srv.getsockname()))
+        self.assertEqual(len(self.procs), n, "刚失败过就不再等")
+        for p in self.procs:
+            p.kill()
+            p.wait()
 
 
 if __name__ == "__main__":

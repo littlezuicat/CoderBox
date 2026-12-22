@@ -316,6 +316,39 @@ def _my_lan_ips():
             if not ip.startswith(("127.", "169.254.", "198.18.", "198.19.", "172.17.", "172.18."))][:3]
 
 
+def wait_back(ls, rtok, timeout):
+    """在 ls 上等对方连回来，先报对口令的才算。返回 (socket, 对方 IP)；等不到抛 ConnectionError。"""
+    end = time.time() + timeout
+    want = REV_MAGIC + rtok.encode() + b"\n"
+    while True:
+        left = end - time.time()
+        if left <= 0:
+            raise ConnectionError("对方没能反向连回本机（不在同一内网）。")
+        ls.settimeout(left)
+        try:
+            cl, addr = ls.accept()
+        except socket.timeout:
+            raise ConnectionError("对方没能反向连回本机（不在同一内网）。")
+        try:
+            cl.settimeout(3.0)
+            buf = b""
+            while len(buf) < len(want) and not buf.endswith(b"\n"):
+                chunk = cl.recv(len(want) - len(buf))
+                if not chunk:
+                    break
+                buf += chunk
+            if secrets.compare_digest(buf, want):
+                cl.settimeout(None)
+                cl.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                return cl, addr[0]
+        except OSError:
+            pass
+        try:
+            cl.close()
+        except OSError:
+            pass
+
+
 def open_rev(dev, timeout=4.0):
     """请对端设备主动连回本机（经 presence 下发事件），返回已连上、已核对口令的 socket；不成功抛 ConnectionError。
     适用：对方在 192.168 路由器后面（我们连不进去），但它能连到我们的 10.x 地址。"""
@@ -343,36 +376,9 @@ def open_rev(dev, timeout=4.0):
             raise ConnectionError("发不出反向连接请求。")
         if not j.get("ok"):
             raise ConnectionError(j.get("error") or "反向连接请求被拒绝。")
-        end = time.time() + timeout
-        want = REV_MAGIC + rtok.encode() + b"\n"
-        while True:
-            left = end - time.time()
-            if left <= 0:
-                raise ConnectionError("对方没能反向连回本机（不在同一内网）。")
-            ls.settimeout(left)
-            try:
-                cl, addr = ls.accept()
-            except socket.timeout:
-                raise ConnectionError("对方没能反向连回本机（不在同一内网）。")
-            try:
-                cl.settimeout(3.0)
-                buf = b""
-                while len(buf) < len(want) and not buf.endswith(b"\n"):
-                    chunk = cl.recv(len(want) - len(buf))
-                    if not chunk:
-                        break
-                    buf += chunk
-                if secrets.compare_digest(buf, want):
-                    cl.settimeout(None)
-                    cl.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    log.info("反向直连成功：%s 经 %s 连回本机", dev, addr[0])
-                    return cl
-            except OSError:
-                pass
-            try:
-                cl.close()
-            except OSError:
-                pass
+        cl, ip = wait_back(ls, rtok, timeout)
+        log.info("反向直连成功：%s 经 %s 连回本机", dev, ip)
+        return cl
     finally:
         try:
             ls.close()

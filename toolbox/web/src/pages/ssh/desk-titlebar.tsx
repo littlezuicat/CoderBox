@@ -1,5 +1,4 @@
-// 正在看远程桌面时，主机信息和“返回文件 / 全屏 / 关闭远控”放到应用顶栏右侧
-import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
+// 正在看远程桌面时，主机信息和「文件 | 桌面」切换、全屏、关闭远控放到应用顶栏右侧
 import FullscreenRounded from '@mui/icons-material/FullscreenRounded'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
 import ErrorOutline from '@mui/icons-material/ErrorOutline'
@@ -11,9 +10,10 @@ import { FastBoltIcon, LiveStreamStatsTooltip } from '../../components/remote-de
 import { SysInfoBadge, type SysInfo } from '../../components/sysinfo-bar'
 import type { Host } from './shared'
 import type { Desktop } from './use-desktop'
+import { ViewSwitch } from './view-switch'
 
 export function DeskTitlebar({ desk, cur, addr, sysInfo, dark, toolbarSx }: { desk: Desktop; cur: Host; addr: string; sysInfo: SysInfo | null; dark: boolean; toolbarSx: object }) {
-  const { deskSessions, deskReconn, deskClosing, setDeskFs, openDesktop, closeDesktop } = desk
+  const { deskSessions, deskReconn, deskClosing, setDeskFs, closeDesktop } = desk
   const titleSlot = typeof document !== 'undefined' ? document.getElementById('mj-titlebar-rdesk-slot') : null
   if (!titleSlot) return null
   const ds = deskSessions[cur.alias]
@@ -92,11 +92,7 @@ export function DeskTitlebar({ desk, cur, addr, sysInfo, dark, toolbarSx }: { de
         </Box>
       </Tooltip>
       <Divider orientation="vertical" flexItem sx={{ my: 0.75, mx: 0.15 }} />
-      <Tooltip title="切回文件管理器与终端（保持桌面在线）"><span>
-        <Button size="small" variant="contained" color="primary" aria-label="返回文件" startIcon={<FolderOpenOutlined sx={{ fontSize: 15 }} />} sx={btnSx} disabled={!!deskClosing[cur.alias]} onClick={() => openDesktop(cur.alias)}>
-          <span className="host-action-label">返回文件</span>
-        </Button>
-      </span></Tooltip>
+      <ViewSwitch desk={desk} cur={cur} sysInfo={sysInfo} />
       <Tooltip title="全屏显示远程桌面（鼠标滑到屏幕顶部可调出退出工具栏）"><span>
         <Button size="small" color="inherit" disabled={!!deskClosing[cur.alias]} startIcon={<FullscreenRounded sx={{ fontSize: 16 }} />} sx={btnSx} onClick={() => setDeskFs(cur.alias)}>
           <span className="host-action-label">全屏</span>

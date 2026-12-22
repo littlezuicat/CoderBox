@@ -236,7 +236,7 @@ def _relay_token():
     """主控连接共享中转必须已登录码境账号；返回登录凭证，否则抛 NeedLoginError。"""
     tok = account.token()
     if not tok:
-        raise NeedLoginError("连接共享设备需要先登录码境账号（设置 → 码境账号，或运行 coderland account login）。")
+        raise NeedLoginError("连别人的电脑要先登录码境账号（设置 → 码境账号，或运行 coderland account login）。")
     return tok
 
 
@@ -643,7 +643,7 @@ def _connect_try(p, timeout=10, use_password=True, use_key=True, retry_slow=True
             if ask_elapsed >= 55 or "timeout" in str(last).lower():
                 raise AuthError("等待对方点击「允许」超时（60 秒），请提醒对方确认后重试。")
             raise AuthError("连接未通过：对方拒绝了连接、未开启共享，或用户 ID / 用户名不对。")
-        raise AuthError("对方未开启共享或需要重新授权（请在「共享设备」或终端运行 coderland -ssh 重新连接）。")
+        raise AuthError("对方不在线或要重新点一次允许（在「添加主机 → 设备 ID」里再连一次）。")
     raise AuthError(_explain(last, host, port))
 
 

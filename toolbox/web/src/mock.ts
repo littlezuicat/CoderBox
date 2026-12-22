@@ -346,7 +346,7 @@ export const mock: any = {
   paperdl_open_folder: async () => ({ ok: true, path: 'papers' }),
   paperdl_open_file: async (p: string) => ({ ok: true, path: p }),
   // 实验记录的示例数据（浏览器里调界面用）
-  ssh_sysinfo: async (alias: string) => ({ ok: true, family: 'linux', name: 'Ubuntu 22.04.4 LTS', arch: 'x86_64', container: true, gpus: 2, cloudPath: windowsPreview && alias === previewExperiment.host ? previewExperiment.folder : '/home/demo/projects', cpu: { model: 'AMD EPYC 7763 64-Core Processor', cores: 128, usage: 23 }, mem: { total: 268435456000, used: 98000000000 }, disks: [{ kind: 'system', mount: '/', total: 214748364800, used: 70000000000, nominal: true }, { kind: 'mount', mount: '/data0', total: 210000000000, used: 200000000 }, { kind: 'cloud', mount: '/cloud', total: 1073741824000, used: 457000000000 }] }),
+  ssh_sysinfo: async (alias: string) => ({ ok: true, hasDesktop: alias !== 'nas', family: 'linux', name: 'Ubuntu 22.04.4 LTS', arch: 'x86_64', container: true, gpus: 2, cloudPath: windowsPreview && alias === previewExperiment.host ? previewExperiment.folder : '/home/demo/projects', cpu: { model: 'AMD EPYC 7763 64-Core Processor', cores: 128, usage: 23 }, mem: { total: 268435456000, used: 98000000000 }, disks: [{ kind: 'system', mount: '/', total: 214748364800, used: 70000000000, nominal: true }, { kind: 'mount', mount: '/data0', total: 210000000000, used: 200000000 }, { kind: 'cloud', mount: '/cloud', total: 1073741824000, used: 457000000000 }] }),
   ssh_read_file: async (_a: string, path: string) => {
     await sleep(150)
     const f = VFS.get(vfsNorm(path))
@@ -477,7 +477,7 @@ export const mock: any = {
     emitLocal('rdesk:progress', { alias, pct: 82, text: '正在探测内网直连 / P2P 通道…', done: false }); await sleep(240)
     emitLocal('rdesk:progress', { alias, pct: 95, text: '正在打开远程桌面窗口（P2P 直连）…', done: false }); await sleep(180)
     emitLocal('rdesk:progress', { alias, pct: 100, text: '', done: true })
-    return { ok: true, alias, mode: 'p2p', target: '1262178629', tun_bypassed: true }
+    return { ok: true, alias, mode: 'p2p', target: '1262178629', tun_bypassed: true, ...((window as any).__mockDesk ? { embed: true, ws_url: 'ws://127.0.0.1:9/' } : {}) }      // __mockDesk：调试时在控制台打开，看远控视图的布局
   },
   rdesk_setup: async (alias: string) => {
     emitLocal('rdesk:setup', { alias, pct: 30, text: '正在下载最新版码境工具箱…' }); await sleep(400)
@@ -518,7 +518,7 @@ export const mock: any = {
   },
   share_kick: () => true,
   ssh_connect_share: async (code: string, alias = '', _pw = '') => {
-    if (!S.acct) return { ok: false, need_login: true, error: '连接共享设备需要先登录码境账号。' }
+    if (!S.acct) return { ok: false, need_login: true, error: '连别人的电脑要先登录码境账号。' }
     emitLocal('ssh:sharestep', { step: 'approve' }); await sleep(600)
     emitLocal('ssh:sharestep', { step: 'save' }); await sleep(200)
     emitLocal('ssh:sharestep', { step: 'key' }); await sleep(500)

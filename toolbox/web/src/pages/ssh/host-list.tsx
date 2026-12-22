@@ -84,7 +84,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                   <Box
                     key={h.alias}
                     onClick={() => (multiMode ? m.toggleMulti(h.alias) : onChoose(h.alias))}
-                    onDoubleClick={() => { if (!multiMode) { onChoose(h.alias); desk.openDesktop(h.alias) } }}
+                    onDoubleClick={() => { if (multiMode) return; onChoose(h.alias); if (!(deskSessions[h.alias] && desk.deskView[h.alias])) desk.openDesktop(h.alias) }}
                     onContextMenu={(e) => {
                       e.preventDefault()
                       e.stopPropagation()
@@ -107,9 +107,9 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                       />
                     )}
                     {(deskPopWins[h.alias] || deskSessions[h.alias]) ? (
-                      <Tooltip title={deskReconn[h.alias]?.active ? '远程桌面重连中…' : '正在远程桌面控制（双击聚焦窗口）'}>
+                      <Tooltip title={deskReconn[h.alias]?.active ? '远程桌面重连中…' : '桌面连着（双击切过去）'}>
                         <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center' }}>
-                          <ActiveRdeskIcon reconnecting={!!deskReconn[h.alias]?.active} />
+                          <ActiveRdeskIcon reconnecting={!!deskReconn[h.alias]?.active} still={!!(deskSessions[sel] && desk.deskView[sel])} />
                         </Box>
                       </Tooltip>
                     ) : (

@@ -17,16 +17,16 @@ FULL = r"C:\Tools;C:\Windows\system32\;C:\Windows"
 class Client:
     """像共享服务那样用 cmd.exe /C 跑命令，PATH 由测试指定。"""
 
-    def __init__(self, path):
+    def __init__(self, path, lose_err=False):
         self.env = {**os.environ, "PATH": path}
-        self.lines = []
+        self.lines, self.lose_err = [], lose_err
 
     def exec_command(self, line, timeout=None):
         self.lines.append(line)
         p = subprocess.run("cmd.exe /D /C " + line, capture_output=True, env=self.env, timeout=30)
         out = io.BytesIO(p.stdout)
         out.channel = types.SimpleNamespace(recv_exit_status=lambda: p.returncode)
-        return None, out, io.BytesIO(p.stderr)
+        return None, out, io.BytesIO(b"" if self.lose_err else p.stderr)
 
 
 @unittest.skipUnless(sys.platform == "win32", "要真的 cmd.exe")
@@ -43,7 +43,17 @@ class RemoteTest(unittest.TestCase):
     def test_normal_path_is_untouched(self):
         c = Client(os.environ["PATH"])
         self.assertEqual(sshconn._run(c, self.CMD, 20)[0], 7)
-        self.assertEqual(c.lines, [self.CMD])
+        self.assertEqual([x for x in c.lines if not x.startswith("echo")], [self.CMD], "命令本身不能重跑")
+        n = len(c.lines)
+        sshconn._run(c, self.CMD, 20)
+        self.assertEqual(len(c.lines), n + 1, "PATH 是好的就只问一次")
+
+    def test_broken_path_when_stderr_is_lost(self):
+        """bohe 遇到的：经中转时报错文字偶尔会丢，不能因此当成没有这个命令。"""
+        for path in (r"D:\conda\condabin;", ""):
+            c = Client(path, lose_err=True)
+            self.assertEqual(sshconn._run(c, self.CMD, 20)[0], 7)
+            self.assertTrue(c.tb_bad_path)
 
     def test_tool_really_missing(self):
         with mock.patch.object(sshconn, "_WIN_TOOLS", ("no-such-tool",)):

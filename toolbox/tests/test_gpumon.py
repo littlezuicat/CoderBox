@@ -14,6 +14,7 @@ class NoGpuTest(unittest.TestCase):
     def play(self, *results):
         m = gpumon.Monitor()
         m.os["bohe"] = "windows"
+        m._learn_os = mock.Mock()                            # 认系统另有测试（test_os_brief），这里只排练 nvidia-smi 的输出
         m._training_pool = mock.Mock()
         states = []
         with mock.patch.object(gpumon.sshhosts, "exec_client", lambda a: object()), \

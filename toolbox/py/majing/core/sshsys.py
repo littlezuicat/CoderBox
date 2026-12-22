@@ -4,6 +4,7 @@
 import base64
 import json
 import os
+import re
 import shlex
 import sys
 from majing.core.sshconn import _run, detect_os
@@ -93,6 +94,33 @@ def _fnum(s, default=0.0):
         return round(float(s), 1)
     except (TypeError, ValueError):
         return default
+
+
+_OS_SH = "sh -c " + shlex.quote('. /etc/os-release 2>/dev/null; echo "N=$NAME"; echo "V=$VERSION_ID"; echo "M=$(sw_vers -productVersion 2>/dev/null)"')
+_OS_WIN = r'C:\Windows\System32\reg.exe query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion"'      # 写全路径：有的机器 SSH 进去 PATH 是空的
+
+
+def os_brief(c):
+    """操作系统的简短名字：{"family": "linux/windows/macos", "name": "Ubuntu 22.04"}。只跑一条命令；认不出返回 None。"""
+    kind = detect_os(c)
+    if kind == "Windows" or kind.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
+        out = _run(c, _OS_WIN, 10)[1]
+        product = re.search(r"ProductName\s+REG_SZ\s+(.+)", out)
+        build = re.search(r"CurrentBuildNumber\s+REG_SZ\s+(\d+)", out)
+        if not build:
+            return None
+        server = re.search(r"Server \d{4}(?: R2)?", product.group(1)) if product else None
+        # Windows 11 的 ProductName 里写的还是 Windows 10，要看内部版本号
+        name = "Windows " + (server.group(0) if server else "11" if int(build.group(1)) >= 22000 else "10")
+        return {"family": "windows", "name": name}
+    out = _run(c, _OS_SH, 10)[1]
+    kv = dict(ln.strip().split("=", 1) for ln in out.splitlines() if "=" in ln)
+    if kind == "Darwin":
+        return {"family": "macos", "name": ("macOS " + kv.get("M", "")).strip()}
+    if "N" not in kv:
+        return None
+    base = re.sub(r"\s+(GNU/)?Linux$", "", kv["N"]).strip() or "Linux"
+    return {"family": "linux", "name": (base + " " + kv.get("V", "")).strip()}
 
 
 def sysinfo(alias):

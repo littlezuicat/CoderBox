@@ -943,6 +943,34 @@ def load_status():
         return {}
 
 
+def _os_path():
+    return os.path.join(_data_dir(), "hosts_os.json")
+
+
+def load_os():
+    """每台主机上次认出来的操作系统：{别名: {family, name}}。不在线时也照样显示。"""
+    try:
+        with open(_os_path(), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def put_os(alias, info):
+    """记下操作系统；和原来一样就不写，返回有没有变。"""
+    with _LOCK:
+        d = load_os()
+        if d.get(alias) == info:
+            return False
+        d[alias] = info
+        try:
+            with open(_os_path(), "w", encoding="utf-8") as f:
+                json.dump(d, f, ensure_ascii=False)
+        except OSError:
+            pass
+    return True
+
+
 def _put_status(alias, res):
     with _LOCK:
         d = load_status()

@@ -3,7 +3,7 @@ import DesktopWindowsOutlined from '@mui/icons-material/DesktopWindowsOutlined'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
 import { Alert, Box, Button, CircularProgress, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../bridge'
+import { api, emitLocal } from '../bridge'
 import { rounded } from '../components/common'
 import { useGpu } from '../components/gpu-board'
 import RemoteDesktopPane, { publishDeskStats } from '../components/remote-desktop-pane'
@@ -127,7 +127,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
 
   const onSaved = (h: Host) => {
     forget([dlg?.host?.alias || '', h.alias])       // 改过的主机状态先作废，保存后马上自动重测这一台
-    if (h.alias) load(h.alias).then(() => { setSel(h.alias); checkOne(h.alias) })
+    if (h.alias) load(h.alias).then(() => { setSel(h.alias); checkOne(h.alias); emitLocal('host:saved', { alias: h.alias }) })
     else load()
   }
   const manage = useHostManage(load, (gone) => {

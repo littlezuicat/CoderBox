@@ -230,9 +230,16 @@ export default function App() {
   })
   useEvent('update:mac-release', (d: any) => setMacRelease(d))
   const fmtUpdSize = (b: number) => (b >= 1024 * 1024 ? `${(b / (1024 * 1024)).toFixed(1)} MB` : b >= 1024 ? `${Math.round(b / 1024)} KB` : '')
+  // 兜底：更新过程里 90 秒没有任何动静，就别让按钮一直灰着
+  useEffect(() => {
+    if (!updBusy) return
+    const t = window.setTimeout(() => { setUpdBusy(false); setUpdErr('更新没有响应，请重试') }, 90000)
+    return () => window.clearTimeout(t)
+  }, [updBusy, upd])
   const startUpdate = () => {
     setUpdErr('')
     setUpdBusy(true)
+    setUpd((u: any) => ({ ...u, text: '正在准备更新…', pct: undefined }))
     api.update_install().catch(() => { setUpdBusy(false); setUpdErr('发起更新失败，请稍后重试') })
   }
   const updateDialog = (

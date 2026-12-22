@@ -91,11 +91,14 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   }
   const loadRoot = async () => {
     const seq = ++runSeq.current
-    setInitBusy(true); setErr('')
+    setInitBusy(true); setErr(''); setSftpProg(null)
     const saved = getSetting('ide.folder.' + alias, startFolder ?? '') as string
     defaultRoot.current = !saved; switched.current = false
     let lastErr = ''
+    const t0 = Date.now()
     for (let round = 0; round < 3; round++) {
+      // 偶发的断连一两秒就能重试成功，值得自动再试；等了 8 秒以上还没连上的（超时、关机）直接把原因告诉用户
+      if (round > 0 && Date.now() - t0 > 8000) break
       if (!aliveRef.current || seq !== runSeq.current) return
       if (round > 0) {
         setSftpProg((cur) => cur || { pct: round === 1 ? 55 : 80, text: '正在准备文件服务并重试连接…' })
@@ -103,6 +106,8 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
         if (!aliveRef.current || seq !== runSeq.current) return
       }
       const trySaved = saved ? await loadEx(saved, true) : null
+      if (!aliveRef.current || seq !== runSeq.current) return              // 期间改了密码/地址，已经重新开始连了
+      if (trySaved && !trySaved.ok && trySaved.r?.stop) { lastErr = trySaved.r.error; break }      // 密码不对、被对方挡住：再试只会让对方挡得更久
       if (trySaved?.ok) {
         setRoot(trySaved.path); setOpen(new Set([trySaved.path])); setInitBusy(false); return
       }
@@ -116,6 +121,8 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
       }
       if (!saved) {
         const home = await loadEx('', true)
+        if (!aliveRef.current || seq !== runSeq.current) return
+        if (!home.ok && home.r?.stop) { lastErr = home.r.error; break }
         if (home.ok) { setRoot(home.path); setOpen(new Set([home.path])); setInitBusy(false); return }
         lastErr = home.r?.error || '读取失败'
         if (!home.r?.nosftp && !home.r?.conn) break
@@ -134,6 +141,9 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     loadRoot()
     return () => { aliveRef.current = false }
   }, [alias, startFolder])
+
+  // 改了这台主机的密码/地址：还没连上的话马上用新的重新连，不用等旧的那轮试完
+  useEvent('host:saved', (d: any) => { if (d?.alias === alias && !root) void loadRoot() })
 
   // 兜底：顶部那条进度条只表示“正在干活”。后端一直没回话（断网、掉线、事件丢了）时不能一直转下去：
   // 读目录/文件操作超过 40 秒、传输 90 秒没有任何进度，就撤掉进度条（不影响真正在传的任务，它有进度就会续命）

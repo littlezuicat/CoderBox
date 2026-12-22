@@ -48,12 +48,32 @@ def delete_host(alias):
 
 # ------------------------------------------------------------------ SFTP
 _POOL = {}
+_GEN = {}                                 # alias -> 主机信息改过几次
 _ALOCKS = {}                              # alias -> RLock：同一台主机同一时刻只建一条连接（文件页/GPU 采样/终端同时要连时，后来的等着复用，别一起去敲中转的门）
 
 
 def _alias_lock(alias):
     with _LOCK:
         return _ALOCKS.setdefault(alias, threading.RLock())
+
+
+def host_changed(alias):
+    """主机的地址、账号或密码改了：旧连接不再给新操作用，正在用旧信息连的也不用等它。
+    只是从池子里摘掉、不关：正在传的文件用完就自然关闭。"""
+    with _LOCK:
+        _POOL.pop(alias, None)
+        _EXEC.pop(alias, None)
+        _ALOCKS.pop(alias, None)
+        _GEN[alias] = _GEN.get(alias, 0) + 1
+
+
+def _check_gen(alias, gen, c):
+    """连接建好了，但期间主机信息改过：这条连的可能是旧地址，不能放进池子。"""
+    with _LOCK:
+        same = _GEN.get(alias, 0) == gen
+    if not same:
+        _close_quiet(c)
+        raise ConnectionError("主机信息刚改过，请重新连接。")
 
 
 def _drop(alias):
@@ -86,7 +106,9 @@ def exec_client(alias):
             c = _EXEC.get(alias)
             if c and c.get_transport() and c.get_transport().is_active():
                 return c
+        gen = _GEN.get(alias, 0)
         c, _ = connect(_params(alias))
+        _check_gen(alias, gen, c)
         with _LOCK:
             _EXEC[alias] = c
         return c
@@ -262,7 +284,9 @@ def _open_session(alias):
     for attempt in range(3):
         if attempt > 0:
             _emit_sftp(alias, 20 + attempt * 20, "正在建立文件连接…")
+        gen = _GEN.get(alias, 0)
         c, _ = connect(_params(alias), on_better=lambda nc, via: _upgrade(alias, nc))
+        _check_gen(alias, gen, c)
         try:
             sftp = c.open_sftp()
         except (paramiko.SSHException, EOFError, OSError) as e:

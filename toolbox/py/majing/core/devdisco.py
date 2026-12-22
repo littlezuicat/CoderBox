@@ -679,9 +679,9 @@ class Monitor:
         threading.Thread(target=self._loop, daemon=True, name="devdisco").start()
         try:
             from majing.core import syssshd
-            syssshd.keeper.start()
+            syssshd.start()
         except Exception as e:                               # noqa: BLE001
-            log.warning("系统 sshd 维护线程没起来：%s", e)
+            log.warning("系统 sshd 收尾线程没起来：%s", e)
 
     def device_id(self):
         try:
@@ -715,11 +715,6 @@ class Monitor:
             "lan_port": int(getattr(share, "lan_port", 0) or 0) if share is not None and share.on else 0,
             "pub": _own_pub_blob(), "wait": wait,
         }
-        try:
-            from majing.core import syssshd
-            body["sshd"] = syssshd.report()
-        except Exception as e:                               # noqa: BLE001
-            log.info("读系统 sshd 状态失败：%s", e)
         r = requests.post(presence_url(), json=body, timeout=wait + 15, headers=_headers(tok))
         if r.status_code == 401:
             raise RuntimeError("码境账号登录已失效")

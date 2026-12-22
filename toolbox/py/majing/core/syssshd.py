@@ -1,36 +1,26 @@
 # -*- coding: utf-8 -*-
-"""系统自带的 sshd（2026-12-14 用户需求）：被控端把工具箱退了，同账号的主控也能用原生 ssh / VS Code 在内网直连过来。
+"""系统自带的 sshd：“开启系统 SSH”功能已停用（2026-12-23 用户要求），这里只负责收尾。
 
-开启（用户在「共享设备 → 我是被控」里点一次，弹一次管理员确认）：
-· Windows：没有 OpenSSH 服务端就装（Add-WindowsCapability）→ 设为自动启动并启动；**是我们新装的**才“加固”：
-  防火墙规则只放行内网网段。**不关密码登录**（2026-12-14 用户要求：密码登录一律保持开着，以后也不要关）；
-  旧版写进 sshd_config 的“# Majing Toolbox: key-only login / PasswordAuthentication no”两行，每次开启时自动删掉。
-  用户本来就有的 sshd，配置和防火墙一律不动。管理员账号的公钥写 C:\\ProgramData\\ssh\\administrators_authorized_keys（按 SID 设权限）。
-· macOS：osascript 弹系统的管理员密码框（工具箱拿不到密码）→ launchctl 开启远程登录；旧版写的只允许密钥的 sshd_config.d/100-majing.conf 会删掉。
-· 授权的公钥 = 本机通用密钥（三端同步的同一把）+ 同账号在线设备上报的公钥，每行带注释 majing-devdisco，关闭时只删这些行。
-上报（devdisco 的在线表）：{user 系统账号, port, key 主机公钥(ed25519), wan 路由器 UPnP 映射出来的“外侧IP:端口”}。
-主控拿到后连一下、核对主机公钥，对得上才把这个地址写进 ~/.ssh/config（syssshd 只负责被控这一侧）。
+2026-12-14 到 12-23 的版本可以让工具箱装/启用系统 sshd，给同账号设备加公钥，并在路由器上做 UPnP 端口映射。现在启动后 retire() 自动撤掉：
+· 不再上报给同账号设备（对方会自己把这个地址从地址池里去掉，改走工具箱内置的 SSH）；删掉路由器映射；删掉带 majing-devdisco 注释的公钥。
+· sshd 是工具箱装的 / 开的（状态文件里 fresh=True）才一起停掉；**系统本来就有的不停，它的配置和防火墙也不动**。
+· 要管理员权限的部分（停服务、管理员账号的公钥文件）弹一次确认，用户拒绝了就不再弹。
+**密码登录保持开着**（2026-12-14 用户要求）：旧版写过的“只允许密钥登录”会自动改回来（auto_open_password）。
 """
-import base64
 import getpass
 import json
 import logging
 import os
 import re
-import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 
-import paramiko
-
 log = logging.getLogger("majing.syssshd")
-logging.getLogger("majing.probe").setLevel(logging.CRITICAL)
 
 KEY_TAG = "majing-devdisco"
-REFRESH_SECS = 600                     # UPnP 映射、主机公钥多久复查一次
 _LOCK = threading.RLock()
 _NOWIN = 0x08000000 if sys.platform == "win32" else 0
 
@@ -75,14 +65,6 @@ def enabled():
     return bool(_settings().get("sys_sshd", False))
 
 
-def upnp_enabled():
-    return bool(_settings().get("sys_sshd_upnp", True))
-
-
-def _run(argv, timeout=15):
-    return subprocess.run(argv, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, creationflags=_NOWIN)
-
-
 # ------------------------------------------------------------------ 本机 sshd 现状（都不需要管理员权限）
 def _config_paths():
     if sys.platform == "win32":
@@ -108,105 +90,9 @@ def sshd_port():
     return 22
 
 
-def installed():
-    if sys.platform == "win32":
-        r = _run(["sc.exe", "query", "sshd"])
-        return r.returncode == 0
-    return os.path.exists("/usr/sbin/sshd")
-
-
-def running(port=None):
-    """本机 127.0.0.1:port 上能读到 SSH banner 才算在跑。"""
-    port = port or sshd_port()
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1.5) as s:
-            s.settimeout(2.0)
-            return s.recv(64).startswith(b"SSH-")
-    except OSError:
-        return False
-
-
-_KEY_CACHE = {"t": 0.0, "port": 0, "key": ""}
-
-
-def host_key(port=None, force=False):
-    """连一下本机 sshd 拿它的 ed25519 主机公钥（base64）。Windows 上公钥文件普通用户读不到，所以不读文件。"""
-    port = port or sshd_port()
-    if not force and _KEY_CACHE["port"] == port and time.time() - _KEY_CACHE["t"] < 3600 and _KEY_CACHE["key"]:
-        return _KEY_CACHE["key"]
-    try:
-        s = socket.create_connection(("127.0.0.1", port), timeout=3)
-    except OSError:
-        return ""
-    t = paramiko.Transport(s)
-    t.set_log_channel("majing.probe")                     # 连不上时 paramiko 会打整段异常，静音
-    try:
-        t.get_security_options().key_types = ("ssh-ed25519",)
-        t.start_client(timeout=6)
-        k = t.get_remote_server_key()
-        key = k.get_base64() if k.get_name() == "ssh-ed25519" else ""
-    except Exception as e:                                   # noqa: BLE001
-        log.info("取本机 sshd 主机公钥失败：%s", e)
-        key = ""
-    finally:
-        t.close()
-    _KEY_CACHE.update(t=time.time(), port=port, key=key)
-    return key
-
-
 def login_user():
     u = getpass.getuser()
     return u if u and not re.search(r"[\s'\"#\\/@:]", u) else ""
-
-
-def is_win_admin():
-    """当前 Windows 账号在不在 Administrators 组（UAC 下是“仅用于拒绝”也算：sshd 按组判断，会用 administrators_authorized_keys）。"""
-    if sys.platform != "win32":
-        return False
-    try:
-        r = _run(["whoami", "/groups"], timeout=10)
-        return b"S-1-5-32-544" in r.stdout
-    except Exception:                                        # noqa: BLE001
-        return False
-
-
-def check_login(port=None):
-    """用通用密钥登一下本机 sshd，确认主控那边真能登上来。"""
-    from majing.core import sshhosts
-    port = port or sshd_port()
-    c = paramiko.SSHClient()
-    c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    try:
-        c.connect("127.0.0.1", port, username=login_user(), key_filename=sshhosts.key_path(), allow_agent=False,
-                  look_for_keys=False, timeout=5, banner_timeout=5, auth_timeout=8)
-        return True, ""
-    except paramiko.AuthenticationException:
-        return False, "公钥没被接受"
-    except Exception as e:                                   # noqa: BLE001
-        return False, str(e)
-    finally:
-        c.close()
-
-
-# ------------------------------------------------------------------ 要授权的公钥
-def _wanted_keys():
-    from majing.core import devdisco, sshhosts
-    out = []
-    try:
-        sshhosts.ensure_key()
-        with open(sshhosts.key_path() + ".pub", encoding="ascii") as f:
-            parts = f.read().split()
-        if len(parts) >= 2:
-            out.append("%s %s %s" % (parts[0], parts[1], KEY_TAG))
-    except Exception as e:                                   # noqa: BLE001
-        log.warning("读通用密钥公钥失败：%s", e)
-    with devdisco.monitor._lock:
-        pubs = [p.get("pub") for p in devdisco.monitor._peers.values() if p.get("pub")]
-    for b in pubs:
-        line = "ssh-ed25519 %s %s" % (b, KEY_TAG)
-        if not any(b in x for x in out):
-            out.append(line)
-    return out
 
 
 def _user_keys_file():
@@ -238,20 +124,7 @@ $res = @{ ok = $false; fresh = [bool]$c.fresh; error = '' }
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 try {
   $conf = Join-Path $env:ProgramData 'ssh\sshd_config'
-  if ($c.mode -eq 'enable') {
-    $svc = Get-Service sshd -ErrorAction SilentlyContinue
-    if (-not $svc) {
-      $res.fresh = $true
-      $cap = Get-WindowsCapability -Online | Where-Object Name -like 'OpenSSH.Server*' | Select-Object -First 1
-      if (-not $cap) { throw 'NO_CAPABILITY' }
-      if ($cap.State -ne 'Installed') { Add-WindowsCapability -Online -Name $cap.Name | Out-Null }
-      $svc = Get-Service sshd
-    }
-    Set-Service sshd -StartupType Automatic
-    if ((Get-Service sshd).Status -ne 'Running') { Start-Service sshd }
-    if ($res.fresh) { for ($i = 0; $i -lt 20 -and -not (Test-Path $conf); $i++) { Start-Sleep -Milliseconds 300 } }
-  }
-  if (($c.mode -eq 'enable' -or $c.mode -eq 'pwopen') -and (Test-Path $conf)) {
+  if ($c.mode -eq 'pwopen' -and (Test-Path $conf)) {
       # 密码登录保持开着：只删旧版工具箱自己加的那两行（标记行 + 紧跟的 PasswordAuthentication no），用户自己写的不动
       $lines = [string[]][IO.File]::ReadAllLines($conf)
       $out = New-Object System.Collections.Generic.List[string]
@@ -262,14 +135,6 @@ try {
         $drop = $false; $out.Add($l)
       }
       if ($changed) { [IO.File]::WriteAllLines($conf, [string[]]$out, $utf8); Restart-Service sshd -ErrorAction SilentlyContinue; $res.pw_restored = $true }
-  }
-  if ($c.mode -eq 'enable' -and $res.fresh) {
-      $ranges = @('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')
-      if (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue) {
-        Set-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -RemoteAddress $ranges -Profile Any -Enabled True
-      } else {
-        New-NetFirewallRule -Name 'Majing-sshd' -DisplayName 'Majing sshd (LAN only)' -Direction Inbound -Protocol TCP -LocalPort ([int]$c.port) -RemoteAddress $ranges -Profile Any -Action Allow | Out-Null
-      }
   }
   if ($c.admin) {
     $f = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
@@ -288,7 +153,7 @@ try {
   $res.ok = $true
 } catch { $res.error = $_.Exception.Message }
 try { [IO.File]::WriteAllText($c.result, ($res | ConvertTo-Json -Compress), $utf8) } catch {}
-if ($res.ok) { exit 0 } elseif ($res.error -eq 'NO_CAPABILITY') { exit 3 } else { exit 2 }
+if ($res.ok) { exit 0 } else { exit 2 }
 """
 
 
@@ -373,8 +238,6 @@ def _win_elevated(cfg, timeout_ms=20 * 60 * 1000):
             return r
         if code.value == 0:                                      # 结果文件读不到，但脚本是走完了正常退出的
             return {"ok": True}
-        if code.value == 3:
-            return {"ok": False, "error": "NO_CAPABILITY"}
         if code.value == 259:
             return {"ok": False, "error": "管理员脚本超时没有结束"}
         return {"ok": False, "error": "管理员脚本没有成功（退出码 %s）" % code.value}
@@ -392,12 +255,7 @@ def _win_elevated(cfg, timeout_ms=20 * 60 * 1000):
 
 def _mac_elevated(mode, fresh):
     conf = "/etc/ssh/sshd_config.d/100-majing.conf"
-    if mode == "enable":
-        cmd = ("launchctl enable system/com.openssh.sshd; "
-               "launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null; ")
-        # 密码登录保持开着（用户要求）：旧版写的只允许密钥的配置删掉并重启 sshd
-        cmd += "if [ -f %s ]; then rm -f %s; launchctl kickstart -k system/com.openssh.sshd; fi; true" % (conf, conf)
-    elif mode == "pwopen":
+    if mode == "pwopen":
         cmd = "rm -f %s; launchctl kickstart -k system/com.openssh.sshd 2>/dev/null; true" % conf
     else:
         cmd = ("rm -f %s; launchctl bootout system/com.openssh.sshd 2>/dev/null; launchctl disable system/com.openssh.sshd; true" % conf
@@ -434,7 +292,7 @@ def open_password():
     if not pw_locked():
         return {"ok": True}
     if sys.platform == "win32":
-        r = _win_elevated({"mode": "pwopen", "fresh": False, "admin": False, "keys": [], "port": sshd_port()})
+        r = _win_elevated({"mode": "pwopen", "fresh": False, "admin": False, "keys": []})
     else:
         r = _mac_elevated("pwopen", False)
     log.info("恢复系统 sshd 的密码登录：%s", r)
@@ -452,211 +310,67 @@ def auto_open_password():
         log.warning("恢复密码登录失败：%s", e)
 
 
-# ------------------------------------------------------------------ 开启 / 关闭
-def enable(progress=None):
-    """开启：装/启用系统 sshd 并授权同账号公钥。返回 {ok, error?, cancelled?}。会弹一次管理员确认。"""
-    progress = progress or (lambda t: None)
-    if not supported():
-        return {"ok": False, "error": "这个系统暂不支持。"}
-    user = login_user()
-    if not user:
-        return {"ok": False, "error": "当前系统账号名里有空格或特殊字符，原生 ssh 不好用这个名字登录。"}
-    with _LOCK:
-        st = _load()
-        fresh = bool(st.get("fresh")) or not installed() or (sys.platform == "darwin" and not running())
-        keys = _wanted_keys()
-        admin = is_win_admin()
-        progress("等待管理员确认…")
-        if sys.platform == "win32":
-            r = _win_elevated({"mode": "enable", "fresh": fresh, "admin": admin, "keys": keys if admin else [], "port": sshd_port()})
-            if r.get("error") == "NO_CAPABILITY":
-                r["error"] = "这台 Windows 没有自带 OpenSSH 服务端组件（可能是精简版系统）。"
-        else:
-            r = _mac_elevated("enable", fresh)
-        if not r.get("ok"):
-            return {"ok": False, "cancelled": bool(r.get("cancelled")), "error": r.get("error") or ("已取消" if r.get("cancelled") else "开启失败")}
-        fresh = bool(r.get("fresh", fresh))
-        if not admin:
-            _write_user_keys(keys)
-        st.update(fresh=fresh, admin=admin, keys=keys, t=time.time())
-        _save(st)
-        progress("检查能不能用密钥登录…")
-        for _ in range(10):
-            if running():
-                break
-            time.sleep(0.5)
-        ok, why = check_login()
-        if not ok:
-            return {"ok": False, "error": "系统 sshd 开好了，但用通用密钥登不上：%s" % why}
-        _settings().set("sys_sshd", True)
-    keeper.wake()
-    return {"ok": True, "fresh": fresh}
+# ------------------------------------------------------------------ 收尾：撤掉旧版开启时加的东西
+def _drop_mapping(st, tag):
+    """删掉旧版在路由器上加的端口映射。返回 True = 已经没有了，不用再管。"""
+    from majing.core import upnp
+    ext, lip = int(st.get("ext_port") or 0), st.get("map_ip") or ""
+    if not ext or not lip:
+        return True
+    try:
+        gw = upnp.discover([lip])
+        if gw is None:                                       # 换了网络 / 路由器没应答：下次启动再试
+            return False
+        log.info("删除 UPnP 映射 %d：%s", ext, "已删" if upnp.remove_mapping(gw, ext, tag) else "已经不在了")
+        return True
+    except Exception as e:                                   # noqa: BLE001
+        log.info("删除 UPnP 映射失败：%s", e)
+        return False
 
 
-def disable():
-    """关闭：撤掉我们授权的公钥、删 UPnP 映射；sshd 是我们装/开的才一起停掉。"""
+def retire(tag):
+    """旧版开过“系统 SSH”的电脑：撤干净。可以重复调用，没开过的什么也不做。tag = 本机设备 ID（认自己加的映射用）。"""
     with _LOCK:
         st = _load()
-        fresh, admin = bool(st.get("fresh")), bool(st.get("admin"))
-        if sys.platform == "win32" and (admin or fresh):
-            r = _win_elevated({"mode": "disable", "fresh": fresh, "admin": admin, "keys": [], "port": sshd_port()})
-        elif sys.platform == "darwin" and fresh:
-            r = _mac_elevated("disable", fresh)
-        else:
+        if enabled():
+            _settings().set("sys_sshd", False)
+            st["retire"] = True
+            _save(st)
+        if not st.get("retire"):
+            return
+        if not st.get("keys_done"):
+            try:
+                _write_user_keys([])
+            except OSError as e:
+                log.info("删除授权公钥失败：%s", e)
+            fresh, admin = bool(st.get("fresh")), bool(st.get("admin"))
+            st["keys_done"] = True                           # 先记下来：管理员确认只弹这一次
+            _save(st)
             r = {"ok": True}
-        if not r.get("ok"):
-            return {"ok": False, "cancelled": bool(r.get("cancelled")), "error": r.get("error") or "关闭失败"}
-        try:
-            _write_user_keys([])
-        except OSError:
-            pass
-        keeper.drop_mapping()
-        _settings().set("sys_sshd", False)
-        _save({})
-    keeper.wake()
-    return {"ok": True}
+            if sys.platform == "win32" and (admin or fresh):
+                r = _win_elevated({"mode": "disable", "fresh": fresh, "admin": admin, "keys": []})
+            elif sys.platform == "darwin" and fresh:
+                r = _mac_elevated("disable", fresh)
+            log.info("停用系统 SSH（工具箱装的=%s）：%s", fresh, r)
+        if _drop_mapping(st, tag):
+            _save({})
 
 
-def set_upnp(on):
-    _settings().set("sys_sshd_upnp", bool(on))
-    if not on:
-        keeper.drop_mapping()
-    keeper.wake()
-    return status()
+def _startup():
+    from majing.core import devdisco
+    time.sleep(10)
+    auto_open_password()
+    for _ in range(30):                                      # 映射上写着设备 ID，拿不到就认不出是不是自己加的
+        tag = devdisco.monitor.device_id()
+        if tag:
+            break
+        time.sleep(10)
+    try:
+        retire(tag or "local")
+    except Exception as e:                                   # noqa: BLE001
+        log.warning("停用系统 SSH 出错：%s", e)
 
 
-# ------------------------------------------------------------------ 状态 / 上报
-def status():
-    st = _load()
-    on = enabled()
-    port = sshd_port()
-    run = running(port) if on or installed() else False
-    with keeper.lock:
-        up = dict(keeper.upnp)
-    pending = 0
-    if on and st.get("admin"):
-        have = set(st.get("keys") or [])
-        pending = len([k for k in _wanted_keys() if k not in have])
-    return {"supported": supported(), "enabled": on, "installed": installed(), "running": run, "port": port,
-            "user": login_user(), "fresh": bool(st.get("fresh")), "keys_pending": pending,
-            "upnp": upnp_enabled(), "wan": up.get("wan", ""), "upnp_error": up.get("error", ""), "router": up.get("router", "")}
-
-
-def report():
-    """给在线表上报的 sshd 信息；没开启或没在跑返回 None。"""
-    if not enabled():
-        return None
-    port = sshd_port()
-    key = host_key(port)
-    user = login_user()
-    if not key or not user:
-        return None
-    with keeper.lock:
-        wan = keeper.upnp.get("wan", "")
-    return {"user": user, "port": port, "key": key, "wan": wan}
-
-
-# ------------------------------------------------------------------ 后台：维持 UPnP 映射、补授权新设备的公钥
-class Keeper:
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.upnp = {}                       # {wan, router, error, ext_port, local_ip}
-        self._wake = threading.Event()
-        self._started = False
-        self._sig = None
-
-    def start(self):
-        with self.lock:
-            if self._started:
-                return
-            self._started = True
-        threading.Thread(target=self._loop, daemon=True, name="syssshd").start()
-        t = threading.Timer(10, auto_open_password)
-        t.daemon = True
-        t.start()
-
-    def wake(self):
-        self._wake.set()
-
-    def _tag(self):
-        from majing.core import devdisco
-        return devdisco.monitor.device_id() or "local"
-
-    def _prefer_port(self):
-        d = self._tag()
-        return 20000 + (int(d) % 40000 if d.isdigit() else 2222)
-
-    def drop_mapping(self):
-        from majing.core import upnp
-        st = _load()
-        ext, lip = int(st.get("ext_port") or 0), st.get("map_ip") or ""
-        with self.lock:
-            self.upnp = {}
-        if not ext or not lip:
-            return
-        try:
-            gw = upnp.discover([lip])
-            if gw and upnp.remove_mapping(gw, ext, self._tag()):
-                log.info("已删除 UPnP 映射 %d", ext)
-        except Exception as e:                               # noqa: BLE001
-            log.info("删除 UPnP 映射失败：%s", e)
-        st.pop("ext_port", None)
-        st.pop("map_ip", None)
-        _save(st) if st else None
-
-    def _map(self):
-        from majing.core import devdisco, upnp
-        ips = devdisco._my_lan_ips()
-        if not ips:
-            return {"error": "没有内网地址"}
-        gw = upnp.discover(ips)
-        if gw is None:
-            return {"error": "没发现支持 UPnP 的路由器（直接在内网里就不需要）"}
-        st = _load()
-        prefer = int(st.get("ext_port") or 0) or self._prefer_port()
-        try:
-            ext_ip, ext_port = upnp.ensure_mapping(gw, sshd_port(), self._tag(), prefer)
-        except upnp.UpnpError as e:
-            return {"router": gw.host, "error": str(e)}
-        st.update(ext_port=ext_port, map_ip=gw.local_ip)
-        _save(st)
-        return {"router": gw.host, "wan": "%s:%d" % (ext_ip, ext_port), "ext_port": ext_port, "local_ip": gw.local_ip}
-
-    def _tick(self):
-        from majing.core import devdisco
-        if not enabled():
-            return
-        if upnp_enabled():
-            try:
-                r = self._map()
-            except Exception as e:                           # noqa: BLE001
-                r = {"error": "UPnP 出错：%s" % e}
-            with self.lock:
-                self.upnp = r
-        st = _load()
-        if not st.get("admin") and sys.platform in ("win32", "darwin"):
-            keys = _wanted_keys()                            # 非管理员账号 / macOS：新设备的公钥直接补进 ~/.ssh/authorized_keys
-            if sorted(keys) != sorted(st.get("keys") or []):
-                try:
-                    _write_user_keys(keys)
-                    st["keys"] = keys
-                    _save(st)
-                except OSError as e:
-                    log.info("补授权公钥失败：%s", e)
-        sig = json.dumps(report(), sort_keys=True)
-        if sig != self._sig:
-            self._sig = sig
-            devdisco.monitor.wake()                          # 上报内容变了：马上让在线表知道
-
-    def _loop(self):
-        time.sleep(8)
-        while True:
-            try:
-                self._tick()
-            except Exception as e:                           # noqa: BLE001
-                log.warning("系统 sshd 维护出错：%s", e)
-            self._wake.wait(REFRESH_SECS)
-            self._wake.clear()
-
-
-keeper = Keeper()
+def start():
+    if supported():
+        threading.Thread(target=_startup, daemon=True, name="syssshd").start()

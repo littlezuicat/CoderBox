@@ -200,7 +200,7 @@ export function GpuMini({ sample, fallback, watchAlias }: { sample?: Sample; fal
 }
 
 // “NVIDIA GeForce RTX 4090” → “RTX 4090”；同型号合并成“8 × A100-SXM4-80GB”，混着的用 “ + ” 连起来
-const shortName = (n: string) => n.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '').trim()
+const shortName = (n: string) => n.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '').replace(/\s+GPU$/i, '').trim()
 export function modelSummary(g: Gpu[]) {
   const m = new Map<string, number>()
   g.forEach((x) => m.set(shortName(x.name), (m.get(shortName(x.name)) || 0) + 1))
@@ -225,7 +225,7 @@ export function GpuLine({ sample, plain, watchAlias }: { sample?: Sample; plain:
     <GpuTooltip sample={sample} watchAlias={watchAlias}>
       <Box sx={{ opacity: stale(sample) ? 0.45 : 1 }}>
         <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', alignItems: 'baseline', lineHeight: 1.4 }}>{num('负载', util)}{num('显存', mem)}</Box>
-        <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary', lineHeight: 1.4, mt: 0.35 }}>{modelSummary(g)}</Typography>
+        <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.primary', lineHeight: 1.4, mt: 0.35 }}>{modelSummary(g)}</Typography>
       </Box>
     </GpuTooltip>
   )

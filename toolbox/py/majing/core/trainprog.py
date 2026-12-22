@@ -26,7 +26,7 @@ log = logging.getLogger("majing.trainprog")
 
 _SKIP_WIN_CMD = re.compile(
     r"ipykernel|jupyter|spyder|code-server|vscode|pylance|pyright|streamlit|gradio|tensorboard|"
-    r"background_service|serve\.py|clash|sync\.py|http\.server|\bpip\b|wandb-service",
+    r"multiprocessing[.-](?:spawn|fork)|background_service|serve\.py|clash|sync\.py|http\.server|\bpip\b|wandb-service",
     re.I,
 )
 _TRAIN_HINT = re.compile(
@@ -388,6 +388,7 @@ class Monitor:
         self._cache = {}        # key -> {heads, cfg, env, code, code_fetched, meta_fetched, observed, log_path}
         self._last_t = 0.0
         self._last_res = {}     # gpu_index -> progress dict
+        self.by_pid = {}        # 进程号 -> (显卡下标列表, progress dict)：同一张卡上有几个训练时逐个给
 
     def _estimate_observed_eta(self, ent, now, frac):
         obs = ent.setdefault("observed", deque(maxlen=600))
@@ -472,6 +473,7 @@ class Monitor:
             targets.append((g, sorted(cards)))
         if not targets:
             self._last_res = {}
+            self.by_pid = {}
             self._last_t = now_m
             return {}
 
@@ -558,6 +560,7 @@ class Monitor:
         remote_now, collected = _parse_linux_collect(out)
         clock_offset = int(time.time()) - remote_now
         result = {}
+        by_pid = {}
         second_pass_codes = []
 
         for key, (g, cards) in key_map.items():
@@ -636,6 +639,7 @@ class Monitor:
                 g.get("start"), remote_now, clock_offset, ent["code"], ent["env"], ent["cfg"],
             )
             if item:
+                by_pid[g["pid"]] = (cards, item)
                 for gpu_idx in cards:
                     old = result.get(gpu_idx)
                     if old is None or (item["fraction"] is not None and old["fraction"] is None):
@@ -680,12 +684,14 @@ class Monitor:
                         g.get("start"), remote_now, clock_offset, ent["code"], ent["env"], ent["cfg"],
                     )
                     if item:
+                        by_pid[g["pid"]] = (cards, item)
                         for gpu_idx in cards:
                             old = result.get(gpu_idx)
                             if old is None or (item["fraction"] is not None and old["fraction"] is None):
                                 result[gpu_idx] = item
 
         self._last_res = result
+        self.by_pid = by_pid
         self._last_t = now_m
         return result
 
@@ -767,6 +773,7 @@ class Monitor:
 
         if not specs:
             self._last_res = {}
+            self.by_pid = {}
             self._last_t = now_m
             return {}
 
@@ -788,6 +795,7 @@ class Monitor:
             return dict(self._last_res)
 
         result = {}
+        by_pid = {}
         for key, (pr, gpu_idx, sp, cwd) in proc_map.items():
             ent = self._cache[key]
             d = data.get(key) or {}
@@ -824,10 +832,14 @@ class Monitor:
                 ent["code"], "", ent["cfg"],
             )
             if item:
+                # venv 的 python.exe 会再拉起一个真正的 python.exe，命令一样，只算一个
+                if not any(c == [gpu_idx] and (x["name"], x["fraction"]) == (item["name"], item["fraction"]) for c, x in by_pid.values()):
+                    by_pid[int(pr.get("pid") or 0)] = ([gpu_idx], item)
                 old = result.get(gpu_idx)
                 if old is None or (item["fraction"] is not None and old["fraction"] is None):
                     result[gpu_idx] = item
 
         self._last_res = result
+        self.by_pid = by_pid
         self._last_t = now_m
         return result

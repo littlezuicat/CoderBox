@@ -8,7 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from majing.core import sshhosts, trainprog, wandbprogress
+from majing.core import logprog, sshhosts, trainprog, wandbprogress
 
 log = logging.getLogger("majing.gpu")
 
@@ -147,41 +147,52 @@ class Monitor:
         try:
             if client is None:
                 client = sshhosts.exec_client(alias)
-            by_index = {}
             untracked_idx = set()
+            rows = []                              # [(显卡下标, 进度)]，一张卡上有几个训练就有几条，先启动的在前
             local = self._local_prog.setdefault(alias, trainprog.Monitor(alias))
             if sysname == "linux":
                 reader = self._training.setdefault(alias, wandbprogress.Monitor())
                 try:
-                    by_index = reader.sample(client, gpus, sshhosts._run, live=live)
+                    reader.sample(client, gpus, sshhosts._run, live=live)
                     untracked_idx = set(reader.untracked)
                 except Exception:
                     log.debug("无法读取 %s 的 W&B 记录", alias, exc_info=True)
-                covered = {idx for idx, item in by_index.items() if item and item.get("fraction") is not None}
-                groups = list(getattr(reader, "last_groups", ()) or ())
-                if groups:
-                    try:
-                        fb = local.sample_linux(client, gpus, groups, covered, sshhosts._run, live=live)
-                        for idx, item in fb.items():
-                            if idx not in covered and item:
-                                by_index[idx] = item
-                                if item.get("fraction") is not None:
-                                    untracked_idx.discard(idx)
-                    except Exception:
-                        log.debug("无-W&B 训练进度补全 %s 失败", alias, exc_info=True)
+                wb = dict(reader.by_pid)
+                groups = sorted(reader.last_groups or (), key=lambda g: (g["start"], g["pid"]))
+                rest = [g for g in groups if (wb.get(g["pid"]) or {}).get("fraction") is None]
+                try:
+                    local.sample_linux(client, gpus, rest, set(), sshhosts._run, live=live)
+                except Exception:
+                    log.debug("无-W&B 训练进度补全 %s 失败", alias, exc_info=True)
+                for g in groups:
+                    item = wb.get(g["pid"])
+                    if (item or {}).get("fraction") is None:
+                        item = (local.by_pid.get(g["pid"]) or (None, None))[1] or item
+                    if (item or {}).get("fraction") is not None:
+                        untracked_idx -= set(g["gpus"])
+                    elif not wandbprogress._TRAIN_COMMAND.search(g["cmd"]):
+                        continue                   # 认不出进度、命令也不像训练的，不占一行
+                    # W&B 的名字是用户起的；没有就从命令里猜
+                    item = {**(item or {"fraction": None, "eta": None}), "name": (item or {}).get("name") or logprog.guess_name(g["cmd"], g["cwd"])}
+                    rows += [(idx, item) for idx in g["gpus"]]
             elif sysname == "windows":
                 try:
-                    by_index = local.sample_windows(client, gpus, sshhosts._run, live=live)
+                    local.sample_windows(client, gpus, sshhosts._run, live=live)
+                    rows = [(idx, item) for _pid, (cards, item) in sorted(local.by_pid.items()) for idx in cards]
                 except Exception:
                     log.debug("Windows 训练进度采样 %s 失败", alias, exc_info=True)
 
-            by_uuid = {gpu["uuid"]: by_index[gpu["index"]] for gpu in gpus if gpu["index"] in by_index}
+            by_uuid = {}
+            uuids = {gpu["index"]: gpu["uuid"] for gpu in gpus}
+            for idx, item in rows:
+                if idx in uuids:
+                    by_uuid.setdefault(uuids[idx], []).append(item)
             untracked = {gpu["uuid"] for gpu in gpus if gpu["index"] in untracked_idx}
             with self._lock:
                 sample = self.samples.get(alias, {})
                 if sample.get("state") == "ok":
                     current = {gpu["uuid"] for gpu in sample["gpus"]}
-                    updated = {**sample, "training": {uuid: item for uuid, item in by_uuid.items() if uuid in current},
+                    updated = {**sample, "training": {uuid: items for uuid, items in by_uuid.items() if uuid in current},
                                "training_untracked": sorted(current & untracked),
                                "training_at": int(time.time())}
                     self.samples[alias] = updated

@@ -17,17 +17,15 @@ def scan(alias):
         return []
     wb = wandbprogress.Monitor()
     try:
-        by_gpu = wb.sample(c, gpus, sshhosts._run, live=True)
+        wb.sample(c, gpus, sshhosts._run, live=True)
     except OSError:
-        by_gpu = {}
+        pass
     model = {g["index"]: g["name"] for g in gpus}
     rows = []
     for g in wb.last_groups:
         cards = sorted(g["gpus"])
-        # W&B 的进度是按显卡给的：同一张卡上只有这一个训练时才能确定是它的
-        alone = [i for i in cards if sum(i in x["gpus"] for x in wb.last_groups) == 1]
-        item = next((by_gpu[i] for i in alone if (by_gpu.get(i) or {}).get("fraction") is not None), None)
-        if item is None:
+        item = wb.by_pid.get(g["pid"])
+        if (item or {}).get("fraction") is None:
             m = trainprog.Monitor(alias)
             for _ in range(2):                       # 第二遍是为了读配置里 __include__ 引用的文件（总轮数常写在那里）
                 got = m.sample_linux(c, gpus, [g], set(), sshhosts._run, live=True)

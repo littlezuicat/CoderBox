@@ -414,6 +414,8 @@ class Monitor:
         self.paths = {}
         self.untracked = set()
         self.last_groups = []
+        self.path_pids = {}                # W&B 目录 -> 认到它的训练（组长进程号，可能不止一个）
+        self.by_pid = {}                   # 组长进程号 -> 进度：同一张卡上有几个训练时逐个给
         self.scan_started = float("-inf")
         self.devices = ()
 
@@ -458,7 +460,16 @@ class Monitor:
                            for card in group["gpus"]}
         return paths, untracked_cards & active_cards
 
+    def _owner(self, path, run):
+        """这个 W&B 目录是谁的。两个训练在同一目录下前后脚启动时，可能都顺着 latest-run 找到同一个：给启动时间最接近的那个。"""
+        pids = self.path_pids.get(path) or ()
+        if len(pids) < 2:
+            return next(iter(pids), None)
+        start = {group["pid"]: group["start"] for group in self.last_groups}
+        return min(pids, key=lambda pid: (abs((run.start or 0) - start.get(pid, 0)), pid))
+
     def _sample_paths(self, client, run_command):
+        self.by_pid = {}
         if not self.paths:
             return {}
         paths = list(self.paths)
@@ -489,6 +500,9 @@ class Monitor:
                 progress = run.progress(remote_now)
                 if progress["eta"] is not None:
                     progress["eta"] += clock_offset
+                owner = self._owner(path, run)
+                if owner is not None:
+                    self.by_pid[owner] = progress
                 for gpu in self.paths[path]:
                     old = result.get(gpu)
                     if old is None or (progress["fraction"] is not None and old["fraction"] is None):
@@ -498,6 +512,7 @@ class Monitor:
         return result
 
     def _discover(self, client, groups, run_command):
+        self.path_pids = {}
         if not groups:
             return {}, set()
         args = []
@@ -517,6 +532,7 @@ class Monitor:
             pid, _, path = row.partition("\t")
             if pid in cards_by_pid and path.startswith("/") and _RUN.fullmatch(PurePosixPath(path).name):
                 tracked_pids.add(pid)
+                self.path_pids.setdefault(path, set()).add(int(pid))
                 paths.setdefault(path, set()).update(cards_by_pid[pid])
         return paths, tracked_pids
 

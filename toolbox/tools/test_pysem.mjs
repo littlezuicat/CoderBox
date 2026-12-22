@@ -7,7 +7,7 @@ import os from 'os'
 import fs from 'fs'
 
 const { build } = createRequire(process.cwd() + '/')('esbuild')
-const out = path.join(os.tmpdir(), 'pysem.test.bundle.mjs')
+const out = path.join(os.tmpdir(), `pysem.test.${process.pid}.mjs`)
 await build({ entryPoints: ['src/ide/pysem.ts'], bundle: true, format: 'esm', outfile: out, logLevel: 'error' })
 const { PyEngine } = await import(pathToFileURL(out).href)
 

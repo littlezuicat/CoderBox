@@ -51,7 +51,7 @@ class Server:
                 continue                                         # 被挡住：连上了也不说话
             t = paramiko.Transport(s)
             t.add_server_key(sftpstub._KEY)
-            t.set_subsystem_handler("sftp", paramiko.SFTPServer, sftpstub._iface(sftpstub.Remote(self.root)))
+            t.set_subsystem_handler("sftp", paramiko.SFTPServer, sftpstub._iface(sftpstub.Remote(self.root), t))
             t.start_server(event=threading.Event(), server=Auth())
             self.keep.append(t)
 

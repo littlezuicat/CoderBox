@@ -13,3 +13,5 @@ logs/
 *.part
 .env
 *.local.json
+*.pem
+.majing-release/

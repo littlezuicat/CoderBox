@@ -486,6 +486,9 @@ class _SFTP(paramiko.SFTPServerInterface):
         except (OSError, TypeError) as e:
             return paramiko.SFTPServer.convert_errno(getattr(e, "errno", 1) or 1)
 
+    def posix_rename(self, old, new):
+        return self.rename(old, new)                 # os.replace 本来就会覆盖，和 posix-rename 扩展的语义一样
+
     def chattr(self, path, attr):
         return paramiko.SFTP_OK
 

@@ -362,7 +362,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     setEdit(null)
     const full = join(ed.dir, name)
     if (ed.kind === 'file') {
-      if (await run(() => api.ssh_write_file(alias, full, ''), `已新建 ${name}`, ed.dir)) { pushUndo({ label: `新建 ${name}`, run: () => api.ssh_rm_paths(alias, [full]), refresh: [ed.dir] }); onOpen(full) }
+      if (await run(() => api.ssh_write_file(alias, full, '', 'utf-8', 'new'), `已新建 ${name}`, ed.dir)) { pushUndo({ label: `新建 ${name}`, run: () => api.ssh_rm_paths(alias, [full]), refresh: [ed.dir] }); onOpen(full) }
     } else if (ed.kind === 'dir') {
       if (await run(() => api.ssh_mkdir(alias, ed.dir, name), `已新建文件夹 ${name}`, ed.dir)) pushUndo({ label: `新建文件夹 ${name}`, run: () => api.ssh_rm_paths(alias, [full]), refresh: [ed.dir] })
     } else if (ed.old) {

@@ -199,6 +199,7 @@ if __name__ == "__main__":
   f(experimentFolder + '/logs/warmup.log', 'Step 11400/20000  loss=0.1192\nStep 11500/20000  loss=0.1163\nStep 11600/20000  loss=0.1140\n')
 })()
 
+const mockRev = (t: string) => `${t.length}:${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}`
 export const mock: any = {
   autostart_get: () => ({ enabled: !!S.autostart, supported: true, exe: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox\\ClaudeToolbox.exe' }),
   autostart_set: (on: boolean) => { S.autostart = !!on; return { ok: true, enabled: !!S.autostart, supported: true } },
@@ -354,7 +355,7 @@ export const mock: any = {
     if (!f) return { ok: false, error: '文件不存在。' }
     if (f.dir) return { ok: false, error: '这是文件夹。' }
     if (f.text === undefined) return { ok: false, error: '看起来是二进制文件，不能当文本打开。' }
-    return { ok: true, text: f.text, encoding: 'utf-8', size: f.text.length, mtime: f.mtime || 0 }
+    return { ok: true, text: f.text, encoding: 'utf-8', size: f.text.length, mtime: f.mtime || 0, rev: mockRev(f.text) }
   },
   // 预览用：按扩展名现生成一份字节（PNG 用画布画、PDF 手写最小文件、表格临时用 xlsx 库生成）
   ssh_read_bytes: async (_a: string, path: string) => {
@@ -389,10 +390,12 @@ export const mock: any = {
     }
     return { ok: true, b64: enc(new TextEncoder().encode(f.text || '')), size: 1, mtime: 0 }
   },
-  ssh_write_file: async (_a: string, path: string, text: string) => {
+  ssh_write_file: async (_a: string, path: string, text: string, enc = 'utf-8', baseRev = '') => {
     await sleep(200)
-    const p = vfsNorm(path); VFS.set(p, { dir: false, text, mtime: Date.now() / 1000 })
-    return { ok: true, size: text.length, mtime: Date.now() / 1000 }
+    const p = vfsNorm(path), old = VFS.get(p)
+    if (baseRev === 'new' ? old : baseRev && (!old || mockRev(old.text || '') !== baseRev)) return { ok: false, conflict: true, error: old && baseRev !== 'new' ? '这个文件在服务器上被改过了，和你打开时的不一样。' : baseRev === 'new' ? '已经有同名文件了。' : '这个文件在服务器上已经被删除或改名了。' }
+    VFS.set(p, { dir: false, text, mtime: Date.now() / 1000 })
+    return { ok: true, size: text.length, mtime: Date.now() / 1000, rev: mockRev(text) }
   },
   ssh_key_one: async () => { await sleep(800); return { ok: true } },
   log_js: () => true,

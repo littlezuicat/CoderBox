@@ -29,6 +29,8 @@ type F = {
   view?: any
   saving?: boolean
   saveErr?: string
+  saveAsk?: 'conflict' | 'unencodable'      // 保存被拦下来，等用户选：服务器上的文件被改过 / 原编码存不下新字符
+  rev?: string                // 打开（或上次保存）时的版本号，保存时拿去和服务器上的核对
   error?: string
   loadId?: number
   timer?: number
@@ -126,25 +128,39 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
     if (f.model && !((isMarkdown(path) || isCsv(path)) && !mdSrcRef.current.has(path))) e.focus()
   }
   // 保存某个文件。改完停一会儿自动保存（SSH 主机上的文件不弹“没保存”确认），Ctrl+S 立刻保存
-  const saveFile = async (path: string): Promise<boolean> => {
+  // force：用户已经选了“仍然覆盖”，不再核对版本
+  const saveFile = async (path: string, force = false): Promise<boolean> => {
     const f = files.current.get(path)
     if (!f || !f.model) return true
     window.clearTimeout(f.timer)
     if (f.saving) return false
     const ver = f.model.getAlternativeVersionId()
-    if (ver === f.saved) return true
-    f.saving = true; f.saveErr = ''; bump(); say('正在保存…')
+    if (ver === f.saved && !force) return true
+    f.saving = true; f.saveErr = ''; f.saveAsk = undefined; bump(); say('正在保存…')
     let r: any
     const text = f.model.getValue()
-    try { r = await api.ssh_write_file(alias, path, text, f.enc) } catch (e) { r = { ok: false, error: String(e) } }
+    try { r = await api.ssh_write_file(alias, path, text, f.enc, force ? '' : f.rev || '') } catch (e) { r = { ok: false, error: String(e) } }
     f.saving = false
-    if (!r.ok) { f.saveErr = r.error || '保存失败'; bump(); say(f.saveErr); return false }
-    f.saved = ver; f.saveErr = ''; syncTabs(); bump(); say(`已保存 ${base(path)}`)
-    if (isCacheable(base(path))) putCached(alias, path, { text, enc: f.enc, size: text.length, mtime: Date.now() / 1000 })
+    if (!r.ok) { f.saveErr = r.error || '保存失败'; f.saveAsk = r.conflict ? 'conflict' : r.unencodable ? 'unencodable' : undefined; bump(); say(f.saveErr!); return false }
+    f.saved = ver; f.saveErr = ''; f.rev = r.rev; syncTabs(); bump(); say(`已保存 ${base(path)}`)
+    if (isCacheable(base(path))) putCached(alias, path, { text, enc: f.enc, size: text.length, mtime: r.mtime ?? 0, rev: r.rev })
     if (files.current.get(path) === f && f.model.getAlternativeVersionId() !== f.saved) { f.timer = window.setTimeout(() => saveFile(path), 600) }      // 保存的过程中又改了
     return true
   }
-  const autoSave = (path: string) => { const f = files.current.get(path); if (!f) return; window.clearTimeout(f.timer); const p = getPrefs(); if (!p.autoSave) return; f.timer = window.setTimeout(() => saveFile(path), Math.max(300, p.saveDelay * 1000)) }
+  // 冲突时放弃自己的修改，换成服务器上的内容（Ctrl+Z 还能找回自己改的）
+  const takeRemote = async (path: string) => {
+    const f = files.current.get(path); if (!f?.model) return
+    const r: any = await api.ssh_read_file(alias, path).catch((e: any) => ({ ok: false, error: String(e) }))
+    if (files.current.get(path) !== f) return
+    if (!r?.ok) { f.saveErr = r?.error || '读取失败'; bump(); return }
+    f.applying = true; f.model.pushEditOperations([], [{ range: f.model.getFullModelRange(), text: r.text }], () => null); f.applying = false
+    f.saved = f.model.getAlternativeVersionId(); f.enc = r.encoding || f.enc; f.rev = r.rev; f.saveErr = ''; f.saveAsk = undefined
+    if (isCacheable(base(path))) putCached(alias, path, { text: r.text, enc: f.enc, size: r.size ?? r.text.length, mtime: r.mtime ?? 0, rev: r.rev })
+    syncTabs(); bump()
+  }
+  const toUtf8 = (path: string) => { const f = files.current.get(path); if (f) { f.enc = 'utf-8'; saveFile(path) } }
+  // 等用户选怎么处理冲突时，自动保存先停下，不然每敲几个字就又弹一次
+  const autoSave = (path: string) => { const f = files.current.get(path); if (!f || f.saveAsk) return; window.clearTimeout(f.timer); const p = getPrefs(); if (!p.autoSave) return; f.timer = window.setTimeout(() => saveFile(path), Math.max(300, p.saveDelay * 1000)) }
   const save = () => saveFile(curRef.current)
   const saveRef = useRef(save); saveRef.current = save
 
@@ -213,10 +229,10 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       })
       return
     }
-    const build = (text: string, encoding: string) => {
+    const build = (text: string, encoding: string, rev?: string) => {
       const model = monaco.editor.createModel(text, langOf(path), monaco.Uri.parse(`remote://${alias}${path}`))
       model.updateOptions({ tabSize: getPrefs().tabSize })
-      const f: F = { model, kind: 'text', enc: encoding, saved: model.getAlternativeVersionId(), loadId: lid }
+      const f: F = { model, kind: 'text', enc: encoding, saved: model.getAlternativeVersionId(), loadId: lid, rev }
       model.onDidChangeContent(() => { if (files.current.get(path)?.applying) return; syncTabs(); autoSave(path) })
       files.current.set(path, f)
       if (curRef.current === path) show(path)
@@ -226,12 +242,15 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
     const cached = cacheable ? getCached(alias, path) : undefined
     if (cached) {
       // 小文件有缓存：先用缓存秒开，再悄悄读一遍服务器上的最新内容；内容变了而且用户还没改过，就换成新的（光标、滚动位置保留）
-      build(cached.text, cached.enc)
+      build(cached.text, cached.enc, cached.rev)
       api.ssh_read_file(alias, path).then((r: any) => {
         if (!r?.ok || typeof r.text !== 'string') return
-        putCached(alias, path, { text: r.text, enc: r.encoding || cached.enc, size: r.size ?? r.text.length, mtime: r.mtime ?? 0 })
+        putCached(alias, path, { text: r.text, enc: r.encoding || cached.enc, size: r.size ?? r.text.length, mtime: r.mtime ?? 0, rev: r.rev })
         const cur = files.current.get(path)
-        if (!cur?.model || cur.model.getAlternativeVersionId() !== cur.saved || r.text === cur.model.getValue()) return
+        // 校对期间用户已经改过、或者已经存过：保留打开时的版本号，真有冲突会在保存时拦下来
+        if (!cur?.model || cur.loadId !== lid || cur.rev !== cached.rev || cur.model.getAlternativeVersionId() !== cur.saved) return
+        cur.rev = r.rev
+        if (r.text === cur.model.getValue()) return
         const isCur = curRef.current === path
         const view = isCur ? ed.current?.saveViewState() : cur.view
         cur.applying = true; cur.model.setValue(r.text); cur.applying = false
@@ -249,8 +268,8 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
         bump(); say(msg)
         return
       }
-      if (cacheable) putCached(alias, path, { text: r.text, enc: r.encoding, size: r.size ?? r.text.length, mtime: r.mtime ?? 0 })
-      build(r.text, r.encoding)
+      if (cacheable) putCached(alias, path, { text: r.text, enc: r.encoding, size: r.size ?? r.text.length, mtime: r.mtime ?? 0, rev: r.rev })
+      build(r.text, r.encoding, r.rev)
     }).catch((err: any) => {
       const curEntry = files.current.get(path)
       if (!curEntry || curEntry.loadId !== lid) return
@@ -342,12 +361,20 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
         {cur && f?.model && f.saveErr && (
           <Box sx={{ position: 'absolute', top: 14, left: '50%', transform: 'translateX(-50%)', zIndex: 20, maxWidth: 'min(480px, 90%)' }}>
             <Alert
-              severity="error"
-              onClose={() => { f.saveErr = ''; bump() }}
-              action={<Button size="small" color="inherit" onClick={() => saveFile(cur)} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>重试</Button>}
+              severity={f.saveAsk ? 'warning' : 'error'}
+              onClose={f.saveAsk ? undefined : () => { f.saveErr = ''; bump() }}
+              action={f.saveAsk ? undefined : <Button size="small" color="inherit" onClick={() => saveFile(cur)} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>重试</Button>}
               sx={{ borderRadius: 2, boxShadow: 3, py: 0.3 }}
             >
               {f.saveErr}
+              {f.saveAsk && (
+                <Box sx={{ display: 'flex', gap: 1, mt: 0.6, '& button': { fontWeight: 700, whiteSpace: 'nowrap' } }}>
+                  {f.saveAsk === 'conflict' ? <>
+                    <Button size="small" color="inherit" variant="outlined" onClick={() => takeRemote(cur)}>用服务器上的</Button>
+                    <Button size="small" color="inherit" onClick={() => saveFile(cur, true)}>用我的覆盖</Button>
+                  </> : <Button size="small" color="inherit" variant="outlined" onClick={() => toUtf8(cur)}>改成 UTF-8 保存</Button>}
+                </Box>
+              )}
             </Alert>
           </Box>
         )}

@@ -2314,9 +2314,9 @@ class Api:
             alias, path,
             lambda got, total: self._emit("ssh:readprogress", {"alias": alias, "path": path, "got": got, "total": total}))
 
-    def ssh_write_file(self, alias, path, text, encoding="utf-8"):
-        """编辑器保存：直接覆盖远程文件。"""
-        return sshhosts.fs_write_text(alias, path, text, encoding)
+    def ssh_write_file(self, alias, path, text, encoding="utf-8", base_rev=None):
+        """编辑器保存。base_rev = 打开时的版本号（对不上返回 conflict）；"new" = 新建，已有同名文件就拒绝；不给 = 直接覆盖。"""
+        return sshhosts.fs_write_text(alias, path, text, encoding, base_rev)
 
     # --- VS Code 工作台的文件系统（ide\workbench.ts 里的 ssh:// 提供者）
     def ssh_stat(self, alias, path):

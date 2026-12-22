@@ -10,7 +10,7 @@ import { Alert, Box, Button, CircularProgress, IconButton, Popover, Tooltip, Typ
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
-import { useEvent } from '../hooks'
+import { getSetting, putSetting, useEvent } from '../hooks'
 import { StatStrip, type SysInfo } from '../components/sysinfo-bar'
 import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
@@ -22,7 +22,7 @@ import { CsvView, freePreview, isCsv, isMarkdown, type Loaded, loadPreview, MdVi
 // 文本文件有 Monaco 模型；图片/PDF/表格没有模型，只有 pv；打开过程与打不开的报错也占一个标签，直接在编辑器中间展示
 type F = {
   model?: any
-  kind: 'text' | PKind | 'loading' | 'error'
+  kind: 'text' | PKind | 'loading' | 'error' | 'lazy'      // lazy：上次开着的标签，点到它才真的去读
   pv?: Loaded
   enc: string
   saved: number
@@ -76,7 +76,7 @@ monaco.editor.defineTheme('majing-dark', {
   },
 })
 installPython()          // Python 的 Ctrl+点击跳转（全部在本机分析，只按需读服务器上的文件）
-export type OpenReq = { path: string; n: number } | null
+export type OpenReq = { path: string; n: number; line?: number; col?: number; len?: number } | null       // line/col 从 1 起；len = 打开后选中多长
 
 const base = (p: string) => p.split('/').pop() || p
 
@@ -90,7 +90,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   const [cur, setCur] = useState('')
   const [, setVer] = useState(0)
   const loadSeq = useRef(0)
-  const gotoRef = useRef<Map<string, { line: number; col: number }>>(new Map())       // 跳转过来、等文件打开后要定位的位置
+  const gotoRef = useRef<Map<string, { line: number; col: number; len?: number }>>(new Map())       // 跳转过来、等文件打开后要定位的位置
   const navBack = useRef<{ path: string; line: number; col: number }[]>([])         // Alt+← 回到的位置
   const navFwd = useRef<{ path: string; line: number; col: number }[]>([])
   const [hostStatusAnchor, setHostStatusAnchor] = useState<HTMLElement | null>(null)
@@ -106,6 +106,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
 
   const show = (path: string) => {
     const e = ed.current; if (!e) return
+    if (files.current.get(path)?.kind === 'lazy') { openFile(path); return }
     const old = files.current.get(curRef.current); if (old?.model) old.view = e.saveViewState()
     const f = files.current.get(path); if (!f) return
     setMeta(''); setPos('')
@@ -123,7 +124,9 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
     if (g && f.model) {
       gotoRef.current.delete(path)
       const p = { lineNumber: Math.min(g.line, f.model.getLineCount()), column: g.col }
-      e.setPosition(p); e.revealPositionInCenter(p)
+      if (g.len) e.setSelection({ startLineNumber: p.lineNumber, startColumn: p.column, endLineNumber: p.lineNumber, endColumn: p.column + g.len }); else e.setPosition(p)
+      e.revealPositionInCenter(p)
+      setTimeout(() => e.focus(), 40)          // 跳转过来就是要看/改这里；等编辑区显示出来再给焦点（还藏着时 focus 无效）
     }
     if (f.model && !((isMarkdown(path) || isCsv(path)) && !mdSrcRef.current.has(path))) e.focus()
   }
@@ -192,6 +195,13 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.keyCode === monaco.KeyCode.KeyS) { ev.preventDefault(); ev.stopPropagation(); saveRef.current() }
       else if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && (ev.keyCode === monaco.KeyCode.LeftArrow || ev.keyCode === monaco.KeyCode.RightArrow)) { ev.preventDefault(); ev.stopPropagation(); navRef.current(ev.keyCode === monaco.KeyCode.LeftArrow) }
     })
+    // 恢复上次开着的标签：当前那个马上打开，其余的点到再读
+    if (!compact) {
+      const last = getSetting('ide.tabs.' + alias, null) as { paths?: string[]; cur?: string } | null
+      const paths = (last?.paths || []).filter((p) => typeof p === 'string' && !files.current.has(p))
+      for (const p of paths) files.current.set(p, { kind: 'lazy', enc: '', saved: 0 })
+      if (paths.length) { setTabs((t) => [...t, ...paths.filter((p) => !t.some((x) => x.path === p)).map((path) => ({ path, dirty: false }))]); if (last?.cur && !req) openFile(last.cur) }
+    }
     e.onDidChangeCursorPosition((ev: any) => setPos(`行 ${ev.position.lineNumber}，列 ${ev.position.column}`))
     return () => { e.dispose(); files.current.forEach((f) => { f.model?.dispose(); freePreview(f.pv) }); files.current.clear() }
   }, [])
@@ -202,7 +212,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
 
   const openFile = (path: string, retry = false) => {
     const existing = files.current.get(path)
-    if (existing && !retry && existing.kind !== 'error') { show(path); return }
+    if (existing && !retry && existing.kind !== 'error' && existing.kind !== 'lazy') { show(path); return }
     const lid = ++loadSeq.current
     files.current.set(path, { kind: 'loading', enc: '', saved: 0, loadId: lid })
     setTabs((t) => (t.some((x) => x.path === path) ? t : [...t, { path, dirty: false }]))
@@ -281,9 +291,9 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
 
   // 代码跳转（Ctrl+点击 / F12）：记下来路，打开目标文件并定位；Alt+← / Alt+→ 前后走
   const here = () => { const p = ed.current?.getPosition(); return { path: curRef.current, line: p?.lineNumber || 1, col: p?.column || 1 } }
-  const jumpTo = (path: string, line: number, col: number, record = true) => {
+  const jumpTo = (path: string, line: number, col: number, record = true, len?: number) => {
     if (record && curRef.current) { navBack.current.push(here()); navFwd.current = [] }
-    gotoRef.current.set(path, { line, col })
+    gotoRef.current.set(path, { line, col, len })
     const f = files.current.get(path)
     if (f?.model) show(path); else openFile(path)
   }
@@ -300,8 +310,16 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   // 外面（文件树）要求打开某个文件
   useEffect(() => {
     if (!req) return
-    openFile(req.path)
+    if (!req.line) { openFile(req.path); return }
+    if (isMarkdown(req.path) || isCsv(req.path)) { mdSrcRef.current = new Set(mdSrcRef.current).add(req.path); setMdSrc(mdSrcRef.current) }      // 要定位到某一行，就得看源码
+    jumpTo(req.path, req.line, req.col || 1, true, req.len)
   }, [req])
+  // 记住开着哪些标签（下次启动恢复）
+  useEffect(() => {
+    if (compact) return
+    const t = window.setTimeout(() => putSetting('ide.tabs.' + alias, { paths: tabs.map((x) => x.path).slice(-20), cur }), 800)
+    return () => window.clearTimeout(t)
+  }, [tabs.map((x) => x.path).join('\n'), cur])
 
   useEffect(() => { if (visible) setTimeout(() => ed.current?.layout(), 30) }, [visible])
   const f = files.current.get(cur)

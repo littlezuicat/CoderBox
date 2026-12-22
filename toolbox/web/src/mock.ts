@@ -390,6 +390,19 @@ export const mock: any = {
     }
     return { ok: true, b64: enc(new TextEncoder().encode(f.text || '')), size: 1, mtime: 0 }
   },
+  ssh_search_files: async (_a: string, root: string) => {
+    await sleep(250)
+    const r = vfsNorm(root).replace(/\/$/, '') + '/'
+    return { ok: true, files: [...VFS].filter(([p, n]) => !n.dir && p.startsWith(r)).map(([p]) => p.slice(r.length)), limitHit: false }
+  },
+  ssh_search_text: async (_a: string, root: string, q: string, regex: boolean, cs: boolean, word: boolean) => {
+    await sleep(350)
+    const r = vfsNorm(root).replace(/\/$/, '') + '/', matches: any[] = []
+    let rx: RegExp
+    try { rx = new RegExp((word ? '\\b' : '') + (regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) + (word ? '\\b' : ''), cs ? '' : 'i') } catch { return { ok: false, error: '正则表达式写得不对。' } }
+    for (const [p, n] of VFS) if (!n.dir && n.text && p.startsWith(r)) n.text.split('\n').forEach((t, i) => { if (rx.test(t)) matches.push({ path: p.slice(r.length), line: i + 1, text: t }) })
+    return { ok: true, matches, limitHit: false }
+  },
   ssh_write_file: async (_a: string, path: string, text: string, enc = 'utf-8', baseRev = '') => {
     await sleep(200)
     const p = vfsNorm(path), old = VFS.get(p)

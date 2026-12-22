@@ -17,7 +17,8 @@ type Training = {
 }
 export type Sample = {
   t: number; state: 'ok' | 'nogpu' | 'error'; os?: string; error?: string; gpus: Gpu[]
-  training?: Record<string, Training>; training_untracked?: string[]
+  training?: Record<string, Training[]>;            // 一张卡上有几个训练就有几条
+  training_untracked?: string[]
 }
 
 const STALE = 180                                     // 超过这么多秒没更新的采样，淡显并标注
@@ -27,7 +28,7 @@ export const fmtDur = (s: number) => { s = Math.max(0, Math.floor(s)); const d =
 const isIdle = (g: Gpu) => g.util < 10 && g.mem_used < g.mem_total * 0.1
 const stale = (s?: Sample) => !!s && Date.now() / 1000 - s.t > STALE
 const needsTrainingSetup = (sample: Sample, gpu: Gpu) =>
-  sample.training_untracked?.includes(gpu.uuid) || (!sample.training?.[gpu.uuid] && gpu.util > 10)
+  sample.training_untracked?.includes(gpu.uuid) || (!sample.training?.[gpu.uuid]?.length && gpu.util > 10)
 
 export function Bar({ v, h = 6, dim }: { v: number; h?: number; dim?: boolean }) {
   return (
@@ -104,13 +105,13 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
   const finishing = fraction === 1
   const estimated = eta !== null && eta >= now
   const estimating = hasTotal && !finishing && !estimated
-  let label = isStale ? '状态未更新' : '空闲'
+  let label = isStale ? '状态未更新' : training ? '暂无进度' : '空闲'
   if (hasTotal) {
     label = finishing ? '收尾中' : estimated ? trainingEta(eta, now) : '正在估算结束时间'
   }
 
   return (
-    <Box title={training?.name || undefined} sx={{ display: 'flex', alignItems: 'center', gap: 0.85, mt: 0.35,
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.85, mt: 0.35,
       fontSize: 13, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
       <Box sx={{ display: 'flex', flex: '0 0 16px' }}>
         {training && <TrainingFlame />}
@@ -144,9 +145,9 @@ function GpuTooltip({ sample, watchAlias, children }: { sample: Sample; watchAli
   const details = (
     <Stack sx={{ borderRadius: 'inherit' }} divider={<Divider sx={{ mx: '15px', borderColor: 'rgba(255,255,255,.16)' }} />}>
       {sample.gpus.map((gpu) => {
-        const training = isStale ? undefined : sample.training?.[gpu.uuid]
-        const hasTraining = !!training || needsTrainingSetup(sample, gpu)
-        const noProgress = !isStale && training?.fraction == null && (hasTraining || !isIdle(gpu))
+        const jobs = (!isStale && sample.training?.[gpu.uuid]) || []
+        const hasTraining = jobs.length > 0 || needsTrainingSetup(sample, gpu)
+        const noProgress = !isStale && jobs.every((job) => job.fraction == null) && (hasTraining || !isIdle(gpu))
         const status = hasTraining ? '暂无训练进度' : '显卡占用中'
         return (
           <Box key={gpu.uuid || gpu.index} sx={{ px: '8px', py: '4px' }}>
@@ -157,7 +158,13 @@ function GpuTooltip({ sample, watchAlias, children }: { sample: Sample; watchAli
               <span><small>显存</small> {gb(gpu.mem_used)}/{gb(gpu.mem_total)} GB</span>
             </Box>
             {noProgress ? <Box sx={{ mt: 0.35, fontSize: 13, color: hasTraining ? '#c5e3ff' : '#ffe09a' }}>{status}</Box>
-              : <TrainingLine gpu={gpu} training={training} now={now} isStale={isStale} />}
+              : jobs.length < 2 ? <TrainingLine gpu={gpu} training={jobs[0]} now={now} isStale={isStale} />
+                : jobs.map((job, i) => (
+                  <Box key={i} sx={{ mt: 0.35 }}>
+                    <Box sx={{ maxWidth: 230, fontSize: 12, lineHeight: 1.3, color: 'rgba(255,255,255,.77)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{job.name}</Box>
+                    <TrainingLine gpu={gpu} training={job} now={now} isStale={isStale} />
+                  </Box>
+                ))}
           </Box>
         )
       })}

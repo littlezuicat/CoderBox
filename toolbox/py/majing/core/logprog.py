@@ -805,6 +805,15 @@ def guess_name(cmd, cwd=""):
             stem = os.path.splitext(os.path.basename(v.rstrip("/")))[0] if re.search(r"\.(?:ya?ml|json|py|cfg|toml)$", v) else os.path.basename(v.rstrip("/"))
             if stem and not stem.startswith("-"):
                 return stem[:60]
+    # 再看模型名、输出目录的最后一级（同一个脚本开好几个训练时，只有这里能区分）
+    m = re.search(r"--model[_-]?name[=\s]+([^\s'\"]+)", c)
+    if m and not m.group(1).startswith("-"):
+        return os.path.basename(m.group(1).rstrip("/"))[:60]
+    m = re.search(r"--(?:out|out(?:put)?[_-]?dir|save[_-]?dir|work[_-]?dir|exp[_-]?dir)[=\s]+([^\s'\"]+)", c)
+    if m and not m.group(1).startswith("-"):
+        stem = os.path.basename(m.group(1).rstrip("/"))
+        if stem and not re.fullmatch(r"\.*|out(?:puts?)?|results?|runs?|logs?|exps?|experiments?|ckpts?|checkpoints?|weights?|models?|save[ds]?|work_dirs?|tmp", stem, re.I):
+            return stem[:60]
     m = re.search(r"(\S+\.py)\b", c)
     script = os.path.splitext(os.path.basename(m.group(1)))[0] if m else "train"
     proj = os.path.basename((cwd or "").rstrip("/")) or ""

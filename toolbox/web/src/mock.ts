@@ -34,7 +34,7 @@ function mockSamples(): Record<string, Sample> {
     model: string,
     vram: number,
     gpuPrefix: string,
-    jobs: { name: string; progress: number; secondsLeft: number; utilization: number; memory: number; temperature: number }[],
+    jobs: { name: string; progress: number; secondsLeft: number; utilization: number; memory: number; temperature: number; also?: { name: string; progress: number; secondsLeft: number } }[],
   ): Sample => ({
     t,
     state: 'ok',
@@ -50,7 +50,7 @@ function mockSamples(): Record<string, Sample> {
     })),
     training: Object.fromEntries(jobs.map((job, index) => [
       gpuPrefix + index,
-      { name: job.name, fraction: job.progress / 100, eta: t + job.secondsLeft },
+      [{ name: job.name, fraction: job.progress / 100, eta: t + job.secondsLeft }, ...(job.also ? [{ name: job.also.name, fraction: job.also.progress / 100, eta: t + job.also.secondsLeft }] : [])],
     ])),
   })
 
@@ -61,7 +61,7 @@ function mockSamples(): Record<string, Sample> {
     ]),
     '4090-box': sample('NVIDIA GeForce RTX 4090', 24, 'GPU-b', [
       { name: 'SRConvNet', progress: 64, secondsLeft: 1860, utilization: 87, memory: 16, temperature: 66 },
-      { name: 'ConvIR', progress: 46, secondsLeft: 3060, utilization: 90, memory: 18, temperature: 70 },
+      { name: 'ConvIR', progress: 46, secondsLeft: 3060, utilization: 90, memory: 18, temperature: 70, also: { name: 'ConvIR · no-prior', progress: 21, secondsLeft: 14400 } },
     ]),
     workstation: { t, state: 'nogpu', gpus: [] },
     nas: { t, state: 'nogpu', gpus: [] },

@@ -157,8 +157,8 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
     },
   } : {}
   const addrOf = (h: Host) => target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
-  // 开启远控后隐藏左侧主机列表和下方 50px 二级工具栏，把远控信息与操作按钮移入顶部标题栏右侧，最大化远程桌面可视区域
-  const hideHostSidebar = Boolean(cur && deskView[cur.alias] && deskSessions[cur.alias] && !deskClosing[cur.alias])
+  // 正在看桌面：下方 50px 二级工具栏收掉，信息和按钮移到顶栏右侧，给画面多留高度；左侧主机列表照常显示（用户要求），想更大可以收起或全屏
+  const onDesk = Boolean(cur && deskView[cur.alias] && deskSessions[cur.alias] && !deskClosing[cur.alias])
 
   const hostList = (
     <HostList hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} people={people} refreshing={refreshing} desk={desk} manage={manage}
@@ -167,17 +167,17 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
 
   return (
     <Box ref={hostRoot} sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
-      {active && hideHostSidebar && cur && <DeskTitlebar desk={desk} cur={cur} addr={addrOf(cur)} sysInfo={sysInfo} dark={dark} toolbarSx={previewToolbar} />}
-      <Box sx={{ width: hostListOpen ? hostW : 44, boxSizing: 'border-box', flexShrink: 0, minHeight: 0, p: hostListOpen ? 0.5 : 0, pt: hostListOpen ? 0.5 : 1, display: hideHostSidebar ? 'none' : 'flex', flexDirection: 'column', alignItems: hostListOpen ? 'stretch' : 'center', bgcolor: 'background.default', transition: hostDragging ? 'none' : 'width .16s ease' }}>
+      {active && onDesk && cur && <DeskTitlebar desk={desk} cur={cur} addr={addrOf(cur)} sysInfo={sysInfo} dark={dark} toolbarSx={previewToolbar} />}
+      <Box sx={{ width: hostListOpen ? hostW : 44, boxSizing: 'border-box', flexShrink: 0, minHeight: 0, p: hostListOpen ? 0.5 : 0, pt: hostListOpen ? 0.5 : 1, display: 'flex', flexDirection: 'column', alignItems: hostListOpen ? 'stretch' : 'center', bgcolor: 'background.default', transition: hostDragging ? 'none' : 'width .16s ease' }}>
         {hostListOpen ? hostList : <PanelToggleButton open={false} onClick={toggleHostList} label="主机列表" placement="right" />}
       </Box>
-      {!hideHostSidebar && <Splitter dir="v" onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />}
+      <Splitter dir="v" onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
         {!cur ? <Typography color="text.secondary" sx={{ textAlign: 'center', pt: 10 }}>{hosts.length ? '从左边选一台主机开始' : '添加一个主机开始'}</Typography> : (
           <>
             <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
-            {!hideHostSidebar && (
+            {!onDesk && (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, height: 50, flex: '0 0 auto', borderBottom: 1, borderColor: 'divider' }}>
                 <Typography sx={{ fontWeight: 700, fontSize: 14.5 }}>{cur.remark || cur.alias}</Typography>
                 <SysInfoBadge info={sysInfo} addr={addrOf(cur)} />

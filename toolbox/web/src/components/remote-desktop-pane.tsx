@@ -23,7 +23,8 @@ export function FastBoltIcon({ size = 16 }: { size?: number }) {
 }
 
 // 正在远程桌面控制中的动态蓝色窗口图标（替代主机列表绿点：屏幕微光脉冲 + 窗口内鼠标指针持续游动）
-export function ActiveRdeskIcon({ reconnecting = false }: { reconnecting?: boolean }) {
+// still：正在看桌面时不要动画，免得一直重绘、跟视频画面抢主线程
+export function ActiveRdeskIcon({ reconnecting = false, still = false }: { reconnecting?: boolean; still?: boolean }) {
   return (
     <Box
       component="span"
@@ -55,6 +56,7 @@ export function ActiveRdeskIcon({ reconnecting = false }: { reconnecting?: boole
           '& .mj-rd-dot': {
             animation: 'mj-rd-blink 1.2s ease-in-out infinite',
           },
+          ...(still && { '&&::before, && .mj-rd-cur, && .mj-rd-dot': { animation: 'none' } }),
           '@keyframes mj-rd-halo': {
             '0%, 100%': { opacity: 0.25, transform: 'scale(0.92)' },
             '50%': { opacity: 0.85, transform: 'scale(1.12)' },
@@ -1792,6 +1794,8 @@ export default function RemoteDesktopPane({
           <canvas
             key={use2dCanvas ? 'canvas-2d' : 'canvas-gl'}
             ref={rdCanvasRef}
+            // 按住期间锁住鼠标：拖到主机列表或顶栏上才松手，远端也能收到“松开”，不会一直按着
+            onPointerDown={(e) => { try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* */ } }}
             onMouseMove={onRdMouseMove}
             onMouseDown={(e) => { setFocused(true); onRdMouseDown(e) }}
             onMouseUp={onRdMouseUp}

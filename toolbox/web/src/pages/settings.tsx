@@ -10,7 +10,6 @@ import OpenInNew from '@mui/icons-material/OpenInNew'
 import EditOutlined from '@mui/icons-material/EditOutlined'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import CheckCircleOutline from '@mui/icons-material/CheckCircleOutline'
-import TerminalOutlined from '@mui/icons-material/TerminalOutlined'
 import { Avatar, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, TextField, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
@@ -261,63 +260,6 @@ function LogCard() {
   )
 }
 
-function SysSshdCard() {
-  const [s, setS] = useState<any>(null)
-  const [busy, setBusy] = useState(false)
-  const [ask, setAsk] = useState(false)
-  const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null)
-  const load = () => api.syssshd_status?.().then((r: any) => r?.ok && setS(r)).catch(() => {})
-  useEffect(() => { load() }, [])
-  useEvent('syssshd:progress', (d: any) => d?.text && setMsg({ ok: true, t: d.text }))
-  useEvent('syssshd:done', (d: any) => {
-    setBusy(false)
-    if (d?.status) setS({ ok: true, ...d.status })
-    setMsg(d?.ok ? null : d?.cancelled ? { ok: false, t: '已取消' } : { ok: false, t: d?.error || '没成功' })
-  })
-  if (!s?.supported) return null
-  const on = !!s.enabled
-  const toggle = () => {
-    if (busy) return
-    if (on) { setBusy(true); setMsg({ ok: true, t: '正在关闭…' }); api.syssshd_disable() }
-    else setAsk(true)
-  }
-  const go = () => { setAsk(false); setBusy(true); setMsg({ ok: true, t: '等待管理员确认…' }); api.syssshd_enable() }
-  let line = ''
-  if (on) {
-    if (!s.running) line = '系统 sshd 没在运行'
-  }
-  return (
-    <EnhancedCard
-      title="系统 SSH"
-      icon={<TerminalOutlined />}
-      action={busy ? <CircularProgress size={18} sx={{ mr: 1 }} /> : <Switch checked={on} slotProps={{ input: { 'aria-label': '开启系统 SSH' } }} onChange={toggle} />}
-    >
-      {line && <Typography variant="caption" color={s.running ? 'text.secondary' : 'warning.main'} component="div" sx={{ mt: 0.6 }}>{line}</Typography>}
-      {on && s.upnp_error && !s.wan && <Typography variant="caption" color="text.disabled" component="div" sx={{ mt: 0.3 }}>{s.upnp_error}</Typography>}
-      {on && s.keys_pending > 0 && (
-        <Typography variant="caption" color="warning.main" component="div" sx={{ mt: 0.4 }}>
-          有 {s.keys_pending} 台新设备还没授权 <Button size="small" sx={{ py: 0, minWidth: 0 }} onClick={go}>授权</Button>
-        </Typography>
-      )}
-      {msg && <Typography variant="caption" color={msg.ok ? 'text.secondary' : 'error.main'} component="div" sx={{ mt: 0.4 }}>{msg.t}</Typography>}
-      <Dialog open={ask} onClose={() => setAsk(false)} PaperProps={{ sx: { borderRadius: 3, width: 400 } }}>
-        <DialogTitle sx={{ fontWeight: 700 }}>开启系统 SSH？</DialogTitle>
-        <DialogContent>
-          <Typography variant="body2" component="div" sx={{ lineHeight: 1.9 }}>
-            · 需要管理员确认一次{s.installed ? '' : '（会安装系统自带的 OpenSSH 服务端）'}<br />
-            · 只允许同账号设备的密钥登录，不能用密码登录<br />
-            · 路由器支持 UPnP 时，自动映射一个端口给外层内网
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setAsk(false)}>取消</Button>
-          <Button variant="contained" onClick={go}>开启</Button>
-        </DialogActions>
-      </Dialog>
-    </EnhancedCard>
-  )
-}
-
 export default function SettingsPage({ pref, setPref, version }: { pref: 'light' | 'dark' | 'system'; setPref: (m: 'light' | 'dark' | 'system') => void; version: string }) {
   const [upd, setUpd] = useState('')
   const [updateUrl, setUpdateUrl] = useState('')
@@ -351,7 +293,7 @@ export default function SettingsPage({ pref, setPref, version }: { pref: 'light'
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 1.5, alignItems: 'start' }}>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
           <Account />
-          <SysSshdCard />
+          <DownloadCard />
         </Box>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
           <EnhancedCard title="常规与外观" icon={<PaletteOutlined />}>
@@ -368,7 +310,6 @@ export default function SettingsPage({ pref, setPref, version }: { pref: 'light'
             </Row>
           </EnhancedCard>
           <EditorSettingsDialog open={edOpen} onClose={() => setEdOpen(false)} />
-          <DownloadCard />
           <LogCard />
         </Box>
       </Box>

@@ -2495,38 +2495,6 @@ class Api:
         """断开某个用户的全部连接并取消授权，下次他再连要重新点允许。"""
         return self._share.revoke(uid) if str(uid or "").strip() else {"ok": False, "error": "没有指定用户。"}
 
-    # 系统自带 sshd（被控端：工具箱退了，同账号设备也能用原生 ssh 内网直连）
-    def syssshd_status(self):
-        from majing.core import syssshd
-        return {"ok": True, **syssshd.status()}
-
-    def syssshd_enable(self):
-        """开启（后台做，会弹一次管理员确认）；进度 syssshd:progress {text}，结果 syssshd:done {ok,error?,cancelled?}。"""
-        from majing.core import syssshd
-
-        def run():
-            try:
-                r = syssshd.enable(lambda t: self._emit("syssshd:progress", {"text": t}))
-            except Exception as e:                           # noqa: BLE001
-                r = {"ok": False, "error": str(e)}
-            from majing.core import devdisco
-            devdisco.monitor.wake()
-            self._emit("syssshd:done", {**r, "status": syssshd.status()})
-        threading.Thread(target=run, daemon=True, name="syssshd-enable").start()
-        return {"ok": True}
-
-    def syssshd_disable(self):
-        from majing.core import syssshd
-
-        def run():
-            try:
-                r = syssshd.disable()
-            except Exception as e:                           # noqa: BLE001
-                r = {"ok": False, "error": str(e)}
-            self._emit("syssshd:done", {**r, "status": syssshd.status()})
-        threading.Thread(target=run, daemon=True, name="syssshd-disable").start()
-        return {"ok": True}
-
     def rdesk_mac_perms(self):
         return rdesk.mac_permissions()
 

@@ -489,16 +489,6 @@ export const mock: any = {
     setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },
-  syssshd_status: () => ({ ok: true, supported: true, enabled: !!S.syssshd, installed: true, running: !!S.syssshd, port: 22, user: 'demo', upnp: true, wan: S.syssshd ? '10.80.46.200:28511' : '', upnp_error: '', keys_pending: 0 }),
-  syssshd_enable: () => {
-    setTimeout(() => emitLocal('syssshd:progress', { text: '检查能不能用密钥登录…' }), 400)
-    setTimeout(() => { S.syssshd = true; emitLocal('syssshd:done', { ok: true, status: mock.syssshd_status() }) }, 1200)
-    return { ok: true }
-  },
-  syssshd_disable: () => {
-    setTimeout(() => { S.syssshd = false; emitLocal('syssshd:done', { ok: true, status: mock.syssshd_status() }) }, 500)
-    return { ok: true }
-  },
   share_revoke: (uid: string) => {
     S.share = { ...(S.share || {}), approved: (S.share?.approved || []).filter((u: any) => u.uid !== uid), sessions: (S.share?.sessions || []).filter((s: any) => s.uid !== uid) }
     setTimeout(() => emitLocal('share:state', S.share), 20)

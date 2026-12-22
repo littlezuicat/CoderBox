@@ -1729,7 +1729,8 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
     const queue = [...list]
     const worker = async () => {
       for (let h = queue.shift(); h && id === runId.current; h = queue.shift()) {
-        const r = await api.ssh_check(h.alias)
+        const r = await api.ssh_check(h.alias, silent)
+        if (r.skipped) continue                      // 窗口缩到托盘/最小化时后端不测，保留上次结果
         setChk((c) => ({ ...c, [h.alias]: r.ok ? { st: 'ok', via: r.via, ms: r.ms, internal: r.internal, addr: r.addr, t: Date.now() / 1000 } : { st: 'bad', error: r.error, t: Date.now() / 1000 } }))
       }
     }
@@ -1783,8 +1784,10 @@ export default function SshPage({ active, ide, initialHost = '', initialFile }: 
   useEffect(() => {
     if (!active) return
     load().then((l) => { if (l) checkAll(l, true) })
-    const t = setInterval(() => { if (hostsRef.current.length) checkAll(hostsRef.current, true) }, 45000)
-    return () => clearInterval(t)
+    const again = () => { if (hostsRef.current.length && !document.hidden) checkAll(hostsRef.current, true) }
+    const t = setInterval(again, 45000)
+    document.addEventListener('visibilitychange', again)      // 从托盘叫回来时马上补测一轮
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', again) }
   }, [active])
   useEvent('share:state', (d: any) => setShare(d))
   // 多端云同步拉到远端变更后自动无感刷新主机列表

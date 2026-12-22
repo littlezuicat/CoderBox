@@ -9,11 +9,12 @@ import json
 import logging
 import logging.handlers
 import os
+import re
 import sys
 import time
 
 _SECRET = ("password", "passwd", "token", "secret", "pw")
-_SKIP = {"term_input", "term_resize", "log_js", "busy_text"}            # 太吵的接口不记
+_SKIP = {"term_input", "term_resize", "log_js", "busy_text", "ssh_check", "gpu_sample_now"}            # 太吵的接口不记
 _started = False
 
 
@@ -31,6 +32,30 @@ def log_path():
         name = "app.log"
     os.makedirs(d, exist_ok=True)
     return os.path.join(d, name)
+
+
+class _QuietParamiko(logging.Filter):
+    """paramiko 每次握手失败都把整个调用栈一行一条地按 ERROR 打出来，两小时就能刷掉一整份日志。
+    失败的原因 majing.ssh 自己会记（带第几次、是否经跳板），这里只留 paramiko 的首行，同一句话 10 分钟内只记一次。"""
+    _NOISE = re.compile(r"^\s*$|^\s|^Traceback |^During handling |^The above exception |^[\w.]*(?:Error|Exception|EOFError|timeout)\b(?::|$)")
+
+    def __init__(self):
+        super().__init__()
+        self._seen = {}
+
+    def filter(self, record):
+        if not record.name.startswith("paramiko") or record.levelno < logging.ERROR:
+            return True
+        msg = record.getMessage()
+        if self._NOISE.match(msg):
+            return False
+        now = time.time()
+        if now - self._seen.get(msg, 0) < 600:
+            return False
+        if len(self._seen) > 200:
+            self._seen.clear()
+        self._seen[msg] = now
+        return True
 
 
 LEVELS = {"off": None, "debug": logging.DEBUG}
@@ -78,6 +103,7 @@ def setup():
     except OSError:
         return
     h.setFormatter(logging.Formatter("%(asctime)s.%(msecs)03d %(levelname)-5s [%(threadName)s] %(name)s: %(message)s", "%m-%d %H:%M:%S"))
+    h.addFilter(_QuietParamiko())
     _handler = h
     root.addHandler(h)
     root.propagate = False

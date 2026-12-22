@@ -1,0 +1,785 @@
+# -*- coding: utf-8 -*-
+"""建立 SSH 连接：内网优先、多地址竞速、跳板、共享中转、错误翻译，以及在连接上跑命令。
+对外统一从 majing.core.sshhosts 引用。"""
+import getpass
+import logging
+import os
+import queue
+import socket
+import threading
+import time
+
+import paramiko
+from majing.core import account
+from majing.core.sshconf import (
+    _at, _is_rev, _key_candidates, _known_hosts, _load_pw, _norm_addrs, _put_status, is_internal, key_path, list_hosts,
+    ssh_dir)
+
+log = logging.getLogger("majing.ssh")
+
+
+# ------------------------------------------------------------------ 连接
+
+
+class _TOFU(paramiko.MissingHostKeyPolicy):
+    def missing_host_key(self, client, hostname, key):
+        client.get_host_keys().add(hostname, key.get_name(), key)
+
+
+def _load_key(path):
+    try:
+        return paramiko.PKey.from_path(path)
+    except paramiko.PasswordRequiredException:
+        raise ValueError("私钥 %s 有密码短语，暂时不支持，请用没有密码短语的私钥，或点“一键创建密钥”。" % os.path.basename(path))
+
+
+def _winerr(e):
+    """从各种包装过的异常里取 Windows 套接字错误码（没有就 None）。"""
+    seen = 0
+    while e is not None and seen < 5:
+        w = getattr(e, "winerror", None)
+        if w:
+            return w
+        if isinstance(e, paramiko.ssh_exception.NoValidConnectionsError):
+            for sub in (getattr(e, "errors", None) or {}).values():
+                w = getattr(sub, "winerror", None)
+                if w:
+                    return w
+        e = e.__cause__ or e.__context__
+        seen += 1
+    return None
+
+
+def _explain(e, host, port):
+    if _winerr(e) == 10013:
+        return ("本机的网络访问被拦截了（WinError 10013）：Windows 防火墙、杀毒/VPN（如 aTrust）或 Clash 虚拟网卡不让工具箱连 %s:%d。"
+                "请把“码境工具箱”加进防火墙/代理软件的放行名单，或退出冲突的 VPN 后重试。") % (host, port)
+    if isinstance(e, paramiko.SSHException) and "banner" in str(e).lower():
+        if isinstance(e.__cause__ or e.__context__, (socket.timeout, TimeoutError)):
+            return "连接 %s:%d 超时，请检查 IP、端口和网络。" % (host, port)
+        return "%s:%d 的 SSH 握手被中途断开了（中转或网络不稳，已自动重试仍失败），请稍后再试。" % (host, port)
+    if isinstance(e, paramiko.BadHostKeyException):
+        return "主机“%s”的身份和上次记录的不一致（可能被冒充，也可能重装过系统）。如果确认是重装，请删掉应用数据目录里 known_hosts 对应的行。" % host
+    if isinstance(e, paramiko.AuthenticationException):
+        return "认证失败：密码或密钥不对。"
+    if isinstance(e, (socket.timeout, TimeoutError)) or (isinstance(e, paramiko.SSHException) and "no existing session" in str(e).lower()):
+        return "连接 %s:%d 超时，请检查 IP、端口和网络。" % (host, port)
+    if isinstance(e, socket.gaierror):
+        return "找不到主机“%s”，请检查 IP 或域名。" % host
+    if isinstance(e, (ConnectionRefusedError, paramiko.ssh_exception.NoValidConnectionsError)):
+        return "%s:%d 拒绝了连接，对方可能没开 SSH 服务或端口不对。" % (host, port)
+    if isinstance(e, ValueError):
+        return str(e)
+    return "连接失败：%s" % (e,)
+
+
+class AuthError(ConnectionError):
+    """认证失败（密码/密钥不对）或没有凭据：换地址也没用，不再往下试。"""
+
+
+class NeedLoginError(AuthError):
+    """主控连接共享设备时未登录码境账号或登录已失效。"""
+
+
+def _tag(c, a, via, prio):
+    c.tb_addr = a
+    c.tb_via = via
+    c.tb_prio = prio                    # 在地址池里的序号，越小优先级越高
+    if getattr(c, "tb_jump", None):                     # 经跳板：对端是跳板转发出来的，目标的地址对本机来说不算“内网”
+        c.tb_ip, c.tb_internal = a["host"], False
+        return
+    try:
+        c.tb_ip = c.get_transport().getpeername()[0]
+        c.tb_internal = is_internal(c.tb_ip) is True
+    except Exception:
+        c.tb_ip, c.tb_internal = a["host"], bool(is_internal(a["host"]))
+
+
+def ordered_addrs(p):
+    """连接用的地址顺序：内网 IP（10.x/172.16–31.x/192.168.x）排前面，然后是同账号设备的“反向直连”，其余保持地址池里的顺序。"""
+    addrs = _norm_addrs(p["addrs"]) if p.get("addrs") else _norm_addrs([{"host": p.get("host"), "port": p.get("port")}])
+    inner = [a for a in addrs if is_internal(a["host"]) is True]
+    rev = [a for a in addrs if _is_rev(a["host"])]
+    return inner + rev + [a for a in addrs if is_internal(a["host"]) is not True and not _is_rev(a["host"])]
+
+
+def connect(p, timeout=10, use_password=True, use_key=True, on_better=None):
+    """p: {host,port,user,identity,password,addrs?}。**内网优先，内网不行再走公网**（2026-12-06 用户要求）：
+    1) 先试内网地址：不做单独的 TCP 探测（Clash/Mihomo TUN 会对任何地址假成功，且会给对方 sshd 多造一条未认证连接），
+       直接连且把 TCP/banner 超时收短到 2 秒——真在内网时毫秒级拿到 banner，握手偶发被 sshd 掐断（<1 秒）会快重试；
+       不在内网（含开着 Clash TUN）时约 2 秒放弃，立刻改走公网；
+    2) 内网都不行，才去连其余地址（多个时同时连，谁先连上用谁；后面优先级更高的连上了就调 on_better(client, via)，没给回调就关掉）。
+    认证失败（密码/密钥不对）换地址也没用，直接报错（内网 IP 的认证失败除外：可能是别的局域网里同 IP 的另一台机器，还会再试公网）。
+    返回 (client, via)；via 是 'key' 或 'password'。client.tb_addr / tb_ip / tb_internal / tb_prio 记录实际用的是哪个地址、对端 IP、是不是内网、优先级序号（按 ordered_addrs 的顺序）。"""
+    addrs = ordered_addrs(p)
+    if not addrs:
+        raise ConnectionError("没有可用的地址。")
+    inner = [i for i, a in enumerate(addrs) if is_internal(a["host"]) is True]
+    if inner and len(inner) < len(addrs):
+        jump = (p.get("jump") or "").strip().lower() not in ("", "none")
+        inner_err = None
+        for i in inner:
+            a = addrs[i]
+            t0 = time.time()
+            # 经跳板时要等跳板建连，超时放宽；直连内网时收短 TCP/banner 超时，不在内网或经 Clash TUN 时 ~2s 快速切公网
+            t_conn = min(timeout, 6) if jump else min(timeout, 2.0)
+            t_banner = min(timeout, 4) if jump else min(timeout, 2.0)
+            t_auth = min(timeout, 6)
+            try:
+                c, via = _connect_one(_at(p, a), t_conn, use_password, use_key,
+                                      retry_slow=False, banner_timeout=t_banner, auth_timeout=t_auth)
+            except Exception as e:                                   # noqa: BLE001
+                log.info("内网 %s:%s 没连上（%.1fs），改走公网：%s", a["host"], a["port"], time.time() - t0, e)
+                if isinstance(e, AuthError):
+                    inner_err = e
+                continue
+            log.info("连接 %s:%s 成功（内网，%.1fs，%s 登录）", a["host"], a["port"], time.time() - t0, via)
+            _tag(c, a, via, i)
+            return c, via
+        try:
+            return _race(p, addrs, [i for i in range(len(addrs)) if i not in inner], timeout, use_password, use_key, on_better)
+        except AuthError:
+            raise
+        except Exception:
+            if inner_err is not None:                                # 公网连不上、内网是密码不对：报密码不对更有用
+                raise inner_err
+            raise
+    return _race(p, addrs, list(range(len(addrs))), timeout, use_password, use_key, on_better)
+
+
+def _race(p, addrs, idx, timeout, use_password, use_key, on_better):
+    """addrs 里序号在 idx 中的地址同时去连，谁先连上先用谁。"""
+    n = len(idx)
+    q = queue.Queue()
+
+    def one(i, a):
+        t = timeout if i == idx[-1] else min(timeout, 4)        # 前面的地址连不上要快点放弃
+        t0 = time.time()
+        try:
+            c, via = _connect_one(_at(p, a), t, use_password, use_key)
+        except AuthError as e:
+            log.warning("连接 %s:%s 认证失败（%.1fs）：%s", a["host"], a["port"], time.time() - t0, e)
+            q.put((i, None, None, e))
+            return
+        except Exception as e:                                   # noqa: BLE001
+            log.info("连接 %s:%s 没连上（%.1fs，超时设 %ss）：%s", a["host"], a["port"], time.time() - t0, t, e)
+            q.put((i, None, None, e))
+            return
+        log.info("连接 %s:%s 成功（%.1fs，%s 登录）", a["host"], a["port"], time.time() - t0, via)
+        _tag(c, a, via, i)
+        q.put((i, c, via, None))
+
+    for i in idx:
+        threading.Thread(target=one, args=(i, addrs[i]), daemon=True).start()
+    pending = set(idx)
+    last = None
+    got = None                                                   # (i, c, via)
+    while pending:
+        i, c, via, err = q.get()
+        pending.discard(i)
+        if c is not None:
+            got = (i, c, via)
+            break
+        if isinstance(err, AuthError):
+            if pending:
+                threading.Thread(target=_drain, args=(q, pending, n, None, None), daemon=True).start()
+            raise err
+        last = err
+    if got is None:
+        if n > 1:
+            raise ConnectionError("所有地址都连不上（共 %d 个）。最后一个：%s" % (n, last))
+        raise last
+    # 剩下还在连的：优先级更高的连上了就换过去，其余关掉
+    if pending:
+        threading.Thread(target=_drain, args=(q, pending, n, got[0], on_better), daemon=True).start()
+    return got[1], got[2]
+
+
+def _drain(q, pending, n, cur, on_better):
+    """收尾：把还没出结果的连接处理掉。cur 是已经在用的那个连接的序号（None=没有）。"""
+    best = cur
+    while pending:
+        i, c, via, err = q.get()
+        pending.discard(i)
+        if c is None:
+            continue
+        if on_better is not None and (best is None or i < best) and cur is not None:
+            best = i
+            try:
+                on_better(c, via)
+                continue
+            except Exception as e:                               # noqa: BLE001
+                log.info("换到优先级更高的地址失败：%s", e)
+        try:
+            c.close()
+        except Exception:                                        # noqa: BLE001
+            pass
+
+
+RELAY_TOKEN_PREFIX = "\x00cl1\x00"
+RELAY_ASK_PREFIX = "\x00cl2\x00"
+RELAY_CHK_PREFIX = "\x00cl2c\x00"
+RELAY_ASK_PW_PREFIX = "\x00cl2p\x00"
+
+
+def is_share_relay(host, port):
+    """这个地址是不是码境工具箱的共享中转（默认 code.zuicat.cn:41764，支持 MAJING_RELAY_HOST/PORT 测试覆盖）。"""
+    from majing.core import sharetunnel
+    return (host or "").strip().lower() == sharetunnel.CFG["host"].lower() and int(port or 22) == int(sharetunnel.CFG["port"])
+
+
+def _relay_token():
+    """主控连接共享中转必须已登录码境账号；返回登录凭证，否则抛 NeedLoginError。"""
+    tok = account.token()
+    if not tok:
+        raise NeedLoginError("连接共享设备需要先登录码境账号（设置 → 码境账号，或运行 coderland account login）。")
+    return tok
+
+
+def _trust_openssh_known_host(host, port, key):
+    """把中转的主机指纹同步进 ~/.ssh/known_hosts（仅当该主机尚无记录时追加，绝不覆盖冲突指纹），
+    让配置密钥后的原生 ssh / VS Code / Claude 首次直连无需手工确认 yes。"""
+    if not host or key is None:
+        return
+    try:
+        spec = "[%s]:%d" % (host, int(port)) if int(port) != 22 else host
+        ktype, kb64 = key.get_name(), key.get_base64()
+        kh = os.path.join(ssh_dir(), "known_hosts")
+        lines = []
+        if os.path.exists(kh):
+            with open(kh, encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+            for ln in lines:
+                s = ln.strip()
+                if not s or s.startswith("#"):
+                    continue
+                parts = s.split()
+                if len(parts) >= 3 and spec in parts[0].split(",") and parts[1] == ktype:
+                    return                                   # 已有该主机同类型记录，不动它
+        nl = "\n"
+        with open(kh, "a", encoding="utf-8", newline="\n") as f:
+            if lines and not lines[-1].endswith("\n"):
+                f.write(nl)
+            f.write("%s %s %s\n" % (spec, ktype, kb64))
+    except Exception as e:                                   # noqa: BLE001
+        log.debug("写入 ~/.ssh/known_hosts 跳过：%s", e)
+
+
+def bind_relay_key(key_file=None):
+    """向共享中转（tb-relay）登记“本机 SSH 公钥 ↔ 当前码境账号”，让原生 ssh / VS Code / Claude 也能免密直连。"""
+    from majing.core import sharetunnel
+    tok = _relay_token()
+    kp = key_file or key_path()
+    pkey = _load_key(kp)
+    host, port = sharetunnel.CFG["host"], int(sharetunnel.CFG["port"])
+    c = paramiko.SSHClient()
+    kh = _known_hosts()
+    if os.path.exists(kh):
+        try:
+            c.load_host_keys(kh)
+        except Exception:                                    # noqa: BLE001
+            pass
+    c.set_missing_host_key_policy(_TOFU())
+    try:
+        c.connect(hostname=host, port=port, username="_bindkey", pkey=pkey, timeout=10,
+                  banner_timeout=10, auth_timeout=10, allow_agent=False, look_for_keys=False)
+        try:
+            c.save_host_keys(kh)
+        except Exception:                                    # noqa: BLE001
+            pass
+        _trust_openssh_known_host(host, port, c.get_transport().get_remote_server_key())
+        code, out, err = _run(c, "bind " + tok, timeout=12)
+        if code != 0:
+            if "invalid_token" in err:
+                raise NeedLoginError("码境账号登录已失效，请重新登录后再试。")
+            raise ConnectionError("向中转绑定密钥失败：%s" % (err.strip() or code))
+        parts = out.strip().split(None, 1)
+        return {"ok": True, "username": parts[1] if len(parts) > 1 else ""}
+    except NeedLoginError:
+        raise
+    except ConnectionError:
+        raise
+    except Exception as e:                                   # noqa: BLE001
+        raise ConnectionError(_explain(e, host, port))
+    finally:
+        try:
+            c.close()
+        except Exception:                                    # noqa: BLE001
+            pass
+
+
+def unbind_relay_key(key_file=None):
+    """退出码境账号时通知中转解除本机通用公钥绑定（网络不通时静默忽略）。"""
+    from majing.core import sharetunnel
+    kp = key_file or key_path()
+    if not os.path.isfile(kp):
+        return False
+    c = paramiko.SSHClient()
+    kh = _known_hosts()
+    if os.path.exists(kh):
+        try:
+            c.load_host_keys(kh)
+        except Exception:                                    # noqa: BLE001
+            pass
+    c.set_missing_host_key_policy(_TOFU())
+    try:
+        pkey = _load_key(kp)
+        c.connect(hostname=sharetunnel.CFG["host"], port=int(sharetunnel.CFG["port"]), username="_unbindkey", pkey=pkey,
+                  timeout=6, banner_timeout=6, auth_timeout=6, allow_agent=False, look_for_keys=False)
+        _run(c, "unbind", timeout=6)
+        return True
+    except Exception:                                        # noqa: BLE001
+        return False
+    finally:
+        try:
+            c.close()
+        except Exception:                                    # noqa: BLE001
+            pass
+
+
+def find_share_host(code):
+    """查找已保存的指向指定共享设备码的主机条目。"""
+    low = (code or "").strip().lower()
+    if not low:
+        return None
+    for h in list_hosts():
+        if is_share_relay(h.get("host"), h.get("port")) and (h.get("user") or "").partition("+")[0].lower() == low:
+            return h
+    return None
+
+
+class JumpError(ConnectionError):
+    """跳板主机这一段出了问题（连不上跳板 / 跳板不让转发 / 配置写错）：换密钥、换密码都没用，直接报错。"""
+
+
+_JUMPING = threading.local()                                     # 本线程正在经过的跳板别名，防止 A→B→A 的循环设置把自己卡死
+
+
+def _jump_channel(p, host, port, timeout):
+    """经 p["jump"]（另一台主机的别名）开一条到 host:port 的转发通道（等同 ssh -J / ProxyJump），当作 socket 交给 paramiko。
+    私钥/密码都只在本机用，跳板上看到的只是加密后的 SSH 流量（direct-tcpip 转发，没有 agent 转发）。"""
+    from majing.core.sshpool import exec_client                        # 放在函数里：连接池本身又要用这个模块，写在开头会循环导入
+    jump = (p.get("jump") or "").strip()
+    stack = getattr(_JUMPING, "s", None)
+    if stack is None:
+        stack = _JUMPING.s = []
+    if jump in stack or jump == p.get("alias") or len(stack) >= 4:
+        raise JumpError("跳板主机的设置绕成了一圈（%s），请检查各主机的“跳板主机”。" % " → ".join(stack + [jump]))
+    if not any(h["alias"] == jump for h in list_hosts()):
+        raise JumpError("跳板主机“%s”不在主机列表里（ssh config 的 ProxyJump 目前只支持写另一台主机的别名）。" % jump)
+    stack.append(jump)
+    try:
+        try:
+            jc = exec_client(jump)
+        except Exception as e:                                   # noqa: BLE001
+            raise JumpError("连不上跳板主机“%s”：%s" % (jump, e))
+        try:
+            return jc.get_transport().open_channel("direct-tcpip", (host, port), ("127.0.0.1", 0), timeout=timeout)
+        except Exception as e:                                   # noqa: BLE001
+            if isinstance(e, paramiko.ChannelException):
+                raise JumpError("跳板主机“%s”没能转发到 %s:%d（对方端口没开、不通，或跳板的 sshd 禁止了端口转发 AllowTcpForwarding）。" % (jump, host, port))
+            raise JumpError("经跳板主机“%s”转发到 %s:%d 失败：%s" % (jump, host, port, e))
+    finally:
+        stack.pop()
+
+
+def _connect_one(p, timeout=10, use_password=True, use_key=True, retry_slow=True, banner_timeout=None, auth_timeout=None):
+    """连一个地址。握手被掐断这类偶发错误会重试；retry_slow=False 时只重试“很快就被断开”的（sshd 的 MaxStartups 拒绝是立刻断，共试 4 次），
+    等满超时才失败的不重试（多半是这个地址根本到不了，比如经 Clash TUN 的假连接），好让调用方快点换地址。"""
+    host, port = p["host"], int(p.get("port") or 22)
+    bt = banner_timeout if banner_timeout is not None else timeout
+    at = auth_timeout if auth_timeout is not None else timeout
+    jump = (p.get("jump") or "").strip()
+    if jump.lower() == "none":
+        jump = ""
+        p = {**p, "jump": ""}
+    relay = is_share_relay(host, port)
+    relay_tok = _relay_token() if relay else ""
+    allow_ask = bool(p.get("allow_ask"))
+    from majing.core import devdisco
+    rev_dev = devdisco.rev_device(host)                   # 同账号设备的“反向直连”：请对方连回本机，拿到的 TCP 直接跑 SSH
+    wan_limit = relay and devdisco.is_auto_host(p)        # 同账号设备走公网中转：限速 1 Mbps，别挤占中转带宽
+    user = (p.get("user") or getpass.getuser()).partition("+")[0] if relay else (p.get("user") or getpass.getuser())
+    attempts = []
+    explicit_share_pw = bool(relay and allow_ask and (p.get("unattended_pw") or "").strip())
+    if explicit_share_pw:
+        attempts.append(("share_ask", None))
+    combo_pw = (not relay) and use_password and bool(p.get("password"))
+    if use_key and combo_pw:
+        # 有密码的普通主机：私钥和密码放在同一条连接里依次试（paramiko 支持）。原来每种方式各开一条连接，
+        # 私钥没配上的主机每次检测都多出一两次“认证失败就断开”，OpenSSH 9.8+ 的 PerSourcePenalties 会把来源 IP
+        # 拉黑一阵（直接回 “Not allowed at this time” 再断开 → banner 错误）。经跳板时所有主机共用跳板的 IP，
+        # 后台每 45 秒的检测很快就把它攒满（2026-12-15 msh2 连了一分钟才连上）
+        keys = _key_candidates(p)
+        if keys:
+            attempts.append(("key+password", keys))
+    elif use_key:
+        for kp in _key_candidates(p):
+            attempts.append(("key", kp))
+    if relay and not explicit_share_pw:
+        if allow_ask:
+            attempts.append(("share_ask", None))
+        elif use_password:
+            attempts.append(("share_check", None))
+    elif not relay and use_password and p.get("password") and not attempts:
+        attempts.append(("password", None))
+    if not attempts:
+        raise AuthError("这个主机还没有密码，也没有可用的私钥。")
+    last = None
+    ask_elapsed = 0.0
+    max_tries = 4 if not retry_slow else 3
+    cancel_ev = p.get("_cancel_ev")
+    cancel_socks = p.get("_cancel_socks")
+    for via, kp in attempts:
+        for tries in range(max_tries):
+            if cancel_ev is not None and cancel_ev.is_set():
+                raise ConnectionError("已取消连接")
+            c = paramiko.SSHClient()
+            kh = _known_hosts()
+            if os.path.exists(kh):
+                try:
+                    c.load_host_keys(kh)
+                except Exception:
+                    pass
+            c.set_missing_host_key_policy(_TOFU())
+            chan = None
+            t_try = time.time()
+            try:
+                cur_at = max(at, 75) if via == "share_ask" else at
+                kw = dict(hostname=host, port=port, username=user, timeout=timeout, banner_timeout=bt, auth_timeout=cur_at,
+                          allow_agent=False, look_for_keys=False)
+                if jump:
+                    chan = _jump_channel(p, host, port, timeout)       # 每次登录尝试要一条新通道（通道只能用一次）
+                    kw["sock"] = chan
+                elif rev_dev:
+                    chan = devdisco.open_rev(rev_dev, timeout=min(float(timeout), 4.0))
+                    kw["sock"] = chan
+                elif wan_limit:
+                    chan = devdisco.wan_socket(host, port, timeout)
+                    kw["sock"] = chan
+                elif cancel_ev is not None and via == "share_ask":
+                    chan = socket.create_connection((host, port), timeout=timeout)
+                    if cancel_socks is not None:
+                        cancel_socks.append(chan)
+                    if cancel_ev.is_set():
+                        raise ConnectionError("已取消连接")
+                    kw["sock"] = chan
+                if via == "key":
+                    kw["pkey"] = _load_key(kp)
+                elif via == "key+password":
+                    kw["password"] = p["password"]
+                    try:
+                        kw["pkey"] = _load_key(kp[0])
+                    except ValueError:
+                        pass                                       # 有密码短语的钥跳过，只用密码
+                    if len(kp) > 1:
+                        kw["key_filename"] = list(kp[1:])
+                elif via == "share_ask":
+                    upw = (p.get("unattended_pw") or "").strip()
+                    kw["password"] = (RELAY_ASK_PW_PREFIX + relay_tok + "\x00" + upw) if upw else (RELAY_ASK_PREFIX + relay_tok)
+                elif via == "share_check":
+                    kw["password"] = RELAY_CHK_PREFIX + relay_tok
+                else:
+                    kw["password"] = p["password"]
+                c.connect(**kw)
+                try:
+                    c.save_host_keys(kh)
+                except Exception:
+                    pass
+                tr = c.get_transport()
+                tr.set_keepalive(20)
+                if relay:
+                    _trust_openssh_known_host(host, port, tr.get_remote_server_key())
+                if jump:
+                    c.tb_jump = jump                                   # _tag / probe_all 据此不把“跳板的 IP”当成这台主机的对端 IP
+                try:
+                    # Windows 默认的 TCP 发送缓冲很小，上传（本机→服务器）只能到 ~28MB/s（CPU 不忙、在等对端）；
+                    # 放大到 8MB 后内网可达 ~95MB/s（实测 622：28 → 94）。只影响发送，几乎不占内存
+                    tr.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8 * 1024 * 1024)
+                except Exception:                                    # noqa: BLE001
+                    pass
+                if via == "key+password":
+                    via = "key" if getattr(getattr(tr, "auth_handler", None), "auth_method", "") == "publickey" else "password"
+                return c, ("share" if via in ("share_ask", "share_check") else via)
+            except Exception as e:
+                relay_banner = ""
+                if relay and isinstance(e, paramiko.AuthenticationException):
+                    try:
+                        tr = c.get_transport()
+                        raw = tr.get_banner() if tr else None
+                        if raw is None and tr is not None and getattr(tr, "auth_handler", None):
+                            raw = getattr(tr.auth_handler, "banner", None)
+                        if isinstance(raw, bytes):
+                            relay_banner = raw.decode("utf-8", "replace").strip()
+                        elif isinstance(raw, str):
+                            relay_banner = raw.strip()
+                    except Exception:                                # noqa: BLE001
+                        relay_banner = ""
+                c.close()
+                if chan is not None:
+                    try:
+                        chan.close()
+                    except Exception:                                # noqa: BLE001
+                        pass
+                if isinstance(e, JumpError):
+                    raise
+                if cancel_ev is not None and cancel_ev.is_set():
+                    raise ConnectionError("已取消连接")
+                if relay_banner and ("限流" in relay_banner or "秒后再试" in relay_banner):
+                    raise AuthError(relay_banner)
+                last = e
+                if via == "share_ask":
+                    ask_elapsed = time.time() - t_try
+                msg = str(e).lower()
+                transient = (isinstance(e, paramiko.SSHException) and ("banner" in msg or "negotiation" in msg)) or _winerr(e) in (10013, 10048, 10053, 10054)
+                # 握手被掐断这类偶发错误要留在“日志”档（排查“等一会儿/重启就好了”的问题靠它）：第几次尝试、经没经跳板、具体异常
+                log.log(logging.INFO if transient else logging.DEBUG, "  %s:%s %s登录%s失败（第%d次%s）：%s: %s", host, port, via,
+                        ("(%s)" % (",".join(os.path.basename(x) for x in kp) if isinstance(kp, list) else os.path.basename(kp))) if kp else "", tries + 1, "，经跳板 " + jump if jump else "", type(e).__name__, e)
+                if tries < max_tries - 1 and transient and (retry_slow or time.time() - t_try < min(1.0, bt * 0.5)):
+                    # 中转（frp 等）或 sshd MaxStartups 偶尔在握手时掐掉连接；Windows 的 10013/10048 多半是防火墙/代理软件（TUN、aTrust…）或临时端口一时被占，隔一会儿再来
+                    time.sleep((0.35 if not retry_slow else 0.8) * (tries + 1))
+                    continue
+                break
+        e = last
+        if isinstance(e, paramiko.AuthenticationException) or (isinstance(e, ValueError) and via == "key"):
+            continue            # 换下一种方式
+        raise ConnectionError(_explain(e, host, port))
+    if relay and isinstance(last, paramiko.AuthenticationException):
+        try:
+            from majing import APP_VERSION
+            st = account.status(APP_VERSION)
+            if not st.get("bound") and not st.get("offline"):
+                raise NeedLoginError("码境账号登录已失效，请重新登录后再连接共享设备。")
+        except NeedLoginError:
+            raise
+        except Exception:                                    # noqa: BLE001
+            pass
+        if allow_ask:
+            if (p.get("unattended_pw") or "").strip():
+                raise AuthError("密码不正确、对方未开启共享，或用户 ID / 用户名不对。")
+            if ask_elapsed >= 55 or "timeout" in str(last).lower():
+                raise AuthError("等待对方点击「允许」超时（60 秒），请提醒对方确认后重试。")
+            raise AuthError("连接未通过：对方拒绝了连接、未开启共享，或用户 ID / 用户名不对。")
+        raise AuthError("对方未开启共享或需要重新授权（请在「共享设备」或终端运行 coderland -ssh 重新连接）。")
+    raise AuthError(_explain(last, host, port))
+
+
+def _params(alias):
+    h = next((x for x in list_hosts() if x["alias"] == alias), None)
+    if not h:
+        raise ConnectionError("没有这个主机。")
+    return {**h, "password": _load_pw().get(alias, "")}
+
+
+def _run(c, cmd, timeout=20):
+    _, o, e = c.exec_command(cmd, timeout=timeout)
+    out = o.read().decode("utf-8", "replace")
+    err = e.read().decode("utf-8", "replace")
+    return o.channel.recv_exit_status(), out, err
+
+
+_OS_CACHE = {}  # id(transport) -> os_name
+
+
+def detect_os(c):
+    tr = None
+    try:
+        tr = c.get_transport()
+    except Exception:
+        tr = None
+    if tr is not None:
+        tid = id(tr)
+        cached = _OS_CACHE.get(tid)
+        if cached:
+            return cached
+        rver = str(getattr(tr, "remote_version", "") or "").lower()
+        if "openssh_for_windows" in rver:
+            if len(_OS_CACHE) > 64:
+                _OS_CACHE.clear()
+            _OS_CACHE[tid] = "Windows"
+            return "Windows"
+    res = "Windows"
+    try:
+        code, out, _ = _run(c, "uname -s", 8)
+        if code == 0 and out.strip():
+            res = out.strip()
+    except Exception:
+        pass
+    if tr is not None:
+        if len(_OS_CACHE) > 64:
+            _OS_CACHE.clear()
+        _OS_CACHE[id(tr)] = res
+    return res
+
+
+def probe_all(p, timeout=6):
+    """IP 池里的每个地址同时测一遍（互不等待）。返回 (总体结果, 每个地址的结果列表)。
+    总体 ok = 任意一个地址连得上；via/addr/internal 内网优先，同类取地址池里排最前的那个连得上的。"""
+    addrs = _norm_addrs(p["addrs"]) if p.get("addrs") else _norm_addrs([{"host": p.get("host"), "port": p.get("port")}])
+    if not addrs:
+        return {"ok": False, "error": "请先填主机的 IP 或域名。"}, []
+    rows = [None] * len(addrs)
+    clients = [None] * len(addrs)
+    jump = (p.get("jump") or "").strip().lower() not in ("", "none")
+
+    def one(i, a):
+        t0 = time.time()
+        try:
+            if len(addrs) > 1 and not jump and is_internal(a["host"]) is True:
+                c, via = _connect_one(_at(p, a), min(timeout, 2.0),
+                                      retry_slow=False, banner_timeout=min(timeout, 2.0), auth_timeout=timeout)
+            else:
+                c, via = _connect_one(_at(p, a), timeout)
+        except AuthError as e:
+            rows[i] = {**a, "ok": False, "reachable": True, "error": str(e), "need_login": isinstance(e, NeedLoginError)}
+            return
+        except ConnectionError as e:
+            rows[i] = {**a, "ok": False, "reachable": False, "error": str(e)}
+            return
+        except Exception as e:
+            rows[i] = {**a, "ok": False, "reachable": False, "error": str(e)}
+            return
+        if getattr(c, "tb_jump", None):
+            internal = False
+        else:
+            try:
+                ip = c.get_transport().getpeername()[0]
+                internal = is_internal(ip) is True
+            except Exception:
+                internal = bool(is_internal(a["host"]))
+        c.tb_internal, c.tb_addr = internal, a
+        clients[i] = c
+        rows[i] = {**a, "ok": True, "via": via, "ms": int((time.time() - t0) * 1000), "internal": internal}
+
+    ths = [threading.Thread(target=one, args=(i, a), daemon=True) for i, a in enumerate(addrs)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join()
+    order = sorted(range(len(addrs)), key=lambda i: is_internal(addrs[i]["host"]) is not True)      # 和 connect 一样内网优先
+    # 实际对端是内网的优先（同账号设备的反向直连地址字面上不是 IP，但连上的对端是内网）
+    order = sorted(order, key=lambda i: not (rows[i] and rows[i].get("ok") and rows[i].get("internal")))
+    first = next((i for i in order if rows[i] and rows[i]["ok"]), None)
+    if first is None:
+        errs = [r["error"] for r in rows if r]
+        # 认证失败比连不上更有信息量：地址通了，只是密码/密钥不对
+        auth = next((r["error"] for r in rows if r and r.get("reachable")), None)
+        msg = auth or (errs[0] if len(errs) == 1 else "所有地址都连不上（共 %d 个）。" % len(errs))
+        need_login = any(r and r.get("need_login") for r in rows)
+        return {"ok": False, "error": msg, **({"need_login": True} if need_login else {})}, rows
+    res = {"ok": True, "via": rows[first]["via"], "ms": rows[first]["ms"], "internal": rows[first]["internal"], "addr": addrs[first], "_client": clients[first]}
+    for i, c in enumerate(clients):
+        if c is not None and i != first:
+            try:
+                c.close()
+            except Exception:
+                pass
+    return res, rows
+
+
+def test(p):
+    """测试一组参数（还没保存的也行）。每个地址同时测。返回 {ok, via, os, error, addr, internal, rows}。"""
+    try:
+        res, rows = probe_all(p, timeout=8)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    c = res.pop("_client", None)
+    res["rows"] = [{k: v for k, v in r.items()} for r in rows if r]
+    if c is not None:
+        try:
+            res["os"] = detect_os(c)
+        finally:
+            c.close()
+    return res
+
+
+def check(alias):
+    """快速测一台已保存主机的连通性（IP 池里的地址同时测）：{ok, via, ms, error, internal, addr, rows}。via=key 说明用密钥就能登录。"""
+    try:
+        p = _params(alias)
+    except ConnectionError as e:
+        return {"ok": False, "error": str(e)}
+    res, rows = probe_all(p, timeout=6)
+    c = res.pop("_client", None)
+    if c is not None:
+        c.close()
+    res["rows"] = [r for r in rows if r]
+    _put_status(alias, {k: v for k, v in res.items() if k != "rows"})
+    return res
+
+
+def _run_stdin(c, cmd, stdin_bytes, timeout=62):
+    """通过 SSH exec 通道执行命令并从 stdin 喂入数据（规避 Windows cmd.exe 8191 字符命令行限制与引号转义问题）。"""
+    chan = c.get_transport().open_session()
+    chan.settimeout(timeout)
+    try:
+        chan.exec_command(cmd)
+        if stdin_bytes:
+            chan.sendall(stdin_bytes)
+        chan.shutdown_write()
+        out_chunks, err_chunks = [], []
+        deadline = time.monotonic() + float(timeout or 60)
+        while True:
+            got = False
+            while chan.recv_ready():
+                chunk = chan.recv(16384)
+                if not chunk:
+                    break
+                got = True
+                out_chunks.append(chunk)
+            while chan.recv_stderr_ready():
+                chunk = chan.recv_stderr(4096)
+                if not chunk:
+                    break
+                got = True
+                err_chunks.append(chunk)
+            if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
+                break
+            if time.monotonic() > deadline:
+                break
+            if not got:
+                time.sleep(0.03)
+        code = chan.recv_exit_status() if chan.exit_status_ready() else -1
+        return (
+            code,
+            b"".join(out_chunks).decode("utf-8", "replace"),
+            b"".join(err_chunks).decode("utf-8", "replace"),
+        )
+    finally:
+        try:
+            chan.close()
+        except Exception:                                    # noqa: BLE001
+            pass
+
+
+def _run_long(c, cmd, timeout=3600, cap=0):
+    """跑一条可能很久的命令（压缩/解压大文件）：边跑边把输出读走，免得缓冲区塞满卡住。返回 (退出码, 标准输出, 错误输出)。
+    输出太长时默认只留最后 30KB（给提示用）；cap>0 表示要完整输出（搜索），最多收 cap 字节，超出就停。"""
+    chan = c.get_transport().open_session()
+    chan.exec_command(cmd)
+    out, err = bytearray(), bytearray()
+    t0 = time.time()
+    while True:
+        got = False
+        while chan.recv_ready():
+            out += chan.recv(65536)
+            got = True
+        while chan.recv_stderr_ready():
+            err += chan.recv_stderr(65536)
+            got = True
+        if cap:
+            if len(out) > cap:
+                chan.close()
+                break
+        elif len(out) > 60000:
+            del out[:-30000]
+        if len(err) > 60000:
+            del err[:-30000]
+        if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
+            break
+        if time.time() - t0 > timeout:
+            chan.close()
+            raise TimeoutError("操作超时（%d 分钟）。" % (timeout // 60))
+        if not got:
+            time.sleep(0.1)
+    return chan.recv_exit_status(), out.decode("utf-8", "replace"), err.decode("utf-8", "replace")

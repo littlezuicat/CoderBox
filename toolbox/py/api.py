@@ -112,6 +112,7 @@ class Api:
         self._drag_end = 0.0
         self._rdesk_wins = {}             # alias -> {win, session, hwnd, fs, fs_saved}：独立弹出的远程桌面窗口
         self._rdesk_win_lock = threading.Lock()
+        self._share_in_lock = threading.Lock()            # 分享来的主机一份一份导入
 
     # ------------------------------------------------------------------ 内部
     def log_js(self, level, msg):
@@ -154,9 +155,10 @@ class Api:
             from majing.core import devdisco
 
             def _emit_devdisco(typ, data=None):
-                self._emit(typ, data)
                 if typ == "hostshare:offer":
-                    self._thread(self._wake_window)
+                    self._thread(self._take_share, data)
+                else:
+                    self._emit(typ, data)
 
             devdisco.monitor.start(_emit_devdisco, self._share)   # 同账号设备自动发现 + 跨账号主机分享推送
         except Exception:                                    # noqa: BLE001
@@ -2135,7 +2137,7 @@ class Api:
         return {"ok": True, "host": saved}
 
     def ssh_share_send(self, aliases, target):
-        """把选中的主机完整连接配置分享给目标用户名或设备 ID 的所有登录设备。"""
+        """把选中的主机完整连接配置发给目标用户名或设备 ID，对方不用确认，直接出现在他的主机列表里。"""
         from majing.core import devdisco
         target = str(target or "").strip()
         if not target:
@@ -2149,26 +2151,30 @@ class Api:
         r = devdisco.hostshare_req({"action": "send", "target": target, "hosts": exported}, timeout=20)
         return r
 
-    def ssh_share_pending(self):
-        """拉取发给当前账号且尚未处理的跨账号主机分享邀请。"""
+    def _take_share(self, offer):
+        """别人分享来的主机：不用确认，收到就领取并加进主机列表，再同步到本账号所有设备（几台设备同时在线时，先领到的那台处理）。"""
         from majing.core import devdisco
-        if not account.token():
-            return {"ok": True, "offers": []}
-        return devdisco.hostshare_req({"action": "list"}, timeout=10)
-
-    def ssh_share_respond(self, offer_id, accept=True):
-        """接受或拒绝他人发来的主机分享邀请：接受后执行同主机过滤 + IP 池合并，并立即同步到本账号所有设备。"""
-        from majing.core import devdisco
-        decision = "accept" if accept else "reject"
-        r = devdisco.hostshare_req({"action": "respond", "id": str(offer_id or ""), "decision": decision}, timeout=15)
-        if not r.get("ok"):
-            return r
-        if not accept:
-            return {"ok": True, "decision": "reject"}
-        offer = r.get("offer") or {}
-        shared_hosts = offer.get("hosts") or []
-        from_user = str(offer.get("from_user") or "")
-        res = sshhosts.import_shared_hosts(shared_hosts, from_user=from_user)
+        log = logging.getLogger("majing.ssh")
+        oid = str(offer.get("id") or "")
+        lost = False                                         # 上一次请求没收到回应：服务器可能已经算领走了
+        for wait in (0, 3, 10, 30):
+            time.sleep(wait)
+            r = devdisco.hostshare_req({"action": "respond", "id": oid, "decision": "accept"}, timeout=15)
+            if not r.get("offline"):
+                break
+            lost = True
+        if r.get("ok"):
+            offer = r.get("offer") or offer
+        elif not (lost and r.get("gone")):
+            if not r.get("gone"):                            # 没领到的留在服务器上，下次连上再领；gone 是别的设备已经处理了
+                log.warning("领取分享来的主机失败：%s", r.get("error"))
+            return
+        try:
+            with self._share_in_lock:
+                res = sshhosts.import_shared_hosts(offer.get("hosts") or [], from_user=str(offer.get("from_user") or ""))
+        except Exception as e:                               # noqa: BLE001
+            log.exception("导入分享来的主机失败")
+            res = {"error": str(e)}
         touched = res.get("aliases") or []
         if touched:
             try:
@@ -2179,7 +2185,11 @@ class Api:
             except Exception:                                # noqa: BLE001
                 pass
             self._emit("hosts:synced", {"count": len(touched), "from_share": True})
-        return {"ok": True, "decision": "accept", **res}
+        log.info("收到 %s 分享的主机：新增 %s，合并 %s，已有 %s", offer.get("from_user"), res.get("added"), res.get("merged"), res.get("skipped"))
+        while not self._ui_visible():                        # 窗口在托盘里就等打开了再提示，不然用户不知道主机是谁发来的
+            time.sleep(2)
+        self._emit("hostshare:added", {"from": offer.get("from_name") or offer.get("from_user") or "码境用户", "error": res.get("error") or "",
+                                       **{k: len(res.get(k) or []) for k in ("added", "merged", "skipped", "failed")}})
 
     def ssh_ls(self, alias, path=""):
         return sshhosts.fs_list(alias, path)

@@ -84,6 +84,22 @@ class UpdateTest(unittest.TestCase):
         self.assertTrue(self.installed())
         self.assertTrue(os.path.isfile(updater.download(info)))
 
+    @unittest.skipUnless(sys.platform == "win32", "只有 Windows 上文件被占用时不能改名")
+    def test_rename_waits_for_scanner(self):
+        """刚解压的文件被别的程序占着（杀毒扫描）：等它放开再改名；一直不放才报错。"""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        src, dst = os.path.join(d, "a.tmp"), os.path.join(d, "a")
+        os.mkdir(src)
+        f = open(os.path.join(src, "x"), "w")
+        with self.assertRaises(PermissionError):
+            updater._replace(src, dst, wait=0.3)
+        t = threading.Timer(0.8, f.close)
+        t.start()
+        updater._replace(src, dst)
+        t.join()
+        self.assertTrue(os.path.exists(os.path.join(dst, "x")))
+
     def test_unsigned_refused(self):
         self.publish(sig="", exe_sig="")
         info = updater.check("1.0.0")

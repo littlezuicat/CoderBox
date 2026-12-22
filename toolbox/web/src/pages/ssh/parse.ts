@@ -45,5 +45,7 @@ export const isTypingCoderland = (text: string) => /^\s*coderland(?:\.exe)?(?:\s
 export function parseShareTarget(text: string): string | null {
   const first = (text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0] || '').replace(/^(?:远控)?命令[:：\s]*/, '')
   if (!first) return null
+  const id = first.replace(/[\s-]/g, '')
+  if (/^\d{9}$/.test(id)) return id                 // 界面上三位一组显示，照着输「100 200 300」也认
   return parseCoderlandShare(first) || (/^[A-Za-z0-9][A-Za-z0-9._-]{1,31}$/.test(first) ? first : null)
 }

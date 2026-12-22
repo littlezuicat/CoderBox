@@ -61,9 +61,9 @@ class Rules(Base):
         self.assertTrue(i["on"])                               # 服务常开，给自己账号的设备用
         self.assertEqual((i["sharing"], i["temp_pw"]), (False, ""))
         self.assertFalse(self.srv._temp_pw_ok(""))
-        self.assertFalse(self.srv.reset_password()["ok"])
         i = self.srv.open_share()
-        self.assertTrue(i["sharing"] and len(i["temp_pw"]) == 6)
+        self.assertTrue(i["sharing"])
+        self.assertRegex(i["temp_pw"], r"^\d{6}$")
         self.assertAlmostEqual(i["share_until"], time.time() + 3600, delta=5)
 
     def test_opening_again_does_not_extend(self):
@@ -163,6 +163,33 @@ class Live(Base):
         self.refused("relay-ask", pw="abcdef")
         self.assertEqual(self.asked, [])
         self.dial(uid=ME)                                      # 自己的设备不用共享
+
+    def wrong(self):
+        return "%06d" % ((int(self.srv._temp_pw or 0) + 1) % 1000000)
+
+    def test_guessing_one_account(self):
+        pw = self.srv.open_share()["temp_pw"]
+        for _ in range(4):
+            self.refused("relay-ask", pw=self.wrong())
+        self.dial("relay-ask", uid="u-typo", pw=pw)            # 别人不受影响
+        self.refused("relay-ask", pw=self.wrong())
+        self.refused("relay-ask", pw=pw)                       # 错满 5 次，之后猜对也不行
+        self.srv.close_share()
+        self.dial("relay-ask", pw=self.srv.open_share()["temp_pw"])      # 重新共享才清零
+
+    def test_guessing_with_many_accounts(self):
+        pw = self.srv.open_share()["temp_pw"]
+        guest = self.dial("relay-ask", pw=pw)
+        for n in range(20):
+            self.assertFalse(self.srv._auth_relay_ask(json.dumps({"uid": "u-%d" % n, "username": "a%d" % n, "pw": self.wrong()}), True, 900 + n))
+        i = self.srv.info()
+        self.assertEqual((i["sharing"], i["temp_pw"], i["pw_locked"]), (True, "", True))
+        self.refused("relay-ask", uid="u-new", pw=pw)
+        self.assertTrue(guest.is_active())                     # 已经连着的不断
+        self.srv.revoke(GUEST)
+        self.assertEqual(self.srv.info()["temp_pw"], "")        # 踢人会换密码，但停用了就不能再发新的
+        self.srv.close_share()
+        self.assertFalse(self.srv.open_share()["pw_locked"])
 
     def test_everyone_out_when_the_hour_is_up(self):
         pw = self.srv.open_share()["temp_pw"]

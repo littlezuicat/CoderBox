@@ -1,4 +1,4 @@
-// 用设备 ID / 码境用户名连对方的电脑（在「添加主机」里用）：发申请等对方点「允许」，或直接输密码；连上后 SSH 和远程桌面一起就绪
+// 用码境设备 ID / 码境用户名连对方的电脑（在「添加主机」里用）：发申请等对方点「允许」，或直接输密码；连上后 SSH 和远程桌面一起就绪
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
@@ -8,10 +8,10 @@ import { api } from '../../bridge'
 import { rounded } from '../../components/common'
 import { notify } from '../../components/notice'
 import { useEvent } from '../../hooks'
-import { field, type Host } from './shared'
-import { parseShareTarget } from './parse'
+import { type Host } from './shared'
+import { parseShareTarget, parseSshCmd } from './parse'
 
-export function useConnectDevice({ open, hosts, onConnected }: { open: boolean; hosts: Host[]; onConnected: (h: Host, rdesk?: any) => void }) {
+export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: boolean; hosts: Host[]; onSsh: (cmd: string) => void; onConnected: (h: Host, rdesk?: any) => void }) {
   const dark = useTheme().palette.mode === 'dark'
   const [inputId, setInputId] = useState('')
   const [waitTarget, setWaitTarget] = useState('')
@@ -145,7 +145,7 @@ export function useConnectDevice({ open, hosts, onConnected }: { open: boolean; 
 
   const doConnect = async () => {
     const targetCode = parseShareTarget(inputId)
-    if (!targetCode) { setCtlErr('请输入对方的设备 ID 或码境用户名。'); return }
+    if (!targetCode) { setCtlErr('请输入对方的码境设备 ID 或用户名。'); return }
     const gen = ++waitGenRef.current
     handledRef.current = false
     setCtlErr(''); setNeedLogin(false); setPwErr(''); setWaitEndedMsg('')
@@ -167,7 +167,7 @@ export function useConnectDevice({ open, hosts, onConnected }: { open: boolean; 
 
   const submitConnectPassword = async () => {
     const targetCode = waitTargetRef.current
-    const pw = ctlPw.trim()
+    const pw = ctlPw.replace(/\s/g, '')
     if (!targetCode || !pw || pwBusy || waitPhaseRef.current !== 'waiting') return
     const gen = waitGenRef.current
     setPwBusy(true); setPwErr('')
@@ -202,10 +202,11 @@ export function useConnectDevice({ open, hosts, onConnected }: { open: boolean; 
   }
 
   const form = (
-    <Box sx={{ pt: 1 }}>
-      <TextField {...field} label="设备 ID 或码境用户名" value={inputId} onChange={onIdChange} disabled={busy || loginBusy} autoFocus
+    <Box>
+      <TextField fullWidth label="对方的码境设备 ID 或用户名" value={inputId} onChange={onIdChange} disabled={busy || loginBusy} autoFocus
         onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect() }}
-        inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 14 } }} sx={{ ...field.sx, mb: 0.6 }} />
+        onPaste={(e) => { const t = e.clipboardData.getData('text'); if (/^\s*ssh\s|@|^\s*\d+(\.\d+){3}/.test(t) && parseSshCmd(t)) { e.preventDefault(); onSsh(t.trim()) } }}      // 贴进来的是 SSH 地址：换到 SSH 那边
+        inputProps={{ spellCheck: false, style: { fontFamily: 'Consolas, Menlo, Monaco, monospace', fontSize: 20, fontWeight: 600 } }} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
       {needLogin && (
         <Alert severity="warning" sx={{ borderRadius: 2, mt: 1.1 }} action={
           <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>

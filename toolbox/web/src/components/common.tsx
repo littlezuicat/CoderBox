@@ -3,7 +3,7 @@ import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import InfoRounded from '@mui/icons-material/InfoRounded'
 import { alpha, Alert, Box, Button, ButtonGroup, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, LinearProgress, Snackbar, Tooltip, Typography, useTheme, type DialogProps } from '@mui/material'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
 
 export function CornerNotice({ open, onClose, severity, children }: {
   open: boolean; onClose: () => void; severity: 'info' | 'success' | 'error'; children: ReactNode
@@ -16,13 +16,13 @@ export function CornerNotice({ open, onClose, severity, children }: {
   )
 }
 
-export function HostDialogLayout({ heading, headingAction, children, actions, ...props }: Pick<DialogProps, 'open' | 'onClose' | 'onClick' | 'onDoubleClick'> & {
-  heading: string; headingAction?: ReactNode; children: ReactNode; actions: ReactNode
+export function HostDialogLayout({ heading, headingAction, children, actions, paperRef, ...props }: Pick<DialogProps, 'open' | 'onClose' | 'onClick' | 'onDoubleClick'> & {
+  heading: string; headingAction?: ReactNode; children: ReactNode; actions: ReactNode; paperRef?: Ref<HTMLDivElement>
 }) {
   const titleId = useId()
   return (
-    <Dialog {...props} aria-labelledby={titleId} PaperProps={{ sx: { borderRadius: 3, width: 460 } }}>
-      <DialogTitle id={titleId} sx={{ fontWeight: 700, display: 'flex', alignItems: 'center' }}>
+    <Dialog {...props} aria-labelledby={titleId} PaperProps={{ ref: paperRef, sx: { borderRadius: 3, width: 460 } }}>
+      <DialogTitle id={titleId} sx={{ fontWeight: 700, fontSize: 17, pt: 2.2, pb: 1.4, display: 'flex', alignItems: 'center' }}>
         {heading}
         {headingAction && <><Box sx={{ flex: 1 }} />{headingAction}</>}
       </DialogTitle>

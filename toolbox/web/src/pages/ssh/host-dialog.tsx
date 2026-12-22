@@ -4,15 +4,45 @@ import CloseRounded from '@mui/icons-material/CloseRounded'
 import DragIndicatorRounded from '@mui/icons-material/DragIndicatorRounded'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
-import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, MenuItem, Tab, Tabs, TextField, Typography } from '@mui/material'
+import ComputerRounded from '@mui/icons-material/ComputerRounded'
+import DnsRounded from '@mui/icons-material/DnsRounded'
+import { alpha, Alert, Box, Button, ButtonBase, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, MenuItem, TextField, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../bridge'
 import { Switch } from '../../components/base-switch'
 import { HostDialogLayout, InfoTip, rounded } from '../../components/common'
+import { useMorph } from '../../components/morph'
 import { useEvent } from '../../hooks'
 import { type Host, isPrivate, field } from './shared'
 import { parseSshCmd, parseCoderlandShare, isTypingCoderland } from './parse'
 import { useConnectDevice } from './connect-device'
+
+const WAYS = [
+  { way: 'device', icon: ComputerRounded, title: '用工具箱连', sub: '对方也装了码境工具箱' },
+  { way: 'ssh', icon: DnsRounded, title: '用 SSH 连', sub: '服务器，需要地址和密码' },
+] as const
+
+function WayPicker({ way, disabled, onPick }: { way: 'ssh' | 'device'; disabled: boolean; onPick: (w: 'ssh' | 'device') => void }) {
+  return (
+    <Box role="radiogroup" sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1.2, mb: 2.2 }}>
+      {WAYS.map(({ way: w, icon: Icon, title, sub }) => {
+        const on = w === way
+        return (
+          <ButtonBase key={w} role="radio" aria-checked={on} disabled={disabled} onClick={() => onPick(w)} sx={(th) => ({
+            display: 'block', textAlign: 'left', px: 1.6, py: 1.4, borderRadius: 2, border: '1.5px solid', borderColor: on ? 'primary.main' : 'divider',
+            bgcolor: on ? alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.14 : 0.07) : 'transparent', '&:hover': on ? {} : { bgcolor: 'action.hover' },
+          })}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.9 }}>
+              <Icon sx={{ fontSize: 20, color: on ? 'primary.main' : 'text.secondary' }} />
+              <Typography sx={{ fontSize: 14.5, fontWeight: 700 }}>{title}</Typography>
+            </Box>
+            <Typography noWrap sx={{ fontSize: 12, color: 'text.secondary', mt: 0.5 }}>{sub}</Typography>
+          </ButtonBase>
+        )
+      })}
+    </Box>
+  )
+}
 
 export function HostDialog({ open, host, hosts, onClose, onSaved, onDevice }: { open: boolean; host: Host | null; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
   const edit = !!host
@@ -37,13 +67,13 @@ export function HostDialog({ open, host, hosts, onClose, onSaved, onDevice }: { 
   const [shareStep, setShareStep] = useState('')
   const shareCode = !edit ? parseCoderlandShare(cmd) : null
 
-  const [way, setWay] = useState<'ssh' | 'device'>('ssh')           // 添加方式：SSH 地址，或对方的设备 ID / 码境用户名
+  const [way, setWay] = useState<'ssh' | 'device'>('device')        // 添加方式：对方的码境设备 ID / 用户名，或 SSH 地址；贴错地方会自动换过去
   const byId = !edit && way === 'device'
-  const dev = useConnectDevice({ open: open && byId, hosts, onConnected: (h, rd) => { onDevice(h, rd); onClose() } })
+  const dev = useConnectDevice({ open: open && byId, hosts, onSsh: (t) => { setWay('ssh'); onCmd(t) }, onConnected: (h, rd) => { onDevice(h, rd); onClose() } })
 
   useEffect(() => {
     if (!open) return
-    setWay('ssh')
+    setWay('device')
     setCmd(''); setCmdHint(''); setNeedLogin(false); setLoginBusy(false); setShareStep('')
     setJump(host?.jump || '')
     setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
@@ -59,9 +89,8 @@ export function HostDialog({ open, host, hosts, onClose, onSaved, onDevice }: { 
   const set = (k: string) => (e: any) => { setF({ ...f, [k]: e.target.value }); setRes(null); setErr('') }
   const setAddr = (i: number, k: 'host' | 'port') => (e: any) => { setAddrs((l) => l.map((a, j) => (j === i ? { ...a, [k]: e.target.value } : a))); setRes(null) }
   // 使用命令添加：粘贴 ssh -p 端口 用户@主机，或彩蛋命令 coderland -ssh <设备码>
-  const onCmd = (e: any) => {
-    const v = e.target.value
-    if (/^\s*\d{9}\s*$/.test(v)) { setCmd(''); setCmdHint(''); setWay('device'); dev.fill(v.trim()); return }      // 贴进来的是 9 位设备 ID
+  const onCmd = (v: string) => {
+    if (/^\s*\d{9}\s*$/.test(v)) { setCmd(''); setCmdHint(''); setWay('device'); dev.fill(v.trim()); return }      // 贴进来的是 9 位码境设备 ID
     setCmd(v)
     setNeedLogin(false); setErr('')
     if (!v.trim()) { setCmdHint(''); return }
@@ -165,18 +194,22 @@ export function HostDialog({ open, host, hosts, onClose, onSaved, onDevice }: { 
   const [delSync, setDelSync] = useState(true)                // 登录了码境账号 = 删除会经云同步传到所有同账号设备
   const askDel = () => { setDelSync(true); setDelAsk(true); api.account_status().then((s: any) => setDelSync(!!s?.bound)).catch(() => {}) }
 
+  const paperRef = useMorph(way)
+  const advSwitch = (
+    <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 0.8, cursor: 'pointer', fontSize: 13, fontWeight: 500, color: 'text.secondary', userSelect: 'none' }}>
+      高级模式<Switch size="small" checked={adv} onChange={(_, v) => setAdv(v)} />
+    </Box>
+  )
+
   return (
-    <HostDialogLayout open={open} onClose={() => !busy && !dev.busy && onClose()} heading={edit ? '编辑主机' : '添加主机'}
-      headingAction={!shareCode && !byId && (
-          <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 0.8, cursor: 'pointer', fontSize: 13, fontWeight: 500, color: 'text.secondary', userSelect: 'none' }}>
-            高级模式<Switch size="small" checked={adv} onChange={(_, v) => setAdv(v)} />
-          </Box>
-      )}
+    <HostDialogLayout open={open} paperRef={paperRef} onClose={() => !busy && !dev.busy && onClose()} heading={edit ? '编辑主机' : '添加主机'}
+      headingAction={edit && advSwitch}
       actions={byId ? <>
         <Button onClick={onClose} sx={rounded} disabled={dev.busy}>取消</Button>
         <Button variant="contained" onClick={dev.connect} sx={rounded} disabled={!dev.canConnect}>连接</Button>
       </> : <>
         {edit && <Button color="error" onClick={askDel} sx={{ ...rounded, mr: 'auto' }}>删除</Button>}
+        {!edit && !shareCode && advSwitch}
         <Box sx={{ flex: 1 }} />
         <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
         {!edit && !shareCode && res && !res.ok && <Button onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
@@ -185,18 +218,13 @@ export function HostDialog({ open, host, hosts, onClose, onSaved, onDevice }: { 
             : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
         </Button>
       </>}>
-        {!edit && !shareCode && (
-          <Tabs value={way} onChange={(_, v) => setWay(v)} variant="fullWidth" sx={{ minHeight: 36, mb: 1.2, '& .MuiTab-root': { minHeight: 36, py: 0.5, fontWeight: 600, textTransform: 'none' } }}>
-            <Tab value="ssh" label="SSH 地址" disabled={!!busy} />
-            <Tab value="device" label="设备 ID" disabled={!!busy} />
-          </Tabs>
-        )}
-        {byId && dev.form}
+        {!edit && !shareCode && <WayPicker way={way} disabled={!!busy || dev.busy} onPick={setWay} />}
+        {byId && <Box data-morph-in>{dev.form}</Box>}
         {dev.dialog}
-        <Box sx={{ pt: 1, display: byId ? 'none' : 'block' }}>
+        <Box data-morph-in sx={{ pt: edit || shareCode ? 1 : 0, display: byId ? 'none' : 'block' }}>
           {!edit && !byId && (
             <>
-              <TextField {...field} label="SSH 命令" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={onCmd} autoFocus disabled={!!busy || loginBusy}
+              <TextField {...field} label="SSH 命令" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={(e) => onCmd(e.target.value)} autoFocus disabled={!!busy || loginBusy}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && (shareCode || filled.length)) { e.preventDefault(); connectSave() } }}
                 inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13 } }} sx={{ ...field.sx, mb: cmdHint ? 0.3 : 1.2 }} />
               {cmdHint && <Typography variant="caption" color="error" component="div" sx={{ mb: 1.2, ml: 0.5 }}>{cmdHint}</Typography>}

@@ -272,6 +272,3 @@ def email_verify(ua, code):
     return _call("POST", "/api/auth/email/verify", ua, {"code": (code or "").strip()})
 
 
-def notify_experiment(ua, payload):
-    """实验结束通知：服务器给账号已验证的邮箱发一封固定模板的邮件（同一个 id 只发一次）。"""
-    return _call("POST", "/api/notify/experiment", ua, payload, timeout=20)

@@ -277,36 +277,6 @@ class Api:
             return {"ok": True}
         return {"ok": False, "error": "文件不存在"}
 
-    def paperdl_fetch(self, title, limit=12):
-        """一步到位（后台线程）：标题 → 检索 → 任务 → 等待 → 落盘，进度用 emit 推送"""
-        try:
-            from majing.core import paperdl as _p
-            items = _p.search(title, limit=int(limit or 12))
-            if not items:
-                return {"ok": False, "error": "未检索到结果"}
-            best = items[0]
-            job = _p.submit(doi=best.get("doi"), title=best.get("title"))
-            jid = job["job_id"]
-
-            def tick(st):
-                self._emit("paperdl", {"job_id": jid, "status": st.get("status")})
-
-            def run():
-                try:
-                    st = _p.wait(jid, timeout=600, on_tick=tick)
-                    if st.get("status") != "done":
-                        self._emit("paperdl_done", {"ok": False, "job_id": jid, "reason": st.get("reason")})
-                        return
-                    path = _p.download(jid, self._papers_dir())
-                    self._emit("paperdl_done", {"ok": True, "job_id": jid, "path": path, "doi": best.get("doi")})
-                except Exception as e:
-                    self._emit("paperdl_done", {"ok": False, "job_id": jid, "reason": str(e)})
-
-            self._thread(run)
-            return {"ok": True, "job_id": jid, "doi": best.get("doi"), "provider": best.get("provider")}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
     def autostart_get(self):
         return installer.autostart_get()
 
@@ -1767,19 +1737,6 @@ class Api:
         except Exception:
             pass
 
-    def history_list(self, kind):
-        return history.list_(kind)
-
-    def history_remove(self, hid, kind=None):
-        history.remove(hid)
-        self._emit("history:changed", {"kind": kind})
-        return True
-
-    def history_clear(self, kind):
-        history.clear(kind)
-        self._emit("history:changed", {"kind": kind})
-        return True
-
     # ------------------------------------------------------------------ 格式转换
     def convert_targets(self):
         def lab(k):
@@ -2051,25 +2008,6 @@ class Api:
             finally:
                 st["run"] = False; st["t"] = time.time()
 
-    def vsc_install(self, alias):
-        """一键给主机装 VS Code Server（本机下载→上传→解压）。立刻返回，进度走 vsc:progress，结果走 vsc:done。"""
-        if "vsc" in self._busy:
-            return {"ok": False, "error": "正在给 %s 安装中。" % self._busy["vsc"]}
-        self._busy["vsc"] = alias
-
-        def run():
-            try:
-                text = vscserver.install(alias, lambda step, pct, msg: self._emit("vsc:progress", {"alias": alias, "step": step, "pct": pct, "text": msg}))
-                self._emit("vsc:done", {"alias": alias, "ok": True, "text": text})
-            except Exception as e:                           # noqa: BLE001
-                import logging
-                logging.getLogger("majing.vsc").warning("安装失败：%s", e)
-                self._emit("vsc:done", {"alias": alias, "ok": False, "text": str(e)})
-            finally:
-                self._busy.pop("vsc", None)
-        self._thread(run)
-        return {"ok": True}
-
     # ------------------------------------------------------------------ GPU 总览（只在打开页面或点刷新时采样一次，不定时）
     def gpu_state(self):
         """拿最近一次的采样结果（各主机）。"""
@@ -2230,68 +2168,6 @@ class Api:
             self._emit("hosts:synced", {"count": len(touched), "from_share": True})
         return {"ok": True, "decision": "accept", **res}
 
-    def ssh_key_all(self):
-        """生成通用密钥（没有的话），并配给所有已配置的主机。"""
-        if "sshkey" in self._busy:
-            return {"ok": False, "error": "正在配置中。"}
-        self._busy["sshkey"] = "正在配置 SSH 密钥"
-        try:
-            r = sshhosts.setup_key_all(lambda i, n, a: self._emit("ssh:keyprogress", {"i": i, "n": n, "alias": a}))
-            try:
-                from majing.core import hostsync
-                for h in sshhosts.list_hosts():
-                    if h.get("common_key"):
-                        hostsync.mark_host_updated(h["alias"])
-            except Exception:                                # noqa: BLE001
-                pass
-            return {"ok": True, **r}
-        except Exception as e:
-            return {"ok": False, "error": "配置失败：%s" % e}
-        finally:
-            self._busy.pop("sshkey", None)
-
-    def ssh_key_info(self):
-        return sshhosts.key_status()
-
-    def ssh_key_export(self):
-        """把通用密钥（私钥 + 公钥两个文件）存到下载位置（设置里可改）；同名文件不覆盖，自动改名；存好后在资源管理器里选中它。"""
-        st = sshhosts.key_status()
-        if not st["exists"]:
-            return {"ok": False, "error": "还没有通用密钥。"}
-        import shutil
-        dest = self.download_dir()
-        base = os.path.basename(st["path"])
-        k = 1
-        pick = lambda n: n if k == 1 else (n[:-4] + " (%d).pub" % k if n.endswith(".pub") else n + " (%d)" % k)
-        try:
-            while any(os.path.exists(os.path.join(dest, pick(n))) for n in (base, base + ".pub")):      # 同名不覆盖：两个文件一起加序号
-                k += 1
-            shutil.copyfile(st["path"], os.path.join(dest, pick(base)))
-            shutil.copyfile(st["path"] + ".pub", os.path.join(dest, pick(base + ".pub")))
-        except OSError as e:
-            return {"ok": False, "error": "保存失败：%s" % e}
-        _reveal(os.path.join(dest, pick(base)))
-        return {"ok": True, "dest": dest}
-
-    def ssh_key_one(self, alias):
-        """给这一台主机配上通用密钥（没有就先生成）并改用它登录；对方 authorized_keys 里和本机上的旧密钥都不动。"""
-        if "sshkey" in self._busy:
-            return {"ok": False, "error": "正在配置中。"}
-        self._busy["sshkey"] = "正在配置 SSH 密钥"
-        try:
-            r = sshhosts.setup_key_for(alias)
-            if r and r.get("ok"):
-                try:
-                    from majing.core import hostsync
-                    hostsync.mark_host_updated(alias)
-                except Exception:                            # noqa: BLE001
-                    pass
-            return r
-        except Exception as e:
-            return {"ok": False, "error": "配置失败：%s" % e}
-        finally:
-            self._busy.pop("sshkey", None)
-
     def ssh_ls(self, alias, path=""):
         return sshhosts.fs_list(alias, path)
 
@@ -2342,30 +2218,15 @@ class Api:
         return sshhosts.fs_write_text(alias, path, text, encoding, base_rev)
 
     # --- VS Code 工作台的文件系统（ide\workbench.ts 里的 ssh:// 提供者）
-    def ssh_stat(self, alias, path):
-        return sshhosts.fs_stat(alias, path)
 
     def ssh_read_bytes(self, alias, path, limit=None):
         return sshhosts.fs_read_bytes(alias, path, limit)
-
-    def ssh_write_bytes(self, alias, path, b64, create=True, overwrite=True):
-        return sshhosts.fs_write_bytes(alias, path, b64, bool(create), bool(overwrite))
-
-    def ssh_rename_path(self, alias, src, dst, overwrite=False):
-        return sshhosts.fs_rename_path(alias, src, dst, bool(overwrite))
 
     def ssh_search_files(self, alias, root):
         return sshhosts.fs_search_files(alias, root)
 
     def ssh_search_text(self, alias, root, pattern, regex=False, case=False, word=False, includes=None, excludes=None):
         return sshhosts.fs_search_text(alias, root, pattern, bool(regex), bool(case), bool(word), includes or [], excludes or [])
-
-    def ssh_remove_path(self, alias, path):
-        return sshhosts.fs_remove_path(alias, path)
-
-    def ssh_fix_sftp(self, alias):
-        """文件页提示“服务器没开 SFTP”时的一键修复（改 sshd 配置的 Subsystem，改前备份、改后检查）。"""
-        return sshhosts.fix_sftp(alias)
 
     def ssh_extract(self, alias, parent, names, here=False):
         """右键“解压”：在服务器上解 zip/tar/7z/rar 等（默认解到同名新文件夹，不覆盖）。"""
@@ -2594,20 +2455,8 @@ class Api:
     def share_info(self):
         return self._share.info()
 
-    def share_start(self, seconds=0):
-        settings.set("share_enabled", True)
-        return self._share.start(int(seconds or 0))
-
-    def share_stop(self):
-        settings.set("share_enabled", False)
-        self._share.stop("已手动关闭")
-        return True
-
     def share_respond(self, req_id, allow):
         return self._share.respond(req_id, bool(allow))
-
-    def share_revoke(self, uid):
-        return self._share.revoke(uid)
 
     # 系统自带 sshd（被控端：工具箱退了，同账号设备也能用原生 ssh 内网直连）
     def syssshd_status(self):
@@ -2641,24 +2490,11 @@ class Api:
         threading.Thread(target=run, daemon=True, name="syssshd-disable").start()
         return {"ok": True}
 
-    def syssshd_set_upnp(self, on):
-        from majing.core import syssshd
-        return {"ok": True, **syssshd.set_upnp(bool(on))}
-
     def share_reset_password(self):
         return self._share.reset_password()
 
-    def share_kick(self, sid):
-        return self._share.kick(sid)
-
-    def share_set_auto(self, on):
-        return self._share.set_auto_start(bool(on))
-
     def share_set_unattended_pw(self, pw):
         return self._share.set_unattended_password(pw)
-
-    def rdesk_status(self):
-        return rdesk.host_status()
 
     def rdesk_mac_perms(self):
         return rdesk.mac_permissions()
@@ -3168,20 +3004,6 @@ class Api:
         return sshhosts.term_close(tid)
 
     # ------------------------------------------------------------------ 远程连接
-    def remote_send(self, cmd):
-        """阻塞直到组件回结果（pywebview 在独立线程里跑接口，不会卡界面）。"""
-        box, ev = {}, threading.Event()
-
-        def done(r):
-            box["r"] = r
-            ev.set()
-        self._agent.send(dict(cmd), done)
-        if not ev.wait(180):
-            return {"ok": False, "error": "远程组件没有响应"}
-        return box["r"]
-
-    def remote_busy(self):
-        return None
 
     def ssh_exe(self):
         if sys.platform != "win32":
@@ -3191,53 +3013,6 @@ class Api:
             if os.path.exists(p):
                 return p
         return None
-
-    def open_terminal(self, alias, path=""):
-        """在系统终端里 ssh 到这台主机；给了 path（文件树里当前的目录）就直接 cd 过去（只对 Linux/macOS 主机；Windows 主机的 shell 不确定，不动）。"""
-        ssh = self.ssh_exe()
-        if not ssh:
-            return {"ok": False, "error": "这台电脑没有装 Windows 自带的 OpenSSH 客户端。打开 设置 → 系统 → 可选功能 → 添加功能，搜索“OpenSSH 客户端”安装后再试。"}
-        try:
-            cd = ""
-            if path and path.startswith("/"):
-                try:
-                    if sshhosts.detect_os(sshhosts.exec_client(alias)) != "Windows":
-                        cd = "cd '%s' && exec $SHELL -l" % path.replace("'", "'" + chr(92) + "''")
-                except Exception:                              # noqa: BLE001  探测失败就只打开、不 cd
-                    cd = ""
-            if sys.platform == "win32":
-                if cd:
-                    subprocess.Popen('cmd.exe /k ""%s" -t %s "%s""' % (ssh, alias, cd), creationflags=0x00000010)
-                else:
-                    subprocess.Popen('cmd.exe /k ""%s" %s"' % (ssh, alias), creationflags=0x00000010)
-            elif sys.platform == "darwin":
-                import shlex
-                cmd_str = "%s -t %s %s" % (ssh, shlex.quote(alias), shlex.quote(cd)) if cd else ("%s %s" % (ssh, shlex.quote(alias)))
-                esc = cmd_str.replace("\\", "\\\\").replace('"', '\\"')
-                subprocess.Popen(["osascript", "-e", 'tell application "Terminal" to do script "%s"' % esc, "-e", 'tell application "Terminal" to activate'],
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            else:
-                ssh_args = [ssh] + (["-t", alias, cd] if cd else [alias])
-                term_cmd = None
-                for cand, flag in (
-                    ("x-terminal-emulator", "-e"),
-                    ("gnome-terminal", "--"),
-                    ("konsole", "-e"),
-                    ("xfce4-terminal", "-x"),
-                    ("kitty", ""),
-                    ("alacritty", "-e"),
-                    ("xterm", "-e"),
-                ):
-                    exe_path = shutil.which(cand)
-                    if exe_path:
-                        term_cmd = [exe_path, flag, *ssh_args] if flag else [exe_path, *ssh_args]
-                        break
-                if not term_cmd:
-                    return {"ok": False, "error": "未找到可用的 Linux 终端程序（如 gnome-terminal / konsole / xterm）"}
-                subprocess.Popen(term_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return {"ok": True}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
 
     # ------------------------------------------------------------------ 自动更新
     # ------------------------------------------------------------------ 设备安全（出口 IP / IP 质量 / DNS 泄露 / 可用性）
@@ -3259,34 +3034,12 @@ class Api:
     def devsec_dns(self):
         return self._dev(devsec.dns_leak)
 
-    def host_sync_status(self):
-        from majing.core import hostsync
-        return hostsync.status()
-
-    def host_sync_probe(self):
-        from majing.core import hostsync
-        try:
-            return {"ok": True, **hostsync.probe()}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
-    def host_sync_enable(self, password, confirm=None):
-        from majing.core import hostsync
-        try:
-            return hostsync.enable(password, confirm)
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
     def host_sync_now(self):
         from majing.core import hostsync
         try:
             return hostsync.sync_now()
         except Exception as e:
             return {"ok": False, "error": str(e)}
-
-    def host_sync_disable(self):
-        from majing.core import hostsync
-        return hostsync.disable()
 
     def devsec_fix(self, kind):
         """一键修复 DNS / WebRTC 泄露（改本机 Clash Verge 的配置，会先备份）。"""

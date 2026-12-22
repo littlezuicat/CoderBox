@@ -1,23 +1,17 @@
-import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded'
-import SettingsOutlined from '@mui/icons-material/SettingsOutlined'
-import StopRounded from '@mui/icons-material/StopRounded'
-import { Box, Button, Chip, Typography } from '@mui/material'
+import { Chip } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
-import { Switch } from '../components/base-switch'
-import { pageGrid, rounded, Row, Segment, StateChip } from '../components/common'
-import { EnhancedCard } from '../components/enhanced-card'
-import { FlowArrow, InputBox, OutFile, OutputBox } from '../components/flow'
+import { Segment, StateChip } from '../components/common'
+import { BarSwitch, FileFlow } from '../components/flow'
 import { human, useEvent, useSetting } from '../hooks'
 
 const RES = ['1080P', '2K', '4K', '6K']
 const WIDTH = [1920, 2560, 3840, 5760]
 
-// 输入队列：转完一个就从队列里清掉一个（成功的移到下面的输出区）；失败/取消的留在队列里，可以再转
-type Q = { path: string; name: string; size: number; state: 'idle' | 'wait' | 'run' | 'err' | 'cancel'; progress: number | null; info: string; meta: string }
-type R = { key: string; path: string; name: string; meta: string }
+// 一个文件从头到尾都在同一行；失败/取消的可以再转，转好的（done）点开始时跳过
+type Q = { path: string; name: string; size: number; state: 'idle' | 'wait' | 'run' | 'done' | 'err' | 'cancel'; progress: number | null; info: string; meta: string; out?: string }
 
 const chipOf = (s: Q['state'], p: number | null): StateChip =>
   s === 'run' ? { label: p != null ? `转换中 ${Math.round(p)}%` : '转换中', color: 'primary' } : s === 'err' ? { label: '失败', color: 'error' } : s === 'cancel' ? { label: '已取消', color: 'default' } : { label: '等待', color: 'default' }
@@ -25,11 +19,11 @@ const base = (p: string) => p.split(/[\\/]/).pop() || p
 
 export default function PptPage({ titleSlot, onBusyChange }: { titleSlot?: React.ReactNode; onBusyChange?: (busy: boolean) => void } = {}) {
   const [items, setItems] = useState<Q[]>([])
-  const [results, setResults] = useState<R[]>([])
   const [busy, setBusy] = useState(false)
   const [batch, setBatch] = useState({ n: 0, done: 0 })
   const [engine, setEngine] = useState<string | null | undefined>(undefined)
   const [status, setStatus] = useState('')
+  const [stopping, setStopping] = useState(false)
   const [res, setRes] = useSetting('ppt_res4k', 2)
   const [notes, setNotes] = useSetting('ppt_notes', true)
   const [autoOpen, setAutoOpen] = useSetting('ppt_auto_open', true)
@@ -47,8 +41,9 @@ export default function PptPage({ titleSlot, onBusyChange }: { titleSlot?: React
     if (!info.length) return setStatus('没有可以转换的演示文稿。')
     setStatus('')
     setItems((a) => {
-      const have = new Set(a.map((x) => x.path.toLowerCase()))
-      return [...a, ...info.filter((f: any) => !have.has(f.path.toLowerCase())).map((f: any): Q => ({ path: f.path, name: f.name, size: f.size, state: 'idle', progress: null, info: human(f.size), meta: '' }))]
+      const have = new Map(a.map((x) => [x.path.toLowerCase(), x]))
+      const again = new Set(info.map((f: any) => f.path.toLowerCase()).filter((k: string) => have.get(k)?.state === 'done'))      // 转好的又拖进来 = 再转一次
+      return [...a.map((x) => (again.has(x.path.toLowerCase()) ? { ...x, state: 'idle' as const, progress: null, meta: '', out: undefined } : x)), ...info.filter((f: any) => !have.has(f.path.toLowerCase())).map((f: any): Q => ({ path: f.path, name: f.name, size: f.size, state: 'idle', progress: null, info: human(f.size), meta: '' }))]
     })
   }
   useEvent('files:ppt', (paths: string[]) => add(paths))
@@ -58,57 +53,44 @@ export default function PptPage({ titleSlot, onBusyChange }: { titleSlot?: React
     if (d.state === 'run') patch(path, { state: 'run', progress: 0, meta: '正在转换…' })
     else if (d.state === 'done') {
       okRef.current += 1; lastOut.current = d.output
-      setItems((a) => a.filter((x) => x.path !== path))          // 转完一个，清掉一个
-      setResults((r) => [...r, { key: d.output, path: d.output, name: base(d.output), meta: `${d.pages} 页 · ${d.w}×${d.h}${d.warning ? ' · ' + d.warning : ''}` }])
+      patch(path, { state: 'done', progress: null, out: d.output, meta: `${d.pages} 页 · ${d.w}×${d.h}${d.warning ? ' · ' + d.warning : ''}` })
       setBatch((b) => ({ ...b, done: b.done + 1 }))
     } else if (d.state === 'err') { patch(path, { state: 'err', progress: null, meta: d.error }); setBatch((b) => ({ ...b, done: b.done + 1 })) }
     else { patch(path, { state: 'cancel', progress: null, meta: '已取消' }); setBatch((b) => ({ ...b, done: b.done + 1 })) }
   })
   useEvent('ppt:progress', (d: any) => { const path = batchRef.current[d.idx]; if (path) patch(path, { progress: (d.i * 100) / Math.max(1, d.n), meta: `正在导出第 ${d.i} / ${d.n} 页` }) })
   useEvent('ppt:done', () => {
-    setBusy(false)
+    setBusy(false); setStopping(false)
     setItems((a) => a.map((x) => (x.state === 'wait' ? { ...x, state: 'idle', meta: '' } : x)))        // 被停止后没轮到的，回到待转状态
-    setStatus(`转换结束：成功 ${okRef.current} 个，共 ${batchRef.current.length} 个。`)
+    setStatus(okRef.current === batchRef.current.length ? `${okRef.current} 个都转好了` : `转好 ${okRef.current} 个，${batchRef.current.length - okRef.current} 个没成功`)
     if (autoOpen && lastOut.current) api.reveal(lastOut.current)       // 转完自动打开文件所在位置
   })
 
+  const todo = items.filter((x) => x.state !== 'done')
   const start = async () => {
-    if (busy || !items.length) return          // 队列是空的就不能转
-    batchRef.current = items.map((x) => x.path); okRef.current = 0; lastOut.current = null
-    setBatch({ n: items.length, done: 0 })
-    setItems((a) => a.map((x) => ({ ...x, state: 'wait', progress: null, meta: '' })))
+    if (busy || !todo.length) return
+    batchRef.current = todo.map((x) => x.path); okRef.current = 0; lastOut.current = null
+    setBatch({ n: todo.length, done: 0 })
+    setItems((a) => a.map((x) => (x.state === 'done' ? x : { ...x, state: 'wait', progress: null, meta: '' })))
     setBusy(true); setStatus('')
     await api.ppt_start(batchRef.current, { width: WIDTH[res], jpeg: false, notes, skipHidden: true })
   }
 
-  // 下面的输出区只放转成功的，最新的在最上面（可以拖出去）；转换进度、失败原因都显示在上面的队列里
-  const outs: OutFile[] = [...results].reverse().map((r): OutFile => ({ key: r.key, chip: 'PPT', color: 'warning', name: r.name, meta: r.meta, state: { label: '完成', color: 'success' }, path: r.path }))
   const cur = items.find((x) => x.state === 'run')
   const percent = busy && batch.n ? ((batch.done + (cur ? (cur.progress || 0) / 100 : 0)) * 100) / batch.n : null
-  const arrowText = busy ? (cur ? `正在转换 ${Math.min(batch.done + 1, batch.n)} / ${batch.n}：${cur.name}` : '准备中…') : status
+  const text = busy ? stopping ? '正在停止…' : (cur ? `正在转换 ${Math.min(batch.done + 1, batch.n)} / ${batch.n}` : '准备中…') : status
 
   return (
     <BasePage contentStyle={{ height: '100%' }} title={titleSlot || 'PPT定图'} info="把每页变成高清图片装回 PPT，换电脑也不会乱版。" header={engine === undefined || engine ? null : <Chip color="warning" variant="outlined" label="没找到能打开 PPT 的软件" sx={{ fontWeight: 700 }} />}>
-      <Box sx={{ ...pageGrid, height: '100%', gridTemplateRows: 'minmax(0, 1fr)', alignItems: 'stretch' }}>
-        <Box sx={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
-          <InputBox title="拖入或点击选择 PPT" disabled={busy} files={items.map((x) => ({ key: x.path, chip: 'PPT', color: 'warning', name: x.name, meta: x.meta || x.info, state: x.state === 'idle' ? undefined : chipOf(x.state, x.progress), progress: x.state === 'run' ? x.progress : null }))}
-            onPick={async () => { const f = await api.pick_files('ppt'); if (f?.length) add(f) }} onClear={() => { setItems([]); setStatus('') }} onRemove={(i) => setItems((a) => a.filter((_, k) => k !== i))} />
-          <FlowArrow busy={busy} canStart={items.length > 0} onStart={start} text={arrowText} percent={percent} />
-          <OutputBox files={outs} disabled={busy} onClear={() => setResults([])} />
-        </Box>
-        <EnhancedCard title="输出设置" icon={<SettingsOutlined />}>
-          <Typography variant="caption" color="text.secondary" sx={{ mb: 0.6 }}>清晰度</Typography>
+      <FileFlow title="拖入或点击选择 PPT" startLabel="开始转换" busy={busy} text={text} percent={percent} pending={todo.length}
+        files={items.map((x) => ({ key: x.path, chip: 'PPT', color: 'warning', name: x.out ? base(x.out) : x.name, meta: x.meta || x.info, state: x.state === 'idle' ? undefined : chipOf(x.state, x.progress), progress: x.state === 'run' ? x.progress : null, done: x.state === 'done', out: x.out }))}
+        onPick={async () => { const f = await api.pick_files('ppt'); if (f?.length) add(f) }} onClear={() => { setItems([]); setStatus('') }} onRemove={(i) => { setItems((a) => a.filter((_, k) => k !== i)); setStatus('') }}
+        onStart={start} onStop={() => { api.ppt_stop(); setStopping(true) }}
+        settings={<>
           <Segment disabled={busy} value={res} options={RES} onChange={setRes} />
-          <Box sx={{ mt: 1.5 }}>
-            <Row label="保留演讲者备注"><Switch checked={notes} disabled={busy} onChange={(_, v) => setNotes(v)} /></Row>
-            <Row label="完成时打开位置"><Switch checked={autoOpen} disabled={busy} onChange={(_, v) => setAutoOpen(v)} /></Row>
-          </Box>
-          <Box sx={{ flex: 1, minHeight: 24 }} />
-          {busy
-            ? <Button variant="contained" color="error" size="large" startIcon={<StopRounded />} sx={rounded} onClick={() => { api.ppt_stop(); setStatus('正在停止（等当前这页导出完）…') }}>停止</Button>
-            : <Button variant="contained" size="large" disabled={!items.length} startIcon={<PlayArrowRounded />} sx={rounded} onClick={start}>开始转换</Button>}
-        </EnhancedCard>
-      </Box>
+          <BarSwitch label="保留备注" checked={notes} disabled={busy} onChange={setNotes} />
+          <BarSwitch label="转完打开位置" checked={autoOpen} disabled={busy} onChange={setAutoOpen} />
+        </>} />
     </BasePage>
   )
 }

@@ -34,16 +34,13 @@ import { buildTheme } from './theme'
 const SHOW_LIBRARY = false
 
 const NAV = [
-  { key: 'ssh', label: 'SSH管理', icon: <NavIcon k="ssh" />, Page: memo(SshPage), files: 'files:ssh' },
-  { key: 'files', label: '文件处理', icon: <NavIcon k="files" />, Page: memo(FilesPage), files: '' },
-  { key: 'security', label: '设备安全', icon: <NavIcon k="security" />, Page: memo(SecurityPage), files: '' },
+  { key: 'ssh', label: '主机', icon: <NavIcon k="ssh" />, Page: memo(SshPage), files: 'files:ssh' },
+  { key: 'files', label: '文件', icon: <NavIcon k="files" />, Page: memo(FilesPage), files: '' },
+  { key: 'security', label: '安全', icon: <NavIcon k="security" />, Page: memo(SecurityPage), files: '' },
   ...(SHOW_LIBRARY ? [{ key: 'library', label: '图书馆', icon: <NavIcon k="library" />, Page: memo(LibraryPage), files: '' }] : []),
-  { key: 'online', label: '在线工具', icon: <NavIcon k="online" />, Page: memo(OnlinePage), files: '' },
+  { key: 'online', label: '工具', icon: <NavIcon k="online" />, Page: memo(OnlinePage), files: '' },
   { key: 'settings', label: '设置', icon: <NavIcon k="settings" />, Page: memo(SettingsPage), files: '' },
 ]
-
-// 顶部栏里每项压成两个字，完整名字放在悬停提示里
-const SHORT: Record<string, string> = { files: '文件', ssh: '主机', security: '安全', library: '图书馆', online: '工具', settings: '设置' }
 
 export default function App() {
   const [ready, setReady] = useState(false)
@@ -432,10 +429,10 @@ export default function App() {
             ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *:not(.btns)': { WebkitAppRegion: 'no-drag' } } : {}) }}>
           <Logo dark={mode === 'dark'} height={17} style={{ display: 'block', marginRight: 12, flexShrink: 0 }} />
           {NAV.map((n, i) => (
-            <Box key={n.key} onClick={() => setPage(i)} title={n.label}
+            <Box key={n.key} onClick={() => setPage(i)}
               sx={({ palette: { mode: m, primary } }) => ({ display: 'flex', alignItems: 'center', gap: 0.6, px: 1.1, height: 28, borderRadius: 1.5, cursor: 'pointer', flexShrink: 0, whiteSpace: 'nowrap', fontSize: 13, fontWeight: 600, color: 'text.primary',
                 '& svg': { fontSize: 15 }, bgcolor: i === page ? alpha(primary.main, m === 'light' ? 0.1 : 0.25) : 'transparent', '&:hover': { bgcolor: i === page ? undefined : 'action.hover' } })}>
-              {n.icon}{SHORT[n.key] || n.label}
+              {n.icon}{n.label}
             </Box>
           ))}
           {!windowsPreview && (

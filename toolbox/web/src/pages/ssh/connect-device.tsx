@@ -1,18 +1,17 @@
 // 用码境设备 ID / 码境用户名连对方的电脑（在「添加主机」里用）：发申请等对方点「允许」，或直接输密码；连上后 SSH 和远程桌面一起就绪
-import CloseRounded from '@mui/icons-material/CloseRounded'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
-import { alpha, Alert, Box, Button, CircularProgress, Dialog, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, LinearProgress, TextField, Typography, useTheme } from '@mui/material'
+import { Alert, Box, Button, CircularProgress, Dialog, IconButton, InputAdornment, LinearProgress, TextField, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../bridge'
 import { rounded } from '../../components/common'
+import { useMorph } from '../../components/morph'
 import { notify } from '../../components/notice'
 import { useEvent } from '../../hooks'
 import { type Host } from './shared'
 import { parseShareTarget, parseSshCmd } from './parse'
 
 export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: boolean; hosts: Host[]; onSsh: (cmd: string) => void; onConnected: (h: Host, rdesk?: any) => void }) {
-  const dark = useTheme().palette.mode === 'dark'
   const [inputId, setInputId] = useState('')
   const [waitTarget, setWaitTarget] = useState('')
   const [waitPhase, setWaitPhase] = useState<'idle' | 'waiting' | 'connecting'>('idle')
@@ -30,7 +29,9 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
   const waitGenRef = useRef(0)
   const handledRef = useRef(false)
   const busy = waitPhase !== 'idle'
-
+  const shown = useRef({ target: '', phase: 'waiting' })       // 弹窗收起的那一瞬间还画着原来的内容，不闪
+  if (busy) shown.current = { target: waitTarget, phase: waitPhase }
+  const paperRef = useMorph(shown.current.phase)
 
   useEffect(() => {
     if (open) return
@@ -219,103 +220,51 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
       {!needLogin && ctlErr && <Alert severity="error" sx={{ borderRadius: 2, mt: 1.1 }}>{ctlErr}</Alert>}
     </Box>
   )
+  const waiting = shown.current.phase === 'waiting', who = shown.current.target
+  const usePw = !waitEndedMsg || !!ctlPw.trim()              // 被拒绝/超时后没填密码时，主按钮换成重新申请
   const dialog = (
-    <Dialog
-      open={waitPhase !== 'idle'}
-      onClose={() => { if (waitPhase === 'waiting') cancelWait() }}
-      PaperProps={{ sx: { borderRadius: 3, width: 410, maxWidth: 'calc(100vw - 32px)' } }}
-    >
-      <DialogTitle sx={{ fontWeight: 700, pb: 0.8, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Typography noWrap sx={{ fontWeight: 700, fontSize: 17 }}>
-          连接 {waitTarget}
+    <Dialog open={waitPhase !== 'idle'} onClose={() => { if (waitPhase === 'waiting') cancelWait() }} aria-labelledby="wait-title"
+      PaperProps={{ ref: paperRef, sx: { borderRadius: 3, width: 350, maxWidth: 'calc(100vw - 64px)', boxSizing: 'border-box', px: 2.5, pt: 2.8, pb: 2.4, m: 2 } }}>
+      <Typography id="wait-title" noWrap sx={{ textAlign: 'center', fontSize: 26, fontWeight: 700, lineHeight: 1.3, fontFamily: 'Consolas, Menlo, Monaco, monospace' }}>{/^\d{9}$/.test(who) ? who.replace(/(\d{3})(?=\d)/g, '$1 ') : who}</Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1, mt: 0.8, minHeight: 24 }}>
+        {waiting && !waitEndedMsg && <CircularProgress size={14} thickness={5} />}
+        <Typography sx={{ fontSize: 14, fontWeight: 600, textAlign: 'center', color: waiting && waitEndedMsg ? 'warning.main' : 'text.secondary' }}>
+          {waiting ? waitEndedMsg || '等待对方允许' : ctlProg?.text || '正在建立连接…'}
         </Typography>
-        <IconButton size="small" disabled={waitPhase === 'connecting'} onClick={cancelWait} sx={{ color: 'text.secondary' }}>
-          <CloseRounded fontSize="small" />
-        </IconButton>
-      </DialogTitle>
-      <DialogContent sx={{ pt: '6px !important', pb: 2.4 }}>
-        {waitPhase === 'waiting' ? (
-          <>
-            <Box sx={(th) => ({
-              display: 'flex', alignItems: 'center', gap: 1.3,
-              px: 1.8, py: 1.5, borderRadius: 2,
-              bgcolor: alpha(th.palette.primary.main, dark ? 0.1 : 0.06),
-            })}>
-              {!waitEndedMsg && <CircularProgress size={18} thickness={4.5} />}
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Typography sx={{ fontSize: 13.5, fontWeight: 600, color: waitEndedMsg ? 'warning.main' : 'text.primary' }}>
-                  {waitEndedMsg ? waitEndedMsg : '已发送连接申请，等待对方点击「允许」…'}
-                </Typography>
-              </Box>
-              {waitEndedMsg && (
-                <Button size="small" onClick={retryApproval} sx={{ ...rounded, flexShrink: 0, fontWeight: 600, textTransform: 'none' }}>
-                  重新申请
-                </Button>
-              )}
-            </Box>
-
-            <Divider sx={{ my: 2 }}>
-              <Typography variant="caption" color="text.secondary">或输入密码直接连接</Typography>
-            </Divider>
-
-            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-              <TextField
-                size="small"
-                fullWidth
-                autoFocus
-                placeholder="输入对方的临时密码"
-                type={ctlPwShow ? 'text' : 'password'}
-                autoComplete="new-password"
-                value={ctlPw}
-                onChange={(e) => { setCtlPw(e.target.value); setPwErr('') }}
-                disabled={pwBusy}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !pwBusy && ctlPw.trim()) submitConnectPassword() }}
-                sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
-                InputProps={{
-                  endAdornment: (
-                    <InputAdornment position="end">
-                      <IconButton size="small" tabIndex={-1} title={ctlPwShow ? '隐藏密码' : '显示密码'} onClick={() => setCtlPwShow((s) => !s)} edge="end">
-                        {ctlPwShow ? <VisibilityRounded sx={{ fontSize: 17 }} /> : <VisibilityOffRounded sx={{ fontSize: 17 }} />}
-                      </IconButton>
-                    </InputAdornment>
-                  ),
-                }}
-              />
-              <Button
-                variant="contained"
-                disabled={pwBusy || !ctlPw.trim()}
-                onClick={submitConnectPassword}
-                sx={{ ...rounded, height: 40, px: 2, whiteSpace: 'nowrap', flexShrink: 0, fontWeight: 700, textTransform: 'none' }}
-              >
-                {pwBusy ? '验证中…' : '密码直连'}
-              </Button>
-            </Box>
-            {pwErr && <Alert severity="error" sx={{ borderRadius: 2, mt: 1.2, py: 0.25 }}>{pwErr}</Alert>}
-
-            <Button
-              fullWidth
-              color="inherit"
-              disabled={pwBusy}
-              onClick={cancelWait}
-              sx={{ borderRadius: 2, mt: 1.8, color: 'text.secondary', textTransform: 'none' }}
-            >
-              取消
+      </Box>
+      {waiting ? (
+        <Box data-morph-in>
+          <TextField
+            fullWidth
+            autoFocus
+            label="或者输入临时密码"
+            type={ctlPwShow ? 'text' : 'password'}
+            autoComplete="new-password"
+            value={ctlPw}
+            onChange={(e) => { setCtlPw(e.target.value); setPwErr('') }}
+            disabled={pwBusy}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !pwBusy && ctlPw.trim()) submitConnectPassword() }}
+            inputProps={{ spellCheck: false, style: { fontFamily: 'Consolas, Menlo, Monaco, monospace', fontSize: 20, fontWeight: 600 } }}
+            sx={{ mt: 2.4, '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
+            InputProps={{
+              endAdornment: (
+                <InputAdornment position="end">
+                  <IconButton size="small" tabIndex={-1} title={ctlPwShow ? '隐藏密码' : '显示密码'} onClick={() => setCtlPwShow((s) => !s)} edge="end">
+                    {ctlPwShow ? <VisibilityRounded sx={{ fontSize: 17 }} /> : <VisibilityOffRounded sx={{ fontSize: 17 }} />}
+                  </IconButton>
+                </InputAdornment>
+              ),
+            }}
+          />
+          {pwErr && <Alert severity="error" sx={{ borderRadius: 2, mt: 1.2, py: 0.25 }}>{pwErr}</Alert>}
+          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1.2, mt: 2 }}>
+            <Button variant="outlined" color="inherit" disabled={pwBusy} onClick={cancelWait} sx={{ ...rounded, py: 0.8 }}>取消</Button>
+            <Button variant="contained" disabled={usePw && (pwBusy || !ctlPw.trim())} onClick={usePw ? submitConnectPassword : retryApproval} sx={{ ...rounded, py: 0.8 }}>
+              {usePw ? (pwBusy ? '验证中…' : '用密码连') : '重新申请'}
             </Button>
-          </>
-        ) : (
-          <Box sx={{ py: 1 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.8 }}>
-              <Typography variant="body2" sx={{ fontWeight: 600, color: 'text.primary' }}>
-                {ctlProg?.text || '正在建立连接…'}
-              </Typography>
-              <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'Consolas, monospace', ml: 1, flexShrink: 0 }}>
-                {ctlProg?.pct ?? 20}%
-              </Typography>
-            </Box>
-            <LinearProgress variant="determinate" value={ctlProg?.pct ?? 20} sx={{ borderRadius: 1, height: 6 }} />
           </Box>
-        )}
-      </DialogContent>
+        </Box>
+      ) : <LinearProgress variant="determinate" value={ctlProg?.pct ?? 20} sx={{ borderRadius: 1, height: 6, mt: 2.4, mb: 0.6 }} />}
     </Dialog>
   )
   return { form, dialog, busy, fill: setInputId, connect: doConnect, canConnect: !busy && !loginBusy && !!parsedTarget }

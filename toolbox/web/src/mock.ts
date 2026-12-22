@@ -8,6 +8,7 @@ export const previewExperiment = {
   folder: experimentFolder,
   file: experimentFolder + '/train.py',
 }
+if (new URLSearchParams(location.search).get('hosts') === '0') setTimeout(() => { S.hosts = [] })      // 看新用户首屏
 const windowsPreview = new URLSearchParams(location.search).get('preview') === 'windows'
 const terminalPrompts = new Map<string, string>()
 
@@ -221,7 +222,7 @@ export const mock: any = {
   history_clear: (kind: string) => { S.history = (S.history || []).filter((e: any) => e.kind !== kind); emitLocal('history:changed', {}); return true },
   reveal: () => true, start_drag: () => true,
   open_url: (u: string) => { window.open(u, '_blank'); return true },
-  file_info: (paths: string[], kind: string) => paths.filter((p) => kind === 'any' || (kind === 'ppt' ? /\.(pptx?|ppsx)$/i.test(p) : kind === 'pdf' ? /\.pdf$/i.test(p) : /\.(mp4|mp3|wav|png|jpg)$/i.test(p))).map((p) => ({ path: p, name: p.split(/[\\/]/).pop(), size: kind === 'pdf' ? 2_450_000 : 48_000_000, kind: kind === 'ppt' ? 'ppt' : kind === 'pdf' ? 'pdf' : kind === 'media' ? 'video' : 'file' })),
+  file_info: (paths: string[], kind: string) => paths.filter((p) => kind === 'any' || (kind === 'ppt' ? /\.(pptx?|ppsx)$/i.test(p) : kind === 'pdf' ? /\.pdf$/i.test(p) : /\.(mp4|mp3|wav|png|jpg)$/i.test(p))).map((p) => ({ path: p, name: p.split(/[\\/]/).pop(), size: kind === 'pdf' ? 2_450_000 : 48_000_000, kind: kind === 'ppt' ? 'ppt' : kind === 'pdf' ? 'pdf' : kind === 'media' ? (/\.(mp3|wav)$/i.test(p) ? 'audio' : /\.(png|jpg)$/i.test(p) ? 'image' : 'video') : 'file' })),
   busy_text: () => [],
   ppt_detect: () => 'Microsoft PowerPoint',
   ppt_start: async (files: any[]) => {
@@ -229,7 +230,7 @@ export const mock: any = {
       for (let i = 0; i < files.length; i++) {
         emitLocal('ppt:file', { idx: i, state: 'run' })
         for (let k = 1; k <= 10; k++) { await sleep(150); emitLocal('ppt:progress', { idx: i, i: k, n: 10 }) }
-        emitLocal('ppt:file', { idx: i, state: 'done', output: 'x', pages: 10, w: 3840, h: 2160 })
+        emitLocal('ppt:file', { idx: i, state: 'done', output: String(files[i]?.path || files[i]).replace(/\.\w+$/, '_定图.pptx'), pages: 10, w: 3840, h: 2160 })
       }
       emitLocal('ppt:done')
     })()
@@ -248,7 +249,7 @@ export const mock: any = {
       for (let i = 0; i < items.length; i++) {
         emitLocal('cv:file', { idx: i, state: 'run' })
         for (let k = 1; k <= 8; k++) { await sleep(120); emitLocal('cv:progress', { idx: i, f: k / 8, eta: 8 - k }) }
-        emitLocal('cv:file', { idx: i, state: 'done', output: 'x', size: 5_000_000 })
+        emitLocal('cv:file', { idx: i, state: 'done', output: String(items[i].path).replace(/\.\w+$/, '.' + items[i].target), size: 5_000_000 })
       }
       emitLocal('cv:done')
     })()
@@ -417,8 +418,8 @@ export const mock: any = {
   devsec_exit_ips: async () => { await sleep(500); return { ok: true, data: { cn: { ip: '203.0.113.8', source: 'ip138' }, cf: { ip: '198.51.100.7', loc: 'jp' }, claude: { ip: '198.51.100.7', loc: 'jp', ms: 180 } } } },
   devsec_geoip: async () => { await sleep(300); return { ok: true, data: { country: 'Japan', region: 'Tokyo', city: 'Tokyo', isp: 'Example ISP', country_code: 'jp' } } },
   devsec_risk: async () => { await sleep(900); return { ok: true, data: { countryCode: 'jp', country: 'Japan', region: 'Tokyo', city: 'Tokyo', timezone: 'Asia/Tokyo', trust_score: 72, isResidential: true, is_vpn: false, is_proxy: false, is_tor: false, is_crawler: false, is_abuser: false, asn: 64500, asOrganization: 'Example ISP' } } },
-  devsec_fix: async () => { await sleep(1200); return { ok: true, data: { msg: '已修复（演示）。', changed: true } } },
-  devsec_dns: async () => { await sleep(2500); return { ok: true, data: { servers: [], resolved: ['198.18.0.5'] } } },
+  devsec_fix: async () => { await sleep(1200); S.dnsFixed = true; return { ok: true, data: { msg: '已修复（演示）。', changed: true } } },
+  devsec_dns: async () => { await sleep(2500); return { ok: true, data: { servers: new URLSearchParams(location.search).get('leak') && !S.dnsFixed ? [{ ip: '203.0.113.53', isp: 'Example DNS', country_code: 'cn' }] : [], resolved: ['198.18.0.5'] } } },
   devsec_avail: async () => { await sleep(1200); return { ok: true, data: { sites: [{ name: 'claude.ai', ok: true, ms: 210 }, { name: 'anthropic.com', ok: true, ms: 320 }], status: 'none' } } },
   ssh_mv_paths: (_a: string, pairs: any[]) => { pairs.forEach(([x, y]: string[]) => { const a = vfsNorm(x), b = vfsNorm(y); for (const [k, v] of [...VFS.entries()]) if (k === a || k.startsWith(a + '/')) { VFS.delete(k); VFS.set(b + k.slice(a.length), v) } }); return { ok: true, count: pairs.length, pairs } },
   ssh_restore: (_a: string, pairs: any[]) => ({ ok: true, count: pairs.length }),
@@ -498,6 +499,7 @@ export const mock: any = {
   ssh_connect_share: async (code: string, alias = '', _pw = '') => {
     if (!S.acct) return { ok: false, need_login: true, error: '连别人的电脑要先登录码境账号。' }
     emitLocal('ssh:sharestep', { step: 'approve' }); await sleep(600)
+    if (/reject/.test(location.search) && !_pw) { await sleep(6000); return { ok: false, error: '对方拒绝了连接申请' } }      // 看等待/被拒绝的样子
     emitLocal('ssh:sharestep', { step: 'save' }); await sleep(200)
     emitLocal('ssh:sharestep', { step: 'key' }); await sleep(500)
     const al = alias.trim() || code

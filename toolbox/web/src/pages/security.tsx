@@ -5,20 +5,20 @@ import CancelRounded from '@mui/icons-material/CancelRounded'
 import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded'
 import DevicesOutlined from '@mui/icons-material/DevicesOutlined'
 import DnsOutlined from '@mui/icons-material/DnsOutlined'
+import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded'
 import HelpOutlineRounded from '@mui/icons-material/HelpOutlineRounded'
 import PublicRounded from '@mui/icons-material/PublicRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import RouterOutlined from '@mui/icons-material/RouterOutlined'
 import ShieldOutlined from '@mui/icons-material/ShieldOutlined'
 import WarningAmberRounded from '@mui/icons-material/WarningAmberRounded'
-import { Box, Button, Chip, CircularProgress, IconButton, LinearProgress, Tooltip, Typography } from '@mui/material'
+import { alpha, Box, Button, CircularProgress, Collapse, IconButton, LinearProgress, Tooltip, Typography } from '@mui/material'
 import type { ReactElement } from 'react'
 import { useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { rounded } from '../components/common'
-import { EnhancedCard } from '../components/enhanced-card'
 
 type St = 'idle' | 'run' | 'pass' | 'warn' | 'fail' | 'info' | 'unknown'      // idle = 还没检测（不自动检测，用户点“开始检测”才跑）
 type Item = { state: St; text: string; sub?: string }
@@ -109,7 +109,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 export default function SecurityPage({ active }: { active?: boolean }) {
   const [items, setItems] = useState<Record<string, Item>>(() => Object.fromEntries(ALL.map((k) => [k, { state: 'idle' as St, text: '' }])))
   const [runningKeys, setRunningKeys] = useState<GKey[]>([])
-  const [at, setAt] = useState<number | null>(null)
+  const [openKeys, setOpenKeys] = useState<GKey[]>([])
   const [fixing, setFixing] = useState<string | null>(null)
   const [fixMsg, setFixMsg] = useState<Record<string, { ok: boolean; text: string }>>({})
   const runningRef = useRef(new Set<GKey>())
@@ -239,7 +239,7 @@ export default function SecurityPage({ active }: { active?: boolean }) {
       api.log_js('error', `设备安全检测出错（${key}）：` + (e?.stack || e))
       const msg = e?.message === '检测超时' ? '检测超时，请重试' : '检测出错'
       setItems((m) => ({ ...m, ...Object.fromEntries(g.ids.filter((id) => m[id].state === 'run').map((id) => [id, { state: 'unknown' as St, text: msg }])) }))
-    } finally { clearTimeout(timer); runningRef.current.delete(key); syncRunning(); setAt(Date.now()) }
+    } finally { clearTimeout(timer); runningRef.current.delete(key); syncRunning() }
   }
   const runAll = async () => {
     if (runningRef.current.size) return
@@ -255,53 +255,91 @@ export default function SecurityPage({ active }: { active?: boolean }) {
     if (r?.ok) { await sleep(id === 'dns' ? 3500 : 2500); runGroup('leak') }
   }
 
-  // 不自动检测：检测会把出口 IP 发给第三方站点，等用户自己点“开始检测”（或某一项右上角的刷新）
+  // 不自动检测：检测会把出口 IP 发给第三方站点，等用户自己点“开始检测”（或某一组右边的刷新）
   const running = runningKeys.length > 0
   const vals = ALL.map((id) => items[id])
-  const idleAll = vals.every((v) => v.state === 'idle')
-  const count = (s: St) => vals.filter((v) => v.state === s).length
-  const pass = count('pass'), warn = count('warn'), fail = count('fail')
-  const allPass = pass === TOTAL
-  const tone = allPass ? 'success.main' : fail ? 'error.main' : warn ? 'warning.main' : 'text.primary'
+  const count = (s: St, ids = ALL) => ids.filter((id) => items[id].state === s).length
+  const idleAll = count('idle') === TOTAL
+  const warn = count('warn'), fail = count('fail'), unknown = count('unknown')
+  const [tone, verdict] = running ? ['primary', `正在检测 ${vals.filter((v) => v.state !== 'run').length} / ${TOTAL}`] as const
+    : idleAll ? ['primary', '还没检测'] as const
+    : fail ? ['error', `${fail} 项没通过${warn ? `，${warn} 项要留意` : ''}`] as const
+    : warn ? ['warning', `${warn} 项要留意`] as const
+    : unknown ? ['warning', `${unknown} 项没测出来`] as const
+    : count('idle') ? ['success', '测过的都正常'] as const : ['success', '全部正常'] as const
+  // 有问题的直接列出来（没通过的在前）；刚修复过的也留在这里显示结果
+  const issues = [...ALL.filter((id) => items[id].state === 'fail'), ...ALL.filter((id) => items[id].state === 'warn'), ...ALL.filter((id) => fixMsg[id] && !['fail', 'warn'].includes(items[id].state))]
+  const card = { borderRadius: 3, bgcolor: (th: any) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff') }
+  const summary = (g: typeof GROUPS[number]) => {
+    if (runningKeys.includes(g.key)) return '检测中…'
+    if (g.ids.every((id) => items[id].state === 'idle')) return '未检测'
+    const ok = count('pass', g.ids), bad = count('fail', g.ids) + count('warn', g.ids), un = count('unknown', g.ids)
+    if (g.key === 'exit' && ok === g.ids.length) return items.claude.text
+    return [bad && `${bad} 项有问题`, un && `${un} 项没测出来`, ok && `${ok} 项正常`].filter(Boolean).join('，')
+  }
 
   return (
-    <BasePage title="设备安全" info="检测时会把出口 IP 发给 ip.net.coffee。"
-      header={<Button variant="outlined" size="small" startIcon={<RefreshRounded />} sx={rounded} disabled={running} onClick={runAll}>{running ? '检测中…' : idleAll && !at ? '开始检测' : '重新检测'}</Button>}>
-      <EnhancedCard title="检测结果" icon={allPass ? <CheckCircleRounded color="success" /> : <ShieldOutlined />} action={at && !running ? <Typography variant="caption" color="text.secondary">{new Date(at).toLocaleTimeString('zh-CN', { hour12: false })} 完成</Typography> : null}>
-        <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.5, flexWrap: 'wrap' }}>
-          {idleAll && !running
-            ? <Typography sx={{ fontSize: 22, fontWeight: 700, color: 'text.secondary', lineHeight: 1.6 }}>尚未检测</Typography>
-            : <Typography sx={{ fontSize: 30, fontWeight: 800, color: tone, lineHeight: 1.2 }}>已通过 {pass} / {TOTAL}</Typography>}
-          {allPass && <Typography sx={{ fontWeight: 700, color: 'success.main' }}>全部通过</Typography>}
-          {warn > 0 && <Chip size="small" color="warning" variant="outlined" label={`${warn} 项注意`} sx={{ fontWeight: 700 }} />}
-          {fail > 0 && <Chip size="small" color="error" variant="outlined" label={`${fail} 项未通过`} sx={{ fontWeight: 700 }} />}
+    <BasePage title="设备安全" info="检测时会把出口 IP 发给 ip.net.coffee。">
+      <Box sx={{ ...card, position: 'relative', overflow: 'hidden', display: 'flex', alignItems: 'center', gap: 2, px: 2.6, py: 2.4 }}>
+        <Box sx={(th) => ({ width: 60, height: 60, borderRadius: '50%', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: `${tone}.main`, bgcolor: alpha(th.palette[tone].main, 0.13), '& svg': { fontSize: 32 } })}>
+          {running || idleAll ? <ShieldOutlined /> : tone === 'success' ? <CheckCircleRounded /> : tone === 'error' ? <CancelRounded /> : <WarningAmberRounded />}
         </Box>
-        {running && <LinearProgress variant="determinate" value={Math.max(4, (vals.filter((v) => v.state !== 'run').length * 100) / TOTAL)} sx={{ mt: 1.2, borderRadius: 2, '& .MuiLinearProgress-bar': { transition: 'transform .3s' } }} />}
-      </EnhancedCard>
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0,1fr)', md: 'repeat(2, minmax(0,1fr))' }, gap: 1.5, mt: 1.5, alignItems: 'start' }}>
-        {GROUPS.map((g) => {
-          const gRun = runningKeys.includes(g.key)
+        <Typography sx={{ flex: 1, minWidth: 0, fontSize: 24, fontWeight: 700, lineHeight: 1.3 }}>{verdict}</Typography>
+        <Button variant={idleAll ? 'contained' : 'outlined'} startIcon={<RefreshRounded />} sx={{ ...rounded, px: 2.6, py: 0.9 }} disabled={running} onClick={runAll}>{idleAll ? '开始检测' : '重新检测'}</Button>
+        {running && <LinearProgress variant="determinate" value={Math.max(4, (vals.filter((v) => v.state !== 'run').length * 100) / TOTAL)} sx={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, '& .MuiLinearProgress-bar': { transition: 'transform .3s' } }} />}
+      </Box>
+
+      {issues.length > 0 && (
+        <Box sx={{ ...card, mt: 1.5, px: 2.6, py: 0.6 }}>
+          {issues.map((id, i) => {
+            const it = items[id], fm = fixMsg[id]
+            return (
+              <Box key={id} sx={{ display: 'flex', alignItems: 'center', gap: 1.6, py: 1.5, borderTop: i ? 1 : 0, borderColor: 'divider' }}>
+                <Box sx={{ width: 24, display: 'flex', justifyContent: 'center', flexShrink: 0, '& svg': { fontSize: '24px !important' } }}>{ICON[it.state]}</Box>
+                <Box sx={{ flex: 1, minWidth: 0, userSelect: 'text' }}>
+                  <Typography sx={{ fontSize: 15, fontWeight: 700 }}>{LABEL[id]}<Box component="span" sx={{ ml: 1.2, fontSize: 14, fontWeight: 500, wordBreak: 'break-all', color: it.state === 'fail' ? 'error.main' : it.state === 'warn' ? 'warning.main' : 'text.secondary' }}>{it.state === 'run' ? '检测中…' : it.text}</Box></Typography>
+                  {it.sub && it.state !== 'run' && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', wordBreak: 'break-all' }}>{it.sub}</Typography>}
+                  {fm && it.state !== 'run' && <Typography variant="caption" color={fm.ok ? 'success.main' : 'error.main'} sx={{ display: 'block', wordBreak: 'break-all' }}>{fm.text}</Typography>}
+                </Box>
+                {(id === 'dns' || id === 'webrtc') && it.state === 'fail' && <Button variant="contained" sx={{ ...rounded, px: 2.4, flexShrink: 0 }} disabled={!!fixing} onClick={() => fix(id)}>{fixing === id ? '修复中…' : '修复'}</Button>}
+              </Box>
+            )
+          })}
+        </Box>
+      )}
+
+      <Box sx={{ ...card, mt: 1.5, px: 1.2, py: 0.6 }}>
+        {GROUPS.map((g, gi) => {
+          const gRun = runningKeys.includes(g.key), open = openKeys.includes(g.key)
+          const flip = () => setOpenKeys((k) => (open ? k.filter((x) => x !== g.key) : [...k, g.key]))
           return (
-            <EnhancedCard key={g.key} title={g.title} icon={g.icon}
-              action={<Tooltip title="重新检测这一项"><span><IconButton size="small" disabled={gRun} onClick={() => runGroup(g.key)}><RefreshRounded fontSize="small" /></IconButton></span></Tooltip>}>
-              {g.ids.map((id, i) => {
-                const it = items[id]
-                const canFix = (id === 'dns' || id === 'webrtc') && it.state === 'fail'
-                const fm = fixMsg[id]
-                return (
-                  <Box key={id} sx={{ display: 'grid', gridTemplateColumns: '26px 124px minmax(0,1fr)', alignItems: 'start', columnGap: 0.5, py: 0.9, borderTop: i ? 1 : 0, borderColor: 'divider' }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', height: 22, width: 26, contain: 'strict' }}>{ICON[it.state]}</Box>
-                    <Typography sx={{ fontSize: 13.5, fontWeight: 600, lineHeight: '22px' }} noWrap>{LABEL[id]}</Typography>
-                    <Box sx={{ minWidth: 0 }}>
-                      <Typography sx={{ fontSize: 13.5, lineHeight: '22px', userSelect: 'text', wordBreak: 'break-all' }} color={it.state === 'fail' ? 'error.main' : it.state === 'warn' ? 'warning.main' : it.state === 'idle' ? 'text.disabled' : 'text.primary'}>{it.state === 'run' ? '检测中…' : it.state === 'idle' ? '未检测' : it.text}</Typography>
-                      {it.sub && it.state !== 'run' && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.5, userSelect: 'text', wordBreak: 'break-all' }}>{it.sub}</Typography>}
-                      {canFix && <Button size="small" variant="contained" disableElevation sx={{ ...rounded, mt: 0.6 }} disabled={fixing === id} onClick={() => fix(id as 'dns' | 'webrtc')}>{fixing === id ? '修复中…' : '一键修复'}</Button>}
-                      {fm && it.state !== 'run' && <Typography variant="caption" color={fm.ok ? 'success.main' : 'error.main'} sx={{ display: 'block', lineHeight: 1.5, mt: 0.4, wordBreak: 'break-all' }}>{fm.text}</Typography>}
-                    </Box>
-                  </Box>
-                )
-              })}
-            </EnhancedCard>
+            <Box key={g.key} sx={{ borderTop: gi ? 1 : 0, borderColor: 'divider' }}>
+              <Box role="button" tabIndex={0} aria-expanded={open} onClick={flip} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); flip() } }}
+                sx={{ display: 'flex', alignItems: 'center', gap: 1.4, px: 1.4, height: 52, borderRadius: 2, cursor: 'pointer', userSelect: 'none', '&:hover': { bgcolor: 'action.hover' } }}>
+                <Box sx={{ display: 'flex', color: 'text.secondary', '& svg': { fontSize: 21 } }}>{g.icon}</Box>
+                <Typography sx={{ fontSize: 14.5, fontWeight: 600 }}>{g.title}</Typography>
+                <Typography noWrap sx={{ flex: 1, minWidth: 0, textAlign: 'right', fontSize: 13.5, color: 'text.secondary' }}>{summary(g)}</Typography>
+                <Tooltip title="重新检测这一组"><span><IconButton size="small" disabled={gRun} onClick={(e) => { e.stopPropagation(); runGroup(g.key) }}>{gRun ? <CircularProgress size={18} /> : <RefreshRounded fontSize="small" />}</IconButton></span></Tooltip>
+                <ExpandMoreRounded sx={{ fontSize: 22, color: 'text.secondary', transition: 'transform .18s', transform: open ? 'rotate(180deg)' : 'none' }} />
+              </Box>
+              <Collapse in={open} timeout={180} unmountOnExit>
+                <Box sx={{ px: 1.4, pb: 1.2 }}>
+                  {g.ids.map((id) => {
+                    const it = items[id]
+                    return (
+                      <Box key={id} sx={{ display: 'grid', gridTemplateColumns: '30px 124px minmax(0,1fr)', alignItems: 'start', columnGap: 0.5, py: 0.6 }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', height: 22 }}>{ICON[it.state]}</Box>
+                        <Typography sx={{ fontSize: 13.5, fontWeight: 600, lineHeight: '22px' }} noWrap>{LABEL[id]}</Typography>
+                        <Box sx={{ minWidth: 0 }}>
+                          <Typography sx={{ fontSize: 13.5, lineHeight: '22px', userSelect: 'text', wordBreak: 'break-all' }} color={it.state === 'fail' ? 'error.main' : it.state === 'warn' ? 'warning.main' : it.state === 'idle' ? 'text.disabled' : 'text.primary'}>{it.state === 'run' ? '检测中…' : it.state === 'idle' ? '未检测' : it.text}</Typography>
+                          {it.sub && it.state !== 'run' && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.5, userSelect: 'text', wordBreak: 'break-all' }}>{it.sub}</Typography>}
+                        </Box>
+                      </Box>
+                    )
+                  })}
+                </Box>
+              </Collapse>
+            </Box>
           )
         })}
       </Box>

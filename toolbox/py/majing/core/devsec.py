@@ -4,7 +4,7 @@
   · 出口 IP：1.1.1.1/cdn-cgi/trace（Cloudflare 出口）、claude.ai/cdn-cgi/trace（Claude 出口）、ip138 / ip.cn（国内出口）
   · IP 信息：ip.net.coffee/api/geoip/<ip>（归属地）、/api/iprisk/<ip>（信任评分、住宅/机房、VPN/代理/Tor/爬虫/滥用…）
   · DNS 泄露：解析 <随机令牌>-N.d.ip.net.coffee（它家的权威 DNS 会记下是哪个递归 DNS 来问的），再查 /api/dns/result/<令牌>
-  · 可用性：claude.ai、anthropic.com 的 trace 延迟，/claude/status.json 的服务状态
+  · 可用性：claude.ai、api.anthropic.com 的 trace 延迟，/claude/status.json 的服务状态
 网络请求都从本机发出，走系统代理/TUN，和浏览器看到的一致。会把本机的出口 IP、随机令牌发给 ip.net.coffee（第三方站点）。"""
 import ipaddress
 import logging
@@ -116,17 +116,37 @@ def dns_leak():
     return {"servers": out, "resolved": resolved}
 
 
-def avail():
-    """claude.ai / anthropic.com 能不能连上、延迟多少，以及 Claude 服务状态（来自 ip.net.coffee 的 status.json）。"""
-    res = {"sites": [], "status": None}
-    for name, url in (("claude.ai", "https://claude.ai/cdn-cgi/trace"), ("anthropic.com", "https://www.anthropic.com/cdn-cgi/trace")):
+# 测 Claude 真正在用的两个地址。不要测 www.anthropic.com：那只是官网首页，有的代理线路会单独掐断它（握手时 SSLEOFError），
+# 而 claude.ai 和接口都正常，拿它判“不可访问”会误导人（2026-12-22 用户遇到）。
+SITES = (("claude.ai", "https://claude.ai/cdn-cgi/trace"), ("api.anthropic.com", "https://api.anthropic.com/cdn-cgi/trace"))
+
+
+def _site(name, url):
+    """能连上就算可访问。经代理时握手偶尔要五六秒、也会偶发断开，所以失败了再试一次才下结论。"""
+    for attempt in (1, 2):
         try:
-            res["sites"].append({"name": name, "ok": True, "ms": _trace(url, 6)["ms"]})
+            return {"name": name, "ok": True, "ms": _trace(url, 8)["ms"]}
         except Exception as e:                           # noqa: BLE001
-            log.info("%s 不可访问：%s", name, e)
-            res["sites"].append({"name": name, "ok": False, "ms": -1})
-    try:
-        res["status"] = _get(API + "/claude/status.json", 5).json().get("overall_indicator") or "none"
-    except Exception:                                    # noqa: BLE001
-        res["status"] = None
+            log.info("%s 不可访问（第 %d 次）：%s", name, attempt, e)
+    return {"name": name, "ok": False, "ms": -1}
+
+
+def avail():
+    """claude.ai / api.anthropic.com 能不能连上、延迟多少，以及 Claude 服务状态（来自 ip.net.coffee 的 status.json）。并行取。"""
+    res = {"sites": [None] * len(SITES), "status": None}
+
+    def site(i):
+        res["sites"][i] = _site(*SITES[i])
+
+    def status():
+        try:
+            res["status"] = _get(API + "/claude/status.json", 5).json().get("overall_indicator") or "none"
+        except Exception as e:                           # noqa: BLE001
+            log.info("取 Claude 服务状态失败：%s", e)
+
+    ths = [threading.Thread(target=site, args=(i,), daemon=True) for i in range(len(SITES))] + [threading.Thread(target=status, daemon=True)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join()
     return res

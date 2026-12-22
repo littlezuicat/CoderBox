@@ -241,7 +241,7 @@ def cmd_security_check(ctx, a):
     try:
         av = devsec.avail()
         for s in av["sites"]:
-            add("服务可用性", "site_" + s["name"].split(".")[0], s["name"], "pass" if s["ok"] else "fail", ("可访问 · %d ms%s" % (s["ms"], "（较慢）" if s["ms"] >= 500 else "")) if s["ok"] else "不可访问")
+            add("服务可用性", "site_claude" if s["name"] == "claude.ai" else "site_anthropic", s["name"], "pass" if s["ok"] else "fail", ("可访问 · %d ms%s" % (s["ms"], "（较慢）" if s["ms"] >= 500 else "")) if s["ok"] else "不可访问")
         st = av.get("status")
         m = {"none": ("pass", "全部服务正常"), "minor": ("warn", "轻微故障"), "major": ("fail", "重大故障"), "critical": ("fail", "严重故障"), "maintenance": ("warn", "维护中")}
         add("服务可用性", "status", "Claude 服务状态", *(m.get(st, ("warn", "服务异常")) if st else ("unknown", "未知")))

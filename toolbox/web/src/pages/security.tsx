@@ -34,7 +34,7 @@ const LABEL: Record<string, string> = {
   cn: '国内出口', cf: 'Cloudflare 出口', claude: 'Claude 出口',
   trust: '信任评分', region: '所在地区', kind: 'IP 类型', vpn: 'VPN', proxy: '代理', tor: 'Tor', crawler: '爬虫标记', abuse: '滥用记录',
   dns: 'DNS 泄露', webrtc: 'WebRTC 泄露',
-  site_claude: 'claude.ai', site_anthropic: 'anthropic.com', status: 'Claude 服务状态',
+  site_claude: 'claude.ai', site_anthropic: 'api.anthropic.com', status: 'Claude 服务状态',
   tz: '时区', lang: '语言', cookie: 'Cookie',
 }
 const ALL = GROUPS.flatMap((g) => g.ids)

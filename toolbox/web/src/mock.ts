@@ -445,7 +445,7 @@ export const mock: any = {
     approved: [], pending: [], sessions: [],
   },
   share_open: () => {
-    S.share = { ...mock.share_info(), sharing: true, share_until: Date.now() / 1000 + ((window as any).__mockShareSecs || 3600), temp_pw: 'k7M9pQ' }
+    S.share = { ...mock.share_info(), sharing: true, share_until: Date.now() / 1000 + ((window as any).__mockShareSecs || 3600), temp_pw: '483920' }
     clearTimeout(S.shareT)
     S.shareT = setTimeout(() => mock.share_close(), (S.share.share_until - Date.now() / 1000) * 1000)
     setTimeout(() => emitLocal('share:state', S.share), 20)
@@ -454,13 +454,6 @@ export const mock: any = {
   share_close: () => {
     clearTimeout(S.shareT)
     S.share = { ...mock.share_info(), sharing: false, share_until: 0, temp_pw: '', approved: [], pending: [], sessions: [] }
-    setTimeout(() => emitLocal('share:state', S.share), 20)
-    return { ok: true, ...S.share }
-  },
-  share_reset_password: () => {
-    const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-    S.tempPw = Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join('')
-    S.share = { ...(S.share || mock.share_info()), temp_pw: S.tempPw }
     setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },

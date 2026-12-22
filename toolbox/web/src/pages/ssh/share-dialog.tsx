@@ -1,14 +1,16 @@
-// 显示器图标点开的对话框：让别人连这台电脑。平时是关的，点「开始共享」才有临时密码，一小时后密码作废、别人全部断开。去连别人在「添加主机」里（connect-device.tsx）
+// 显示器图标点开的对话框：让别人连这台电脑。先是一个小确认窗，点「开始共享」后变形展开成面板，这时才有临时密码，一小时后密码作废、别人全部断开。去连别人在「添加主机」里（connect-device.tsx）
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
+import StopCircleRounded from '@mui/icons-material/StopCircleRounded'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
-import { alpha, Alert, Avatar, Badge, Box, Button, Dialog, DialogContent, DialogTitle, Divider, IconButton, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Alert, Avatar, Badge, Box, Button, Dialog, IconButton, Tooltip, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../bridge'
 import { rounded } from '../../components/common'
+import { useMorph } from '../../components/morph'
 import { notify } from '../../components/notice'
 import { groupSessions } from '../../components/share-people'
 
@@ -50,8 +52,39 @@ function ShareUsers({ st }: { st: any }) {
   )
 }
 
+const ASK_W = 320, PANEL_W = 520
+
+// 一格号码：三位一组隔开好念（靠间距，不插空格，选中复制出来还是连着的）
+function Cell({ label, value, empty, hidden, warn, children }: { label: string; value: string; empty: string; hidden?: boolean; warn?: boolean; children?: React.ReactNode }) {
+  const groups = (hidden ? value.replace(/./g, '•') : value).match(/.{1,3}/g)
+  return (
+    <Box sx={(th) => ({ minWidth: 0, pl: 2.2, pr: 1.1, pt: 1.2, pb: 2.2, borderRadius: 2.5, bgcolor: alpha(th.palette.text.primary, th.palette.mode === 'dark' ? 0.06 : 0.04) })}>
+      <Box sx={{ display: 'flex', alignItems: 'center', minHeight: 30, mb: 0.8 }}>
+        <Typography sx={{ flex: 1, fontSize: 12.5, fontWeight: 600, color: 'text.secondary' }}>{label}</Typography>
+        {children}
+      </Box>
+      <Box sx={{ display: 'flex', alignItems: 'center', height: 34 }}>
+        {groups ? (
+          <Typography sx={{ whiteSpace: 'nowrap', fontSize: 28, fontWeight: 700, lineHeight: 1.2, fontFamily: 'Consolas, Menlo, Monaco, monospace', userSelect: hidden ? 'none' : 'all' }}>
+            {groups.map((g, i) => <Box key={i} component="span" sx={{ ml: i ? '.38em' : 0 }}>{g}</Box>)}
+          </Typography>
+        ) : <Typography noWrap sx={{ fontSize: 14, fontWeight: 600, color: warn ? 'warning.main' : 'text.secondary' }}>{empty}</Typography>}
+      </Box>
+    </Box>
+  )
+}
+
+function CopyButton({ done, what, onClick }: { done: boolean; what: string; onClick: () => void }) {
+  return (
+    <Tooltip title={done ? '已复制' : `复制${what}`}>
+      <IconButton size="small" onClick={onClick} sx={{ color: done ? 'success.main' : 'text.secondary', p: 0.5 }}>
+        {done ? <CheckRounded sx={{ fontSize: 17 }} /> : <ContentCopyOutlined sx={{ fontSize: 16 }} />}
+      </IconButton>
+    </Tooltip>
+  )
+}
+
 export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onClose: () => void }) {
-  const dark = useTheme().palette.mode === 'dark'
   const [showHostPw, setShowHostPw] = useState(true)
   const [copiedKey, setCopiedKey] = useState<'' | 'id' | 'pw'>('')
   const copyTimerRef = useRef<number | null>(null)
@@ -70,7 +103,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
     setBusy(true)
     try {
       const r = await (sharing ? api.share_close() : api.share_open())
-      if (!r?.ok) notify(r?.error || (sharing ? '没能停止共享' : '没能开始共享'))
+      if (!r?.ok) notify(r?.error || (sharing ? '没能结束共享' : '没能开始共享'))
     } finally { setBusy(false) }
   }
 
@@ -93,122 +126,70 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
   const pub = st.public as { host: string; port: number; user: string; code?: string; username?: string } | undefined
   const uidCode = pub?.code || pub?.user || st.device_id || st.device_code || ''
   const tempPw: string = st.temp_pw || ''
-  return (
-      <Dialog open={open} onClose={onClose} PaperProps={{ sx: { borderRadius: 3, width: 520, maxWidth: 'calc(100vw - 32px)' } }}>
-        <DialogTitle sx={{ fontWeight: 700, pb: 1, pt: 2, px: 2.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <span>让别人连这台电脑</span>
-            {sharing && <Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'success.main' }} />}
-          </Box>
-          <IconButton size="small" onClick={onClose} sx={{ color: 'text.secondary' }}>
-            <CloseRounded fontSize="small" />
-          </IconButton>
-        </DialogTitle>
-        <DialogContent sx={{ pt: '4px !important', px: 2.5, pb: 2.6 }}>
-          {!sharing ? (
-            <Box sx={{ textAlign: 'center', py: 1.5 }}>
-              <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.8 }}>
-                一小时后自动结束，别人全部断开
-              </Typography>
-              <Button variant="contained" disabled={busy || !st.on} onClick={toggle} sx={{ ...rounded, mt: 2, px: 4, fontWeight: 700 }}>开始共享</Button>
-            </Box>
-          ) : (<>
-          <Box sx={(th) => ({
-            display: 'grid',
-            gridTemplateColumns: '1fr auto 1fr',
-            alignItems: 'center',
-            gap: 2,
-            px: 2,
-            py: 1.6,
-            borderRadius: 2.5,
-            bgcolor: alpha(th.palette.text.primary, dark ? 0.05 : 0.032),
-            border: 1,
-            borderColor: 'divider',
-          })}>
-            {/* 左列：设备 ID */}
-            <Box sx={{ minWidth: 0 }}>
-              <Typography sx={{ fontSize: 12, fontWeight: 600, color: 'text.secondary', mb: 0.6 }}>
-                设备 ID
-              </Typography>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6 }}>
-                <Typography sx={{
-                  fontSize: 21, fontWeight: 800, letterSpacing: 0.8, lineHeight: 1.2,
-                  fontFamily: 'Menlo, Monaco, Consolas, monospace', userSelect: 'all',
-                  color: 'text.primary',
-                }}>
-                  {uidCode || '获取中…'}
-                </Typography>
-                {uidCode && (
-                  <Tooltip title={copiedKey === 'id' ? '已复制' : '复制设备 ID'}>
-                    <IconButton size="small" onClick={() => copyText('id', uidCode)} sx={{ color: copiedKey === 'id' ? 'success.main' : 'text.secondary' }}>
-                      {copiedKey === 'id' ? <CheckRounded sx={{ fontSize: 17 }} /> : <ContentCopyOutlined sx={{ fontSize: 16 }} />}
-                    </IconButton>
-                  </Tooltip>
-                )}
-              </Box>
-            </Box>
+  const paperRef = useMorph(sharing, true)
+  const ask = (
+    <Box key="ask" sx={{ width: `min(${ASK_W}px, calc(100vw - 64px))`, boxSizing: 'border-box', px: 2.5, pt: 2.2, pb: 2.2 }}>
+      <Typography id="share-title" data-morph-in sx={{ fontSize: 17, fontWeight: 700 }}>让别人连这台电脑？</Typography>
+      <Typography data-morph-in variant="body2" sx={{ mt: 0.8, lineHeight: 1.75, opacity: 0.8 }}>
+        对方能看到你的屏幕、操作鼠标键盘，也能打开和修改你的文件。只让信得过的人连。
+      </Typography>
+      <Box data-morph-in sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1.2, mt: 1.8 }}>
+        <Button variant="outlined" color="inherit" onClick={onClose} sx={{ ...rounded, py: 0.8 }}>取消</Button>
+        <Button variant="contained" disabled={busy || !st.on} onClick={toggle} sx={{ ...rounded, py: 0.8, fontWeight: 700 }}>开始共享</Button>
+      </Box>
+    </Box>
+  )
+  const panel = (
+    <Box key="panel" sx={{ width: `min(${PANEL_W}px, calc(100vw - 64px))`, boxSizing: 'border-box', px: 3, pt: 2.6, pb: 3 }}>
+      <Box data-morph-in sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2.4 }}>
+        <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'success.main', flexShrink: 0 }} />
+        <Typography id="share-title" sx={{ fontSize: 18, fontWeight: 700, flex: 1 }}>正在共享这台电脑</Typography>
+        <Typography variant="body2" color="text.secondary">
+          <Box component="span" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: left < 300 ? 'warning.main' : 'text.primary' }}>{String(Math.floor(left / 60)).padStart(2, '0')}:{String(left % 60).padStart(2, '0')}</Box> 后断开
+        </Typography>
+        <IconButton size="small" title="关闭窗口" onClick={onClose} sx={{ color: 'text.secondary', mr: -0.8 }}><CloseRounded fontSize="small" /></IconButton>
+      </Box>
 
-            <Divider orientation="vertical" flexItem sx={{ my: 0.3 }} />
+      <Box data-morph-in sx={{ display: 'grid', gridTemplateColumns: '1.18fr 1fr', gap: 1.5 }}>
+        <Cell label="码境设备 ID" value={uidCode} empty="获取中…">
+          {uidCode && <CopyButton done={copiedKey === 'id'} what="码境设备 ID" onClick={() => copyText('id', uidCode)} />}
+        </Cell>
+        {st.pw_locked ? (
+          <Cell label="临时密码" value="" empty="试错太多，已停用" warn />
+        ) : (
+          <Cell label="临时密码" value={tempPw} hidden={!showHostPw} empty="------">
+            <Tooltip title={showHostPw ? '隐藏密码' : '显示密码'}>
+              <IconButton size="small" onClick={() => setShowHostPw((v) => !v)} sx={{ color: 'text.secondary', p: 0.5 }}>
+                {showHostPw ? <VisibilityRounded sx={{ fontSize: 17 }} /> : <VisibilityOffRounded sx={{ fontSize: 17 }} />}
+              </IconButton>
+            </Tooltip>
+            {tempPw && <CopyButton done={copiedKey === 'pw'} what="密码" onClick={() => copyText('pw', tempPw)} />}
+          </Cell>
+        )}
+      </Box>
 
-            {/* 右列：临时密码 */}
-            <Box sx={{ minWidth: 0 }}>
-              <Typography sx={{ fontSize: 12, fontWeight: 600, color: 'text.secondary', mb: 0.6 }}>临时密码</Typography>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.3 }}>
-                <Typography noWrap sx={{
-                  fontSize: 21, fontWeight: 800, letterSpacing: 0.8, lineHeight: 1.2,
-                  fontFamily: 'Menlo, Monaco, Consolas, monospace',
-                  userSelect: showHostPw && tempPw ? 'all' : 'none',
-                  color: 'text.primary', mr: 0.3, minWidth: 0,
-                }}>
-                  {showHostPw ? (tempPw || '------') : '••••••'}
-                </Typography>
-                <Tooltip title={showHostPw ? '隐藏密码' : '查看密码'}>
-                  <IconButton size="small" onClick={() => setShowHostPw((v) => !v)} sx={{ color: 'text.secondary', p: 0.5 }}>
-                    {showHostPw ? <VisibilityRounded sx={{ fontSize: 16 }} /> : <VisibilityOffRounded sx={{ fontSize: 16 }} />}
-                  </IconButton>
-                </Tooltip>
-                <Tooltip title="换一个密码">
-                  <IconButton size="small" onClick={() => api.share_reset_password()} sx={{ color: 'text.secondary', p: 0.5 }}>
-                    <RefreshRounded sx={{ fontSize: 16 }} />
-                  </IconButton>
-                </Tooltip>
-                {tempPw && (
-                  <Tooltip title={copiedKey === 'pw' ? '已复制' : '复制密码'}>
-                    <IconButton size="small" onClick={() => copyText('pw', tempPw)} sx={{ color: copiedKey === 'pw' ? 'success.main' : 'text.secondary', p: 0.5 }}>
-                      {copiedKey === 'pw' ? <CheckRounded sx={{ fontSize: 16 }} /> : <ContentCopyOutlined sx={{ fontSize: 15 }} />}
-                    </IconButton>
-                  </Tooltip>
-                )}
-              </Box>
-            </Box>
-          </Box>
-
-          <Box sx={{ display: 'flex', alignItems: 'center', mt: 1.4 }}>
-            <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
-              <Box component="span" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: left < 300 ? 'warning.main' : 'text.primary' }}>{String(Math.floor(left / 60)).padStart(2, '0')}:{String(left % 60).padStart(2, '0')}</Box> 后自动断开
+      {!pub && st.tunnel_error && (
+        <Typography variant="caption" color="warning.main" component="div" sx={{ mt: 1 }}>{st.tunnel_error}</Typography>
+      )}
+      {macPerms?.supported && (!macPerms.screen || !macPerms.accessibility) && (
+        <Alert severity="warning" sx={{ borderRadius: 2, mt: 1.2, py: 0.4, '& .MuiAlert-message': { width: '100%' } }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.6 }}>
+            <Typography variant="caption" sx={{ flex: 1, minWidth: 160 }}>
+              macOS 远程桌面被控需授予{!macPerms.screen ? '「屏幕录制」' : ''}{!macPerms.screen && !macPerms.accessibility ? '和' : ''}{!macPerms.accessibility ? '「辅助功能」' : ''}权限
             </Typography>
-            <Button size="small" color="error" disabled={busy} onClick={toggle} sx={{ ...rounded, py: 0.2 }}>停止共享</Button>
+            {!macPerms.screen && <Button size="small" color="inherit" sx={{ py: 0, fontWeight: 700 }} onClick={() => api.rdesk_open_mac_privacy('screen')}>屏幕录制</Button>}
+            {!macPerms.accessibility && <Button size="small" color="inherit" sx={{ py: 0, fontWeight: 700 }} onClick={() => api.rdesk_open_mac_privacy('accessibility')}>辅助功能</Button>}
+            <IconButton size="small" title="重新检测权限" onClick={() => api.rdesk_mac_perms().then((p: any) => p && setMacPerms(p))}><RefreshRounded sx={{ fontSize: 15 }} /></IconButton>
           </Box>
-          </>)}
-
-          {sharing && !pub && st.tunnel_error && (
-            <Typography variant="caption" color="warning.main" component="div" sx={{ mt: 0.7 }}>{st.tunnel_error}</Typography>
-          )}
-          {macPerms?.supported && (!macPerms.screen || !macPerms.accessibility) && (
-            <Alert severity="warning" sx={{ borderRadius: 2, mt: 1, py: 0.4, '& .MuiAlert-message': { width: '100%' } }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.6 }}>
-                <Typography variant="caption" sx={{ flex: 1, minWidth: 160 }}>
-                  macOS 远程桌面被控需授予{!macPerms.screen ? '「屏幕录制」' : ''}{!macPerms.screen && !macPerms.accessibility ? '和' : ''}{!macPerms.accessibility ? '「辅助功能」' : ''}权限
-                </Typography>
-                {!macPerms.screen && <Button size="small" color="inherit" sx={{ py: 0, fontWeight: 700 }} onClick={() => api.rdesk_open_mac_privacy('screen')}>屏幕录制</Button>}
-                {!macPerms.accessibility && <Button size="small" color="inherit" sx={{ py: 0, fontWeight: 700 }} onClick={() => api.rdesk_open_mac_privacy('accessibility')}>辅助功能</Button>}
-                <IconButton size="small" title="重新检测权限" onClick={() => api.rdesk_mac_perms().then((p: any) => p && setMacPerms(p))}><RefreshRounded sx={{ fontSize: 15 }} /></IconButton>
-              </Box>
-            </Alert>
-          )}
-
-          <ShareUsers st={st} />
-        </DialogContent>
-      </Dialog>
+        </Alert>
+      )}
+      <ShareUsers st={st} />
+      <Button data-morph-in fullWidth variant="contained" color="error" disabled={busy} onClick={toggle} startIcon={<StopCircleRounded />} sx={{ ...rounded, mt: 2.2, py: 1.1, fontWeight: 700, fontSize: 15 }}>结束共享</Button>
+    </Box>
+  )
+  return (
+    <Dialog open={open} onClose={onClose} aria-labelledby="share-title" PaperProps={{ ref: paperRef, sx: { borderRadius: 3, maxWidth: 'none', alignItems: 'center', '& > *': { flexShrink: 0 } } }}>
+      {sharing ? panel : ask}
+    </Dialog>
   )
 }

@@ -20,6 +20,8 @@ import type { HostManage } from './host-manage'
 import type { Chk } from './use-host-check'
 import type { Desktop } from './use-desktop'
 
+const RELAY = 'code.zuicat.cn'          // 码境公网中转。同账号设备连上的是它才算慢；借内网里的主机转的不算
+
 export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people, sharing, refreshing, desk, manage: m, onChoose, onEdit, onAdd, onShare, onRefresh, onCollapse }: {
   hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: ReturnType<typeof useGpu>['samples']; active: boolean; preview: boolean; people: number; sharing: boolean; refreshing: boolean; desk: Desktop; manage: HostManage
   onChoose: (alias: string) => void; onEdit: (h: Host) => void; onAdd: () => void; onShare: () => void; onRefresh: () => void; onCollapse: () => void
@@ -112,7 +114,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                         </Box>
                       </Tooltip>
                     ) : (
-                      <Tooltip title={!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}>
+                      <Tooltip title={!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? '公网中转' : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}>
                         <Box sx={{ width: 9, height: 9, borderRadius: '50%', flexShrink: 0, mr: 0.8, bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled', opacity: c?.st === 'bad' ? 0.55 : 1, animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } } }} />
                       </Tooltip>
                     )}
@@ -147,8 +149,8 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                             </Box>
                           </Tooltip>
                         )}
-                        {c?.st === 'ok' && !c.internal && h.auto && (
-                          <Tooltip title="当前连接质量差，请让设备保持在同一局域网（公网中转已限速 1 Mbps）">
+                        {c?.st === 'ok' && c.addr?.host === RELAY && h.auto && (
+                          <Tooltip title="正在走公网中转，限速 1 Mbps">
                             <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', px: 0.7, borderRadius: 1, color: 'warning.main', bgcolor: 'action.hover', lineHeight: 1.6, flexShrink: 0, cursor: 'default' }}>
                               <ErrorOutline sx={{ fontSize: 13 }} />
                             </Box>

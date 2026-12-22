@@ -377,6 +377,11 @@ def _jump_channel(p, host, port, timeout):
             jc = exec_client(jump)
         except Exception as e:                                   # noqa: BLE001
             raise JumpError("连不上跳板主机“%s”：%s" % (jump, e))
+        if p.get("dial_back"):                                   # 同账号设备借道：先让跳板从内网连回来，不行再走普通转发
+            from majing.core import devsame
+            s = devsame.dial_back(jc, jump, host, port)
+            if s is not None:
+                return s
         try:
             return jc.get_transport().open_channel("direct-tcpip", (host, port), ("127.0.0.1", 0), timeout=timeout)
         except Exception as e:                                   # noqa: BLE001

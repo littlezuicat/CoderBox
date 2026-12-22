@@ -203,7 +203,7 @@ def _norm_addrs(addrs):
 
 def _at(p, a):
     """连接参数换成地址 a（地址自带用户名时用它的）。"""
-    return {**p, "host": a["host"], "port": a["port"], **({"user": a["user"]} if a.get("user") else {}), **({"jump": a["via"]} if "via" in a else {})}
+    return {**p, "host": a["host"], "port": a["port"], **({"user": a["user"]} if a.get("user") else {}), **({"jump": a["via"], "dial_back": bool(a["via"])} if "via" in a else {})}
 
 
 def _addrs_for(alias, host, port):

@@ -71,7 +71,7 @@ export function Installer() {
       <Typography color="text.secondary" sx={{ mb: 3 }}>PPT 定图 · 格式转换 · SSH 管理 · 在线工具</Typography>
       {st.existing
         ? <Alert severity="info" sx={{ borderRadius: 2 }}>已安装 v{st.existing.version || '?'}，继续会覆盖安装。你的设置和主机列表会保留。</Alert>
-        : <Typography color="text.secondary" sx={{ lineHeight: 1.9 }}>接下来选一个位置，几秒钟就装好。<br />不需要管理员权限，也不会改动系统设置。</Typography>}
+        : null}
     </Frame>
   )
 
@@ -80,7 +80,6 @@ export function Installer() {
       <Typography sx={{ fontSize: 22, fontWeight: 800, mb: 2.5 }}>安装位置</Typography>
       <TextField fullWidth size="small" value={dir} onChange={(e) => setDir(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 }, userSelect: 'text' }}
         InputProps={{ endAdornment: <InputAdornment position="end"><Button size="small" startIcon={<FolderOpenOutlined />} onClick={async () => { const d = await api.installer_pick_dir(dir); if (d) setDir(d) }}>浏览</Button></InputAdornment> }} />
-      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.8 }}>需要约 40 MB。设置和主机列表另存在你的用户数据里，不在这个文件夹。</Typography>
       <Box sx={{ mt: 2.5 }}>
         <FormControlLabel control={<Checkbox checked={desktop} onChange={(_, v) => setDesktop(v)} />} label="创建桌面快捷方式" />
         <FormControlLabel control={<Checkbox checked={menu} onChange={(_, v) => setMenu(v)} />} label="添加到开始菜单" />
@@ -103,7 +102,6 @@ export function Installer() {
       <Typography sx={{ fontSize: 24, fontWeight: 800, mb: 1 }}>安装完成</Typography>
       <Typography color="text.secondary" sx={{ mb: 2.5, wordBreak: 'break-all' }}>已安装到 {dir}</Typography>
       <FormControlLabel control={<Checkbox checked={run} onChange={(_, v) => setRun(v)} />} label="立即运行码境工具箱" />
-      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>以后从桌面或开始菜单打开；这个安装包可以删掉了。</Typography>
     </Frame>
   )
 }
@@ -124,9 +122,8 @@ export function Uninstaller() {
   if (step === 0) return (
     <Frame side={side} actions={<><Button onClick={() => api.installer_exit()} sx={rounded}>取消</Button><Button variant="contained" color="error" sx={rounded} onClick={async () => { setErr(''); setStep(1); await api.uninstall_run({ remove_data: data }) }}>卸载</Button></>}>
       <Typography sx={{ fontSize: 22, fontWeight: 800, mb: 1.5 }}>卸载码境工具箱</Typography>
-      <Typography color="text.secondary" sx={{ mb: 2.5, lineHeight: 1.9 }}>将删除程序文件和快捷方式。</Typography>
+      <Typography color="text.secondary" sx={{ mb: 2.5, lineHeight: 1.9 }}>将删除程序文件和快捷方式，~/.ssh 里的密钥和配置不动。</Typography>
       <FormControlLabel control={<Checkbox checked={data} onChange={(_, v) => setData(v)} />} label="同时删除我的设置和主机列表" />
-      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', ml: 4 }}>不勾选的话，以后重装还能接着用。~/.ssh 里的密钥和配置不会被动。</Typography>
       {err && <Alert severity="error" sx={{ mt: 2, borderRadius: 2, userSelect: 'text' }}>{err}</Alert>}
     </Frame>
   )

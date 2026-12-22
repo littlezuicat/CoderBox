@@ -252,7 +252,7 @@ function HostCard({ alias, sample, selected, onPick }: { alias: string; sample?:
         {sample?.state === 'ok' && (busy ? <Typography sx={{ fontSize: 12, fontWeight: 700, color: 'error.main' }}>满载</Typography>
           : idle > 0 ? <Typography sx={{ fontSize: 12, fontWeight: 700, color: 'success.main' }}>{idle} 张空闲</Typography> : null)}
       </Box>
-      {!sample && <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 1, color: 'text.secondary' }}><Typography sx={{ fontSize: 13 }}>还没采样，点上方的刷新</Typography></Box>}
+      {!sample && <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 1, color: 'text.secondary' }}><Typography sx={{ fontSize: 13 }}>还没采样</Typography></Box>}
       {sample?.state === 'error' && <Typography sx={{ fontSize: 12.5, color: 'error.main', py: 0.5 }}>采样失败：{sample.error}</Typography>}
       {sample?.state === 'ok' && (
         <Box sx={{ opacity: dim ? 0.55 : 1, flex: 1, minHeight: 0 }}>
@@ -272,7 +272,6 @@ function HostCard({ alias, sample, selected, onPick }: { alias: string; sample?:
               )
             })}
           </Box>
-          {sample.os === 'windows' && <Typography sx={{ fontSize: 11.5, color: 'text.disabled', mt: 0.8 }}>Windows 主机只显示显卡占用，看不到是谁在用。</Typography>}
         </Box>
       )}
     </Box>
@@ -306,7 +305,7 @@ export function GpuBoard({ aliases, connected, samples, sel, onPick, active }: {
         {stat('空闲', `${all.filter(isIdle).length} 张`, 'success.main')}
         <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 1 }}>
           {refreshing && <CircularProgress size={14} />}
-          <Tooltip title="重新采样一次（不会定时刷新）"><span><IconButton size="small" disabled={refreshing || !aliases.length} onClick={refresh}><RefreshRounded sx={{ fontSize: 18 }} /></IconButton></span></Tooltip>
+          <Tooltip title="刷新"><span><IconButton size="small" disabled={refreshing || !aliases.length} onClick={refresh}><RefreshRounded sx={{ fontSize: 18 }} /></IconButton></span></Tooltip>
         </Box>
       </Box>
       {!aliases.length && <Typography color="text.secondary" sx={{ textAlign: 'center', pt: 6 }}>还没有主机</Typography>}

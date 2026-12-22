@@ -108,7 +108,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
           {!sharing ? (
             <Box sx={{ textAlign: 'center', py: 1.5 }}>
               <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.8 }}>
-                现在没有共享，只有你自己账号的设备能连。<br />开始后会给出临时密码，一小时后作废，别人全部断开。
+                一小时后自动结束，别人全部断开
               </Typography>
               <Button variant="contained" disabled={busy || !st.on} onClick={toggle} sx={{ ...rounded, mt: 2, px: 4, fontWeight: 700 }}>开始共享</Button>
             </Box>
@@ -185,7 +185,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
 
           <Box sx={{ display: 'flex', alignItems: 'center', mt: 1.4 }}>
             <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
-              <Box component="span" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: left < 300 ? 'warning.main' : 'text.primary' }}>{String(Math.floor(left / 60)).padStart(2, '0')}:{String(left % 60).padStart(2, '0')}</Box> 后自动结束，别人全部断开
+              <Box component="span" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: left < 300 ? 'warning.main' : 'text.primary' }}>{String(Math.floor(left / 60)).padStart(2, '0')}:{String(left % 60).padStart(2, '0')}</Box> 后自动断开
             </Typography>
             <Button size="small" color="error" disabled={busy} onClick={toggle} sx={{ ...rounded, py: 0.2 }}>停止共享</Button>
           </Box>

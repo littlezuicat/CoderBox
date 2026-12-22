@@ -206,9 +206,6 @@ export function useConnectDevice({ open, hosts, onConnected }: { open: boolean; 
       <TextField {...field} label="设备 ID 或码境用户名" value={inputId} onChange={onIdChange} disabled={busy || loginBusy} autoFocus
         onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && parsedTarget) doConnect() }}
         inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 14 } }} sx={{ ...field.sx, mb: 0.6 }} />
-      <Typography variant="caption" color="text.secondary" component="div" sx={{ ml: 0.5 }}>
-        在对方的工具箱里，点主机列表上方的显示器图标就能看到。
-      </Typography>
       {needLogin && (
         <Alert severity="warning" sx={{ borderRadius: 2, mt: 1.1 }} action={
           <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>

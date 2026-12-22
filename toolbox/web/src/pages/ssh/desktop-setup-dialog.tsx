@@ -17,12 +17,12 @@ export function DesktopSetupDialog({ rdSetup, setRdSetup, rdSetupBusy, rdSetupPr
       <DialogContent>
         <Typography variant="body2" sx={{ mb: rdSetupBusy || rdSetupErr ? 1.5 : 0, lineHeight: 1.7 }}>
           {rdSetup?.setup_kind === 'agent'
-            ? `主机“${rdSetup.alias}”尚未部署码境轻量远控组件。是否直接推送轻量远控后台与右下角控制浮窗并连接？（无需安装完整工具箱，${rdSetup.has_rd_cache ? '可复用已有内核缓存，约 5 MB 秒装' : '局域网离线直传，用完自动休眠'}）`
+            ? `“${rdSetup.alias}”上还没有远控组件，现在部署并连接？`
             : rdSetup?.installed
               ? rdSetup.platform === 'darwin'
-                ? '将在远端 Mac 已登录的桌面会话启动工具箱，首次连接需要在系统设置允许屏幕录制和辅助功能。'
-                : `主机“${rdSetup.alias}”已安装码境工具箱${rdSetup.installed_ver ? `（v${rdSetup.installed_ver}）` : ''}，但未运行或版本过旧。是否自动更新到最新版并打开远程桌面？`
-              : `主机“${rdSetup?.alias || ''}”尚未安装码境工具箱，是否自动安装最新版并打开远程桌面？`}
+                ? '首次连接需要在那台 Mac 的系统设置里允许「屏幕录制」和「辅助功能」。'
+                : `“${rdSetup.alias}”上的工具箱没在运行或版本过旧，更新并打开远程桌面？`
+              : `“${rdSetup?.alias || ''}”上还没有工具箱，安装并打开远程桌面？`}
         </Typography>
         {rdSetupBusy && (
           <Box sx={{ mt: 1 }}>

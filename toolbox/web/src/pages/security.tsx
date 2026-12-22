@@ -265,12 +265,12 @@ export default function SecurityPage({ active }: { active?: boolean }) {
   const tone = allPass ? 'success.main' : fail ? 'error.main' : warn ? 'warning.main' : 'text.primary'
 
   return (
-    <BasePage title="设备安全" info="检查这台电脑当前的出口 IP 质量、DNS / WebRTC 泄露、Claude 相关服务能否访问，以及时区、语言是否协调。数据来自 ip.net.coffee：检测时会把出口 IP 发给该站点。"
+    <BasePage title="设备安全" info="检测时会把出口 IP 发给 ip.net.coffee。"
       header={<Button variant="outlined" size="small" startIcon={<RefreshRounded />} sx={rounded} disabled={running} onClick={runAll}>{running ? '检测中…' : idleAll && !at ? '开始检测' : '重新检测'}</Button>}>
       <EnhancedCard title="检测结果" icon={allPass ? <CheckCircleRounded color="success" /> : <ShieldOutlined />} action={at && !running ? <Typography variant="caption" color="text.secondary">{new Date(at).toLocaleTimeString('zh-CN', { hour12: false })} 完成</Typography> : null}>
         <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.5, flexWrap: 'wrap' }}>
           {idleAll && !running
-            ? <Typography sx={{ fontSize: 22, fontWeight: 700, color: 'text.secondary', lineHeight: 1.6 }}>尚未检测 · 点右上角“开始检测”</Typography>
+            ? <Typography sx={{ fontSize: 22, fontWeight: 700, color: 'text.secondary', lineHeight: 1.6 }}>尚未检测</Typography>
             : <Typography sx={{ fontSize: 30, fontWeight: 800, color: tone, lineHeight: 1.2 }}>已通过 {pass} / {TOTAL}</Typography>}
           {allPass && <Typography sx={{ fontWeight: 700, color: 'success.main' }}>全部通过</Typography>}
           {warn > 0 && <Chip size="small" color="warning" variant="outlined" label={`${warn} 项注意`} sx={{ fontWeight: 700 }} />}

@@ -108,22 +108,20 @@ export default function ConvertPage({ titleSlot, onBusyChange }: { titleSlot?: R
   const arrowText = busy ? (cur ? `正在转换 ${Math.min(batch.done + 1, batch.n)} / ${batch.n}：${cur.name}` : '准备中…') : status
 
   return (
-    <BasePage contentStyle={{ height: '100%' }} title={titleSlot || '格式转换'} info="视频、音频、图片互相转换，在本机进行，文件不上传；编码合适时直接换封装，画质无损。转换好的文件在下面，按住可以拖出去保存；转完一个，上面就清掉一个。" header={ff === null ? null : ff
-      ? <Chip color="success" variant="outlined" label="转换组件已就绪" sx={{ fontWeight: 700 }} />
+    <BasePage contentStyle={{ height: '100%' }} title={titleSlot || '格式转换'} header={ff === null || ff ? null
       : <Chip color="warning" variant="outlined" icon={<DownloadOutlined />} clickable={ffPct == null} onClick={ffPct == null ? installFf : undefined}
           label={ffPct != null ? `正在安装转换组件… ${ffPct}%` : '转换组件没装好，点击重试（约 45 MB）'} sx={{ fontWeight: 700, cursor: ffPct == null ? 'pointer' : 'default' }} />}>
       <Box sx={{ ...pageGrid, height: '100%', gridTemplateRows: 'minmax(0, 1fr)', alignItems: 'stretch' }}>
         <Box sx={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
-          <InputBox title="把视频、音频或图片拖到这里" hint="或点击选择 · 视频、音频、图片都行" disabled={busy} files={items.map((x) => ({ key: x.path, chip: KIND[x.kind][0], color: KIND[x.kind][1], name: x.name, meta: x.meta || x.info, state: x.state === 'idle' ? undefined : chipOf(x.state, x.progress), progress: x.state === 'run' ? x.progress : null }))}
+          <InputBox title="拖入或点击选择视频、音频、图片" disabled={busy} files={items.map((x) => ({ key: x.path, chip: KIND[x.kind][0], color: KIND[x.kind][1], name: x.name, meta: x.meta || x.info, state: x.state === 'idle' ? undefined : chipOf(x.state, x.progress), progress: x.state === 'run' ? x.progress : null }))}
             onPick={async () => { const f = await api.pick_files('media'); if (f?.length) add(f) }} onClear={() => { setItems([]); setStatus('') }} onRemove={(i) => setItems((a) => a.filter((_, k) => k !== i))} />
           <FlowArrow busy={busy} canStart={items.length > 0} onStart={start} text={arrowText} percent={percent} />
-          <OutputBox files={outs} disabled={busy} onClear={() => setResults([])} hint="转换好的文件会出现在这里，可以直接拖出去保存" />
+          <OutputBox files={outs} disabled={busy} onClear={() => setResults([])} />
         </Box>
         <EnhancedCard title="输出设置" icon={<SettingsOutlined />}>
           {show('video') && <TextField {...sel} label="视频转成" value={tv} onChange={(e) => setTv(e.target.value)} disabled={busy}>{targets.video.map((t: any) => <MenuItem key={t.key} value={t.key}>{t.label}</MenuItem>)}</TextField>}
           {show('audio') && <TextField {...sel} label="音频转成" value={ta} onChange={(e) => setTa(e.target.value)} disabled={busy}>{targets.audio.map((t: any) => <MenuItem key={t.key} value={t.key}>{t.label}</MenuItem>)}</TextField>}
           {show('image') && <TextField {...sel} label="图片转成" value={ti} onChange={(e) => setTi(e.target.value)} disabled={busy}>{targets.image.map((t: any) => <MenuItem key={t.key} value={t.key}>{t.label}</MenuItem>)}</TextField>}
-          {items.length === 0 && <Typography sx={{ fontSize: 13.5, lineHeight: 1.7, color: 'text.primary', mb: 1.2 }}>把文件拖进来，会自动识别是视频、音频还是图片，这里只显示对应的输出设置。</Typography>}
           {items.length > 0 && <>
             <Typography variant="caption" color="text.secondary" sx={{ mb: 0.6 }}>质量</Typography>
             <Segment disabled={busy} value={quality} options={['均衡', '高画质', '小体积']} onChange={setQuality} />

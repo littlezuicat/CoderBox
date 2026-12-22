@@ -28,12 +28,11 @@ export default function OnlinePage() {
     <BasePage title="在线工具">
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 1.5 }}>
         {LINKS.map(([t, h, d, url, icon, color]) => (
-          <Box key={t} onClick={() => api.open_url(url)} sx={{ display: 'flex', gap: 1.5, p: 2, borderRadius: 2, cursor: 'pointer', bgcolor: dark ? '#282a36' : '#ffffff', '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.07) } }}>
+          <Box key={t} title={d} onClick={() => api.open_url(url)} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, p: 2, borderRadius: 2, cursor: 'pointer', bgcolor: dark ? '#282a36' : '#ffffff', '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.07) } }}>
             <Box sx={{ width: 44, height: 44, borderRadius: 1.5, flexShrink: 0, bgcolor: alpha((theme.palette as any)[color].main, 0.12), color: `${color}.main`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{icon}</Box>
             <Box sx={{ flex: 1, minWidth: 0 }}>
               <Typography sx={{ fontWeight: 700, fontSize: 15 }}>{t}</Typography>
-              <Typography variant="caption" color="text.secondary">{h}</Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{d}</Typography>
+              {!h.endsWith('zuicat.cn') && !h.includes('zuicat.cn/') && <Typography variant="caption" color="text.secondary">第三方网站 {h}</Typography>}
             </Box>
             <ArrowOutwardRounded fontSize="small" sx={{ color: 'text.secondary' }} />
           </Box>

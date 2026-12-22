@@ -49,6 +49,21 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(paths, {path: {0}})
         self.assertEqual(untracked, {0})
 
+    def test_wandb_helper_is_not_training(self):
+        def proc(pid, cmd, cvd):
+            return {"pid": pid, "user": "u", "ppid": 1, "etimes": 50, "cwd": "/job", "out1": "", "out2": "", "cvd": cvd, "pcmd": "", "cmd": cmd}
+        info = {"gpus": [{"index": i, "uuid": "GPU-%d" % i, "mem_used": 9000} for i in (0, 1)], "apps": {}, "procs": [
+            proc(1, "/env/bin/python train.py", ""),
+            proc(2, "/env/lib/python3.11/site-packages/wandb/bin/gpu_stats --portfile /tmp/x --ppid 9", "1"),
+            proc(3, "/env/lib/python3.11/site-packages/wandb/bin/wandb-core", "1")]}
+        groups = expmon.build_groups(info, 1000)
+        self.assertEqual([(g["pid"], g["gpus"]) for g in groups], [(1, [1])])
+
+    def test_eta_survives_slow_flush(self):
+        samples = [(i * 3.0, i) for i in range(1, 101)]
+        self.assertAlmostEqual(wandb._estimate(samples, 420, 200), 600, delta=2)
+        self.assertIsNone(wandb._estimate(samples, 700, 1000))
+
 
 if __name__ == "__main__":
     unittest.main()

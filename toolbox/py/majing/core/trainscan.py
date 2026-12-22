@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from majing.core import gpumon, logprog, sshhosts, trainprog, wandbprogress
 
-_GPU_Q = "nvidia-smi --query-gpu=index,name,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits"
+_GPU_Q = "nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits"
 
 
 def scan(alias):

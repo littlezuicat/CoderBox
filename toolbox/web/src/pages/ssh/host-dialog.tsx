@@ -44,6 +44,32 @@ function WayPicker({ way, disabled, onPick }: { way: 'ssh' | 'device'; disabled:
   )
 }
 
+/** 有主机但一台都没选中时（上次那台连不上、刚删掉当前这台）：右边直接列出能打开的几台。 */
+export function PickHost({ hosts, live, onPick }: { hosts: Host[]; live: (alias: string) => boolean; onPick: (alias: string) => void }) {
+  const shown = hosts.filter((h) => live(h.alias)).slice(0, 6)
+  return (
+    <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, p: 3, overflow: 'auto' }}>
+      <Typography sx={{ fontSize: 22, fontWeight: 700 }}>{shown.length ? '打开哪台主机' : '没有连得上的主机'}</Typography>
+      {shown.length > 0 && (
+        <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(${shown.length === 4 ? 2 : Math.min(3, shown.length)}, minmax(0, 168px))`, gap: 1.6 }}>
+          {shown.map((h) => {
+            const Icon = h.same_account ? ComputerRounded : DnsRounded
+            return (
+              <ButtonBase key={h.alias} onClick={() => onPick(h.alias)} sx={(th) => ({
+                display: 'flex', flexDirection: 'column', px: 1.6, pt: 2.4, pb: 2, borderRadius: 3, border: '1.5px solid', borderColor: 'divider', bgcolor: th.palette.mode === 'dark' ? '#282a36' : '#ffffff', transition: 'border-color .15s, background-color .15s',
+                '&:hover, &:focus-visible': { borderColor: 'primary.main', bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.14 : 0.05) },
+              })}>
+                <Box sx={(th) => ({ width: 48, height: 48, borderRadius: '50%', mb: 1.2, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(th.palette.primary.main, 0.12) })}><Icon sx={{ fontSize: 24 }} /></Box>
+                <Typography noWrap sx={{ fontSize: 14.5, fontWeight: 700, maxWidth: '100%' }}>{h.remark || h.alias}</Typography>
+              </ButtonBase>
+            )
+          })}
+        </Box>
+      )}
+    </Box>
+  )
+}
+
 /** 还没有主机时，右边整块就是这两张卡，点了直接打开对应的填写框。 */
 export function FirstHost({ onPick }: { onPick: (w: 'ssh' | 'device') => void }) {
   return (
@@ -224,17 +250,15 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
 
   return (
     <HostDialogLayout open={open} paperRef={paperRef} onClose={() => !busy && !dev.busy && onClose()} heading={edit ? '编辑主机' : '添加主机'}
-      headingAction={edit && advSwitch}
+      headingAction={!byId && !shareCode && advSwitch}
       actions={byId ? <>
-        <Button onClick={onClose} sx={rounded} disabled={dev.busy}>取消</Button>
-        <Button variant="contained" onClick={dev.connect} sx={rounded} disabled={!dev.canConnect}>连接</Button>
+        <Button variant="outlined" color="inherit" onClick={onClose} disabled={dev.busy}>取消</Button>
+        <Button variant="contained" onClick={dev.connect} disabled={!dev.canConnect}>连接</Button>
       </> : <>
-        {edit && <Button color="error" onClick={askDel} sx={{ ...rounded, mr: 'auto' }}>删除</Button>}
-        {!edit && !shareCode && advSwitch}
-        <Box sx={{ flex: 1 }} />
-        <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
-        {!edit && !shareCode && res && !res.ok && <Button onClick={save} sx={rounded} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
-        <Button variant="contained" onClick={edit ? save : connectSave} sx={rounded} disabled={!!busy || loginBusy || (!shareCode && filled.length === 0)}>
+        {edit && <Button variant="outlined" color="error" onClick={askDel}>删除</Button>}
+        <Button variant="outlined" color="inherit" onClick={onClose} disabled={!!busy}>取消</Button>
+        {!edit && !shareCode && res && !res.ok && <Button variant="outlined" onClick={save} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
+        <Button variant="contained" onClick={edit ? save : connectSave} disabled={!!busy || loginBusy || (!shareCode && filled.length === 0)}>
           {busy ? (busy === 'share' ? (shareStep === 'key' ? '配置密钥中…' : shareStep === 'save' ? '保存备注…' : '等待对方授权…') : busy === 'test' ? '连接中…' : '保存中…')
             : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
         </Button>

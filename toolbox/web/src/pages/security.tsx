@@ -19,6 +19,7 @@ import { useRef, useState } from 'react'
 import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { rounded } from '../components/common'
+import { DoneTick } from '../components/glide'
 
 type St = 'idle' | 'run' | 'pass' | 'warn' | 'fail' | 'info' | 'unknown'      // idle = 还没检测（不自动检测，用户点“开始检测”才跑）
 type Item = { state: St; text: string; sub?: string }
@@ -282,7 +283,7 @@ export default function SecurityPage({ active }: { active?: boolean }) {
     <BasePage title="设备安全" info="检测时会把出口 IP 发给 ip.net.coffee。">
       <Box sx={{ ...card, position: 'relative', overflow: 'hidden', display: 'flex', alignItems: 'center', gap: 2, px: 2.6, py: 2.4 }}>
         <Box sx={(th) => ({ width: 60, height: 60, borderRadius: '50%', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: `${tone}.main`, bgcolor: alpha(th.palette[tone].main, 0.13), '& svg': { fontSize: 32 } })}>
-          {running || idleAll ? <ShieldOutlined /> : tone === 'success' ? <CheckCircleRounded /> : tone === 'error' ? <CancelRounded /> : <WarningAmberRounded />}
+          {running || idleAll ? <ShieldOutlined /> : tone === 'success' ? <DoneTick size={34} label="通过" /> : tone === 'error' ? <CancelRounded className="mj-pop" /> : <WarningAmberRounded className="mj-pop" />}
         </Box>
         <Typography sx={{ flex: 1, minWidth: 0, fontSize: 24, fontWeight: 700, lineHeight: 1.3 }}>{verdict}</Typography>
         <Button variant={idleAll ? 'contained' : 'outlined'} startIcon={<RefreshRounded />} sx={{ ...rounded, px: 2.6, py: 0.9 }} disabled={running} onClick={runAll}>{idleAll ? '开始检测' : '重新检测'}</Button>
@@ -294,7 +295,7 @@ export default function SecurityPage({ active }: { active?: boolean }) {
           {issues.map((id, i) => {
             const it = items[id], fm = fixMsg[id]
             return (
-              <Box key={id} sx={{ display: 'flex', alignItems: 'center', gap: 1.6, py: 1.5, borderTop: i ? 1 : 0, borderColor: 'divider' }}>
+              <Box key={id} className="mj-fade" sx={{ display: 'flex', alignItems: 'center', gap: 1.6, py: 1.5, borderTop: i ? 1 : 0, borderColor: 'divider' }}>
                 <Box sx={{ width: 24, display: 'flex', justifyContent: 'center', flexShrink: 0, '& svg': { fontSize: '24px !important' } }}>{ICON[it.state]}</Box>
                 <Box sx={{ flex: 1, minWidth: 0, userSelect: 'text' }}>
                   <Typography sx={{ fontSize: 15, fontWeight: 700 }}>{LABEL[id]}<Box component="span" sx={{ ml: 1.2, fontSize: 14, fontWeight: 500, wordBreak: 'break-all', color: it.state === 'fail' ? 'error.main' : it.state === 'warn' ? 'warning.main' : 'text.secondary' }}>{it.state === 'run' ? '检测中…' : it.text}</Box></Typography>

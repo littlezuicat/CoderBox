@@ -6,6 +6,7 @@ import { alpha, Box, useTheme } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { emitLocal } from '../bridge'
+import { Glide } from '../components/glide'
 import { useEvent, useSetting } from '../hooks'
 import ConvertPage from './convert'
 import PdfFixPage from './pdffix'
@@ -56,13 +57,14 @@ export default function FilesPage() {
   const onPdfBusy = useCallback((v: boolean) => setBusyMap((m) => (m.pdf === v ? m : { ...m, pdf: v })), [])
 
   const tabBar = useMemo(() => (
-    <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4 }}>
+    <Glide memo="files" pill={{ borderRadius: 1.5, bgcolor: alpha(theme.palette.primary.main, dark ? 0.25 : 0.12) }} sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4 }}>
       {TABS.map((t) => {
         const sel = tab === t.key
         const running = busyMap[t.key]
         return (
           <Box
             key={t.key}
+            data-on={sel ? '1' : '0'}
             onClick={() => switchTab(t.key)}
             sx={{
               display: 'inline-flex',
@@ -76,7 +78,6 @@ export default function FilesPage() {
               fontSize: 13.5,
               fontWeight: sel ? 700 : 500,
               color: sel ? 'text.primary' : 'text.secondary',
-              bgcolor: sel ? alpha(theme.palette.primary.main, dark ? 0.25 : 0.12) : 'transparent',
               transition: 'background-color .15s, color .15s',
               '&:hover': sel ? {} : { bgcolor: 'action.hover', color: 'text.primary' },
             }}
@@ -89,7 +90,7 @@ export default function FilesPage() {
           </Box>
         )
       })}
-    </Box>
+    </Glide>
   ), [tab, busyMap, dark, theme.palette.primary.main, switchTab])
 
   return (

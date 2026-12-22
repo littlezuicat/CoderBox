@@ -7,7 +7,7 @@ import time
 
 import paramiko
 from majing.core.sshconf import _LOCK, _put_status
-from majing.core.sshconn import _params, _run, connect, detect_os
+from majing.core.sshconn import _login_stop, _params, _run, connect, detect_os
 
 
 # ------------------------------------------------------------------ 内嵌命令行（交互式 shell）
@@ -124,7 +124,7 @@ def term_open(alias, cols, rows, on_data, on_close):
             chan.send(b" export LANG=C.UTF-8 2>/dev/null; clear\r")
     except ConnectionError as e:
         _put_status(alias, {"ok": False, "error": str(e)})
-        return {"ok": False, "error": str(e), "conn": True}
+        return {"ok": False, "error": str(e), "conn": True, "stop": _login_stop(e)}
     except Exception as e:
         return {"ok": False, "error": "打开命令行失败：%s" % e}
     tid = uuid.uuid4().hex[:8]

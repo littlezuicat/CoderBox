@@ -52,7 +52,7 @@ jobs:
         run: python toolbox/tools/gen_api_types.py --check
       - name: 离线测试
         run: |
-          pip install -q paramiko requests cryptography PyYAML
+          pip install -q paramiko requests cryptography PyYAML Pillow
           python toolbox/tools/run_tests.py
       - name: 统计待适配 macOS 的顶层 Windows 依赖
         run: |

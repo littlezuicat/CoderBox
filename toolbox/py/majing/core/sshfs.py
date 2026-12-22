@@ -17,7 +17,7 @@ import time
 
 import paramiko
 from majing.core.sshconf import _LOCK, _data_dir, _put_status
-from majing.core.sshconn import _params, _run, _run_long, connect, detect_os
+from majing.core.sshconn import _fresh_fail, _login_stop, _params, _run, _run_long, connect, detect_os
 from majing.core.sshpool import NoSftp, _drop, _lease, exec_client
 
 log = logging.getLogger("majing.ssh")
@@ -47,7 +47,9 @@ def fs_list(alias, path=""):
                 cwd = sftp.normalize(path or ".")
                 items = sftp.listdir_attr(cwd)
                 links = _link_targets(sftp, cwd, items)
-        except (OSError, EOFError, paramiko.SSHException):
+        except (OSError, EOFError, paramiko.SSHException) as e:
+            if _fresh_fail(e):                                   # 刚去连就没连上：再连一遍只会多等一倍时间、多一次失败登录
+                raise
             _drop(alias)
             with _lease(alias) as (cli, sftp):
                 cwd = sftp.normalize(path or ".")
@@ -57,7 +59,7 @@ def fs_list(alias, path=""):
         return {"ok": False, "error": str(e), "nosftp": True}
     except ConnectionError as e:
         _put_status(alias, {"ok": False, "error": str(e)})       # 连不上就把这台主机的状态点同步成失败
-        return {"ok": False, "error": str(e), "conn": True}
+        return {"ok": False, "error": str(e), "conn": True, "stop": _login_stop(e)}      # stop：再试也没用，界面别自动重试
     except PermissionError:
         return {"ok": False, "error": "没有权限打开这个目录。"}
     except FileNotFoundError:

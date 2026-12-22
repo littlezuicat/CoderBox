@@ -48,19 +48,22 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
     r.n++; setStatus('retry'); setMsg(`第 ${r.n} 次重连`)
     r.timer = window.setTimeout(() => { if (S.current.alive && S.current.retry === r) connect(true) }, wait)
   }
+  const connSeq = useRef(0)
   const connect = async (auto = false) => {
     const s = S.current; const term = s.term!
     if (!term) return
+    const seq = ++connSeq.current
     s.started = true
     if (!auto) stopRetry()
     setStatus(auto ? 'retry' : 'connecting'); if (!auto) setMsg('')
     if (box.current && box.current.offsetParent) { try { s.fit?.fit() } catch { /* */ } }
     s.lastCols = term.cols; s.lastRows = term.rows
     const r = await api.term_open(alias, term.cols, term.rows)
-    if (!s.alive) { if (r.ok) api.term_close(r.id); return }
+    if (!s.alive || seq !== connSeq.current) { if (r.ok) api.term_close(r.id); return }      // 面板关了，或期间改了密码又重新连了一次
     onResult?.(alias, !!r.ok, !!r.conn, r.error)
     if (!r.ok) {
-      if (auto && s.retry) { autoRetry(); return }
+      if (auto && s.retry && !(r.stop && s.retry.n >= 5)) { autoRetry(); return }      // 对方刚重启时可能短暂拒绝登录，多试几次；一直说密码不对就停
+      stopRetry()
       setStatus('closed'); setMsg(r.error || '连接失败'); return
     }
     if (auto && term.buffer.active.cursorX > 0) term.write('\r\n')
@@ -105,6 +108,8 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
     return () => window.clearTimeout(t)
   }, [visible, alias])
 
+  // 改了这台主机的密码/地址：没连上的终端马上用新的重新连
+  useEvent('host:saved', (d: any) => { const s = S.current; if (d?.alias === alias && s.alive && s.started && !s.id) void connect() })
   useEvent('term:data', (d: any) => { const s = S.current; if (s.id === d.id) s.term?.write(d.data); else if (!s.id) s.buf.push(d) })
   useEvent('term:close', (d: any) => {
     const s = S.current

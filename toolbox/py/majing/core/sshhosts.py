@@ -22,7 +22,7 @@ from majing.core.sshconf import (  # noqa: F401
     list_hosts, load_status, mark_temp_share, save_host, save_shared_key_pem, set_identity, set_pinned, set_remark, shared_keys_dir,
     ssh_dir, unmark_temp_share)
 from majing.core.sshconn import (  # noqa: F401
-    AuthError, JumpError, NeedLoginError, RELAY_ASK_PREFIX, RELAY_ASK_PW_PREFIX, RELAY_CHK_PREFIX, RELAY_TOKEN_PREFIX, _JUMPING, _OS_CACHE,
+    AuthError, BlockedError, JumpError, NeedLoginError, RELAY_ASK_PREFIX, RELAY_ASK_PW_PREFIX, RELAY_CHK_PREFIX, RELAY_TOKEN_PREFIX, _JUMPING, _OS_CACHE,
     _TOFU, _connect_one, _drain, _explain, _jump_channel, _load_key, _params, _race, _relay_token,
     _run, _run_long, _run_stdin, _tag, _trust_openssh_known_host, _winerr, bind_relay_key, check, connect,
     detect_os, find_share_host, is_share_relay, ordered_addrs, probe_all, test, unbind_relay_key)
@@ -32,7 +32,7 @@ from majing.core.sshkeys import (  # noqa: F401
 from majing.core.sshpool import (  # noqa: F401
     NoSftp, _ALOCKS, _AUTOFIX, _CHAN_LIVE, _CHAN_MAX, _EXEC, _FIX_SFTP, _POOL, _PYPATH,
     _alias_lock, _alive, _auto_fix_sftp, _close_quiet, _drop, _emit_sftp, _give_back, _lease, _open_session,
-    _session, _upgrade, delete_host, drop_exec, exec_client, fix_sftp, on_route, on_session, on_sftp_progress,
+    _session, _upgrade, delete_host, drop_exec, exec_client, fix_sftp, host_changed, on_route, on_session, on_sftp_progress,
     py_paths)
 from majing.core.sshterm import (  # noqa: F401
     _TERMS, _TERM_RINGS, _TermCodec, _remote_encoding, term_close, term_close_alias, term_input, term_open, term_recent_outputs,

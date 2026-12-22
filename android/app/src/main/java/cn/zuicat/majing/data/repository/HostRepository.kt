@@ -298,7 +298,6 @@ object HostRepository {
 
     @Synchronized
     private fun buildSnapshotJson(): JSONObject {
-        val (privPem, pubLine) = DeviceIdentity.ensureUniversalSshKey()
         val hostsArr = JSONArray()
         for (h in store.hosts.sortedBy { it.alias.lowercase() }) {
             hostsArr.put(
@@ -320,9 +319,9 @@ object HostRepository {
         val delObj = JSONObject()
         store.deleted.toSortedMap().forEach { (k, v) -> delObj.put(k, v) }
         val keyObj = JSONObject()
-            .put("private_pem", privPem.trim())
-            .put("public_ssh", pubLine.trim())
-            .put("updated_at", store.keyUpdatedAt)
+            .put("private_pem", "") // 私钥不上传也不接收：每台设备用自己的，靠同步来的密码登录
+            .put("public_ssh", "")
+            .put("updated_at", 0L)
         return JSONObject()
             .put("schema", HostSyncCrypto.SCHEMA_HOSTS_V1)
             .put("hosts", hostsArr)
@@ -353,7 +352,6 @@ object HostRepository {
                 append(h.optString("note", "")).append('\u0000')
                 append(h.optBoolean("is_share", false)).append('\u0000')
                 append(h.optString("share_code", "")).append('\u0000')
-                append(h.optBoolean("use_common_key", false)).append('\u0000')
                 append(h.optLong("updated_at", 0L))
             }
             hostRows.add(alias.lowercase() to row)
@@ -371,15 +369,10 @@ object HostRepository {
             delRows.sortBy { it.first }
         }
 
-        val rk = snap.optJSONObject("ssh_key")
         val canon = buildString {
             append(snap.optString("schema", HostSyncCrypto.SCHEMA_HOSTS_V1)).append('\n')
             hostRows.forEach { append("H:").append(it.second).append('\n') }
             delRows.forEach { append("D:").append(it.first).append('=').append(it.second).append('\n') }
-            append("K:")
-            append(rk?.optString("private_pem", "")?.trim().orEmpty()).append('\u0000')
-            append(rk?.optString("public_ssh", "")?.trim().orEmpty()).append('\u0000')
-            append(rk?.optLong("updated_at", 0L) ?: 0L)
         }
         val digest = MessageDigest.getInstance("SHA-256").digest(canon.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
@@ -391,7 +384,6 @@ object HostRepository {
             return false
         }
         val prevHosts = store.hosts
-        val prevKeyTs = store.keyUpdatedAt
         val localMap = store.hosts.associateBy { it.alias }.toMutableMap()
         val delMap = store.deleted.toMutableMap()
 
@@ -402,18 +394,6 @@ object HostRepository {
                 val k = keys.next()
                 val ts = remoteDel.optLong(k, 0L)
                 if (ts > (delMap[k] ?: 0L)) delMap[k] = ts
-            }
-        }
-
-        var keyTs = store.keyUpdatedAt
-        val rKey = remote.optJSONObject("ssh_key")
-        if (rKey != null) {
-            val rPriv = rKey.optString("private_pem", "").trim()
-            val rPub = rKey.optString("public_ssh", "").trim()
-            val rTs = rKey.optLong("updated_at", 0L)
-            if (rPriv.isNotBlank() && (keyTs == 0L || rTs > keyTs)) {
-                DeviceIdentity.importUniversalSshKey(rPriv, rPub)
-                keyTs = if (rTs > 0L) rTs else System.currentTimeMillis() / 1000L
             }
         }
 
@@ -464,9 +444,8 @@ object HostRepository {
         store = LocalHostsStore(
             hosts = newHosts,
             deleted = delMap,
-            keyUpdatedAt = keyTs,
         )
         persist()
-        return newHosts != prevHosts || keyTs != prevKeyTs
+        return newHosts != prevHosts
     }
 }

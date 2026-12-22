@@ -170,7 +170,7 @@ def is_self_host(h):
 
 
 def annotate_hosts(hosts):
-    """给 list_hosts 的结果加两个标记：self_host（本机自己，界面不显示）、same_account（同账号登录的设备，置顶+小人徽标）。
+    """给 list_hosts 的结果加两个标记：self_host（本机自己，界面不显示）、same_account（同账号登录的设备，排最前，用线隔开）。
     手动加的主机按“地址在对方上报的内网 IP 里 + 用户名对得上”认出是哪台同账号设备，认出后记下来，对方离线时徽标也不丢。"""
     with monitor._lock:
         peers = [dict(p) for p in monitor._peers.values()]

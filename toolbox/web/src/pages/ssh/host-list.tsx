@@ -1,16 +1,12 @@
 // 左栏的主机列表：标题行（共享、添加、刷新、收起）、多选条、主机卡片
 import AddRounded from '@mui/icons-material/AddRounded'
-import BoltRounded from '@mui/icons-material/BoltRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import EditOutlined from '@mui/icons-material/EditOutlined'
-import ErrorOutline from '@mui/icons-material/ErrorOutline'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import VpnKeyOutlined from '@mui/icons-material/VpnKeyOutlined'
-import PersonRounded from '@mui/icons-material/PersonRounded'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
 import ShareOutlined from '@mui/icons-material/ShareOutlined'
-import PushPinRounded from '@mui/icons-material/PushPinRounded'
 import { alpha, Box, Checkbox, IconButton, Tooltip, Typography } from '@mui/material'
+import { Fragment } from 'react'
 import { useFlip } from '../../components/glide'
 import { GpuLine, type useGpu } from '../../components/gpu-board'
 import { ActiveRdeskIcon } from '../../components/remote-desktop-pane'
@@ -79,13 +75,15 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
               </Box>
             )}
             <Box ref={list} sx={{ flex: 1, minHeight: 60, overflow: 'auto', mx: -0.25 }}>
-              {hosts.map((h) => {
+              {hosts.map((h, i) => {
                 const c = chk[h.alias]
                 const checked = multiSel.includes(h.alias)
                 const titleText = h.remark || h.alias
+                const slow = c?.st === 'ok' && c.addr?.host === RELAY && !!h.auto
                 return (
+                  <Fragment key={h.alias}>
+                  {i > 0 && hosts[i - 1].same_account && !h.same_account && <Box role="separator" sx={{ height: '1px', bgcolor: 'divider', mx: 1, mt: 0.4, mb: 1.2 }} />}
                   <Box
-                    key={h.alias}
                     data-flip={h.alias}
                     onClick={() => (multiMode ? m.toggleMulti(h.alias) : onChoose(h.alias))}
                     onDoubleClick={() => { if (multiMode) return; onChoose(h.alias); if (!(deskSessions[h.alias] && desk.deskView[h.alias])) desk.openDesktop(h.alias) }}
@@ -117,58 +115,24 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                         </Box>
                       </Tooltip>
                     ) : (
-                      <Tooltip title={`${h.os ? h.os.name + ' · ' : ''}${!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? '公网中转' : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}`}>
+                      <Tooltip title={`${h.os ? h.os.name + ' · ' : ''}${!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? (slow ? '公网中转，限速 1 Mbps' : '公网中转') : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}`}>
                         <Box aria-label={h.os?.name} sx={{ position: 'relative', flexShrink: 0, mr: 0.7, color: 'text.secondary', opacity: c?.st === 'bad' ? 0.55 : 1 }}>
                           {h.os && <OsIcon os={h.os} />}
-                          <Box sx={{ width: 9, height: 9, borderRadius: '50%', bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled', animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } },
+                          <Box sx={{ width: 9, height: 9, borderRadius: '50%', bgcolor: slow ? 'warning.main' : c?.st === 'ok' ? 'success.main' : 'text.disabled', animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } },
                             ...(h.os && { position: 'absolute', right: -3, bottom: -2, width: 8, height: 8, border: '1.5px solid', borderColor: 'background.paper', boxSizing: 'content-box' }) }} />
                         </Box>
                       </Tooltip>
                     )}
                     <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6 }}>
-                        <Tooltip title={h.remark ? `${h.remark}（${h.alias}）` : ''} disableHoverListener={!h.remark}>
-                          <Typography noWrap sx={{ fontWeight: 700, fontSize: 15 }}>{titleText}</Typography>
-                        </Tooltip>
-                        {h.pinned && (
-                          <Tooltip title="已置顶">
-                            <PushPinRounded sx={{ fontSize: 13, color: 'primary.main', transform: 'rotate(45deg)', flexShrink: 0 }} />
-                          </Tooltip>
-                        )}
-                        {h.same_account && (
-                          <Tooltip title="同账号登录">
-                            <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', px: 0.5, borderRadius: 1, color: 'primary.main', bgcolor: 'action.hover', lineHeight: 1.6, flexShrink: 0, cursor: 'default' }}>
-                              <PersonRounded sx={{ fontSize: 13 }} />
-                            </Box>
-                          </Tooltip>
-                        )}
-                        {c?.st === 'ok' && c.via === 'key' && h.common_key && (
-                          <Tooltip title="已配置密钥免密登录">
-                            <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', px: 0.7, borderRadius: 1, color: 'success.main', bgcolor: 'action.hover', lineHeight: 1.6, flexShrink: 0, cursor: 'default' }}>
-                              <VpnKeyOutlined titleAccess="密钥登录" sx={{ fontSize: 13 }} />
-                            </Box>
-                          </Tooltip>
-                        )}
-                        {c?.st === 'ok' && c.internal && (
-                          <Tooltip title="内网直连，速度更快">
-                            <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.2, px: 0.7, borderRadius: 1, fontSize: 11, fontWeight: 700, color: 'primary.main', bgcolor: 'action.hover', lineHeight: 1.6, flexShrink: 0, cursor: 'default' }}>
-                              <BoltRounded sx={{ fontSize: 13 }} />
-                            </Box>
-                          </Tooltip>
-                        )}
-                        {c?.st === 'ok' && c.addr?.host === RELAY && h.auto && (
-                          <Tooltip title="正在走公网中转，限速 1 Mbps">
-                            <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', px: 0.7, borderRadius: 1, color: 'warning.main', bgcolor: 'action.hover', lineHeight: 1.6, flexShrink: 0, cursor: 'default' }}>
-                              <ErrorOutline sx={{ fontSize: 13 }} />
-                            </Box>
-                          </Tooltip>
-                        )}
-                      </Box>
+                      <Tooltip title={h.remark ? `${h.remark}（${h.alias}）` : ''} disableHoverListener={!h.remark}>
+                        <Typography noWrap sx={{ fontWeight: 700, fontSize: 15 }}>{titleText}</Typography>
+                      </Tooltip>
                     </Box>
                     <Tooltip title="编辑"><IconButton size="small" onClick={(e) => { e.stopPropagation(); onEdit(h) }}><EditOutlined fontSize="small" /></IconButton></Tooltip>
                     </Box>
                     {c?.st === 'ok' && <Box sx={{ pl: 0.2, mt: 0.6 }}><GpuLine sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} plain={h.os?.name || ''} /></Box>}
                   </Box>
+                  </Fragment>
                 )
               })}
             </Box>

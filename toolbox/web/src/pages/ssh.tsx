@@ -128,16 +128,15 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
     forget([...gone])
     if (gone.has(sel)) setSel('')
   })
-  // 置顶主机排最前（按置顶时间倒序），其次同账号设备，其次测通的，再按总显存与字母
+  // 同账号设备永远在最上面（列表里用一条线和其余主机隔开），然后是置顶的（按置顶时间倒序）、测通的，再按总显存与字母
   const vram = (al: string) => { const s = gpuSamples[al]; return s?.state === 'ok' ? s.gpus.reduce((t, g) => t + g.mem_total, 0) : 0 }
-  const sorted = [...hosts].sort((a, b) => frozen.current
+  const sorted = [...hosts].sort((a, b) => ((b.same_account ? 1 : 0) - (a.same_account ? 1 : 0)) || (frozen.current
     ? frozen.current.indexOf(a.alias) - frozen.current.indexOf(b.alias)
     : ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0))
       || ((b.pinned_at || 0) - (a.pinned_at || 0))
-      || ((b.same_account ? 1 : 0) - (a.same_account ? 1 : 0))
       || ((chk[a.alias]?.st === 'ok' ? 0 : 1) - (chk[b.alias]?.st === 'ok' ? 0 : 1))
       || (vram(b.alias) - vram(a.alias))
-      || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' }))
+      || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' })))
   order.current = sorted.map((h) => h.alias)
   const cur = hosts.find((h) => h.alias === sel)
 

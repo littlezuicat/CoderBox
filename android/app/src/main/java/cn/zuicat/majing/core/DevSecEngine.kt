@@ -297,10 +297,10 @@ object DevSecEngine {
             }
             val dAnth = async {
                 runCatching {
-                    val (_, _, ms) = trace("https://anthropic.com/cdn-cgi/trace")
-                    onUpdate(DevSecItem("site_anthropic", "anthropic.com", CheckState.PASS, "可访问 · ${ms}ms"))
+                    val (_, _, ms) = trace("https://api.anthropic.com/cdn-cgi/trace")
+                    onUpdate(DevSecItem("site_anthropic", "api.anthropic.com", CheckState.PASS, "可访问 · ${ms}ms"))
                 }.onFailure {
-                    onUpdate(DevSecItem("site_anthropic", "anthropic.com", CheckState.FAIL, "无法访问"))
+                    onUpdate(DevSecItem("site_anthropic", "api.anthropic.com", CheckState.FAIL, "无法访问"))
                 }
             }
             val dStatus = async {

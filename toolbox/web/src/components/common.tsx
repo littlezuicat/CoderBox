@@ -1,8 +1,6 @@
-// 通用小件：拖放区、文件行、分段选择、设置行。样式沿用 Clash Verge 的 MUI 主题。
-import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined'
-import CloseRounded from '@mui/icons-material/CloseRounded'
+// 通用小件：拖放高亮、分段选择、设置行。样式沿用 Clash Verge 的 MUI 主题。
 import InfoRounded from '@mui/icons-material/InfoRounded'
-import { alpha, Alert, Box, Button, ButtonGroup, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, LinearProgress, Snackbar, Tooltip, Typography, useTheme, type DialogProps } from '@mui/material'
+import { Alert, Box, Button, ButtonGroup, Dialog, DialogActions, DialogContent, DialogTitle, Snackbar, Tooltip, Typography, type DialogProps } from '@mui/material'
 import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
 
 export function CornerNotice({ open, onClose, severity, children }: {
@@ -28,6 +26,29 @@ export function HostDialogLayout({ heading, headingAction, children, actions, pa
       </DialogTitle>
       <DialogContent>{children}</DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>{actions}</DialogActions>
+    </Dialog>
+  )
+}
+
+/** 小确认窗：标题、一句后果、（可选）内容，底下两个一样宽的按钮。共享、连接请求、分享主机、删除都用这一套排版。 */
+export function AskDialog({ open, onClose, title, text, top, center, children, width = 340, ok, okColor = 'primary', okDisabled, onOk, cancel = '取消', cancelDisabled, onCancel, paperRef }: {
+  open: boolean; onClose?: () => void; title: ReactNode; text?: ReactNode; top?: ReactNode; center?: boolean; children?: ReactNode; width?: number
+  ok: ReactNode; okColor?: 'primary' | 'error'; okDisabled?: boolean; onOk: () => void; cancel?: ReactNode; cancelDisabled?: boolean; onCancel?: () => void; paperRef?: Ref<HTMLDivElement>
+}) {
+  const titleId = useId()
+  const kept = useRef({ title, text, children })              // 收起的那一瞬间还画着原来的内容，不闪
+  if (open) kept.current = { title, text, children }
+  const c = kept.current
+  return (
+    <Dialog open={open} onClose={onClose} aria-labelledby={titleId} PaperProps={{ ref: paperRef, sx: { borderRadius: 3, width, maxWidth: 'calc(100vw - 64px)', boxSizing: 'border-box', px: 2.5, pt: center ? 3 : 2.2, pb: 2.2, m: 2 } }}>
+      {top}
+      <Typography id={titleId} component="div" sx={{ fontSize: 17, fontWeight: 700, lineHeight: 1.45, textAlign: center ? 'center' : 'left', overflowWrap: 'anywhere' }}>{c.title}</Typography>
+      {c.text && <Typography variant="body2" component="div" sx={{ mt: 0.8, lineHeight: 1.75, opacity: 0.8, textAlign: center ? 'center' : 'left', textWrap: center ? 'balance' : 'wrap' }}>{c.text}</Typography>}
+      {c.children && <Box sx={{ mt: 1.8 }}>{c.children}</Box>}
+      <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1.2, mt: 2 }}>
+        <Button variant="outlined" color="inherit" disabled={cancelDisabled} onClick={onCancel || onClose} sx={{ ...rounded, py: 0.8 }}>{cancel}</Button>
+        <Button variant="contained" color={okColor} disabled={okDisabled} onClick={onOk} sx={{ ...rounded, py: 0.8 }}>{ok}</Button>
+      </Box>
     </Dialog>
   )
 }
@@ -60,43 +81,7 @@ export function useDropHighlight(box: React.MutableRefObject<HTMLElement | null>
   return active
 }
 
-export function DropZone({ title, hint, onPick, disabled }: { title: string; hint: string; onPick: () => void; disabled?: boolean }) {
-  const theme = useTheme()
-  const dark = theme.palette.mode === 'dark'
-  const box = useRef<HTMLElement | null>(null)
-  const active = useDropHighlight(box, disabled)
-  return (
-    <Box ref={box}
-      onClick={() => !disabled && onPick()}
-      sx={{ borderRadius: 2, border: '2px dashed', borderColor: alpha(theme.palette.primary.main, active ? 0.9 : 0.45), bgcolor: active ? alpha(theme.palette.primary.main, 0.1) : dark ? '#282a36' : '#ffffff',
-        height: 150, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 0.5, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.6 : 1,
-        '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.06) } }}>
-      <Box sx={{ width: 44, height: 44, borderRadius: 1.5, bgcolor: alpha(theme.palette.primary.main, 0.12), color: 'primary.main', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <CloudUploadOutlined />
-      </Box>
-      <Typography sx={{ fontWeight: 700, fontSize: 15 }}>{title}</Typography>
-      <Typography variant="body2" color="text.secondary">{hint}</Typography>
-    </Box>
-  )
-}
-
 export type StateChip = { label: string; color: 'default' | 'primary' | 'success' | 'error' | 'warning' }
-
-export function FileRow({ chip, color, name, meta, state, progress, onRemove, onOpen }: { chip: string; color: string; name: string; meta?: string; state?: StateChip; progress?: number | null; onRemove?: () => void; onOpen?: () => void }) {
-  const theme = useTheme()
-  return (
-    <Box onClick={onOpen} sx={{ cursor: onOpen ? 'pointer' : 'default', display: 'flex', alignItems: 'center', gap: 1.5, py: 1.2, borderBottom: 1, borderColor: 'divider', '&:last-child': { borderBottom: 0 } }}>
-      <Box sx={{ width: 40, height: 40, borderRadius: 1.5, bgcolor: alpha((theme.palette as any)[color].main, 0.14), color: `${color}.main`, fontWeight: 800, fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{chip}</Box>
-      <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography sx={{ fontWeight: 600, fontSize: 14 }} noWrap title={name}>{name}</Typography>
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', userSelect: 'text' }}>{meta}</Typography>
-        {progress != null && <LinearProgress variant="determinate" value={progress} sx={{ mt: 0.6, height: 5, borderRadius: 3 }} />}
-      </Box>
-      {state && <Chip size="small" label={state.label} color={state.color} variant={state.color === 'default' ? 'outlined' : 'filled'} sx={{ fontWeight: 700, borderRadius: 1.5 }} />}
-      {onRemove && <IconButton size="small" onClick={(e) => { e.stopPropagation(); onRemove() }}><CloseRounded fontSize="small" /></IconButton>}
-    </Box>
-  )
-}
 
 /** Clash Verge 的按钮组：描边小按钮，选中的是实心主色。 */
 export function Segment({ value, options, onChange, disabled, fullWidth }: { value: number; options: string[]; onChange: (i: number) => void; disabled?: boolean; fullWidth?: boolean }) {
@@ -130,5 +115,4 @@ export function InfoTip({ text }: { text: React.ReactNode }) {
   )
 }
 
-export const pageGrid = { display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(0, 1fr) 320px' }, gap: 1.5, alignItems: 'start' }
 export const rounded = { borderRadius: 2, fontWeight: 700 }

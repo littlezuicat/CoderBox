@@ -74,7 +74,6 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                 </Tooltip>
               </Box>
             )}
-            {hosts.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', py: 2 }}>还没有主机</Typography>}
             <Box sx={{ flex: 1, minHeight: 60, overflow: 'auto', mx: -0.25 }}>
               {hosts.map((h) => {
                 const c = chk[h.alias]

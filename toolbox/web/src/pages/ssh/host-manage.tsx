@@ -5,11 +5,11 @@ import DriveFileRenameOutline from '@mui/icons-material/DriveFileRenameOutline'
 import ShareOutlined from '@mui/icons-material/ShareOutlined'
 import ChecklistRounded from '@mui/icons-material/ChecklistRounded'
 import VerticalAlignTopRounded from '@mui/icons-material/VerticalAlignTopRounded'
-import { Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, ListItemIcon, ListItemText, Menu, MenuItem, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Chip, Divider, ListItemIcon, ListItemText, Menu, MenuItem, TextField } from '@mui/material'
 import { useState } from 'react'
 import { api } from '../../bridge'
-import { rounded } from '../../components/common'
-import { type Host, target } from './shared'
+import { AskDialog } from '../../components/common'
+import { deleteEffect, type Host } from './shared'
 import { notify } from '../../components/notice'
 
 export function useHostManage(load: () => Promise<any>, onGone: (gone: Set<string>) => void) {
@@ -115,6 +115,7 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
       <Menu
         open={!!ctxMenu}
         onClose={() => setCtxMenu(null)}
+        disableRestoreFocus          // 菜单项打开的弹窗里有输入框，菜单收起时别把焦点抢回去
         anchorReference="anchorPosition"
         anchorPosition={ctxMenu ? { top: ctxMenu.top, left: ctxMenu.left } : undefined}
         PaperProps={{
@@ -156,107 +157,53 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
         </MenuItem>
       </Menu>
 
-      {/* 设置备注弹窗 */}
-      <Dialog open={!!remarkDlg} onClose={() => !remarkDlg?.busy && setRemarkDlg(null)} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
-        <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>设置备注</DialogTitle>
-        <DialogContent sx={{ pt: '8px !important' }}>
-          <TextField
-            autoFocus
-            size="small"
-            fullWidth
-            label="显示备注"
-            placeholder={`留空则显示原别名（${remarkDlg?.host.alias || ''}）`}
-            value={remarkDlg?.value || ''}
-            onChange={(e) => setRemarkDlg((d) => (d ? { ...d, value: e.target.value, err: '' } : null))}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !remarkDlg?.busy) void submitRemark() }}
-            inputProps={{ maxLength: 80 }}
-            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-          />
-          {remarkDlg?.err && <Alert severity="error" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}>{remarkDlg.err}</Alert>}
-        </DialogContent>
-        <DialogActions sx={{ px: 3, pb: 2 }}>
-          <Button onClick={() => setRemarkDlg(null)} disabled={!!remarkDlg?.busy} sx={rounded}>取消</Button>
-          <Button variant="contained" onClick={() => void submitRemark()} disabled={!!remarkDlg?.busy} sx={rounded}>
-            {remarkDlg?.busy ? '保存中…' : '保存'}
-          </Button>
-        </DialogActions>
-      </Dialog>
+      <AskDialog open={!!remarkDlg} onClose={() => !remarkDlg?.busy && setRemarkDlg(null)} title={`${remarkDlg?.host.alias || ''} 的备注`}
+        cancelDisabled={!!remarkDlg?.busy} ok={remarkDlg?.busy ? '保存中…' : '保存'} okDisabled={!!remarkDlg?.busy} onOk={() => void submitRemark()}>
+        <TextField
+          autoFocus
+          fullWidth
+          placeholder={remarkDlg?.host.alias}
+          value={remarkDlg?.value || ''}
+          onChange={(e) => setRemarkDlg((d) => (d ? { ...d, value: e.target.value, err: '' } : null))}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !remarkDlg?.busy) void submitRemark() }}
+          inputProps={{ maxLength: 80, 'aria-label': '备注' }}
+          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+        />
+        {remarkDlg?.err && <Alert severity="error" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}>{remarkDlg.err}</Alert>}
+      </AskDialog>
 
-      {/* 分享主机配置弹窗 */}
-      <Dialog open={!!shareHostDlg} onClose={() => !shareHostDlg?.busy && setShareHostDlg(null)} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
-        <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>分享主机</DialogTitle>
-        <DialogContent sx={{ pt: '8px !important' }}>
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.8 }}>
-            地址和密码会直接发给对方
-          </Typography>
-          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.6, mb: 1.6, maxHeight: 96, overflowY: 'auto' }}>
-            {(shareHostDlg?.aliases || []).map((al) => {
-              const hh = hosts.find((x) => x.alias === al)
-              return (
-                <Chip
-                  key={al}
-                  size="small"
-                  label={hh?.remark ? `${hh.remark} (${al})` : al}
-                  sx={{ borderRadius: 1.5, fontWeight: 600 }}
-                />
-              )
-            })}
+      <AskDialog open={!!shareHostDlg} onClose={() => !shareHostDlg?.busy && setShareHostDlg(null)} width={380}
+        title={(shareHostDlg?.aliases.length || 0) > 1 ? `分享 ${shareHostDlg?.aliases.length} 台主机` : `分享 ${shareHostDlg?.aliases[0] || ''}`} text="地址和密码会直接发给对方。"
+        cancelDisabled={!!shareHostDlg?.busy} ok={shareHostDlg?.busy ? '发送中…' : '分享'} okDisabled={!!shareHostDlg?.busy || !shareHostDlg?.target.trim()} onOk={() => void submitShareHosts()}>
+        {(shareHostDlg?.aliases.length || 0) > 1 && (
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.6, mb: 1.8, maxHeight: 96, overflowY: 'auto' }}>
+            {shareHostDlg!.aliases.map((al) => <Chip key={al} size="small" label={hosts.find((x) => x.alias === al)?.remark || al} sx={{ borderRadius: 1.5, fontWeight: 600 }} />)}
           </Box>
-          <TextField
-            autoFocus
-            size="small"
-            fullWidth
-            label="对方的码境设备 ID 或用户名"
-            value={shareHostDlg?.target || ''}
-            onChange={(e) => setShareHostDlg((d) => (d ? { ...d, target: e.target.value, err: '', needLogin: false } : null))}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !shareHostDlg?.busy) void submitShareHosts() }}
-            sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-          />
-          {noPw.size > 0 && (
-            <Alert severity="warning" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}>{[...noPw].join('、')} 没存密码，对方会登不上。先在「编辑」里补上再分享。</Alert>
-          )}
-          {shareHostDlg?.err && (
-            <Alert
-              severity="error"
-              sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}
-              action={shareHostDlg.needLogin ? <Button size="small" color="inherit" onClick={() => { void api.account_login() }}>去登录</Button> : undefined}
-            >
-              {shareHostDlg.err}
-            </Alert>
-          )}
-        </DialogContent>
-        <DialogActions sx={{ px: 3, pb: 2 }}>
-          <Button onClick={() => setShareHostDlg(null)} disabled={!!shareHostDlg?.busy} sx={rounded}>取消</Button>
-          <Button
-            variant="contained"
-            onClick={() => void submitShareHosts()}
-            disabled={!!shareHostDlg?.busy || !shareHostDlg?.target.trim()}
-            sx={rounded}
-          >
-            {shareHostDlg?.busy ? '发送中…' : '确认分享'}
-          </Button>
-        </DialogActions>
-      </Dialog>
+        )}
+        <TextField
+          autoFocus
+          fullWidth
+          label="对方的码境设备 ID 或用户名"
+          value={shareHostDlg?.target || ''}
+          onChange={(e) => setShareHostDlg((d) => (d ? { ...d, target: e.target.value, err: '', needLogin: false } : null))}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !shareHostDlg?.busy) void submitShareHosts() }}
+          inputProps={{ spellCheck: false, style: { fontFamily: 'Consolas, Menlo, Monaco, monospace', fontSize: 20, fontWeight: 600 } }}
+          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+        />
+        {noPw.size > 0 && (
+          <Alert severity="warning" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}>{[...noPw].join('、')} 没存密码，对方会登不上。先在「编辑」里补上再分享。</Alert>
+        )}
+        {shareHostDlg?.err && (
+          <Alert severity="error" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}
+            action={shareHostDlg.needLogin ? <Button size="small" color="inherit" onClick={() => { void api.account_login() }}>去登录</Button> : undefined}>
+            {shareHostDlg.err}
+          </Alert>
+        )}
+      </AskDialog>
 
-      {/* 单选/多选删除确认弹窗 */}
-      <Dialog open={!!delBatchDlg} onClose={() => !delBatchDlg?.busy && setDelBatchDlg(null)} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
-        <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>
-          {(delBatchDlg?.aliases.length || 0) > 1 ? `删除选中的 ${delBatchDlg?.aliases.length} 台主机？` : `删除主机“${delBatchDlg?.aliases[0] || ''}”？`}
-        </DialogTitle>
-        <DialogContent>
-          <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.7 }}>
-            {delBatchDlg?.sync
-              ? '同账号的其他设备上也会删除，服务器上的文件不受影响。'
-              : '服务器上的文件不受影响。'}
-          </Typography>
-        </DialogContent>
-        <DialogActions sx={{ px: 3, pb: 2 }}>
-          <Button onClick={() => setDelBatchDlg(null)} disabled={!!delBatchDlg?.busy} sx={rounded}>取消</Button>
-          <Button variant="contained" color="error" onClick={() => void confirmDeleteBatch()} disabled={!!delBatchDlg?.busy} sx={rounded}>
-            {delBatchDlg?.busy ? '删除中…' : '确认删除'}
-          </Button>
-        </DialogActions>
-      </Dialog>
+      <AskDialog open={!!delBatchDlg} onClose={() => !delBatchDlg?.busy && setDelBatchDlg(null)}
+        title={(delBatchDlg?.aliases.length || 0) > 1 ? `删除选中的 ${delBatchDlg?.aliases.length} 台主机？` : `删除 ${delBatchDlg?.aliases[0] || ''}？`} text={deleteEffect(!!delBatchDlg?.sync)}
+        cancelDisabled={!!delBatchDlg?.busy} ok={delBatchDlg?.busy ? '删除中…' : '删除'} okColor="error" okDisabled={!!delBatchDlg?.busy} onOk={() => void confirmDeleteBatch()} />
     </>
   )
 }

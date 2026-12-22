@@ -31,3 +31,6 @@ export const ARC_RE = /\.(zip|jar|tar|tgz|tbz2|txz|tar\.(gz|bz2|xz|zst|lz)|7z|ra
 export const arcStem = (n: string) => n.replace(ARC_RE, '') || n
 export const target = (h: Host) => `${h.user ? h.user + '@' : ''}${h.host}${h.port !== 22 ? ':' + h.port : ''}`
 export type PaneResult = (alias: string, ok: boolean, conn: boolean, error?: string, addr?: any) => void
+
+/** 删除主机的后果，两处确认窗共用。 */
+export const deleteEffect = (sync: boolean) => (sync ? '同账号的其他设备上也会删除，服务器上的文件不受影响。' : '只删除这条主机记录，服务器上的文件不受影响。')

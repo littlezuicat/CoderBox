@@ -1887,7 +1887,7 @@ class Api:
             hosts = sshhosts.list_hosts()
             try:
                 from majing.core import devdisco
-                devdisco.annotate_hosts(hosts)               # self_host：本机自己（不显示）；same_account：同账号设备（置顶+徽标）
+                devdisco.annotate_hosts(hosts)               # self_host：本机自己（不显示）；same_account：同账号设备（排最前，用线隔开）
             except Exception as e:                           # noqa: BLE001
                 logging.getLogger("majing.ssh").warning("主机列表标注失败：%s", e)
             known = sshhosts.load_os()

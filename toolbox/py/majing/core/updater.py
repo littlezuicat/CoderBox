@@ -6,7 +6,8 @@
     和负载包要求的一致，就只下载它，解压到 %LOCALAPPDATA%\\MajingToolbox\\payload\\<版本>\\，重启后引导程序（boot.py）会用它。
   · 整包（第三方依赖变了才需要）：下载新的 exe，换掉自己。version.json 顶层的 exe/size/sha256 永远描述最新的整包，
     格式和旧版（C#）一致，所以老版本也能直接更新到这个版本。
-version.json：{version, exe, size, sha256, exe_version?, runtime?, payload?: {file, size, sha256, runtime}, notes}"""
+version.json：{version, exe, size, sha256, exe_version, runtime, exe_sig, payload: {file, size, sha256, runtime, sig}, notes}
+签名（sig / exe_sig）对不上的更新一律不装，见 updatesig.py。"""
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import time
 import requests
 
 from .. import APP_VERSION
+from . import updatesig
 
 BASE_URL = os.environ.get("MAJING_UPDATE_BASE") or "https://www.zuicat.cn/toolbox/"      # 以 / 结尾；测试时用环境变量 MAJING_UPDATE_BASE 指到本地服务器
 EXE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}\.exe$")
@@ -64,10 +66,19 @@ def payload_store():
 
 
 class UpdateInfo:
-    def __init__(self, version, exe, sha256, size, notes, url, exe_version=None, payload=None):
+    def __init__(self, version, exe, sha256, size, notes, url, exe_version=None, payload=None, runtime="", exe_sig=""):
         self.version, self.exe, self.sha256, self.size, self.notes, self.url = version, exe, sha256, size, notes, url
         self.exe_version = exe_version or version         # 整包里内置的版本（没写就当和 version 一样）
-        self.payload = payload                             # {file, size, sha256, runtime, url} 或 None
+        self.payload = payload                             # {file, size, sha256, runtime, sig, url} 或 None
+        self.runtime, self.exe_sig = runtime, exe_sig      # 整包的运行时 id 和签名
+
+    def verify(self, mode):
+        """核对要装的那个包的签名；不对就抛 BadSignature。下载前验一次就够：下载完还会按签过名的大小和 SHA-256 核对。"""
+        if mode == "payload":
+            p = self.payload
+            updatesig.verify(p.get("sig"), "payload", self.version, p["runtime"], p["size"], p["sha256"])
+        else:
+            updatesig.verify(self.exe_sig, "exe", self.exe_version, self.runtime, self.size, self.sha256)
 
 
 def check(current=APP_VERSION):
@@ -77,12 +88,12 @@ def check(current=APP_VERSION):
     r.raise_for_status()
     d = json.loads(r.content[:16384].decode("utf-8"))
     info = UpdateInfo(d["version"], str(d["exe"]), str(d["sha256"]).lower(), int(d["size"]), str(d.get("notes", ""))[:300], BASE_URL + str(d["exe"]),
-                      str(d["exe_version"]) if d.get("exe_version") else None)
+                      str(d["exe_version"]) if d.get("exe_version") else None, runtime=str(d.get("runtime", "")), exe_sig=str(d.get("exe_sig", "")))
     if not EXE_RE.match(info.exe) or not SHA_RE.match(info.sha256) or not (100000 <= info.size <= 500 << 20):
         raise ValueError("更新信息格式不对")
     pl = d.get("payload")
     if isinstance(pl, dict):
-        p = {"file": str(pl.get("file", "")), "size": int(pl.get("size", 0)), "sha256": str(pl.get("sha256", "")).lower(), "runtime": str(pl.get("runtime", ""))}
+        p = {"file": str(pl.get("file", "")), "size": int(pl.get("size", 0)), "sha256": str(pl.get("sha256", "")).lower(), "runtime": str(pl.get("runtime", "")), "sig": str(pl.get("sig", ""))}
         if PAYLOAD_RE.match(p["file"]) and SHA_RE.match(p["sha256"]) and 1000 <= p["size"] <= 100 << 20 and p["runtime"]:
             p["url"] = BASE_URL + "payload/" + p["file"]
             info.payload = p
@@ -211,6 +222,7 @@ def download_payload(info, progress=lambda got, total: None, cancelled=lambda: F
     import shutil
     import zipfile
     p = info.payload
+    info.verify("payload")
     os.makedirs(update_dir(), exist_ok=True)
     part = os.path.join(update_dir(), p["file"] + ".part")
     sha = hashlib.sha256()
@@ -252,6 +264,7 @@ def download_payload(info, progress=lambda got, total: None, cancelled=lambda: F
 
 def download(info, progress=lambda got, total: None, cancelled=lambda: False):
     """下载并校验，返回本地文件路径。"""
+    info.verify("exe")
     os.makedirs(update_dir(), exist_ok=True)
     final = os.path.join(update_dir(), "MajingToolbox-%s.exe" % info.version)
     part = final + ".part"

@@ -217,6 +217,18 @@ def linux_release(current="0", arch=None, require_digest=False):
     return max(candidates, key=lambda item: parse_version(item["version"]), default=None)
 
 
+def _replace(src, dst, wait=8.0):
+    """改名；刚写完的文件常被杀毒软件短暂占用（拒绝访问），等一等再试，超过 wait 秒才算失败。"""
+    end = time.time() + wait
+    while True:
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if time.time() > end:
+                raise
+            time.sleep(0.2)
+
+
 def download_payload(info, progress=lambda got, total: None, cancelled=lambda: False):
     """下载负载包、校验（大小、SHA-256、zip 完整、里面的版本和运行时 id 对得上），解压到负载包目录。返回目录。"""
     import shutil
@@ -255,7 +267,7 @@ def download_payload(info, progress=lambda got, total: None, cancelled=lambda: F
     with zipfile.ZipFile(part) as z:
         z.extractall(tmp)
     shutil.rmtree(d, ignore_errors=True)
-    os.replace(tmp, d)
+    _replace(tmp, d)
     with open(os.path.join(d, ".ok"), "w") as f:
         f.write(str(time.time()))
     os.remove(part)
@@ -289,7 +301,7 @@ def download(info, progress=lambda got, total: None, cancelled=lambda: False):
             raise IOError("下载的不是可执行文件")
     if os.path.exists(final):
         os.remove(final)
-    os.replace(part, final)
+    _replace(part, final)
     return final
 
 

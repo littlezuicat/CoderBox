@@ -2,7 +2,7 @@
 // 来源有三处：① 打开过的文件；② 保存过的文件；③ 文件树里展开着的文件夹，里面的小文件在后台悄悄预读（最多同时读 2 个）。
 // 容量有上限（500 个文件 / 4000 万字符，最久没用的先丢），只放文本类文件、单个不超过 256 KB。
 
-export type Cached = { text: string; enc: string; size: number; mtime: number }
+export type Cached = { text: string; enc: string; size: number; mtime: number; rev?: string }
 const MAX_FILE = 256 * 1024
 const MAX_ENTRIES = 500
 const MAX_CHARS = 40_000_000

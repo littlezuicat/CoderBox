@@ -202,6 +202,8 @@ def cmd_write(ctx, a):
         old = sshhosts.fs_read_bytes(a.host, a.path)
         if old.get("ok"):
             data = base64.b64decode(old["b64"]) + data
+        elif sshhosts.fs_stat(a.host, a.path).get("ok"):      # 文件在、但读不出来（太大、没权限）：绝不能当成空文件覆盖掉
+            raise CliError("E_REMOTE", "追加不了：%s" % old.get("error"), "文件原样没动。大文件请用 coderland exec 主机 -- 'cat >> 文件'。")
     r = unwrap(sshhosts.fs_write_bytes(a.host, a.path, base64.b64encode(data).decode("ascii"), True, not a.no_overwrite), "写文件")
     ctx.out({"host": a.host, "path": a.path, "size": r["size"]}, "已写入 %s（%s）。" % (a.path, size_h(r["size"])))
 

@@ -99,6 +99,15 @@ export function useHostManage(load: () => Promise<any>, onGone: (gone: Set<strin
 export type HostManage = ReturnType<typeof useHostManage>
 
 export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; hosts: Host[]; dark: boolean; onEdit: (h: Host) => void }) {
+  // 分享只发密码：要分享的主机和它们的跳板里，哪些没存密码（对方会登不上）
+  const noPw = new Set<string>()
+  for (const al of m.shareHostDlg?.aliases || []) {
+    const seen = new Set<string>()
+    for (let h = hosts.find((x) => x.alias === al); h && !seen.has(h.alias); h = hosts.find((x) => x.alias === h!.jump)) {
+      seen.add(h.alias)
+      if (!h.has_password) noPw.add(h.remark || h.alias)
+    }
+  }
   const { ctxMenu, setCtxMenu, setMultiMode, setMultiSel, remarkDlg, setRemarkDlg, shareHostDlg, setShareHostDlg, delBatchDlg, setDelBatchDlg, askShare, askDelete, confirmDeleteBatch, submitRemark, togglePinHost, submitShareHosts } = m
   return (
     <>
@@ -175,10 +184,10 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
 
       {/* 分享主机配置弹窗 */}
       <Dialog open={!!shareHostDlg} onClose={() => !shareHostDlg?.busy && setShareHostDlg(null)} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
-        <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>分享主机配置</DialogTitle>
+        <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>分享主机</DialogTitle>
         <DialogContent sx={{ pt: '8px !important' }}>
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.8 }}>
-            将分享以下 {shareHostDlg?.aliases.length || 0} 台主机的完整连接配置（直接出现在对方的主机列表里，不用对方确认）：
+            把下面 {shareHostDlg?.aliases.length || 0} 台主机的地址和密码发给对方，直接出现在他的列表里，密钥由他的电脑自己配：
           </Typography>
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.6, mb: 1.6, maxHeight: 96, overflowY: 'auto' }}>
             {(shareHostDlg?.aliases || []).map((al) => {
@@ -204,6 +213,9 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
             onKeyDown={(e) => { if (e.key === 'Enter' && !shareHostDlg?.busy) void submitShareHosts() }}
             sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
           />
+          {noPw.size > 0 && (
+            <Alert severity="warning" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}>{[...noPw].join('、')} 没存密码，对方会登不上。先在「编辑」里补上再分享。</Alert>
+          )}
           {shareHostDlg?.err && (
             <Alert
               severity="error"

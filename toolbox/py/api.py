@@ -2133,7 +2133,8 @@ class Api:
         return {"ok": True, "host": saved}
 
     def ssh_share_send(self, aliases, target):
-        """把选中的主机完整连接配置发给目标用户名或设备 ID，对方不用确认，直接出现在他的主机列表里。"""
+        """把选中的主机（地址、密码、跳板）发给目标用户名或设备 ID，对方不用确认，直接出现在他的主机列表里。
+        只发密码不发私钥，对方的工具箱连上后配他自己的。"""
         from majing.core import devdisco
         target = str(target or "").strip()
         if not target:
@@ -2181,6 +2182,10 @@ class Api:
             except Exception:                                # noqa: BLE001
                 pass
             self._emit("hosts:synced", {"count": len(touched), "from_share": True})
+            pws = sshhosts._load_pw()
+            for al in res.get("added") or []:                # 用对方给的密码连上去，配好本机自己的密钥（窗口没开着也配）
+                if pws.get(al):
+                    self._thread(self._auto_setup_key, al)
         log.info("收到 %s 分享的主机：新增 %s，合并 %s，已有 %s", offer.get("from_user"), res.get("added"), res.get("merged"), res.get("skipped"))
         while not self._ui_visible():                        # 窗口在托盘里就等打开了再提示，不然用户不知道主机是谁发来的
             time.sleep(2)

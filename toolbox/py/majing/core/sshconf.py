@@ -195,20 +195,22 @@ def _norm_addrs(addrs):
             raise ValueError("地址“%s”的端口应是 1–65535 的数字。" % host)
         if not any(x["host"] == host and x["port"] == port for x in out):
             u = str(a.get("user") or "").strip()                 # 这个地址单独的登录用户（同账号设备：系统 sshd 用系统账号，中转用设备 ID）
-            out.append({"host": host, "port": port, **({"user": u} if u and not re.search(r"[\s'\"#@:/\\]", u) else {})})
+            via = a.get("via")                                   # 这个地址单独的跳板（同账号设备选路时写）："" 是一定直连，没有这一项就按主机的跳板设置
+            out.append({"host": host, "port": port, **({"user": u} if u and not re.search(r"[\s'\"#@:/\\]", u) else {}),
+                        **({"via": via} if isinstance(via, str) and (not via or _ALIAS.match(via)) else {})})
     return out
 
 
 def _at(p, a):
     """连接参数换成地址 a（地址自带用户名时用它的）。"""
-    return {**p, "host": a["host"], "port": a["port"], **({"user": a["user"]} if a.get("user") else {})}
+    return {**p, "host": a["host"], "port": a["port"], **({"user": a["user"]} if a.get("user") else {}), **({"jump": a["via"]} if "via" in a else {})}
 
 
 def _addrs_for(alias, host, port):
     """这个主机的完整地址顺序：以 ssh config 里的为第一个（config 被外部改过就以 config 为准），其余按存下来的顺序跟在后面。"""
     pool = _load_pool().get(alias, [])
     same = next((a for a in pool if a["host"] == host and a["port"] == port), None)
-    primary = {"host": host, "port": port, **({"user": same["user"]} if same and same.get("user") else {})}
+    primary = {"host": host, "port": port, **{k: same[k] for k in ("user", "via") if same and (same.get(k) or k == "via" and k in same)}}
     rest = [a for a in pool if not (a["host"] == host and a["port"] == port)]
     return [primary] + rest
 

@@ -499,10 +499,11 @@ def _trust_native(n):
         log.info("写 known_hosts 失败：%s", e)
 
 
-def _addrs_for_peer(p, native=None, fresh=False):
+def _addrs_for_peer(p, native=None, fresh=False, way=None):
     """地址池。native = 核对过的对端系统 sshd 地址；fresh = 这次刚核对通过。
     刚核对通过 → 它排第一（写进 ssh config：工具箱退了原生 ssh 也能内网直连）；
-    否则中转排第一（对方工具箱在线，原生 ssh 在哪都能经中转连上），旧的系统 sshd 地址留在池里给工具箱自己试。"""
+    way = devsame.route 核对过的内网路 → 排第一，可能要借一台主机转（via）；
+    都没有才是中转排第一（对方工具箱在线，原生 ssh 在哪都能经中转连上），旧的系统 sshd 地址留在池里给工具箱自己试。"""
     from majing.core import sharetunnel
     dev = p["device_id"]
     out = [{"host": sharetunnel.CFG["host"], "port": int(sharetunnel.CFG["port"]), "user": dev}]
@@ -516,6 +517,10 @@ def _addrs_for_peer(p, native=None, fresh=False):
     out.append({"host": dev + REV_SUFFIX, "port": 1, "user": dev})
     if nat and not fresh:
         out.append(nat)
+    if way:
+        a = {"host": way["host"], "port": way["port"], "user": dev, "via": way["via"]}
+        rest = [{**x, "via": ""} for x in out if (x["host"], x["port"]) != (a["host"], a["port"])]      # 借道只对这一个地址，其余照旧直连
+        out = rest[:1] + [a] + rest[1:] if nat and fresh else [a] + rest
     return out
 
 
@@ -604,12 +609,13 @@ def _sync_hosts(peers, merged=None):
                 natives.pop(dev, None)                       # 对方关掉了系统 sshd
             elif (natives.get(dev) or {}).get("key") != sd.get("key"):
                 natives.pop(dev, None)                       # 对方重装了 sshd（主机公钥变了），旧地址作废
-            addrs = _addrs_for_peer(p, natives.get(dev), fresh=bool(nat))
             cur = by_dev.get(dev)
+            addrs = _addrs_for_peer(p, natives.get(dev), fresh=bool(nat), way=devsame.route(p, (cur or {}).get("alias") or "", st))
+            jump = addrs[0].get("via") or ""
             if cur is not None:
                 known.add(dev)
-                if [(a["host"], int(a["port"]), a.get("user") or "") for a in cur.get("addrs") or []] == \
-                        [(a["host"], a["port"], a.get("user") or "") for a in addrs]:
+                if (cur.get("jump") or "") == jump and [(a["host"], int(a["port"]), a.get("user") or "", a.get("via")) for a in cur.get("addrs") or []] == \
+                        [(a["host"], a["port"], a.get("user") or "", a.get("via")) for a in addrs]:
                     continue
                 alias = cur["alias"]
                 old = alias
@@ -624,7 +630,7 @@ def _sync_hosts(peers, merged=None):
                     log.warning("准备通用密钥失败：%s", e)
             try:
                 sshhosts.save_host({"alias": alias, "host": addrs[0]["host"], "port": addrs[0]["port"], "user": addrs[0].get("user") or dev,
-                                    "addrs": addrs, "identity": (cur or {}).get("identity") or ident}, old)
+                                    "addrs": addrs, "jump": jump, "identity": (cur or {}).get("identity") or ident}, old)
                 taken.add(alias)
                 known.add(dev)
                 changed = True

@@ -4,7 +4,7 @@ import CloseRounded from '@mui/icons-material/CloseRounded'
 import DragIndicatorRounded from '@mui/icons-material/DragIndicatorRounded'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
-import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, MenuItem, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, MenuItem, Tab, Tabs, TextField, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../bridge'
 import { Switch } from '../../components/base-switch'
@@ -12,8 +12,9 @@ import { HostDialogLayout, InfoTip, rounded } from '../../components/common'
 import { useEvent } from '../../hooks'
 import { type Host, isPrivate, field } from './shared'
 import { parseSshCmd, parseCoderlandShare, isTypingCoderland } from './parse'
+import { useConnectDevice } from './connect-device'
 
-export function HostDialog({ open, host, hosts, onClose, onSaved }: { open: boolean; host: Host | null; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void }) {
+export function HostDialog({ open, host, hosts, onClose, onSaved, onDevice }: { open: boolean; host: Host | null; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
   const edit = !!host
   const [f, setF] = useState({ alias: '', user: '', password: '', identity: '' })
   const [jump, setJump] = useState('')                       // 跳板主机的别名（空 = 直连）
@@ -36,8 +37,13 @@ export function HostDialog({ open, host, hosts, onClose, onSaved }: { open: bool
   const [shareStep, setShareStep] = useState('')
   const shareCode = !edit ? parseCoderlandShare(cmd) : null
 
+  const [way, setWay] = useState<'ssh' | 'device'>('ssh')           // 添加方式：SSH 地址，或对方的设备 ID / 码境用户名
+  const byId = !edit && way === 'device'
+  const dev = useConnectDevice({ open: open && byId, hosts, onConnected: (h, rd) => { onDevice(h, rd); onClose() } })
+
   useEffect(() => {
     if (!open) return
+    setWay('ssh')
     setCmd(''); setCmdHint(''); setNeedLogin(false); setLoginBusy(false); setShareStep('')
     setJump(host?.jump || '')
     setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
@@ -55,6 +61,7 @@ export function HostDialog({ open, host, hosts, onClose, onSaved }: { open: bool
   // 使用命令添加：粘贴 ssh -p 端口 用户@主机，或彩蛋命令 coderland -ssh <设备码>
   const onCmd = (e: any) => {
     const v = e.target.value
+    if (/^\s*\d{9}\s*$/.test(v)) { setCmd(''); setCmdHint(''); setWay('device'); dev.fill(v.trim()); return }      // 贴进来的是 9 位设备 ID
     setCmd(v)
     setNeedLogin(false); setErr('')
     if (!v.trim()) { setCmdHint(''); return }
@@ -100,7 +107,7 @@ export function HostDialog({ open, host, hosts, onClose, onSaved }: { open: bool
     const r = await api.ssh_connect_share(shareCode, f.alias.trim())
     setBusy(''); setShareStep('')
     if (!r?.ok) {
-      if (r?.need_login) { setNeedLogin(true); setErr(r.error || '连接共享设备需要先登录码境账号。'); return }
+      if (r?.need_login) { setNeedLogin(true); setErr(r.error || '连别人的电脑要先登录码境账号。'); return }
       setErr(r?.error || '连接失败')
       return
     }
@@ -133,7 +140,7 @@ export function HostDialog({ open, host, hosts, onClose, onSaved }: { open: bool
     const r = await api.ssh_test(payload())
     if (!r.ok) {
       setBusy('')
-      if (r.need_login) { setNeedLogin(true); setErr(r.error || '连接共享设备需要先登录码境账号。'); return }
+      if (r.need_login) { setNeedLogin(true); setErr(r.error || '连别人的电脑要先登录码境账号。'); return }
       const rows: any[] = r.rows || []
       setRes({ ok: false, rows, text: rows.length > 1 ? '所有地址都没连上，看每一行右边的原因。' : r.error })
       return
@@ -159,13 +166,16 @@ export function HostDialog({ open, host, hosts, onClose, onSaved }: { open: bool
   const askDel = () => { setDelSync(true); setDelAsk(true); api.account_status().then((s: any) => setDelSync(!!s?.bound)).catch(() => {}) }
 
   return (
-    <HostDialogLayout open={open} onClose={() => !busy && onClose()} heading={edit ? '编辑主机' : '添加主机'}
-      headingAction={!shareCode && (
+    <HostDialogLayout open={open} onClose={() => !busy && !dev.busy && onClose()} heading={edit ? '编辑主机' : '添加主机'}
+      headingAction={!shareCode && !byId && (
           <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 0.8, cursor: 'pointer', fontSize: 13, fontWeight: 500, color: 'text.secondary', userSelect: 'none' }}>
             高级模式<Switch size="small" checked={adv} onChange={(_, v) => setAdv(v)} />
           </Box>
       )}
-      actions={<>
+      actions={byId ? <>
+        <Button onClick={onClose} sx={rounded} disabled={dev.busy}>取消</Button>
+        <Button variant="contained" onClick={dev.connect} sx={rounded} disabled={!dev.canConnect}>连接</Button>
+      </> : <>
         {edit && <Button color="error" onClick={askDel} sx={{ ...rounded, mr: 'auto' }}>删除</Button>}
         <Box sx={{ flex: 1 }} />
         <Button onClick={onClose} sx={rounded} disabled={!!busy}>取消</Button>
@@ -175,8 +185,16 @@ export function HostDialog({ open, host, hosts, onClose, onSaved }: { open: bool
             : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
         </Button>
       </>}>
-        <Box sx={{ pt: 1 }}>
-          {!edit && (
+        {!edit && !shareCode && (
+          <Tabs value={way} onChange={(_, v) => setWay(v)} variant="fullWidth" sx={{ minHeight: 36, mb: 1.2, '& .MuiTab-root': { minHeight: 36, py: 0.5, fontWeight: 600, textTransform: 'none' } }}>
+            <Tab value="ssh" label="SSH 地址" disabled={!!busy} />
+            <Tab value="device" label="设备 ID" disabled={!!busy} />
+          </Tabs>
+        )}
+        {byId && dev.form}
+        {dev.dialog}
+        <Box sx={{ pt: 1, display: byId ? 'none' : 'block' }}>
+          {!edit && !byId && (
             <>
               <TextField {...field} label="SSH 命令" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={onCmd} autoFocus disabled={!!busy || loginBusy}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && (shareCode || filled.length)) { e.preventDefault(); connectSave() } }}
@@ -205,7 +223,7 @@ export function HostDialog({ open, host, hosts, onClose, onSaved }: { open: bool
                     {loginBusy ? '等待授权…' : '去登录'}
                   </Button>
                 }>
-                  {loginBusy ? '请在浏览器里完成码境账号授权，授权后会自动继续连接…' : (err || '连接共享设备需要先登录码境账号。')}
+                  {loginBusy ? '请在浏览器里完成码境账号授权，授权后会自动继续连接…' : (err || '连别人的电脑要先登录码境账号。')}
                 </Alert>
               )}
               {!needLogin && err && <Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert>}
@@ -262,7 +280,7 @@ export function HostDialog({ open, host, hosts, onClose, onSaved }: { open: bool
                 {loginBusy ? '等待授权…' : '去登录'}
               </Button>
             }>
-              {loginBusy ? '请在浏览器里完成码境账号授权…' : (err || '连接共享设备需要先登录码境账号。')}
+              {loginBusy ? '请在浏览器里完成码境账号授权…' : (err || '连别人的电脑要先登录码境账号。')}
             </Alert>
           )}
           {!needLogin && err && <Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert>}

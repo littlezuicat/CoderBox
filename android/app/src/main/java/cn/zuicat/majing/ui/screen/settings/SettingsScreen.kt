@@ -189,7 +189,7 @@ fun SettingPager(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("指纹：$fp", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                     Text(pubKey, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                    Text("登录码境账号后，Windows / macOS / Android 三端自动共用同一把通用密钥。", fontSize = 12.sp)
+                    Text("登录码境账号后，Windows / macOS / Android 三端同步主机和密码；密钥每台设备各用各的，不上传。", fontSize = 12.sp)
                 }
             },
             confirmButton = {
@@ -275,7 +275,7 @@ private fun SettingPagerMiuix(
                             onClick = onAccountClick,
                         )
                         val syncSub = when {
-                            !uiState.accountBound -> "登录码境账号后，自动在 Windows / macOS / Android 三端同步 SSH 设备与通用密钥"
+                            !uiState.accountBound -> "登录码境账号后，自动在 Windows / macOS / Android 三端同步主机和密码"
                             uiState.syncBusy -> "正在自动同步…"
                             uiState.syncMessage.isNotBlank() -> "自动同步暂未成功：${uiState.syncMessage}"
                             uiState.syncLastOk > 0L -> {
@@ -309,7 +309,7 @@ private fun SettingPagerMiuix(
                         )
                         ArrowPreference(
                             title = "通用 SSH 密钥（Ed25519）",
-                            summary = "查看公钥指纹并复制，与 PC 端通用密钥互通",
+                            summary = "查看本机公钥指纹并复制",
                             onClick = onSshKeyClick,
                         )
                         ArrowPreference(

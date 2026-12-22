@@ -204,10 +204,12 @@ class Session:
         self.started = True
         up, chan = self.up, self.chan
         threading.Thread(target=_pipe, args=(chan.recv, up.sendall, lambda: up.shutdown_write()), daemon=True).start()
-        threading.Thread(target=_pipe, args=(up.recv_stderr, chan.sendall_stderr), daemon=True).start()
+        err = threading.Thread(target=_pipe, args=(up.recv_stderr, chan.sendall_stderr), daemon=True)
+        err.start()
 
         def out():
             _pipe(up.recv, chan.sendall)
+            err.join(5)                                     # 等报错也转发完再关通道，不然约有一成的命令会丢掉报错文字
             try:
                 code = up.recv_exit_status()
                 chan.send_exit_status(code if code >= 0 else 0)

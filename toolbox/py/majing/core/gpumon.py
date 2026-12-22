@@ -13,6 +13,7 @@ from majing.core import sshhosts, trainprog, wandbprogress
 log = logging.getLogger("majing.gpu")
 
 NOGPU_TTL = 600        # 判定“没有 NVIDIA 显卡”之后多久再试一次
+NOGPU_MISSES = 3       # 之前认出过显卡的主机，连着这么多次都没查到才改口（偶发失败不该让卡片闪成“没有显卡”）
 
 _LINUX_SCRIPT = r"""
 nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits || exit 3
@@ -44,6 +45,7 @@ class Monitor:
         self.samples = {}                  # alias -> 最近一次采样
         self.os = {}                       # alias -> "linux"/"windows"
         self.nogpu = {}                    # alias -> 到期时间
+        self._misses = {}                  # alias -> 认出过显卡之后，连着几次没查到
         self._lock = threading.RLock()
         self._busy = False
         self._training = {}
@@ -110,6 +112,7 @@ class Monitor:
             self.emit("gpu:sample", {"alias": alias, "sample": self.samples[alias]})
             return
         sample = {"t": int(time.time()), "state": "ok", "os": sysname, "gpus": gpus}
+        self._misses.pop(alias, None)
         with self._lock:
             previous = self.samples.get(alias, {})
             if sample["t"] - previous.get("training_at", 0) <= 24:
@@ -190,6 +193,13 @@ class Monitor:
                 self._training_busy.discard(alias)
 
     def _no_gpu(self, alias):
+        with self._lock:
+            known = self.samples.get(alias, {}).get("state") == "ok"
+        n = self._misses[alias] = self._misses.get(alias, 0) + 1
+        if known and n < NOGPU_MISSES:                       # 保留上一次的数据，下一轮再查
+            log.info("%s 这次没查到显卡（第 %d 次），先保留上次的结果", alias, n)
+            return
+        self._misses.pop(alias, None)
         self.nogpu[alias] = time.time() + NOGPU_TTL
         with self._lock:
             self.samples[alias] = {"t": int(time.time()), "state": "nogpu", "gpus": []}

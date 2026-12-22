@@ -665,16 +665,27 @@ def _win_cmd(c, cmd):
     return _WIN_PATH_FIX + cmd if getattr(c, "tb_bad_path", False) is True and cmd.startswith(_WIN_TOOLS) else cmd
 
 
-def _path_broken(c, cmd, code, err):
-    """命令没跑起来，是因为 cmd.exe 找不到它（各语言的提示里都有带单引号的命令名），并且还没补过 PATH。"""
+def _path_broken(c, cmd, once, code, err):
+    """命令没跑起来，是不是因为对方 PATH 残缺（还没补过的时候才问）。先看报错：cmd.exe 找不到命令时，各语言的提示里都有带单引号的命令名。
+    报错里没有也不能就当 PATH 是好的——经中转时报错文字约有一成会丢，所以直接问一次对方的 PATH，每条连接最多问一次。"""
     tool = cmd.split(None, 1)[0] if cmd.startswith(_WIN_TOOLS) else ""
-    return bool(tool) and code != 0 and "'%s'" % tool in err and getattr(c, "tb_bad_path", False) is not True
+    if not tool or code == 0 or getattr(c, "tb_bad_path", False) is True:
+        return False
+    if "'%s'" % tool in err:
+        return True
+    if getattr(c, "tb_path_ok", False) is True:
+        return False
+    out = once("echo %SystemRoot% %PATH%")[1].strip().lower()
+    broken = bool(out) and "%systemroot%" not in out and "\\system32" not in out       # 没展开 = 默认 shell 是 PowerShell 或不是 Windows，不管
+    if out and not broken:
+        c.tb_path_ok = True
+    return broken
 
 
 def _with_path_fix(c, cmd, once):
     """跑一条命令；是 PATH 残缺害的就补上系统目录再跑一次，管用的话记在这条连接上，之后直接补。"""
     r = once(_win_cmd(c, cmd))
-    if not _path_broken(c, cmd, r[0], r[2]):
+    if not _path_broken(c, cmd, once, r[0], r[2]):
         return r
     r2 = once(_WIN_PATH_FIX + cmd)
     if "'%s'" % cmd.split(None, 1)[0] in r2[2]:

@@ -1949,7 +1949,7 @@ class Api:
         self._thread(self._auto_setup_key, alias)
 
     def _auto_setup_key(self, alias):
-        """主机连接成功后静默自动配置通用 SSH 密钥（不打扰用户、不再需要手动点“+密钥”），配置完成后同步给其他终端。"""
+        """主机连接成功后静默配好本机的 SSH 密钥（不打扰用户）。同步只带密码不带私钥，新电脑就靠这里自己配上。"""
         alias = (alias or "").strip()
         if not alias:
             return
@@ -1958,29 +1958,25 @@ class Api:
             return
         now = time.time()
         st = self._key_auto.get(alias)
-        if st and (st.get("run") or (st.get("ok") and h.get("common_key")) or now - st.get("t", 0) < 600):
+        if st and (st.get("run") or (st.get("ok") and h.get("common_key")) or now - st.get("t", 0) < min(86400, 600 * 4 ** (st.get("fails", 1) - 1))):      # 配不上的（对方不许用密钥等）越隔越久再试
             return
         if h.get("common_key"):
             last_st = sshhosts.load_status().get(alias) or {}
             if last_st.get("ok") and last_st.get("via") == "key":
                 self._key_auto[alias] = {"ok": True, "t": now, "run": False}
                 return
-        self._key_auto[alias] = {"ok": False, "t": now, "run": True}
+        fails = (st or {}).get("fails", 0)
+        self._key_auto[alias] = {"ok": False, "t": now, "run": True, "fails": fails + 1}
         with self._key_lock:
             try:
                 r = sshhosts.setup_key_for(alias)
                 ok = bool(r and r.get("ok"))
-                self._key_auto[alias] = {"ok": ok, "t": time.time(), "run": False}
+                self._key_auto[alias] = {"ok": ok, "t": time.time(), "run": False, "fails": 0 if ok else fails + 1}
                 if ok:
-                    try:
-                        from majing.core import hostsync
-                        hostsync.mark_host_updated(alias)
-                    except Exception:                        # noqa: BLE001
-                        pass
                     self._emit("ssh:keyauto", {"alias": alias, "ok": True})
             except Exception as e:                           # noqa: BLE001
                 logging.getLogger("majing.ssh").info("自动配置通用密钥 %s 跳过：%s", alias, e)
-                self._key_auto[alias] = {"ok": False, "t": time.time(), "run": False}
+                self._key_auto[alias] = {"ok": False, "t": time.time(), "run": False, "fails": fails + 1}
 
     def _auto_vsc(self, alias):
         """连上主机后自动在服务器上装 VS Code Server（已经装好的几秒就过）：本机没有 VS Code、不是 Linux、网络不通等都静默跳过，失败 30 分钟后才再试。

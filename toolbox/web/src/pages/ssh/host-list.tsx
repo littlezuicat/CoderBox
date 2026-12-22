@@ -11,6 +11,7 @@ import DeleteOutline from '@mui/icons-material/DeleteOutline'
 import ShareOutlined from '@mui/icons-material/ShareOutlined'
 import PushPinRounded from '@mui/icons-material/PushPinRounded'
 import { alpha, Box, Checkbox, IconButton, Tooltip, Typography } from '@mui/material'
+import { useFlip } from '../../components/glide'
 import { GpuBars, type useGpu } from '../../components/gpu-board'
 import { ActiveRdeskIcon } from '../../components/remote-desktop-pane'
 import PanelToggleButton from '../../ide/panel-toggle'
@@ -28,6 +29,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
 }) {
   const { deskPopWins, deskSessions, deskReconn } = desk
   const { multiMode, multiSel } = m
+  const list = useFlip(hosts.map((h) => h.alias).join('\n'))      // 置顶、删除后其余的平滑移过去
   const actions = <Box sx={{ display: 'flex' }}><Tooltip title={sharing ? '正在共享这台电脑' : '让别人连这台电脑'}><IconButton size="small" color={sharing ? 'success' : 'default'} onClick={() => onShare()}><PeopleBadge n={people}><RemoteControlIcon size={19} /></PeopleBadge></IconButton></Tooltip><Tooltip title="添加主机"><IconButton size="small" onClick={() => onAdd()}><AddRounded fontSize="small" /></IconButton></Tooltip><Tooltip title="同步并测试连接"><span><IconButton size="small" disabled={refreshing} onClick={onRefresh}><RefreshRounded fontSize="small" sx={refreshing ? { animation: 'mj-spin 0.9s linear infinite', '@keyframes mj-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } } : undefined} /></IconButton></span></Tooltip></Box>
   const allSelectableAliases = hosts.map((h) => h.alias)
   const allChecked = allSelectableAliases.length > 0 && allSelectableAliases.every((a) => multiSel.includes(a))
@@ -76,7 +78,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                 </Tooltip>
               </Box>
             )}
-            <Box sx={{ flex: 1, minHeight: 60, overflow: 'auto', mx: -0.25 }}>
+            <Box ref={list} sx={{ flex: 1, minHeight: 60, overflow: 'auto', mx: -0.25 }}>
               {hosts.map((h) => {
                 const c = chk[h.alias]
                 const checked = multiSel.includes(h.alias)
@@ -84,6 +86,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                 return (
                   <Box
                     key={h.alias}
+                    data-flip={h.alias}
                     onClick={() => (multiMode ? m.toggleMulti(h.alias) : onChoose(h.alias))}
                     onDoubleClick={() => { if (multiMode) return; onChoose(h.alias); if (!(deskSessions[h.alias] && desk.deskView[h.alias])) desk.openDesktop(h.alias) }}
                     onContextMenu={(e) => {

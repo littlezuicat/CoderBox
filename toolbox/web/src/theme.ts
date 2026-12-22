@@ -55,6 +55,11 @@ export function buildTheme(mode: 'light' | 'dark') {
     @keyframes mj-fade-in { from { opacity: 0; } to { opacity: 1; } }
     .mj-tab { animation: mj-tab-in .16s cubic-bezier(.2,.8,.2,1) both; }
     .mj-fade { animation: mj-fade-in .2s ease-out both; }
+    @keyframes mj-tick-pop { from { opacity: 0; transform: scale(.4); } 60% { opacity: 1; transform: scale(1.12); } to { transform: none; } }
+    @keyframes mj-tick-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+    .mj-pop, .mj-tick { animation: mj-tick-pop .32s cubic-bezier(.2,.8,.2,1) both; }          /* 出结果的图标：弹一下 */
+    .mj-tick { transform-origin: 50% 50%; }
+    .mj-tick path { stroke-dasharray: 1; animation: mj-tick-draw .26s .16s ease-out both; }      /* 完成的勾：画出来 */
     .MuiDialog-paper { animation: mj-pop-in .2s cubic-bezier(.2,.8,.2,1) both; }              /* 弹窗：放大到位 */
     .mj-morphing, .mj-morphing .MuiDialogContent-root, .mj-morphing [data-morph-scroll] { overflow: hidden !important; }        /* 变形途中（components/morph.ts）不出滚动条 */
     .MuiAlert-root { animation: mj-pop-in .2s cubic-bezier(.2,.8,.2,1) both; }
@@ -62,7 +67,7 @@ export function buildTheme(mode: 'light' | 'dark') {
     .MuiButton-root:active:not(.Mui-disabled), .MuiIconButton-root:active:not(.Mui-disabled) { transform: scale(.95); }   /* 按下去有个小回弹 */
     .MuiSwitch-thumb { transition: transform .15s ease; }
     .MuiMenu-paper, .MuiPopover-paper { transform-origin: top left; }
-    @media (prefers-reduced-motion: reduce) { .mj-tab, .mj-fade, .MuiDialog-paper, .MuiAlert-root { animation: none !important; } .MuiButton-root:active, .MuiIconButton-root:active { transform: none !important; } }
+    @media (prefers-reduced-motion: reduce) { .mj-tab, .mj-fade, .mj-pop, .mj-tick, .mj-tick path, .MuiDialog-paper, .MuiAlert-root { animation: none !important; } .MuiButton-root:active, .MuiIconButton-root:active { transform: none !important; } }
     /* 滚动条：细一点、圆角、平时淡淡的，鼠标放上去才明显（编辑器、终端自己画滚动条，不受影响） */
     ::-webkit-scrollbar { width: 10px; height: 10px; }
     ::-webkit-scrollbar-track { background: transparent; }

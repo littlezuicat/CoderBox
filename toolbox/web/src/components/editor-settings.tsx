@@ -72,10 +72,9 @@ export function EditorSettingsDialog({ open, onClose }: { open: boolean; onClose
           {p.autoSave && <Row label="停手后多久保存"><Stepper value={p.saveDelay} min={0.5} max={30} step={0.5} unit=" 秒" onChange={(v) => set('saveDelay', v)} /></Row>}
         </Group>
       </DialogContent>
-      <DialogActions sx={{ px: 3, pb: 2 }}>
-        <Button onClick={() => { resetPrefs(); setP({ ...PREF_DEFAULTS, fontSize: PREF_DEFAULTS.fontSize }) }} color="inherit" sx={rounded}>恢复默认</Button>
-        <Box sx={{ flex: 1 }} />
-        <Button onClick={onClose} variant="contained" disableElevation sx={rounded}>完成</Button>
+      <DialogActions disableSpacing sx={{ px: 3, pb: 2.4, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1.2 }}>
+        <Button onClick={() => { resetPrefs(); setP({ ...PREF_DEFAULTS, fontSize: PREF_DEFAULTS.fontSize }) }} color="inherit" variant="outlined" sx={{ ...rounded, py: 0.8 }}>恢复默认</Button>
+        <Button onClick={onClose} variant="contained" disableElevation sx={{ ...rounded, py: 0.8 }}>完成</Button>
       </DialogActions>
     </Dialog>
   )

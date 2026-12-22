@@ -2,7 +2,6 @@
 import DesktopWindowsOutlined from '@mui/icons-material/DesktopWindowsOutlined'
 import DnsOutlined from '@mui/icons-material/DnsOutlined'
 import SearchRounded from '@mui/icons-material/SearchRounded'
-import TabOutlined from '@mui/icons-material/TabOutlined'
 import TerminalOutlined from '@mui/icons-material/TerminalOutlined'
 import { Box, Dialog, InputBase, LinearProgress, Typography, useTheme } from '@mui/material'
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -65,13 +64,13 @@ export function QuickOpen({ pages, onPage }: { pages: { key: string; label: stri
     const add = (text: string, base: number, it: Omit<Item, 'rank'>) => { const v = score(text, s); if (v >= 0) out.push({ ...it, rank: v + base }) }
     for (const h of hosts) {
       const name = h.remark || h.alias, txt = h.remark ? `${h.remark} ${h.alias}` : h.alias, up = h.ok ? 80 : 0
-      add(txt, 100 + up, { key: 'h:' + h.alias, icon: <DnsOutlined fontSize="small" />, label: name, sub: h.remark ? h.alias : h.ok ? '' : '未连接', ok: h.ok, run: () => goto({ alias: h.alias }) })
+      add(txt, 100 + up, { key: 'h:' + h.alias, icon: <DnsOutlined fontSize="small" />, label: name, sub: h.remark ? h.alias : '', ok: h.ok, run: () => goto({ alias: h.alias }) })
       if (!s) continue
       add(`${txt} 终端 terminal`, up, { key: 't:' + h.alias, icon: <TerminalOutlined fontSize="small" />, label: `${name}：新开终端`, run: () => goto({ alias: h.alias, term: true }) })
       add(`${txt} 远程桌面 desktop`, up - 1, { key: 'd:' + h.alias, icon: <DesktopWindowsOutlined fontSize="small" />, label: `${name}：远程桌面`, run: () => goto({ alias: h.alias, desktop: true }) })
       add(`${txt} vscode`, up - 2, { key: 'v:' + h.alias, icon: <VsCodeIcon />, label: `${name}：在 VSCode 打开`, run: () => goto({ alias: h.alias, vscode: true }) })
     }
-    for (const p of pages) add(p.label, 60, { key: 'p:' + p.key, icon: <TabOutlined fontSize="small" />, label: p.label, sub: '页面', run: () => onPage(p.key) })
+    for (const p of pages) add(p.label, 60, { key: 'p:' + p.key, icon: p.icon, label: p.label, run: () => onPage(p.key) })
     if (s) matchFiles(files.list, s, 60).forEach((f) => {
       const name = f.split('/').pop() || f
       out.push({ key: 'f:' + f, icon: <FileIcon name={name} dark={dark} size={19} />, label: name, sub: f.slice(0, -name.length - 1), rank: score(f, s), run: () => goto({ alias: files.host, path: joinPath(files.root, f) }) })
@@ -100,10 +99,11 @@ export function QuickOpen({ pages, onPage }: { pages: { key: string; label: stri
       <Box ref={list} id="mj-quick-list" role="listbox" sx={{ maxHeight: '52vh', overflow: 'auto', p: 0.6 }}>
         {items.map((it, i) => (
           <Box key={it.key} role="option" aria-selected={i === at} onMouseMove={() => { if (at !== i) setAt(i) }} onClick={() => pick(it)}
-            sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.2, height: 34, borderRadius: 1.5, cursor: 'pointer', fontSize: 14, whiteSpace: 'nowrap', bgcolor: i === at ? 'action.selected' : 'transparent', '& svg': { flexShrink: 0 } }}>
+            sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.2, height: 38, borderRadius: 2, cursor: 'pointer', fontSize: 14, whiteSpace: 'nowrap', bgcolor: i === at ? 'action.selected' : 'transparent', '& svg': { flexShrink: 0 } }}>
             <Box sx={{ width: 22, display: 'flex', justifyContent: 'center', color: 'text.secondary' }}>{it.icon}</Box>
             <Box component="span" sx={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>{it.label}</Box>
             <Box component="span" sx={{ color: 'text.secondary', fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flex: 1 }}>{it.sub}</Box>
+            {it.ok !== undefined && <Box component="span" role="img" aria-label={it.ok ? '已连接' : '未连接'} title={it.ok ? '已连接' : '未连接'} sx={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, bgcolor: it.ok ? 'success.main' : 'text.disabled', opacity: it.ok ? 1 : 0.55 }} />}
           </Box>
         ))}
         {!items.length && <Typography sx={{ py: 3, textAlign: 'center', color: 'text.secondary', fontSize: 13.5 }}>{files.busy ? '正在读取文件清单…' : '没有找到'}</Typography>}

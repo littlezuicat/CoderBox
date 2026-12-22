@@ -8,7 +8,7 @@ function spring(damp: number, freq: number, fallback: string) {
   return typeof CSS !== 'undefined' && CSS.supports?.('animation-timing-function', v) ? v : fallback
 }
 const LIQUID = spring(7.5, 9, 'cubic-bezier(.3,1.35,.5,1)')
-const CALM = 'cubic-bezier(.2,.8,.2,1)'
+const CALM = 'cubic-bezier(.35,.1,.15,1)'
 
 export function useMorph(key: unknown, liquid = false) {
   const el = useRef<HTMLElement | null>(null)
@@ -33,7 +33,7 @@ export function useMorph(key: unknown, liquid = false) {
     const from = { ...size.current }
     runs.current.forEach((a) => a.cancel()); runs.current = []
     const to = { w: n.offsetWidth, h: n.offsetHeight }, r = getComputedStyle(n).borderRadius
-    const ms = liquid ? 680 : 240, easing = liquid ? LIQUID : CALM
+    const ms = liquid ? 680 : 300, easing = liquid ? LIQUID : CALM
     // 宽先动、高慢半拍，像一滴水先摊开再落下去；四个角的弧度不一样，中途才有流动感
     const box = [
       n.animate([{ width: `${from.w}px`, maxWidth: 'none' }, { width: `${to.w}px`, maxWidth: 'none' }], { duration: ms, easing, fill: 'backwards' }),

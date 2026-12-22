@@ -8,6 +8,7 @@ import ShareOutlined from '@mui/icons-material/ShareOutlined'
 import { alpha, Box, Checkbox, IconButton, Tooltip, Typography } from '@mui/material'
 import { Fragment } from 'react'
 import { useFlip } from '../../components/glide'
+import { Reveal } from '../../components/reveal'
 import { GpuLine, type useGpu } from '../../components/gpu-board'
 import { ActiveRdeskIcon } from '../../components/remote-desktop-pane'
 import PanelToggleButton from '../../ide/panel-toggle'
@@ -31,7 +32,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
   const allChecked = allSelectableAliases.length > 0 && allSelectableAliases.every((a) => multiSel.includes(a))
   const body = (
           <>
-            {multiMode && (
+            <Reveal show={multiMode}>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.4, px: 0.6, py: 0.55, mb: 0.8, borderRadius: 2, bgcolor: 'action.hover', border: 1, borderColor: 'divider' }}>
                 <Checkbox
                   size="small"
@@ -73,7 +74,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                   </IconButton>
                 </Tooltip>
               </Box>
-            )}
+            </Reveal>
             <Box ref={list} sx={{ flex: 1, minHeight: 60, overflow: 'auto', mx: -0.25 }}>
               {hosts.map((h, i) => {
                 const c = chk[h.alias]
@@ -130,7 +131,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                     </Box>
                     <Tooltip title="编辑"><IconButton size="small" onClick={(e) => { e.stopPropagation(); onEdit(h) }}><EditOutlined fontSize="small" /></IconButton></Tooltip>
                     </Box>
-                    {c?.st === 'ok' && <Box sx={{ pl: 0.2, mt: 0.6 }}><GpuLine sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} plain={h.os?.name || ''} /></Box>}
+                    <Reveal show={c?.st === 'ok' || (c?.st === 'checking' && !!gpuSamples[h.alias])}><Box sx={{ pl: 0.2, pt: 0.6 }}><GpuLine sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} plain={h.os?.name || ''} /></Box></Reveal>
                   </Box>
                   </Fragment>
                 )

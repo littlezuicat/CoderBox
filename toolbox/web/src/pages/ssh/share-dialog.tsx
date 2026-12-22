@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../../bridge'
 import { rounded } from '../../components/common'
 import { useMorph } from '../../components/morph'
+import { Reveal } from '../../components/reveal'
 import { notify } from '../../components/notice'
 import { groupSessions } from '../../components/share-people'
 
@@ -168,9 +169,9 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
         )}
       </Box>
 
-      {!pub && st.tunnel_error && (
+      <Reveal show={!pub && !!st.tunnel_error}>
         <Typography variant="caption" color="warning.main" component="div" sx={{ mt: 1 }}>{st.tunnel_error}</Typography>
-      )}
+      </Reveal>
       {macPerms?.supported && (!macPerms.screen || !macPerms.accessibility) && (
         <Alert severity="warning" sx={{ borderRadius: 2, mt: 1.2, py: 0.4, '& .MuiAlert-message': { width: '100%' } }}>
           <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.6 }}>

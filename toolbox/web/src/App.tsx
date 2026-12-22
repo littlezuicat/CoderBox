@@ -19,6 +19,7 @@ import { previewExperiment } from './mock'
 import { HostShareNotice, ShareApprovalDialog, ShareToast } from './components/share-people'
 import RemoteDesktopWindow from './components/remote-desktop-window'
 import FilesPage from './pages/files'
+import { Reveal } from './components/reveal'
 import { ErrorBoundary } from './components/error-boundary'
 import { NoticeHost } from './components/notice'
 import { AskDialog } from './components/common'
@@ -267,7 +268,7 @@ export default function App() {
           <LinearProgress variant={typeof upd.pct === 'number' ? 'determinate' : 'indeterminate'} value={typeof upd.pct === 'number' ? upd.pct : undefined} sx={{ height: 6, borderRadius: 999 }} />
         </Box>
       )}
-      {updErr && <Alert severity="error" sx={{ mt: 1.5, borderRadius: 2, py: 0.25 }}>{updErr}</Alert>}
+      <Reveal show={!!updErr}><Alert severity="error" sx={{ mt: 1.5, borderRadius: 2, py: 0.25 }}>{updErr}</Alert></Reveal>
       {updatePrompt && !updatePrompt.can_install && <Typography sx={{ fontSize: 12.5, color: 'warning.main', textAlign: 'center', mt: 1.2 }}>源码版不能自动更新</Typography>}
     </AskDialog>
   )

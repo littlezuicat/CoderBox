@@ -5032,8 +5032,10 @@ def fs_search_files(alias, root, limit=30000):
     try:
         c = _search_prep(alias, root)
         prune = " -o ".join("-name %s" % shlex.quote(d) for d in _SKIP_DIRS)
-        cmd = "cd %s && find . \( %s \) -prune -o -type f -print 2>/dev/null | head -n %d" % (shlex.quote(root), prune, int(limit) + 1)
+        cmd = "cd %s || exit 9; find . \( %s \) -prune -o -type f -print 2>/dev/null | head -n %d" % (shlex.quote(root), prune, int(limit) + 1)
         code, out, err = _run_long(c, cmd, 120, cap=24 * 1024 * 1024)
+        if code == 9:
+            raise ValueError("打不开这个文件夹。")
         files = [l[2:] if l.startswith("./") else l for l in out.split("\n") if l.strip()]
         return {"ok": True, "files": files[:limit], "limitHit": len(files) > limit}
     except Exception as e:                                       # noqa: BLE001
@@ -5075,8 +5077,10 @@ def fs_search_text(alias, root, pattern, regex=False, case=False, word=False, in
         grep_cmd = "find . \( %s \) -prune -o -type f -size -2M%s -print0 2>/dev/null | LC_ALL=C xargs -0 -r -P 4 %s" % (prune, flt, " ".join(gp))
         # 优先用 ripgrep：PATH 里的 rg，或者装过 VS Code Remote 的服务器上自带的那份；都没有就用 find + 并行 grep
         pick = 'RG=$(command -v rg 2>/dev/null || ls -d "$HOME"/.vscode-server/bin/*/node_modules/@vscode/ripgrep*/bin/rg "$HOME"/.vscode-server/bin/*/node_modules/@vscode/ripgrep*/bin/linux-*/rg 2>/dev/null | head -n 1)'
-        cmd = "cd %s && %s; if [ -n \"$RG\" ]; then %s; else %s; fi 2>/dev/null | head -n %d" % (q(root), pick, " ".join(rg), grep_cmd, int(limit) + 1)
+        cmd = "cd %s || exit 9; %s; if [ -n \"$RG\" ]; then %s; else %s; fi 2>/dev/null | head -n %d" % (q(root), pick, " ".join(rg), grep_cmd, int(limit) + 1)
         code, out, err = _run_long(c, cmd, 120, cap=24 * 1024 * 1024)
+        if code == 9:
+            raise ValueError("打不开这个文件夹。")
         res = []
         for ln in out.split("\n"):
             if not ln:

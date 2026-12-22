@@ -5,6 +5,7 @@ import ChevronRightRounded from '@mui/icons-material/ChevronRightRounded'
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
+import SearchRounded from '@mui/icons-material/SearchRounded'
 import { alpha, Box, Button, Divider, IconButton, InputBase, LinearProgress, ListItemText, Menu, MenuItem, Tooltip, Typography, useTheme } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
@@ -14,6 +15,7 @@ import FileIcon, { FolderGlyph } from './file-icon'
 import FolderPicker from './folder-picker'
 import { NewFileIcon, NewFolderIcon } from './action-icons'
 import { dropCached } from './file-cache'
+import { WS } from './workspace'
 
 type Ent = { name: string; dir: boolean; size: number; mtime: number }
 type Item = { path: string; name: string; dir: boolean }
@@ -28,7 +30,7 @@ type Undo = { label: string; run: () => Promise<any>; refresh: string[] }
 export const CUR_DIR: Record<string, string> = {}      // 每台主机文件树里“当前所在的目录”（选中的文件夹，没选就是打开的根目录），给“在系统终端打开”用
 let CLIP: null | { alias: string; items: Item[]; cut: boolean } = null      // 树里的剪切/复制板（跨主机不通用）
 
-export default function Explorer({ alias, active, compact = false, cloudPath, startFolder, onOpen, onTerm, onResult }: { alias: string; active?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void }) {
+export default function Explorer({ alias, active, compact = false, cloudPath, startFolder, onOpen, onSearch, onTerm, onResult }: { alias: string; active?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onSearch?: () => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void }) {
   const dark = useTheme().palette.mode === 'dark'
   const [root, setRoot] = useState('')
   const [dirs, setDirs] = useState<Record<string, Ent[]>>({})
@@ -231,6 +233,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const sameParent = items.length > 1 && items.every((i) => parentOf(i.path) === parentOf(items[0].path))
   const pasteDir = () => (single ? (single.dir ? single.path : parentOf(single.path)) : root)
   CUR_DIR[alias] = pasteDir() || root
+  WS.roots[alias] = root
 
   // ---- 上传：按钮，或把文件/文件夹拖进窗口（传到选中的文件夹；没选就传到根目录）
   const upload = async (paths: string[]) => {
@@ -516,6 +519,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
         ...(compact && { '& .MuiIconButton-root': { p: 0.375 }, '& .MuiSvgIcon-root': { fontSize: 15 } }) }}>
         <Typography sx={{ fontSize: 12, fontWeight: 700, pl: 0.75, letterSpacing: 0.3, color: 'text.secondary' }}>文件</Typography>
         <Box sx={{ flex: 1 }} />
+        {onSearch && <Tooltip title="搜索（Ctrl+Shift+F）"><span><IconButton size="small" aria-label="搜索" disabled={!root} onClick={onSearch}><SearchRounded sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>}
         <Tooltip title="打开文件夹"><span><IconButton size="small" disabled={!root} onClick={() => setPicker(true)}><FolderOpenOutlined sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>
         {compact ? (
           <Tooltip title="文件操作"><span><IconButton size="small" aria-label="文件操作" disabled={!root} onClick={(e) => {

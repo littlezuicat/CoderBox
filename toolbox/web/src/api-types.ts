@@ -126,7 +126,6 @@ export interface Api {
   share_info(): Promise<any>
   /** 「开始共享」：生成临时密码，一小时内别人可以连进来，到点全部断开。 */
   share_open(): Promise<any>
-  share_reset_password(): Promise<any>
   share_respond(req_id: any, allow: any): Promise<any>
   /** 断开某个用户的全部连接并取消授权，下次他再连要重新点允许。 */
   share_revoke(uid: any): Promise<any>
@@ -174,7 +173,7 @@ export interface Api {
   ssh_set_pinned(alias: any, pinned?: boolean): Promise<any>
   /** 设置或清空主机的显示备注，并同步到同账号其他设备。 */
   ssh_set_remark(alias: any, remark?: string): Promise<any>
-  /** 把选中的主机（地址、密码、跳板）发给目标用户名或设备 ID，对方不用确认，直接出现在他的主机列表里。 */
+  /** 把选中的主机（地址、密码、跳板）发给目标用户名或码境设备 ID，对方不用确认，直接出现在他的主机列表里。 */
   ssh_share_send(aliases: any, target: any): Promise<any>
   /** 主机的系统、CPU、内存、系统盘（型号和占用）。界面点开主机或点刷新时调用一次，不定时。 */
   ssh_sysinfo(alias: any): Promise<any>

@@ -56,6 +56,7 @@ export function buildTheme(mode: 'light' | 'dark') {
     .mj-tab { animation: mj-tab-in .16s cubic-bezier(.2,.8,.2,1) both; }
     .mj-fade { animation: mj-fade-in .2s ease-out both; }
     .MuiDialog-paper { animation: mj-pop-in .2s cubic-bezier(.2,.8,.2,1) both; }              /* 弹窗：放大到位 */
+    .mj-morphing, .mj-morphing .MuiDialogContent-root { overflow: hidden !important; }        /* 弹窗变形途中（components/morph.ts）不出滚动条 */
     .MuiAlert-root { animation: mj-pop-in .2s cubic-bezier(.2,.8,.2,1) both; }
     .MuiButton-root, .MuiIconButton-root, .MuiButtonBase-root { transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .12s ease, opacity .15s ease; }
     .MuiButton-root:active:not(.Mui-disabled), .MuiIconButton-root:active:not(.Mui-disabled) { transform: scale(.95); }   /* 按下去有个小回弹 */

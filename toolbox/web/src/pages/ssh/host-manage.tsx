@@ -206,8 +206,7 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
             autoFocus
             size="small"
             fullWidth
-            label="对方 ID 或用户名"
-            placeholder="输入对方的码境用户名或 9 位设备 ID"
+            label="对方的码境设备 ID 或用户名"
             value={shareHostDlg?.target || ''}
             onChange={(e) => setShareHostDlg((d) => (d ? { ...d, target: e.target.value, err: '', needLogin: false } : null))}
             onKeyDown={(e) => { if (e.key === 'Enter' && !shareHostDlg?.busy) void submitShareHosts() }}

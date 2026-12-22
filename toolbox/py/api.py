@@ -2135,7 +2135,7 @@ class Api:
         return {"ok": True, "host": saved}
 
     def ssh_share_send(self, aliases, target):
-        """把选中的主机（地址、密码、跳板）发给目标用户名或设备 ID，对方不用确认，直接出现在他的主机列表里。
+        """把选中的主机（地址、密码、跳板）发给目标用户名或码境设备 ID，对方不用确认，直接出现在他的主机列表里。
         只发密码不发私钥，对方的工具箱连上后配他自己的。"""
         from majing.core import devdisco
         target = str(target or "").strip()
@@ -2526,9 +2526,6 @@ class Api:
             self._emit("syssshd:done", {**r, "status": syssshd.status()})
         threading.Thread(target=run, daemon=True, name="syssshd-disable").start()
         return {"ok": True}
-
-    def share_reset_password(self):
-        return self._share.reset_password()
 
     def rdesk_mac_perms(self):
         return rdesk.mac_permissions()

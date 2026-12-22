@@ -187,7 +187,7 @@ function UserId() {
   }
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2, flexWrap: 'wrap', mb: 1.5 }}>
-      <Typography variant="body2">设备 ID</Typography>
+      <Typography variant="body2">码境设备 ID</Typography>
       <Typography sx={{ fontFamily: 'Consolas, monospace', fontWeight: 800, fontSize: 22, letterSpacing: 1.5, userSelect: 'text' }}>
         {id || '—'}
       </Typography>

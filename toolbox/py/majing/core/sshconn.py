@@ -654,11 +654,43 @@ def _params(alias):
     return {**h, "password": _load_pw().get(alias, "")}
 
 
+# 有的 Windows 主机登录进去 PATH 是残缺的（对方工具箱启动时环境就没带全），powershell、nvidia-smi 都“找不到”，其实就在系统目录里
+_WIN_PATH_FIX = ('set "PATH=%PATH%;%SystemRoot%\\System32;%SystemRoot%;%SystemRoot%\\System32\\Wbem;'
+                 '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0;%SystemRoot%\\System32\\OpenSSH" & ')
+_WIN_TOOLS = ("powershell", "nvidia-smi")
+
+
+def _win_cmd(c, cmd):
+    """这条连接已知 PATH 残缺时，给系统命令补上系统目录。"""
+    return _WIN_PATH_FIX + cmd if getattr(c, "tb_bad_path", False) is True and cmd.startswith(_WIN_TOOLS) else cmd
+
+
+def _path_broken(c, cmd, code, err):
+    """命令没跑起来，是因为 cmd.exe 找不到它（各语言的提示里都有带单引号的命令名），并且还没补过 PATH。"""
+    tool = cmd.split(None, 1)[0] if cmd.startswith(_WIN_TOOLS) else ""
+    return bool(tool) and code != 0 and "'%s'" % tool in err and getattr(c, "tb_bad_path", False) is not True
+
+
+def _with_path_fix(c, cmd, once):
+    """跑一条命令；是 PATH 残缺害的就补上系统目录再跑一次，管用的话记在这条连接上，之后直接补。"""
+    r = once(_win_cmd(c, cmd))
+    if not _path_broken(c, cmd, r[0], r[2]):
+        return r
+    r2 = once(_WIN_PATH_FIX + cmd)
+    if "'%s'" % cmd.split(None, 1)[0] in r2[2]:
+        return r                                                 # 真的没有这个命令
+    c.tb_bad_path = True
+    log.info("这台 Windows 主机的 PATH 不完整，已自动补上系统目录")
+    return r2
+
+
 def _run(c, cmd, timeout=20):
-    _, o, e = c.exec_command(cmd, timeout=timeout)
-    out = o.read().decode("utf-8", "replace")
-    err = e.read().decode("utf-8", "replace")
-    return o.channel.recv_exit_status(), out, err
+    def once(line):
+        _, o, e = c.exec_command(line, timeout=timeout)
+        out = o.read().decode("utf-8", "replace")
+        err = e.read().decode("utf-8", "replace")
+        return o.channel.recv_exit_status(), out, err
+    return _with_path_fix(c, cmd, once)
 
 
 _OS_CACHE = {}  # id(transport) -> os_name
@@ -792,6 +824,10 @@ def check(alias):
 
 
 def _run_stdin(c, cmd, stdin_bytes, timeout=62):
+    return _with_path_fix(c, cmd, lambda line: _run_stdin_once(c, line, stdin_bytes, timeout))
+
+
+def _run_stdin_once(c, cmd, stdin_bytes, timeout):
     """通过 SSH exec 通道执行命令并从 stdin 喂入数据（规避 Windows cmd.exe 8191 字符命令行限制与引号转义问题）。"""
     chan = c.get_transport().open_session()
     chan.settimeout(timeout)

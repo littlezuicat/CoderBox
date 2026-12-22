@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """码境工具箱 2.x：React 界面（Clash Verge Rev 风格）+ Python 后端，用 pywebview（Windows 上是系统自带的 WebView2）显示。"""
+import logging
 import os
 import sys
 import threading
@@ -152,6 +153,10 @@ def main():
     from webview.dom import DOMEventHandler
     if sys.platform.startswith("linux"):
         _patch_linux_gtk_eval()
+    path_fixed = False
+    if sys.platform == "win32":
+        from majing.core import winopen
+        path_fixed = winopen.repair_path()               # 要赶在共享服务、终端等子进程之前
     args = sys.argv[1:]
     mode = run_mode(args)
     after_update = any(a.startswith("--after-update=") for a in args)
@@ -176,6 +181,8 @@ def main():
     if mode == "app":
         updater.after_start(args)
     log.setup()
+    if path_fixed:
+        logging.getLogger("majing").warning("启动时 PATH 不完整，已按系统设置补全")
     if mode == "app" and sys.platform == "win32" and installer.is_installed_run():
         def _cli_ensure():                                   # 安装版：装好/刷新 coderland 命令（更新后换了新 exe，拷贝跟着重做）
             from majing.cli import setup as cli_setup

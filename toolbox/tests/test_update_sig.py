@@ -146,11 +146,14 @@ class UpdateTest(unittest.TestCase):
         os.chmod(os.path.join(shim, "python3"), 0o755)
 
         def run(ver, *args):
-            self.make_zip(ver)
-            with open(self.zip, "rb") as f:
-                psig = self.sign("payload", ver, f.read())
+            psig, n = "", 0
+            while not psig.startswith("/"):                   # 专挑 / 开头的签名（64 个里有 1 个）：Git Bash 会把它当路径改写，曾让这个测试偶尔失败
+                self.make_zip(ver, "  # %d" % n)
+                n += 1
+                with open(self.zip, "rb") as f:
+                    psig = self.sign("payload", ver, f.read())
             cmd = [shutil.which("bash"), SCRIPT.replace("\\", "/"), "--version", ver, "--payload", self.zip.replace("\\", "/"), "--payload-sig", psig, "--runtime", RT, "--notes", "说明", *args]
-            r = subprocess.run(cmd, capture_output=True, env={**os.environ, "WEBROOT": self.web.replace("\\", "/"), "SUDO": "", "PYTHONUTF8": "1", "PATH": shim + os.pathsep + os.environ["PATH"]})
+            r = subprocess.run(cmd, capture_output=True, env={**os.environ, "WEBROOT": self.web.replace("\\", "/"), "SUDO": "", "PYTHONUTF8": "1", "MSYS2_ARG_CONV_EXCL": ";".join([psig, *args[3:]]), "PATH": shim + os.pathsep + os.environ["PATH"]})
             return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
         with open(ep, "wb") as f:
             f.write(exe)

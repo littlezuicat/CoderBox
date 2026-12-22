@@ -38,6 +38,7 @@ WAIT_SECS = 20                            # 长轮询时长（服务端上限 20
 WAN_LIMIT_BPS = 1_000_000                 # 公网中转限速：1 Mbps（每个方向各 1 Mbps）
 _ALIAS_OK = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _LOCK = threading.RLock()
+_ST_LOCK = threading.Lock()               # 只管 devdisco.json 的“读出来改一项再写回去”
 
 
 def presence_url():
@@ -200,9 +201,11 @@ def annotate_hosts(hosts):
         h["self_host"] = (not device_of_host(h)) and is_self_host(h)
     same = {k: v for k, v in same.items() if k in aliases}
     if same != (st.get("same") or {}):
-        st["same"] = same
         try:
-            _save_state(st)
+            with _ST_LOCK:                                   # 后台整理可能刚写过别的项：重新读一遍，只改这一项
+                st = _load_state()
+                st["same"] = same
+                _save_state(st)
         except OSError:
             pass
     return hosts
@@ -516,13 +519,14 @@ def _addrs_for_peer(p, native=None, fresh=False):
     return out
 
 
-def _sync_hosts(peers):
-    """把在线的同账号设备写进主机列表（新增 / 地址变了就更新）。返回是否有改动。"""
-    from majing.core import sshhosts
-    changed = False
+def _sync_hosts(peers, merged=None):
+    """把在线的同账号设备写进主机列表（新增 / 地址变了就更新）。返回是否有改动；merged 给个列表就把“哪两条并成了一条”放进去。"""
+    from majing.core import devsame, sshhosts
     with _LOCK:
         st = _load_state()
-        known, hidden = set(st["known"]), set(st["hidden"])
+        back = devsame.restore(peers, st)                    # 改走设备通道的主机，能直接连了就换回来
+        changed = bool(back)
+        known, hidden = set(st["known"]) - back, set(st["hidden"])
         hosts = sshhosts.list_hosts()
         by_dev = {}
         for h in hosts:
@@ -627,8 +631,17 @@ def _sync_hosts(peers):
                 log.info("%s同账号设备 %s（%s）", "更新" if cur else "自动添加", alias, dev)
             except Exception as e:                           # noqa: BLE001
                 log.warning("自动添加同账号设备 %s 失败：%s", dev, e)
+        gone = devsame.merge(peers, st, lambda: _save_state(st))
+        for _old, _keep, dev, via_dev in gone:
+            changed = True
+            if not via_dev:
+                known.discard(dev)                           # 不再是自动加的了；留着会被当成用户删掉的
+        if merged is not None:
+            merged += [{"from": g[0], "to": g[1]} for g in gone]
         st["known"], st["hidden"] = sorted(known), sorted(hidden)
-        _save_state(st)
+        with _ST_LOCK:
+            st["same"] = _load_state().get("same") or {}     # 这一项归 annotate_hosts 管，用它刚写的
+            _save_state(st)
     return changed
 
 
@@ -778,12 +791,16 @@ class Monitor:
                     gone = []
                 sig = json.dumps([sorted((d, p.get("lan_ips"), p.get("lan_port"), p.get("name"), p.get("sshd")) for d, p in peers.items()),
                                   _my_lan_ips(), gone], sort_keys=True)   # 本机换了网络、别的设备删了某台，也重新整理
-                recheck = any((p.get("sshd") or {}).get("key") for p in peers.values()) and time.time() - self._native_t > NATIVE_RECHECK
+                recheck = (any((p.get("sshd") or {}).get("key") for p in peers.values()) or devsame.want_retry(peers)) and time.time() - self._native_t > NATIVE_RECHECK
                 if sig != self._last_sig or recheck or any(ev.get("type") == "peers" for ev in j.get("events") or []):
                     self._last_sig = sig
                     self._native_t = time.time()
+                    merged = []
                     try:
-                        if _sync_hosts(list(peers.values())):
+                        ok = _sync_hosts(list(peers.values()), merged)
+                        for m in merged:                     # 界面正选着被并掉的那条：跟过去
+                            self._emit("hosts:merged", m)
+                        if ok:
                             self._emit("hosts:synced", {"count": len(peers), "auto": True})
                     except Exception as e:                   # noqa: BLE001
                         log.warning("同步同账号设备到主机列表失败：%s", e)

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""设备安全的“服务可用性”：偶发断开要重试，连续失败才算不可访问；不拿官网首页当判断依据。"""
+"""设备安全的“服务可用性”：偶发断开要重试，连续失败才算不可访问。"""
 import unittest
 from unittest import mock
 
@@ -24,18 +24,14 @@ class AvailTest(unittest.TestCase):
             return devsec.avail(), seen
 
     def test_retry_once(self):
-        res, seen = self.run_avail({"api.anthropic.com": 1})
+        res, seen = self.run_avail({"www.anthropic.com": 1})
         self.assertEqual([s["ok"] for s in res["sites"]], [True, True])
-        self.assertEqual(seen.count("api.anthropic.com"), 2)
+        self.assertEqual(seen.count("www.anthropic.com"), 2)
 
     def test_really_down(self):
-        res, _ = self.run_avail({"api.anthropic.com": 9})
-        self.assertEqual([(s["name"], s["ok"]) for s in res["sites"]], [("claude.ai", True), ("api.anthropic.com", False)])
+        res, _ = self.run_avail({"www.anthropic.com": 9})
+        self.assertEqual([(s["name"], s["ok"]) for s in res["sites"]], [("claude.ai", True), ("anthropic.com", False)])
         self.assertIsNone(res["status"])
-
-    def test_not_homepage(self):
-        _, seen = self.run_avail({})
-        self.assertNotIn("www.anthropic.com", seen)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,11 @@
     · 连不上（WiFi 常把设备互相隔开），就让它改走设备通道，原来的设置记在 devdisco.json 的 moved 里，
       对方换回来或换到连得上的地址时自动恢复。这期间它算自动发现的设备，不上云，云端那份原样留着。
 devdisco._sync_hosts 里先调 restore、最后调 merge；都在它的锁里跑，st 由它保存。"""
+import json
 import logging
+import secrets
+import shlex
+import socket
 import threading
 import time
 
@@ -89,7 +93,7 @@ def _helpers(alias, orig_jump):
     out = []
     for n in names:
         h = hosts.get(n or "")
-        if not h or n in out or n == alias or h.get("auto") or h.get("temp_share") or h.get("jump") == alias or (st.get(n) or {}).get("ok") is False:
+        if not h or n in out or n == alias or h.get("auto") or h.get("temp_share") or (alias and h.get("jump") == alias) or (st.get(n) or {}).get("ok") is False:
             continue
         out.append(n)
     return out[:6]
@@ -139,6 +143,63 @@ def route(p, alias, st):
         _trust(best["host"], best["port"], best["key"])
     log.info("到同账号设备 %s 的内网路：%s", dev, "%s:%d%s" % (best["host"], best["port"], "，经 " + best["via"] if best["via"] else "，直连") if best else "没有，走公网中转")
     return best
+
+
+# 在借道的主机上跑的一小段：连到对方、连回本机，两头对接。不落文件，任何一头断开就退出（本机突然断网靠 keepalive 发现）
+_BRIDGE = """
+import json,socket,sys,threading
+ips,port,hello,to=json.loads(sys.argv[1])
+b=socket.create_connection(tuple(to),4)
+a=None
+for ip in ips:
+    try:
+        a=socket.create_connection((ip,port),2);break
+    except OSError:pass
+if a is None:sys.exit(3)
+for s in (a,b):
+    s.settimeout(None);s.setsockopt(6,socket.TCP_NODELAY,1);s.setsockopt(socket.SOL_SOCKET,socket.SO_KEEPALIVE,1)
+    for k,v in (("TCP_KEEPIDLE",60),("TCP_KEEPINTVL",20),("TCP_KEEPCNT",3)):
+        if hasattr(socket,k):s.setsockopt(6,getattr(socket,k),v)
+a.sendall(hello.encode())
+def go(x,y):
+    try:
+        while 1:
+            d=x.recv(65536)
+            if not d:break
+            y.sendall(d)
+    except OSError:pass
+    for s in (a,b):
+        try:s.shutdown(2)
+        except OSError:pass
+t=threading.Thread(target=go,args=(a,b));t.start();go(b,a);t.join()
+"""
+_NO_BACK = {}                             # (借道的主机, 本机内网地址) -> 什么时候再试：连不回来的别每次都等
+
+
+def dial_back(client, via, host, port):
+    """让借道的主机 via 从内网连回本机，并接到 host:port。返回接好的 socket，不成返回 None。
+    直接用它当跳板的话，本机到它那一段常常要绕公网入口（worker：102 ms，连回来只要 4 ms）。里面跑的是 SSH，它看不到内容。"""
+    from majing.core import devdisco
+    ips = devdisco._my_lan_ips()
+    k = (via, tuple(ips))
+    if not ips or time.time() < _NO_BACK.get(k, 0):
+        return None
+    ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        ls.bind(("0.0.0.0", 0))
+        ls.listen(4)
+        tok = secrets.token_urlsafe(24)
+        arg = json.dumps([ips, ls.getsockname()[1], devdisco.REV_MAGIC.decode("latin-1") + tok + "\n", [host, port]])
+        client.exec_command("exec python3 -c %s %s </dev/null >/dev/null 2>&1" % (shlex.quote(_BRIDGE), shlex.quote(arg)), timeout=5)
+        s, ip = devdisco.wait_back(ls, tok, 5)
+        log.info("经 %s（%s）在内网里转到 %s:%s", via, ip, host, port)
+        return s
+    except Exception as e:                                   # noqa: BLE001
+        _NO_BACK[k] = time.time() + RETRY
+        log.info("%s 没能从内网连回本机，改用普通跳板：%s", via, e)
+        return None
+    finally:
+        ls.close()
 
 
 def _with_new(h, a, by_jump):

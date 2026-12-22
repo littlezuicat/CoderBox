@@ -37,5 +37,25 @@ class NoGpuTest(unittest.TestCase):
         self.assertIn("bohe", m.nogpu)
 
 
+class SharedCardTest(unittest.TestCase):
+    """一张卡上有几个训练就给几条，先启动的在前；认不出进度又不像训练的不占一行。"""
+
+    def test_all_jobs_listed(self):
+        def g(pid, start, gpus, cmd):
+            return {"pid": pid, "start": start, "gpus": set(gpus), "cmd": cmd, "cwd": "/job", "user": "u"}
+        reader = mock.Mock(untracked=set(), by_pid={11: {"name": "wb", "fraction": 0.3, "eta": 100}},
+                           last_groups=[g(12, 60, [0], "python main.py --mode train --model_name late"), g(11, 50, [0], "python main.py --mode train"),
+                                        g(13, 70, [1], "python assess.py"), g(14, 80, [1], "python train.py --out /runs/nafnet")])
+        local = mock.Mock(by_pid={12: ([0], {"name": "late", "fraction": 0.2, "eta": 200})})
+        m = gpumon.Monitor()
+        gpus = [{"index": i, "uuid": "GPU-%d" % i} for i in (0, 1)]
+        m.samples["h"] = {"t": 1, "state": "ok", "gpus": gpus}
+        m._training["h"], m._local_prog["h"] = reader, local
+        m._sample_training("h", object(), gpus)
+        got = {u: [(x["name"], x["fraction"]) for x in items] for u, items in m.samples["h"]["training"].items()}
+        self.assertEqual(got, {"GPU-0": [("wb", 0.3), ("late", 0.2)], "GPU-1": [("nafnet", None)]})
+        self.assertEqual([x["pid"] for x in local.sample_linux.call_args[0][2]], [12, 13, 14])
+
+
 if __name__ == "__main__":
     unittest.main()

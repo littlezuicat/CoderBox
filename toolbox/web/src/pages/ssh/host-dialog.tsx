@@ -211,9 +211,6 @@ export function HostDialog({ open, host, hosts, onClose, onSaved, onDevice }: { 
             <>
               <TextField {...field} label="主机备注" placeholder={`如 bro2（用于 ssh bro2，留空用 ${shareCode}）`} value={f.alias} onChange={set('alias')} disabled={!!busy || loginBusy}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy) { e.preventDefault(); connectShare() } }} />
-              <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 1.2, ml: 0.5 }}>
-                无需密码，对方在弹窗里点击「允许」后自动保存备注并配置免密密钥，之后可直接 <b>ssh {f.alias.trim() || shareCode}</b>
-              </Typography>
               {busy === 'share' && shareStep === 'approve' && (
                 <Alert severity="info" sx={{ borderRadius: 2, mb: 1 }}>正在等待对方在码境工具箱中点击「允许」确认授权…</Alert>
               )}
@@ -238,7 +235,7 @@ export function HostDialog({ open, host, hosts, onClose, onSaved, onDevice }: { 
             </Box>
           ) : (
             <Box sx={{ mb: 1.2 }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', mb: 0.8 }}><Typography variant="body2" color="text.secondary">IP 池（优先内网，不通再公网）</Typography><InfoTip text="会自动先试内网地址，内网不通再走公网；同类的按这里从上到下的顺序。排第一的也会写进 ~/.ssh/config。" /></Box>
+              <Box sx={{ display: 'flex', alignItems: 'center', mb: 0.8 }}><Typography variant="body2" color="text.secondary">IP 池</Typography><InfoTip text="先试内网，不通再走公网；同类的从上到下试。" /></Box>
               {addrs.map((a, i) => (
                 <Box key={i} ref={(el: HTMLElement | null) => { rowRefs.current[i] = el }}
                   sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.8, p: 0.4, borderRadius: 2, border: 1, borderColor: over === i ? 'primary.main' : 'transparent', bgcolor: over === i ? 'action.hover' : 'transparent' }}>
@@ -262,14 +259,13 @@ export function HostDialog({ open, host, hosts, onClose, onSaved, onDevice }: { 
               <Button size="small" startIcon={<AddRounded />} onClick={() => setAddrs((l) => [...l, { host: '', port: '22' }])}>添加地址</Button>
             </Box>
           )}
-          <TextField {...field} label="用户名" placeholder="留空默认 root" value={f.user} onChange={set('user')}
-            InputProps={{ endAdornment: <InputAdornment position="end"><InfoTip text="目标服务器的用户名（账号名），不是算力平台网站的登录名。留空默认用 root。" /></InputAdornment> }} />
+          <TextField {...field} label="用户名" placeholder="留空默认 root" value={f.user} onChange={set('user')} />
           <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="密码" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
             InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
           {adv && (
             <TextField {...field} select label="跳板主机（可选）" value={jumpValid ? jump : '__raw'} disabled={!jumpValid}
               onChange={(e) => { setJump(e.target.value); setRes(null) }}
-              helperText={jumpValid ? '先连到这台主机，再由它转发到目标（相当于 ssh -J）。目标只允许跳板的 IP 访问时用；密码和私钥只留在本机。' : `ssh config 里写的是“${host?.jump}”，在配置文件里改。`}>
+              helperText={jumpValid ? undefined : `ssh config 里写的是“${host?.jump}”，在配置文件里改。`}>
               {jumpValid ? [<MenuItem key="" value="">不用，直接连</MenuItem>, ...jumpOpts.map((h) => <MenuItem key={h.alias} value={h.alias}>{h.alias}</MenuItem>)] : [<MenuItem key="__raw" value="__raw">{host?.jump}</MenuItem>]}
             </TextField>
           )}

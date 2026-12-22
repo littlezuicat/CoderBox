@@ -70,7 +70,6 @@ export function EditorSettingsDialog({ open, onClose }: { open: boolean; onClose
         <Group title="保存">
           <Row label="自动保存"><Switch checked={p.autoSave} onChange={(e) => set('autoSave', e.target.checked)} /></Row>
           {p.autoSave && <Row label="停手后多久保存"><Stepper value={p.saveDelay} min={0.5} max={30} step={0.5} unit=" 秒" onChange={(v) => set('saveDelay', v)} /></Row>}
-          {!p.autoSave && <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.3 }}>关掉后按 Ctrl+S 保存；关闭有改动的标签页时会先问一句。</Typography>}
         </Group>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>

@@ -396,11 +396,6 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
             </Alert>
           </Box>
         )}
-        {!cur && (
-          <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', color: 'text.disabled', userSelect: 'none' }}>
-            <Typography sx={{ fontSize: 15 }}>点左边的文件，在这里打开</Typography>
-          </Box>
-        )}
       </Box>
       <Box sx={{ flex: '0 0 22px', display: 'flex', alignItems: 'center', pl: 1.2, pr: 0.6, fontSize: 11.5, color: 'text.secondary', borderTop: 1, borderColor: 'divider', whiteSpace: 'nowrap', overflow: 'hidden' }}>
         <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: compact ? 1.1 : 2, overflow: 'hidden', '& > span': { flexShrink: 0 } }}>

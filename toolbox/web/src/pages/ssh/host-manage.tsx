@@ -187,7 +187,7 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
         <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>分享主机</DialogTitle>
         <DialogContent sx={{ pt: '8px !important' }}>
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.8 }}>
-            把下面 {shareHostDlg?.aliases.length || 0} 台主机的地址和密码发给对方，直接出现在他的列表里，密钥由他的电脑自己配：
+            地址和密码会直接发给对方
           </Typography>
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.6, mb: 1.6, maxHeight: 96, overflowY: 'auto' }}>
             {(shareHostDlg?.aliases || []).map((al) => {
@@ -247,8 +247,8 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
         <DialogContent>
           <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.7 }}>
             {delBatchDlg?.sync
-              ? '这会从本机及同账号已同步的其他设备中移除这些主机配置（不会删除服务器上的任何文件）。'
-              : '这会从本机 SSH 配置中移除这些主机（不会删除服务器上的任何文件）。'}
+              ? '同账号的其他设备上也会删除，服务器上的文件不受影响。'
+              : '服务器上的文件不受影响。'}
           </Typography>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>

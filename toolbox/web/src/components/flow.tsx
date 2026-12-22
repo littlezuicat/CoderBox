@@ -23,7 +23,7 @@ const ChipBox = ({ chip, color }: { chip: string; color: string }) => {
 }
 
 /** 上面的输入区：空的时候是大大的拖放提示；放了文件就一条一条列出来（可以多个），下面留一条“继续添加”。 */
-export function InputBox({ title, hint, files, disabled, onPick, onClear, onRemove }: { title: string; hint: string; files: FlowFile[]; disabled?: boolean; onPick: () => void; onClear: () => void; onRemove: (i: number) => void }) {
+export function InputBox({ title, files, disabled, onPick, onClear, onRemove }: { title: string; files: FlowFile[]; disabled?: boolean; onPick: () => void; onClear: () => void; onRemove: (i: number) => void }) {
   const theme = useTheme()
   const dark = theme.palette.mode === 'dark'
   const box = useRef<HTMLElement | null>(null)
@@ -37,7 +37,6 @@ export function InputBox({ title, hint, files, disabled, onPick, onClear, onRemo
       {empty ? <>
         <Box sx={{ width: 44, height: 44, borderRadius: 1.5, bgcolor: alpha(theme.palette.primary.main, 0.12), color: 'primary.main', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><CloudUploadOutlined /></Box>
         <Typography sx={{ fontWeight: 700, fontSize: 15 }}>{title}</Typography>
-        <Typography variant="body2" color="text.secondary">{hint}</Typography>
       </> : <>
         <Box sx={{ px: 2, pt: 1.2, pb: 0.4, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <Typography variant="body2" color="text.secondary">输入 · {files.length} 个文件</Typography>
@@ -58,7 +57,7 @@ export function InputBox({ title, hint, files, disabled, onPick, onClear, onRemo
           ))}
         </Box>
         <Box onClick={() => !disabled && onPick()} sx={{ m: 1, py: 0.8, borderRadius: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.6, color: 'text.secondary', fontSize: 13, cursor: disabled ? 'default' : 'pointer', '&:hover': disabled ? {} : { bgcolor: alpha(theme.palette.primary.main, 0.07), color: 'primary.main' } }}>
-          <AddRounded sx={{ fontSize: 18 }} />拖入或点击继续添加
+          <AddRounded sx={{ fontSize: 18 }} />继续添加
         </Box>
       </>}
     </Box>
@@ -128,17 +127,14 @@ function OutRow({ f }: { f: OutFile }) {
 }
 
 /** 下面的输出区。 */
-export function OutputBox({ files, hint, onClear, disabled }: { files: OutFile[]; hint?: string; onClear?: () => void; disabled?: boolean }) {
+export function OutputBox({ files, onClear, disabled }: { files: OutFile[]; onClear?: () => void; disabled?: boolean }) {
   return (
     <Box sx={{ flex: 1, minHeight: 0 }}>
       <EnhancedCard title="输出" icon={<MoveToInboxOutlined />} minHeight={120} action={files.length ? (
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          {files.some((f) => f.path) && <Typography variant="caption" color="text.secondary">按住文件可拖出去保存</Typography>}
+        <Box>
           {onClear && <Tooltip title="只是清空这个列表，文件还在原处"><span><Button size="small" color="inherit" disabled={disabled} startIcon={<DeleteOutline />} sx={{ fontWeight: 600 }} onClick={onClear}>清空</Button></span></Tooltip>}
         </Box>) : null}>
-        {files.length === 0
-          ? <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', m: 'auto', py: 2, lineHeight: 1.8, userSelect: 'none' }}>{hint || '转换好的文件会出现在这里'}</Typography>
-          : files.map((f) => <OutRow key={f.key} f={f} />)}
+        {files.map((f) => <OutRow key={f.key} f={f} />)}
       </EnhancedCard>
     </Box>
   )

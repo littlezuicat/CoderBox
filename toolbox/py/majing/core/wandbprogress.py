@@ -501,6 +501,7 @@ class Monitor:
                 if progress["eta"] is not None:
                     progress["eta"] += clock_offset
                 progress["log"] = path + "/files/output.log"
+                progress["curve"] = str(PurePosixPath(path) / ("run-" + _RUN.fullmatch(PurePosixPath(path).name)[1] + ".wandb"))
                 owner = self._owner(path, run)
                 if owner is not None:
                     self.by_pid[owner] = progress

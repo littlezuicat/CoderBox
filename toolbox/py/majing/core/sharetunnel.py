@@ -17,6 +17,8 @@ import time
 
 import paramiko
 
+from majing.core import linkwatch
+
 log = logging.getLogger("majing.share")
 
 CFG = {
@@ -198,12 +200,12 @@ class ShareTunnel:
                 except Exception:                    # noqa: BLE001
                     pass
                 tr = c.get_transport()
-                tr.set_keepalive(20)
                 payload = {"s": self._secret}
                 if tok:
                     payload["t"] = tok
                 bind_addr = "j:" + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
                 tr.request_port_forward(bind_addr, 0, handler=self._handler)   # 登记固定用户 ID、可选用户名与本次内部秘钥
+                linkwatch.watch(tr, "共享通道")                                  # 放在登记之后：登记也是一问一答，回音会串
                 extra = (" / @" + cl_user) if cl_user else ""
                 log.info("共享设备已上线：%s%s@%s:%s → 本机 127.0.0.1:%s", self._code, extra, host, port, self._local)
                 self._set({"host": host, "port": port, "user": self._code, "code": self._code, "username": cl_user}, "", gen)

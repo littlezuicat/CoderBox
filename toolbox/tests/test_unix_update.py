@@ -68,5 +68,35 @@ class RuntimeTest(unittest.TestCase):
         self.assertNotEqual(rt("win32", (3, 12, 3)), win)
 
 
+class SlowLookupTest(unittest.TestCase):
+    """Mac 上按名字查自己的地址会卡几十秒：开窗口、查本机地址、退出都不能走到那里。"""
+
+    def test_window_server_does_not_look_up(self):
+        import http.server
+        import socket
+        import main
+        slow = mock.Mock(side_effect=AssertionError("又去反查本机名了"))
+        with mock.patch.object(socket, "getfqdn", slow), mock.patch.object(main.sys, "platform", "darwin"):
+            main.skip_local_name_lookup()
+            srv = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+            srv.server_close()
+        self.assertEqual(srv.server_name, "localhost")
+
+    def test_local_ips_on_mac(self):
+        from majing.core import sshserver
+        text = """lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+en7: flags=8863<UP> mtu 1500
+\tinet6 fe80::1%en7 prefixlen 64
+\tinet 192.168.3.8 netmask 0xffffff00 broadcast 192.168.3.255
+utun4: flags=8051<UP> mtu 1380
+\tinet 10.8.0.2 --> 10.8.0.1 netmask 0xffffffff
+"""
+        with mock.patch.object(sshserver.sys, "platform", "darwin"), mock.patch.object(sshserver.socket, "socket", side_effect=OSError), \
+                mock.patch.object(sshserver.socket, "getaddrinfo", side_effect=AssertionError("不该查名字")), \
+                mock.patch.object(sshserver.subprocess, "run", return_value=mock.Mock(stdout=text)):
+            self.assertEqual(sshserver.local_ips(), ["192.168.3.8", "10.8.0.2"])
+
+
 if __name__ == "__main__":
     unittest.main()

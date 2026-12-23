@@ -2,6 +2,7 @@
 """码境工具箱 2.x：React 界面（Clash Verge Rev 风格）+ Python 后端，用 pywebview（Windows 上是系统自带的 WebView2）显示。"""
 import logging
 import os
+import socket
 import sys
 import threading
 import time
@@ -35,6 +36,15 @@ def web_index():
         if os.path.exists(p):
             return os.path.abspath(p)
     raise SystemExit("找不到界面文件 web/index.html")
+
+
+def skip_local_name_lookup():
+    """界面的本地服务启动时会按 127.0.0.1 反查本机名（http.server 里的 getfqdn），Mac 上网络不好时要卡几十秒，期间窗口一直是白的。
+    这个名字没人用，直接给 localhost。"""
+    if sys.platform == "win32":
+        return
+    orig = socket.getfqdn
+    socket.getfqdn = lambda name="": "localhost" if name in ("127.0.0.1", "localhost") else orig(name)
 
 
 def mark_verified():
@@ -355,6 +365,7 @@ def main():
         window.events.loaded += on_loaded      # 去标题栏由前端按“新布局”开关决定（调 api.win_borderless）
         window.events.closing += on_closing
         window.events.closed += on_closed
+    skip_local_name_lookup()
     gui_backend = "edgechromium" if sys.platform == "win32" else ("gtk" if sys.platform.startswith("linux") else None)
     webview.start(gui=gui_backend, debug=bool(os.environ.get("MAJING_DEBUG")))
     if mode == "app":

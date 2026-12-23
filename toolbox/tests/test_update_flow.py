@@ -102,6 +102,17 @@ class FlowTest(unittest.TestCase):
             self.assertEqual(updater.feed_tag(updater.feed_tag()), '"e1"')
         self.assertEqual(hits, [False, True])
 
+    def test_restart_does_not_wait_for_stuck_cleanup(self):
+        """收尾有一步卡住：到点照样退出，不然新旧两个工具箱一起开着。"""
+        self.relaunch.side_effect = None
+        stuck = threading.Event()
+        self.addCleanup(stuck.set)
+        self.api._shutdown, self.api.QUIT_WAIT = lambda: stuck.wait(30), 0.2
+        with mock.patch.object(api.os, "_exit", side_effect=SystemExit) as ex:
+            with self.assertRaises(SystemExit):
+                self.api._update_restart()
+        ex.assert_called_once_with(0)
+
     def test_download_error_is_reported_and_retry_works(self):
         self.download.side_effect = IOError("断网")
         self.api._update_install_once()

@@ -40,11 +40,17 @@ export function useDesktop(hostsRef: { current: Host[] }, sel: string) {
     if (!al) return
     setDeskPopWins((m) => { if (!m[al]) return m; const n = { ...m }; delete n[al]; return n })
     setDeskReconn((m) => { if (!m[al]) return m; const n = { ...m }; delete n[al]; return n })
+    if (e.failed) notify('没能打开远控窗口')
+    else if (e.by_peer) notify('对方断开了远控', 'warning')
   })
   useEvent('rdesk:setup', (e: any) => {
     if (e && typeof e.pct === 'number') setRdSetupProg({ pct: e.pct, text: e.text || '' })
   })
   const activateEmbeddedDesktop = (alias: string, r: any): boolean => {
+    if (r?.ok && r.native) {                 // Windows：画面开在原版 RustDesk 窗口里，这边只记着它开着
+      setDeskPopWins((m) => ({ ...m, [alias]: true }))
+      return true
+    }
     if (!r?.ok || !r.embed || !r.ws_url) return false
     if (closeTimersRef.current[alias]) {
       window.clearTimeout(closeTimersRef.current[alias])
@@ -101,8 +107,8 @@ export function useDesktop(hostsRef: { current: Host[] }, sel: string) {
   // 一键打开/聚焦这台主机的独立远程桌面窗口（也可双击左侧主机卡片触发）
   const openDesktop = async (alias: string, forceReconnect = false) => {
     if (!forceReconnect && deskPopWins[alias]) {
-      api.rdesk_open_window(alias).catch(() => {})
-      return
+      const shown = await api.rdesk_show(alias).catch(() => null)
+      if (shown?.ok) return
     }
     if (!forceReconnect && deskSessions[alias]) {
       setDeskView((m) => ({ ...m, [alias]: !m[alias] }))

@@ -9,6 +9,14 @@
 param([switch]$Bump, [string]$Notes = "", [switch]$NoUpload, [switch]$Full, [switch]$Ffmpeg)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
+# 打包用的是目录里的文件，提交用的是 git add -A：别的会话改到一半的东西会一起发出去（2.1.16 就这么把远控弄坏了）。
+# 所以开头要求全都提交过，上传前再看一眼中途有没有人改。
+function Assert-Clean([string]$when) {
+  if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return }
+  $dirty = @(git -c core.quotepath=false status --porcelain 2>$null | Where-Object { $_ -and $_ -notmatch 'majing/__init__\.py$' })
+  if ($dirty.Count) { throw "$when 有没提交的改动，没有发布。自己的先提交；不是自己的，等那边做完：`n$($dirty -join "`n")" }
+}
+if (-not $NoUpload) { Assert-Clean '发布前' }
 "== 检查（接口类型、离线测试）"
 .venv\Scripts\python.exe tools\gen_api_types.py --check
 if ($LASTEXITCODE) { throw '接口类型不是最新的' }
@@ -74,6 +82,7 @@ elseif (-not $online.exe_sig -and (Test-Path $exe) -and (Get-FileHash $exe -Algo
   $eSig = & $py tools\sign_update.py exe $exe $online.exe_version $online.runtime      # 线上整包是签名之前发的：本地这份和它一模一样，补签
 }
 if ($LASTEXITCODE) { throw '整包签名失败' }
+if (-not $NoUpload) { Assert-Clean '打包期间' }
 if ($NoUpload) { "只在本地打包，没上传。负载包 stage\payload-$ver.zip，整包 dist\MajingToolbox.exe"; return }
 
 $cfgPath = Join-Path $PSScriptRoot 'release.config.json'

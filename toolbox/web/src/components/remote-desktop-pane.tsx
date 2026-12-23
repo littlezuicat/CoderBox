@@ -479,6 +479,7 @@ export default function RemoteDesktopPane({
   // 最近一次发给被控端的鼠标/键盘输入时间（静止兜底刷新只在不操作时做）
   const lastInputAtRef = useRef(0)
   const lastMoveTsRef = useRef(0)
+  const moveTimerRef = useRef(0)
   const cursorCacheRef = useRef<Record<string, string>>({})
   const onMetaRef = useRef(onMeta)
   onMetaRef.current = onMeta
@@ -1607,12 +1608,17 @@ export default function RemoteDesktopPane({
 
   const onRdMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (status !== 'connected') return
-    const now = performance.now()
-    if (now - lastMoveTsRef.current < 14) return
-    lastMoveTsRef.current = now
     const pt = rdPoint(e)
     if (!pt) return
-    sendRdCmd({ type: 'mouse', mask: 0, x: pt.x, y: pt.y, alt: e.altKey, ctrl: e.ctrlKey, shift: e.shiftKey, meta: e.metaKey })
+    window.clearTimeout(moveTimerRef.current)
+    const send = () => {
+      lastMoveTsRef.current = performance.now()
+      sendRdCmd({ type: 'mouse', mask: 0, x: pt.x, y: pt.y, alt: e.altKey, ctrl: e.ctrlKey, shift: e.shiftKey, meta: e.metaKey })
+    }
+    // 限频：高刷屏上别一秒发几百次。停下前的最后一下一定补发，不然对方的指针差一截、悬停不亮
+    const left = 8 - (performance.now() - lastMoveTsRef.current)
+    if (left <= 0) send()
+    else moveTimerRef.current = window.setTimeout(send, left)
   }
 
   const onRdMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1623,6 +1629,7 @@ export default function RemoteDesktopPane({
     if (!pt) return
     const b = rdMouseBtn(e.button)
     if (!b) return
+    window.clearTimeout(moveTimerRef.current)
     sendRdCmd({ type: 'mouse', mask: 0, x: pt.x, y: pt.y, alt: e.altKey, ctrl: e.ctrlKey, shift: e.shiftKey, meta: e.metaKey })
     sendRdCmd({ type: 'mouse', mask: (b << 3) | 1, x: pt.x, y: pt.y, alt: e.altKey, ctrl: e.ctrlKey, shift: e.shiftKey, meta: e.metaKey })
   }
@@ -1634,7 +1641,8 @@ export default function RemoteDesktopPane({
     if (!pt) return
     const b = rdMouseBtn(e.button)
     if (!b) return
-    // 移动有 14 ms 节流，松手前最后一下移动可能被丢；被控端抬起按键时不看坐标、用的是最后一次移动的位置，
+    window.clearTimeout(moveTimerRef.current)
+    // 移动有节流，松手前最后一下移动可能被丢；被控端抬起按键时不看坐标、用的是最后一次移动的位置，
     // 所以先补发一次移动，拖放才落在松手的地方
     sendRdCmd({ type: 'mouse', mask: 0, x: pt.x, y: pt.y, alt: e.altKey, ctrl: e.ctrlKey, shift: e.shiftKey, meta: e.metaKey })
     sendRdCmd({ type: 'mouse', mask: (b << 3) | 2, x: pt.x, y: pt.y, alt: e.altKey, ctrl: e.ctrlKey, shift: e.shiftKey, meta: e.metaKey })

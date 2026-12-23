@@ -149,7 +149,7 @@ def route(p, alias, st):
 # 在借道的主机上跑的一小段：连到对方、连回本机，两头对接。不落文件，任何一头断开就退出（本机突然断网靠 keepalive 发现）
 _BRIDGE = """
 import json,socket,sys,threading
-ips,port,hello,to=json.loads(sys.argv[1])
+ips,port,hello,to,idle=json.loads(sys.argv[1])
 b=socket.create_connection(tuple(to),4)
 a=None
 for ip in ips:
@@ -162,6 +162,7 @@ for s in (a,b):
     for k,v in (("TCP_KEEPIDLE",60),("TCP_KEEPINTVL",20),("TCP_KEEPCNT",3)):
         if hasattr(socket,k):s.setsockopt(6,getattr(socket,k),v)
 a.sendall(hello.encode())
+a.settimeout(idle or None)
 def go(x,y):
     try:
         while 1:
@@ -177,10 +178,11 @@ t=threading.Thread(target=go,args=(a,b));t.start();go(b,a);t.join()
 _NO_BACK = {}                             # (借道的主机, 本机内网地址) -> 什么时候再试：连不回来的别每次都等
 
 
-def dial_back(client, via, host, port, mark=True):
+def dial_back(client, via, host, port, mark=True, idle=0):
     """让借道的主机 via 从内网连回本机，并接到 host:port。返回接好的 socket，不成返回 None。
     直接用它当跳板的话，本机到它那一段常常要绕公网入口（worker：102 ms，连回来只要 4 ms）。里面跑的是 SSH，它看不到内容。
-    mark=False：没成也不记下来（远程桌面借道用：多半是对方端口没开，不能连累 SSH 那边也不再借道）。"""
+    mark=False：没成也不记下来（远程桌面借道用：多半是对方端口没开，不能连累 SSH 那边也不再借道）。
+    idle：本机这么多秒没发过东西就断开（远程桌面一直有心跳；SSH 可以整天没动静，不能设）。"""
     from majing.core import devdisco
     ips = devdisco._my_lan_ips()
     k = (via, tuple(ips))
@@ -191,7 +193,7 @@ def dial_back(client, via, host, port, mark=True):
         ls.bind(("0.0.0.0", 0))
         ls.listen(4)
         tok = secrets.token_urlsafe(24)
-        arg = json.dumps([ips, ls.getsockname()[1], devdisco.REV_MAGIC.decode("latin-1") + tok + "\n", [host, port]])
+        arg = json.dumps([ips, ls.getsockname()[1], devdisco.REV_MAGIC.decode("latin-1") + tok + "\n", [host, port], idle])
         client.exec_command("exec python3 -c %s %s </dev/null >/dev/null 2>&1" % (shlex.quote(_BRIDGE), shlex.quote(arg)), timeout=5)
         s, ip = devdisco.wait_back(ls, tok, 5)
         log.info("经 %s（%s）在内网里转到 %s:%s", via, ip, host, port)

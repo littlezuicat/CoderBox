@@ -1529,7 +1529,7 @@ def _set_tcp_fast(sock):
 
 
 def _splice_pair(a, b, on_done=None):
-    """双向零拷贝感 TCP 转发（64KB 块 + TCP_NODELAY），任一端关闭时干净收尾。"""
+    """双向零拷贝感 TCP 转发（64KB 块 + TCP_NODELAY），任一端关闭（或 a 设了超时、到点没动静）就两头一起收尾。"""
     def _pipe(src, dst):
         try:
             while True:
@@ -1540,10 +1540,11 @@ def _splice_pair(a, b, on_done=None):
         except OSError:
             pass
         finally:
-            try:
-                dst.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
+            for s in (src, dst):
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
 
     t1 = threading.Thread(target=_pipe, args=(a, b), daemon=True)
     t2 = threading.Thread(target=_pipe, args=(b, a), daemon=True)
@@ -1867,11 +1868,12 @@ def start_rev_connector(caller_lan_ips, rev_port, rev_token, direct_port=DIRECT_
                 if sig != b"\x01":
                     cur.close()
                     return
-                cur.settimeout(None)
+                cur.settimeout(12.0)                         # 主控一直有心跳，这么久没动静就是没了（原因见 sshdesk.REV_IDLE）
                 rsock = cur
                 cur = None
                 try:
                     lsock = socket.create_connection(("127.0.0.1", int(direct_port)), timeout=3.0)
+                    lsock.settimeout(None)
                     _set_tcp_fast(lsock)
                     _splice_pair(rsock, lsock)
                 except OSError:

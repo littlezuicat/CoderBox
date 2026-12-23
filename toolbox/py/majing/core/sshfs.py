@@ -11,6 +11,7 @@ import re
 import shlex
 import stat as statmod
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -101,7 +102,7 @@ def fs_list(alias, path="", deep=False):
                 cli, ag = _agent(alias)
                 r = ag.call("ls", p=path, deep=bool(deep)) if ag else None
                 if r and "e" in r[0]:
-                    ents = [e for e in sshagent.entries(r[0]["e"]) if not _SAVE_TMP.match(e["name"])]
+                    ents = sshagent.entries(r[0]["e"])
                     return {"ok": True, "path": path, "entries": ents, "deep": bool(deep), **_via(cli)}
                 if r and r[0].get("err") in _AGENT_ERR:
                     raise _AGENT_ERR[r[0]["err"]]
@@ -359,22 +360,61 @@ def fs_restore(alias, pairs):
     return _fs_op(alias, go)
 
 
-def fs_move(alias, parent, names, dest):
-    """把 parent 里的 names 移到 dest 目录里（同名自动加序号，不覆盖）。"""
+def _tops(paths):
+    """选中了文件夹又选中了它里面的东西：只动外面那个，里面的会跟着走。"""
+    ps = list(dict.fromkeys(p.rstrip("/") for p in paths))
+    s = set(ps)
+
+    def inside(p):
+        while posixpath.dirname(p) != p:
+            p = posixpath.dirname(p)
+            if p in s:
+                return True
+        return False
+    return [p for p in ps if p and not inside(p)]
+
+
+_MV_ERR = {"perm": "没有权限移动“%s”。", "none": "“%s”已经不在了。", "dev": "“%s”和目标文件夹不在同一块盘上，移不过去，可以用复制。"}
+
+
+def fs_move_to(alias, paths, dest):
+    """把 paths 移到 dest 目录里（同名自动加序号，不覆盖）。有小助手时一趟来回做完。
+    返回 pairs（实际的 原路径→新路径，撤销用）和 dirs（涉及的文件夹现在的内容，界面直接换上，不用再读一遍）；移了一半出错也带着。"""
+    dest = posixpath.normpath(dest)
+    ps = _tops(paths)
+    if any(_bad_name(posixpath.basename(p)) or not p.startswith("/") for p in ps) or not dest.startswith("/"):
+        return {"ok": False, "error": "路径不对。"}
+    if any(p == dest or dest.startswith(p + "/") for p in ps):
+        return {"ok": False, "error": "不能把文件夹移到它自己里面。"}
+    r = None
+    try:
+        ag = _agent(alias)[1]
+        r = ag.call("mv", ps=ps, d=dest) if ag else None
+    except (OSError, EOFError, paramiko.SSHException, NoSftp):
+        pass                                                     # 走下面，由 _fs_op 统一报错
+    if r and "pairs" in r[0]:
+        h = r[0]
+        out = {"ok": not h["err1"], "count": len(h["pairs"]), "pairs": h["pairs"], "dirs": {k: sshagent.entries(v) for k, v in h["dirs"].items()}}
+        if h["err1"]:
+            code, name, msg = h["err1"]
+            out["error"] = _MV_ERR[code] % name if code in _MV_ERR else "移动“%s”失败：%s" % (name, msg)
+        return out
+    pairs = []
+
     def go(sftp, c):
-        d = sftp.normalize(dest)
-        pairs = []
-        for n in names:
-            src = posixpath.join(parent, n)
-            if _bad_name(n) or src == d or d.startswith(src.rstrip("/") + "/"):
-                raise ValueError("不能把文件夹移到它自己里面。")
-            if posixpath.dirname(src) == d:
-                continue
-            dst = _unique_remote(sftp, posixpath.join(d, n))
-            sftp.rename(src, dst)
-            pairs.append([src, dst])
-        return {"count": len(pairs), "pairs": pairs}            # pairs：实际的 原路径→新路径，撤销时按它们原路退回
-    return _fs_op(alias, go)
+        for src in ps:
+            if posixpath.dirname(src) != dest and not any(src == a for a, _ in pairs):
+                dst = _unique_remote(sftp, posixpath.join(dest, posixpath.basename(src)))
+                sftp.rename(src, dst)
+                pairs.append([src, dst])
+    out = _fs_op(alias, go)
+    dirs = {}
+    if not out.get("conn"):
+        for d in dict.fromkeys([dest] + [posixpath.dirname(p) for p in ps]):
+            x = fs_list(alias, d)
+            if x.get("ok"):
+                dirs[d] = x["entries"]
+    return {**out, "count": len(pairs), "pairs": pairs, "dirs": dirs}
 
 
 def fs_copy(alias, src_dir, names, dest):
@@ -801,7 +841,7 @@ class NeedInplace(Exception):
 
 
 _SAVE_TAG = os.urandom(4).hex()          # 临时文件名里的标记：同一次运行里重复保存同一个文件，会覆盖上次可能残留的那份
-_SAVE_TMP = re.compile(r"^\..*\.mj-[0-9a-f]{8}\.tmp$")
+_SAVE_TMP = sshagent.SAVE_TMP
 _SAVE_LOCKS = {}
 
 
@@ -1220,54 +1260,107 @@ class _Meter:
             self.emit({"sent": self.done, "total": self.total, "speed": self.done / max(now - self.t0, 0.001), "file": self.file})
 
 
-def upload(alias, locals_, remote_dir, emit, cancelled):
-    """把本地文件/文件夹传到对方的 remote_dir。已有同名就自动改名，不覆盖。返回 {ok, count, error}。"""
+def _upload_tar(c, ag, locals_, dest, total, emit, stop):
+    """先解到目标文件夹里的一个临时目录（磁盘满、断线都只坏它），tar 说全写好了，再改名放到位。"""
+    names = [os.path.basename(os.path.normpath(p)) for p in locals_]
+    if len(set(names)) != len(names) or any(_bad_name(n) for n in names):
+        raise ValueError("有重名的文件，分开传。")
+    m = _Meter(total, emit, stop.is_set)
+    ch = c.get_transport().open_session(timeout=15)
+    tmp, count, err = "", 0, b""
     try:
-        c, _ = connect(_params(alias))
-    except ConnectionError as e:
-        return {"ok": False, "error": str(e)}
-    count = 0
-    try:
-        sftp = c.open_sftp()
-        plan = []          # (本地路径, 远端路径)；目录项远端路径末尾带 /
-        for p in locals_:
-            p = os.path.normpath(p)
-            if os.path.isdir(p):
-                top = _unique_remote(sftp, posixpath.join(remote_dir, os.path.basename(p)))
-                plan.append((None, top))
-                for root, dirs, files in os.walk(p):
-                    rel = os.path.relpath(root, p).replace(os.sep, "/")
-                    rdir = top if rel == "." else posixpath.join(top, rel)
-                    for d in dirs:
-                        plan.append((None, posixpath.join(rdir, d)))
-                    for fn in files:
-                        plan.append((os.path.join(root, fn), posixpath.join(rdir, fn)))
-            elif os.path.isfile(p):
-                plan.append((p, _unique_remote(sftp, posixpath.join(remote_dir, os.path.basename(p)))))
-        total = sum(os.path.getsize(a) for a, _ in plan if a)
-        m = _Meter(total, emit, cancelled)
-        for src, dst in plan:
-            if src is None:
-                try:
-                    sftp.mkdir(dst)
-                except IOError:
-                    pass
-                continue
-            m.file = os.path.basename(src)
-            last = [0]
+        ch.settimeout(60)
+        ch.exec_command('d=$(mktemp -d %s/.mj-up.XXXXXXXX) || exit 1; echo "$d"; exec tar -xmf - --no-same-owner -C "$d"' % shlex.quote(dest))
 
-            def cb(done, _t, last=last):
-                m.step(done - last[0]); last[0] = done
-            sftp.put(src, dst, callback=cb)
-            count += 1
+        class Out:
+            def write(self, b):
+                if ch.exit_status_ready():
+                    raise EOFError
+                ch.sendall(b)
+                return len(b)
+
+        def norm(t):
+            nonlocal count
+            t.uid = t.gid = 0
+            t.uname = t.gname = ""
+            t.mode = 0o755 if t.isdir() else 0o644
+            if stop.is_set():
+                raise Cancelled()
+            if t.isfile():
+                count += 1
+                m.file = posixpath.basename(t.name)
+                m.step(t.size)
+            return t if t.isdir() or t.isfile() else None
+        try:
+            with tarfile.open(fileobj=Out(), mode="w|", format=tarfile.GNU_FORMAT, encoding="utf-8", errors="surrogateescape", dereference=True) as t:
+                for p, n in zip(locals_, names):
+                    t.add(os.path.normpath(p), n, filter=norm)
+        except EOFError:
+            pass                                                 # 对方先退了（没权限、磁盘满）：下面读它说了什么
+        ch.shutdown_write()
+        out = b""
+        while True:
+            b = ch.recv(4096)
+            if not b:
+                break
+            out += b
+        while ch.recv_stderr_ready():
+            err += ch.recv_stderr(4096)
+        tmp = out.decode("utf-8", "replace").strip()
+        if ch.recv_exit_status() != 0:
+            raise IOError(err.decode("utf-8", "replace").strip()[-300:] or "对方没有写完")
+        r = ag.call("mv", ps=[posixpath.join(tmp, n) for n in names], d=dest)
+        if not r or r[0].get("err1") or len(r[0].get("pairs", ())) != len(names):
+            raise IOError(r[0]["err1"][2] if r and r[0].get("err1") else "没能放到目标文件夹")
         emit({"sent": total, "total": total, "speed": 0, "file": ""})
         return {"ok": True, "count": count}
+    finally:
+        ch.close()
+        if re.search(r"/\.mj-up\.\w{8}$", tmp):
+            threading.Thread(target=lambda: _run(c, "rm -rf -- " + shlex.quote(tmp), 20), daemon=True).start()
+
+
+def upload(alias, locals_, remote_dir, emit, cancelled):
+    """把本地文件/文件夹传到对方的 remote_dir。已有同名就自动改名，不覆盖。返回 {ok, count, error}。
+    小文件打成一条流传过去再解开（一个个传，每个要来回五六趟）；大文件自己开一条连接多通道传，别把打开文件挤慢。"""
+    from majing.core import xfer
+    n = size = 0
+    for p in locals_:
+        for root, _d, files in (os.walk(p) if os.path.isdir(p) else [(os.path.dirname(p), [], [os.path.basename(p)])]):
+            for f in files:
+                try:
+                    size += os.path.getsize(os.path.join(root, f))
+                    n += 1
+                except OSError:
+                    pass
+    small = size <= 4 << 20 or (n > 1 and size / n < 1 << 20)
+    stop, done = threading.Event(), threading.Event()
+
+    def watch():
+        while not done.wait(0.2):
+            if cancelled():
+                stop.set()
+                return
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        c, ag = _agent(alias) if small else (None, None)
+        if ag:
+            return _upload_tar(c, ag, locals_, posixpath.normpath(remote_dir), size, emit, stop)
+        r = xfer.upload(alias, locals_, remote_dir, parallel=8, emit=emit, stop=stop)
+    except (ConnectionError, NoSftp) as e:
+        return {"ok": False, "error": str(e)}
     except Cancelled:
         return {"ok": False, "error": "已取消。", "cancelled": True}
-    except Exception as e:
+    except Exception as e:                                       # noqa: BLE001
         return {"ok": False, "error": "上传失败：%s" % e}
     finally:
-        c.close()
+        done.set()
+    if stop.is_set():
+        return {"ok": False, "error": "已取消。", "cancelled": True}
+    if not r["ok"]:
+        bad = r["failed"]
+        return {"ok": False, "count": r["uploaded"], "error": r.get("error") or "%d 个文件没传上去：%s：%s" % (len(bad), os.path.basename(bad[0]["file"]), bad[0]["error"])}
+    return {"ok": True, "count": r["uploaded"]}
 
 
 class ClipSource:

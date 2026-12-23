@@ -163,7 +163,8 @@ export interface Api {
   /** 列目录。deep：顺带把下一层子文件夹也读好，读到后推 fs:sub {alias, dirs}。 */
   ssh_ls(alias: any, path?: string, deep?: boolean): Promise<any>
   ssh_mkdir(alias: any, parent: any, name: any): Promise<any>
-  ssh_mv(alias: any, parent: any, names: any, dest: any): Promise<any>
+  /** 移到 dest 里。返回 {ok, count, pairs, dirs: {目录: 现在的内容}, error?}，移了一半出错也带着 pairs 和 dirs。 */
+  ssh_move(alias: any, paths: any, dest: any): Promise<any>
   ssh_mv_paths(alias: any, pairs: any): Promise<any>
   /** 编辑主机时显示已保存的密码（明文保存，用户要求能反复看到）。 */
   ssh_password(alias: any): Promise<any>
@@ -206,6 +207,8 @@ export interface Api {
   ssh_test(h: any): Promise<any>
   ssh_trash(alias: any, parent: any, names: any): Promise<any>
   ssh_upload(alias: any, paths: any, remote_dir: any): Promise<any>
+  /** 盯着这些文件夹和文件（隔 20 秒报一次到，不报就停）。有变化推 fs:sub / fs:chg {alias, files: [[路径, mtime, 大小]], gone}。 */
+  ssh_watch(alias: any, dirs?: any, files?: any): Promise<any>
   /** 编辑器保存。base_rev = 打开时的版本号（对不上返回 conflict）；"new" = 新建，已有同名文件就拒绝；不给 = 直接覆盖。 */
   ssh_write_file(alias: any, path: any, text: any, encoding?: string, base_rev?: any): Promise<any>
   /** 把输出文件从窗口里用鼠标拖出去（拖到资源管理器、桌面、聊天窗口都行）：在窗口线程上发起系统拖放，只允许复制。前端在鼠标按下并移动后调用。 */

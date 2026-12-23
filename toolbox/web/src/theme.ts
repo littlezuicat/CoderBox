@@ -9,7 +9,7 @@ export const defaultTheme = {
   font_family: `-apple-system, BlinkMacSystemFont,"Microsoft YaHei UI", "Microsoft YaHei", Roboto, "Helvetica Neue", Arial, sans-serif`,
 }
 export const defaultDarkTheme = {
-  ...defaultTheme, primary_color: '#0A84FF', secondary_color: '#FF9F0A', primary_text: '#FFFFFF', background_color: '#2E303D',
+  ...defaultTheme, primary_color: '#0A84FF', secondary_color: '#FF9F0A', primary_text: '#FFFFFF', background_color: '#16171E',
   secondary_text: '#EBEBF599', info_color: '#0A84FF', error_color: '#FF453A', warning_color: '#FF9F0A', success_color: '#30D158',
 }
 
@@ -36,6 +36,10 @@ export function buildTheme(mode: 'light' | 'dark') {
   const root = document.documentElement
   root.style.setProperty('--divider-color', mode === 'light' ? 'rgba(0, 0, 0, 0.06)' : 'rgba(255, 255, 255, 0.06)')
   root.style.setProperty('--background-color', dt.background_color)
+  // 左中右三层：主机列表（background.default）→ 文件树 → 编辑器和顶栏（background.paper）。暗色下越往右越亮，每层差得要看得出来；
+  // 最右这层和顶栏、原生窗口按钮、终端、编辑器共用 #282A36，要改就得一起改
+  root.style.setProperty('--mj-side', mode === 'light' ? '#F5F5F5' : '#1F2029')
+  root.style.setProperty('--mj-strip', mode === 'light' ? dt.background_color : '#1F2029')          // 标签条、预览工具条、表头
   root.style.setProperty('--selection-color', mode === 'light' ? '#f5f5f5' : '#3E3E3E')
   root.style.setProperty('--scroller-color', mode === 'light' ? '#90939980' : '#555555')
   root.style.setProperty('--primary-main', muiTheme.palette.primary.main)

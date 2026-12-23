@@ -479,9 +479,13 @@ export const mock: any = {
   ssh_restore: (_a: string, pairs: any[]) => ({ ok: true, count: pairs.length }),
   ssh_rm_paths: (_a: string, p: any[]) => { p.forEach((x: string) => vfsDel(vfsNorm(x))); return { ok: true, count: p.length } },
   ssh_rmdir: () => ({ ok: true }),
-  ssh_mv: (_a: string, parent: string, names: string[], dest: string) => {
-    names.forEach((x) => { const a = vfsNorm(parent + '/' + x), b = vfsNorm(dest + '/' + x); for (const [k, v] of [...VFS.entries()]) if (k === a || k.startsWith(a + '/')) { VFS.delete(k); VFS.set(b + k.slice(a.length), v) } })
-    return { ok: true, count: names.length, pairs: names.map((x) => [parent + '/' + x, dest + '/' + x]) }
+  ssh_watch: () => ({ ok: true }),
+  ssh_move: (alias: string, paths: string[], dest: string) => {
+    const nameOf = (p: string) => p.split('/').pop()!, pairs = paths.map((p) => [p, dest + '/' + nameOf(p)])
+    pairs.forEach(([x, y]) => { const a = vfsNorm(x), b = vfsNorm(y); for (const [k, v] of [...VFS.entries()]) if (k === a || k.startsWith(a + '/')) { VFS.delete(k); VFS.set(b + k.slice(a.length), v) } })
+    const dirs: Record<string, any> = {}
+    for (const d of new Set([dest, ...paths.map((p) => p.slice(0, p.lastIndexOf('/')) || '/')])) dirs[d] = (mock as any).ssh_ls(alias, d).entries
+    return { ok: true, count: paths.length, pairs, dirs }
   },
   ssh_cp: (_a: string, parent: string, names: string[], dest: string) => {
     names.forEach((x) => { const a = vfsNorm(parent + '/' + x), b = vfsNorm(dest + '/' + x); for (const [k, v] of [...VFS.entries()]) if (k === a || k.startsWith(a + '/')) VFS.set(b + k.slice(a.length), { ...v }) })

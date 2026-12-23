@@ -248,7 +248,12 @@ def main():
                     api.win_cmd("max")                           # 默认最大化打开（保留还原尺寸）
             else:
                 if mode == "app":
-                    api.set_titlebar("dark" if _dark_theme() else "light")
+                    if sys.platform == "darwin":
+                        api.win_borderless(True)
+                        t = settings.get("theme", "light")
+                        api.set_titlebar("system" if t == "system" else ("dark" if _dark_theme() else "light"))
+                    else:
+                        api.set_titlebar("dark" if _dark_theme() else "light")
                 window.show()
                 if mode == "app":
                     try:

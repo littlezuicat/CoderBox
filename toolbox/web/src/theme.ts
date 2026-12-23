@@ -13,8 +13,11 @@ export const defaultDarkTheme = {
   secondary_text: '#EBEBF599', info_color: '#0A84FF', error_color: '#FF453A', warning_color: '#FF9F0A', success_color: '#30D158',
 }
 
-export function buildTheme(mode: 'light' | 'dark') {
+const MAC_FONT_FAMILY = `-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", Arial, sans-serif`
+
+export function buildTheme(mode: 'light' | 'dark', macGlass = false) {
   const dt = mode === 'light' ? defaultTheme : defaultDarkTheme
+  const fontFamily = macGlass ? MAC_FONT_FAMILY : dt.font_family
   const muiTheme = createTheme({
     breakpoints: { values: { xs: 0, sm: 650, md: 900, lg: 1200, xl: 1536 } },
     palette: {
@@ -22,10 +25,13 @@ export function buildTheme(mode: 'light' | 'dark') {
       primary: { main: dt.primary_color }, secondary: { main: dt.secondary_color }, info: { main: dt.info_color },
       error: { main: dt.error_color }, warning: { main: dt.warning_color }, success: { main: dt.success_color },
       text: { primary: dt.primary_text, secondary: dt.secondary_text },
-      background: { paper: mode === 'light' ? '#F5F5F5' : '#282A36', default: dt.background_color },
+      background: {
+        paper: macGlass ? (mode === 'light' ? '#FFFFFF' : '#222430') : (mode === 'light' ? '#F5F5F5' : '#282A36'),
+        default: macGlass ? (mode === 'light' ? '#EEF1F7' : '#181A24') : dt.background_color,
+      },
     },
     shadows: Array(25).fill('none') as Shadows,
-    typography: { fontFamily: dt.font_family, fontSize: 13 },
+    typography: { fontFamily, fontSize: 13 },
     components: {
       MuiPopover: { defaultProps: { slots: { transition: Unfold as any } } },
       MuiMenu: { defaultProps: { slots: { transition: Unfold as any } } },
@@ -35,7 +41,7 @@ export function buildTheme(mode: 'light' | 'dark') {
   })
   const root = document.documentElement
   root.style.setProperty('--divider-color', mode === 'light' ? 'rgba(0, 0, 0, 0.06)' : 'rgba(255, 255, 255, 0.06)')
-  root.style.setProperty('--background-color', dt.background_color)
+  root.style.setProperty('--background-color', macGlass ? (mode === 'light' ? '#EEF1F7' : '#181A24') : dt.background_color)
   root.style.setProperty('--selection-color', mode === 'light' ? '#f5f5f5' : '#3E3E3E')
   root.style.setProperty('--scroller-color', mode === 'light' ? '#90939980' : '#555555')
   root.style.setProperty('--primary-main', muiTheme.palette.primary.main)
@@ -43,20 +49,20 @@ export function buildTheme(mode: 'light' | 'dark') {
   let el = document.querySelector('style#verge-theme')
   if (!el) { el = document.createElement('style'); el.id = 'verge-theme'; document.head.appendChild(el) }
   el.innerHTML = `
-    body { font-family: ${dt.font_family}; background-color: var(--background-color); }
-    .MuiPaper-root { border-color: ${mode === 'light' ? '#cccccc' : '#1E1E1E'} !important; }
+    body { font-family: ${fontFamily}; background-color: ${macGlass ? 'transparent' : 'var(--background-color)'}; }
+    ${macGlass ? '' : `.MuiPaper-root { border-color: ${mode === 'light' ? '#cccccc' : '#1E1E1E'} !important; }`}
     /* 编辑器缩略图的“当前位置”把手：宽度不变，只在垂直方向拉高（倍数见编辑器设置）；外层默认 contain:strict 会裁掉超出部分，所以关掉 */
     .monaco-editor .minimap-slider { contain: none !important; }
     .monaco-editor .minimap-slider .minimap-slider-horizontal { transform: scaleY(2); transform-origin: 50% 50%; }
     .MuiBackdrop-root { transition: none !important; }      /* 弹窗遮罩不做淡入淡出：顶栏里原生的那一块是一步压暗的，网页遮罩渐变的话两边会有 0.2 秒对不上（先白后灰） */
     /* 右键菜单、下拉菜单这类弹出层：和底下的面板拉开——更亮的底色 + 细边 + 阴影（上面全局关了 box-shadow，所以用 filter 画阴影） */
-    .MuiPopover-paper { background-color: ${mode === 'light' ? '#ffffff' : '#373a50'} !important; border: 1px solid ${mode === 'light' ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.14)'} !important; filter: drop-shadow(0 6px 16px rgba(0,0,0,${mode === 'light' ? '0.2' : '0.5'})); }
+    ${macGlass ? '' : `.MuiPopover-paper { background-color: ${mode === 'light' ? '#ffffff' : '#373a50'} !important; border: 1px solid ${mode === 'light' ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.14)'} !important; filter: drop-shadow(0 6px 16px rgba(0,0,0,${mode === 'light' ? '0.2' : '0.5'})); }
+    .MuiDialog-paper { background-color: ${mode === 'light' ? '#ffffff' : '#2E303D'} !important; }`}
     /* 冒出来的面板（motion.tsx 的 Drop、PopOut）：底色、边、阴影都画在 ::before 上，动画只缩放它，文字不跟着缩放。滚动交给里面那层，不然会裁掉阴影 */
-    .MuiPopover-paper.mj-drop { background: none !important; border-color: transparent !important; filter: none; overflow: visible; isolation: isolate; display: flex; flex-direction: column; }
-    .mj-drop::before { content: ''; position: absolute; inset: -1px; z-index: -1; box-sizing: border-box; border-radius: inherit; transform-origin: inherit; background-color: ${mode === 'light' ? '#ffffff' : '#373a50'}; border: 1px solid ${mode === 'light' ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.14)'}; filter: drop-shadow(0 6px 16px rgba(0,0,0,${mode === 'light' ? '0.2' : '0.5'})); }
+    .MuiPopover-paper.mj-drop { background: none !important; border-color: transparent !important; filter: none !important; overflow: visible; isolation: isolate; display: flex; flex-direction: column; }
+    .mj-drop::before { content: ''; position: absolute; inset: -1px; z-index: -1; box-sizing: border-box; border-radius: inherit; transform-origin: inherit; ${macGlass ? '' : `background-color: ${mode === 'light' ? '#ffffff' : '#373a50'}; border: 1px solid ${mode === 'light' ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.14)'}; filter: drop-shadow(0 6px 16px rgba(0,0,0,${mode === 'light' ? '0.2' : '0.5'}));`} }
     .mj-drop.mj-mid::before { transform-origin: 50% 50%; }
     .mj-drop > :first-child { min-height: 0; overflow: hidden auto; border-radius: inherit; will-change: opacity; }      /* will-change 一直留着：动画结束时文字不用换一种画法 */
-    .MuiDialog-paper { background-color: ${mode === 'light' ? '#ffffff' : '#2E303D'} !important; }
     ${mode === 'dark' ? `/* 暗色下 MUI 的提示条底色是把主色压到近黑，很脏：改成半透明主色 + 提亮的文字 */
     .MuiAlert-standardWarning { background-color: ${alpha(dt.warning_color, 0.18)} !important; color: #FFD59A !important; }
     .MuiAlert-standardError { background-color: ${alpha(dt.error_color, 0.18)} !important; color: #FFB4AE !important; }
@@ -87,6 +93,6 @@ export function buildTheme(mode: 'light' | 'dark') {
     ::-webkit-scrollbar-thumb { background-color: ${mode === 'light' ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.2)'}; border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; transition: background-color .15s; }
     ::-webkit-scrollbar-thumb:hover { background-color: ${mode === 'light' ? 'rgba(0,0,0,0.4)' : 'rgba(255,255,255,0.38)'}; }
     ::-webkit-scrollbar-corner { background: transparent; }
-    * { outline: none !important; box-shadow: none !important; }`
+    ${macGlass ? '* { outline: none !important; }' : '* { outline: none !important; box-shadow: none !important; }'}`
   return muiTheme
 }

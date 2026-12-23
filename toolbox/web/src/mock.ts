@@ -214,7 +214,11 @@ const enter = (a: any) => { if (a) A = { bio: '', ...a }; S.acct = true; tellAcc
 export const mock: any = {
   autostart_get: () => ({ enabled: !!S.autostart, supported: true, exe: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox\\ClaudeToolbox.exe' }),
   autostart_set: (on: boolean) => { S.autostart = !!on; return { ok: true, enabled: !!S.autostart, supported: true } },
-  app_info: () => ({ version: '2.0.0', platform: 'win32', settings: S.settings, remote: {}, mode: new URLSearchParams(location.search).get('mode') || 'app', installed: false }),
+  app_info: () => {
+    const q = new URLSearchParams(location.search)
+    const pf = q.get('platform') || (q.get('glass') === '1' ? 'darwin' : 'win32')
+    return { version: '2.0.0', platform: pf, settings: S.settings, remote: {}, mode: q.get('mode') || 'app', installed: false }
+  },
   installer_state: () => ({ mode: new URLSearchParams(location.search).get('mode') || 'installer', version: '2.0.0', default_dir: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox', existing: new URLSearchParams(location.search).get('existing') ? { dir: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox', version: '1.4.2' } : null }),
   installer_pick_dir: () => 'D:\\软件\\ClaudeToolbox',
   installer_run: async () => { ;(async () => { for (let k = 1; k <= 10; k++) { await sleep(250); emitLocal('inst:progress', { pct: k * 10, text: k < 9 ? '正在复制程序文件…' : '创建桌面快捷方式…' }) } emitLocal('inst:done', { ok: true, exe: 'C:\\x\\ClaudeToolbox.exe' }) })(); return true },
@@ -621,6 +625,7 @@ export const mock: any = {
   set_titlebar: () => true,
   win_dim: () => true,
   win_splash: () => true,
+  win_glass_rects: () => false,
   account_status: () => acctStatus(),
   account_providers: () => ({ ok: true, phone: true, email: true, coderland: true, github: true, google: true }),
   account_register: async (u: string, p: string) => (/^[A-Za-z][\w.-]{2,31}$/.test(u.trim()) ? enter({ username: u.trim(), name: S.nick, pw: !!p, links: {} }) : { ok: false, error: '用户名要 3–32 位，字母开头，只能用字母、数字、点、横线和下划线。' }),

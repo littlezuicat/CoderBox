@@ -11,17 +11,18 @@ const pct = (f: number) => `${Math.floor(f * 1000) / 10}%`
 /** 进度环画的是最快跑完的那个训练。 */
 export const leading = (runs: TrainRun[]) => runs.reduce<number | null>((a, r) => (r.fraction !== null && (a === null || r.fraction > a) ? r.fraction : a), null)
 
-export function TrainIcon({ runs }: { runs: TrainRun[] }) {
+export function TrainIcon({ runs, macGlass = false }: { runs: TrainRun[]; macGlass?: boolean }) {
   const f = leading(runs), R = 13.5
+  const ring = macGlass ? 30 : 32
   return (
     <>
       {runs.length > 0 && (
-        <Box component="svg" viewBox="0 0 30 30" aria-hidden sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', transform: 'rotate(-90deg)', color: 'primary.main' }}>
+        <Box component="svg" viewBox="0 0 30 30" aria-hidden sx={{ position: 'absolute', left: '50%', top: '50%', width: ring, height: ring, transform: 'translate(-50%, -50%) rotate(-90deg)', color: 'primary.main' }}>
           <circle cx="15" cy="15" r={R} fill="none" stroke="currentColor" strokeOpacity={0.2} strokeWidth="2.2" />
           <circle cx="15" cy="15" r={R} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" pathLength={1} strokeDasharray="1 1" strokeDashoffset={1 - (f ?? 0)} style={{ transition: 'stroke-dashoffset .6s ease', opacity: f ? 1 : 0 }} />
         </Box>
       )}
-      <LocalFireDepartmentRounded sx={{ fontSize: runs.length ? '17px !important' : undefined, color: runs.length ? 'primary.main' : undefined }} />
+      <LocalFireDepartmentRounded sx={{ fontSize: runs.length ? (macGlass ? '18px !important' : '17px !important') : (macGlass ? '20px !important' : undefined), color: runs.length ? 'primary.main' : undefined }} />
     </>
   )
 }

@@ -9,6 +9,7 @@ import SysInfoBar, { type SysInfo } from '../components/sysinfo-bar'
 import { CUR_DIR } from '../ide/explorer'
 import IdePane from '../ide/ide-pane'
 import { Splitter } from '../ide/splitter'
+import { applyWorkspaceZoom, getWorkspaceZoom, ZOOM_STEP } from '../ide/workspace-zoom'
 import { UserMenu } from '../components/user-menu'
 import { groupSessions } from '../components/share-people'
 import { getSetting, putSetting, useEvent } from '../hooks'
@@ -26,6 +27,7 @@ import { useDesktop } from './ssh/use-desktop'
 import { useCheckLoop, useHostCheck } from './ssh/use-host-check'
 
 const RAIL_W = 56                      // 主机列表收起后的窄边
+const MAC_RAIL_W = 58                  // macOS 通透窄轨宽（紧贴窗口左沿，无外框边距）
 
 // 一台主机的工作区（文件树、编辑器、终端）。单独 memo：别的主机来了显卡数据、主机列表变了，都不用重算它
 const Workspace = memo(function Workspace({ alias, active, connected, dark, info, preview, initialFile, result }: { alias: string; active: boolean; connected: boolean; dark: boolean; info: SysInfo | null; preview: boolean; initialFile?: string; result: RefObject<PaneResult> }) {
@@ -34,7 +36,7 @@ const Workspace = memo(function Workspace({ alias, active, connected, dark, info
     renderTerm={(v, collapse, tabsSlot, req) => <TermPane alias={alias} active={v} onResult={onResult} onEmpty={collapse} tabsSlot={tabsSlot} req={req} />} />
 })
 
-export default function SshPage({ active, initialHost = '', initialFile }: { active?: boolean; initialHost?: string; initialFile?: string }) {
+export default function SshPage({ active, initialHost = '', initialFile, macGlass = false }: { active?: boolean; initialHost?: string; initialFile?: string; macGlass?: boolean }) {
   const dark = useTheme().palette.mode === 'dark'
   const preview = Boolean(initialFile)
   const [ideHosts, setIdeHosts] = useState<string[]>([])         // 打开过的主机（各自保留文件树、编辑器、终端）
@@ -103,8 +105,57 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
   const [hostListOpen, setHostListOpen] = useState(true)      // 左边主机列表收起/展开：每次启动都展开，收起只在本次运行内有效
   const toggleHostList = () => setHostListOpen((o) => !o)
   // 主机列表左右拖着改宽度（和文件栏一样：太窄先卡住，再往左拽过阈值才收起；收起后按住往右拽能一路拉出来）
-  const HOST_MIN = 180                                            // 左边拽到最窄的宽度，也是默认宽度（再宽用户自己往右拉，记在 ide.hostlist_w2）
-  const [hostW, setHostW] = useState(() => Number(getSetting('ide.hostlist_w2', 0)) || HOST_MIN)
+  const HOST_MIN = macGlass ? 264 : 180                           // macOS 侧栏需容纳 92px 红绿灯安全区 + Logo + 38px 原生饱满双按钮胶囊
+  const [hostW, setHostW] = useState(() => {
+    const saved = Number(getSetting('ide.hostlist_w2', 0))
+    return saved ? Math.max(saved, HOST_MIN) : (macGlass ? 272 : HOST_MIN)
+  })
+  useEffect(() => {
+    setHostW((w) => Math.max(w, HOST_MIN))
+  }, [HOST_MIN])
+  // ---- 右侧工作区 Safari 式缩放（Cmd + / Cmd - / Cmd 0），保持顶栏与左侧栏比例稳如磐石
+  const zoomRef = useRef<number>(getWorkspaceZoom())
+  const [zoomHud, setZoomHud] = useState<number | null>(null)
+  const zoomHudTimer = useRef(0)
+  useEffect(() => {
+    if (preview) {
+      document.documentElement.style.setProperty('--mj-zoom', '1')
+      return
+    }
+    const z = getWorkspaceZoom()
+    zoomRef.current = z
+    applyWorkspaceZoom(z, false)
+  }, [preview])
+  useEffect(() => {
+    if (!macGlass || !active || preview) return      // 只有 Mac：Windows 上 metaKey 是 Win 键，Win + 加号是系统放大镜
+    const showHud = (z: number) => {
+      setZoomHud(Math.round(z * 100))
+      window.clearTimeout(zoomHudTimer.current)
+      zoomHudTimer.current = window.setTimeout(() => setZoomHud(null), 1200)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.metaKey || e.ctrlKey || e.altKey || document.documentElement.dataset.rdFs) return
+      let next: number | null = null
+      if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+' || e.key === '=') {
+        next = zoomRef.current + ZOOM_STEP
+      } else if (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.key === '-' || e.key === '_') {
+        next = zoomRef.current - ZOOM_STEP
+      } else if (e.code === 'Digit0' || e.code === 'Numpad0' || e.key === '0') {
+        next = 1
+      }
+      if (next === null) return
+      e.preventDefault()
+      e.stopPropagation()
+      const applied = applyWorkspaceZoom(next, true)
+      zoomRef.current = applied
+      showHud(applied)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.clearTimeout(zoomHudTimer.current)
+    }
+  }, [macGlass, active, preview])
   const [hostDragging, setHostDragging] = useState(false)             // 拖的时候宽度要紧跟鼠标，不能有过渡动画
   const hostRoot = useRef<HTMLDivElement>(null)
   const hostOpenRef = useRef(hostListOpen); hostOpenRef.current = hostListOpen
@@ -140,7 +191,8 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
 
   const addrOf = (h: Host) => target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
   const choose = (alias: string) => { setSel(alias); if (chk[alias]?.st === 'bad') void checkOne(alias) }        // 点了没连上的那台：顺手再试一次
-  const listW = hostListOpen ? hostW : RAIL_W
+  const railW = macGlass ? MAC_RAIL_W : RAIL_W
+  const listW = hostListOpen ? hostW : railW
   // 顶栏左上角和主机列表一样宽；要在下面的动画之前设好
   useLayoutEffect(() => { const d = document.documentElement; d.style.setProperty('--mj-left', `${listW}px`); if (hostListOpen) delete d.dataset.rail; else d.dataset.rail = '1' }, [listW, hostListOpen])
   // 收起 / 展开时右边整块平移过去，宽度只改一次：收起是先改好再滑到位，展开是滑到位再改。一帧帧改宽度的话编辑器和终端每帧都要重排，会卡
@@ -150,10 +202,12 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
     if (wasOpen.current === hostListOpen) return
     wasOpen.current = hostListOpen
     if (!n || hostDragging || still()) return
-    const dx = hostW - RAIL_W, how = { duration: MOVE.exit, easing: EASE }
+    const dx = hostW - railW, how = { duration: MOVE.exit, easing: EASE }
     quiet()
     // 顶栏左上角那一块和主机名跟着一起动
-    document.getElementById('mj-corner')?.animate([{ width: `${hostListOpen ? RAIL_W : hostW}px` }, { width: `${hostListOpen ? hostW : RAIL_W}px` }], how)
+    if (!macGlass) {
+      document.getElementById('mj-corner')?.animate([{ width: `${hostListOpen ? railW : hostW}px` }, { width: `${hostListOpen ? hostW : railW}px` }], how)
+    }
     document.getElementById('mj-bar-host')?.animate([{ transform: `translateX(${hostListOpen ? -dx : dx}px)` }, { transform: 'none' }], how)
     if (!hostListOpen) { const a = n.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], how); return () => a.cancel() }
     n.style.marginLeft = `${-dx}px`
@@ -164,20 +218,40 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
   }, [hostListOpen])
 
   return (
-    <Box ref={hostRoot} sx={{ display: 'flex', height: '100%', minHeight: 0, overflow: 'hidden', bgcolor: 'background.default' }}>
-      {active && cur && <HostBar desk={desk} cur={cur} addr={addrOf(cur)} sysInfo={sysInfo} sample={gpuSamples[cur.alias]} dark={dark} checking={chk[cur.alias]?.st === 'checking'} vscBusy={!!vscBusy[cur.alias]}
+    <Box ref={hostRoot} sx={{ display: 'flex', height: '100%', minHeight: 0, overflow: macGlass ? 'visible' : 'hidden', bgcolor: macGlass ? 'transparent' : 'background.default' }}>
+      {active && cur && <HostBar macGlass={macGlass} desk={desk} cur={cur} addr={addrOf(cur)} sysInfo={sysInfo} sample={gpuSamples[cur.alias]} dark={dark} checking={chk[cur.alias]?.st === 'checking'} vscBusy={!!vscBusy[cur.alias]}
         onVscode={() => void openVscode(cur.alias)} onMore={(x, y) => manage.openMenu(cur, x, y)} />}
-      <Box sx={{ width: listW, flexShrink: 0, minHeight: 0, overflow: 'hidden', bgcolor: 'background.default' }}>
-        <Box key={hostListOpen ? 'list' : 'rail'} className="mj-fade" sx={{ width: listW, height: '100%', boxSizing: 'border-box', p: 0.5, pt: 0, display: 'flex', flexDirection: 'column' }}>
+      <Box className={macGlass ? 'lg-sidebar-shell' : undefined} sx={macGlass ? {
+        width: listW, flexShrink: 0, minHeight: 0,
+        mt: hostListOpen ? '-52px' : 0,
+        height: hostListOpen ? 'calc(100% + 52px)' : '100%',
+        overflow: 'visible',
+      } : { width: listW, flexShrink: 0, minHeight: 0, overflow: 'hidden', bgcolor: 'background.default' }}>
+        <Box key={hostListOpen ? 'list' : 'rail'} className={macGlass ? 'mj-fade lg-sidebar-glass' : 'mj-fade'} sx={macGlass ? {
+          width: '100%', height: '100%', boxSizing: 'border-box', px: hostListOpen ? 1.25 : 0.75, pb: 1.25, pt: hostListOpen ? '52px' : 0.75, display: 'flex', flexDirection: 'column',
+        } : { width: listW, height: '100%', boxSizing: 'border-box', p: 0.5, pt: 0, display: 'flex', flexDirection: 'column' }}>
           {hostListOpen
-            ? <HostList hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} onCollapse={toggleHostList} />
-            : <HostRail hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} desk={desk} manage={manage} onChoose={choose} onAdd={() => setDlg({ host: null })} onExpand={toggleHostList} />}
-          <UserMenu compact={!hostListOpen} sharing={!!share.sharing} people={people} onShare={() => setShareOpen(true)} />
+            ? <HostList macGlass={macGlass} hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} onCollapse={toggleHostList} />
+            : <HostRail macGlass={macGlass} hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} desk={desk} manage={manage} onChoose={choose} onAdd={() => setDlg({ host: null })} onExpand={toggleHostList} />}
+          <UserMenu macGlass={macGlass} compact={!hostListOpen} sharing={!!share.sharing} people={people} onShare={() => setShareOpen(true)} />
         </Box>
       </Box>
-      <Box ref={right} sx={{ flex: 1, minWidth: 0, display: 'flex', position: 'relative', bgcolor: 'background.paper' }}>
-      <Splitter dir="v" onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
-      <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      <Box ref={right} sx={{ flex: 1, minWidth: 0, display: 'flex', position: 'relative', bgcolor: macGlass ? 'transparent' : 'background.paper' }}>
+      <Splitter dir="v" className={macGlass ? 'lg-splitter-pane' : undefined} onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
+      <Box className={macGlass ? 'lg-content-frame' : undefined} sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
+        {zoomHud !== null && (
+          <Box sx={{
+            position: 'absolute', top: 12, right: 16, zIndex: 30, pointerEvents: 'none',
+            px: 1.5, py: 0.45, borderRadius: 999, fontSize: 12.5, fontWeight: 600, fontVariantNumeric: 'tabular-nums',
+            color: dark ? '#f4f6fc' : '#1d1d1f',
+            bgcolor: dark ? 'rgba(40, 43, 54, 0.86)' : 'rgba(255, 255, 255, 0.88)',
+            border: '0.5px solid', borderColor: dark ? 'rgba(255,255,255,0.18)' : 'rgba(15,23,42,0.12)',
+            boxShadow: dark ? '0 8px 24px rgba(0,0,0,0.42)' : '0 8px 22px rgba(15,23,42,0.14)',
+            backdropFilter: 'blur(18px) saturate(180%)',
+          }}>
+            {zoomHud}%
+          </Box>
+        )}
         {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
         {!cur ? (loaded && !hosts.length && !preview ? <FirstHost onPick={(way) => setDlg({ host: null, way })} />
           : loaded && !preview && sorted.every((h) => chk[h.alias] && chk[h.alias].st !== 'checking') ? <PickHost hosts={sorted} live={(a) => chk[a]?.st === 'ok'} onPick={setSel} /> : null) : (

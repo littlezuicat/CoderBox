@@ -583,6 +583,13 @@ def check_remote_outbound_doc(doc, my_ident=None):
     return None
 
 
+def viewer_session(session_key):
+    """这台主机开着的原版远控窗口；没开就是 None。"""
+    with _LOCK:
+        p = _EMBED_PROCS.get(str(session_key or ""))
+    return p if isinstance(p, rdesk_viewer.ViewerSession) and p.poll() is None else None
+
+
 def close_all_embedded():
     with _LOCK:
         keys = list(_EMBED_PROCS.keys())
@@ -2667,7 +2674,8 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
             except Exception:                                # noqa: BLE001
                 pass
 
-    core_exe = embedded_core_exe()
+    native = rdesk_viewer.enabled() and bool(bundled_installer() or os.path.isfile(_unpacked_exe()))
+    core_exe = "" if native else embedded_core_exe()
     if core_exe:
         _emit(78, "正在检测本机网络环境…")
     else:
@@ -2798,7 +2806,15 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
             "tun_bypassed": bypassed,
         }
 
+    skey = str(session_key or target)
+    label = str((target_meta or {}).get("label") or (target_meta or {}).get("alias") or skey)
     _prepare_peer_prefs(target, force_relay=bool(force_relay))
+    if native:
+        close_embedded_client(skey)
+        try:
+            rdesk_viewer.write_prefs(_cfg_dir(), target, label, mode == "lan")
+        except OSError as e:
+            log.warning("写原版远控窗口的设置失败：%s", e)
     _emit(95, "正在打开远程桌面窗口（%s）…" % mode_zh)
 
     argv = [exe, "--connect", target]
@@ -2816,8 +2832,18 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     else:
         pop_kw["start_new_session"] = True
     subprocess.Popen(argv, **pop_kw)
+    if native:
+        with _LOCK:
+            _EMBED_PROCS[skey] = rdesk_viewer.ViewerSession(exe, target, label)
+        rec = dict(target_meta or {})
+        rec.setdefault("alias", skey)
+        rec.setdefault("rd_id", rd_id)
+        rec["lan_ips"] = list(dict.fromkeys(list(rec.get("lan_ips") or []) + list(lan_ips or []) + ([peer_ip] if peer_ip else [])))
+        rec["public_ip"] = rec.get("public_ip") or public_ip
+        register_outbound(skey, rec)
     return {
         "ok": True,
+        "native": native,
         "target": target,
         "mode": mode,
         "peer_ip": peer_ip,

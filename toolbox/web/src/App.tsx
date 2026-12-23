@@ -44,7 +44,6 @@ export default function App() {
   const [macRelease, setMacRelease] = useState<{ text: string; url: string } | null>(null)
   const [version, setVersion] = useState('')
   const [platform, setPlatform] = useState('')
-  const [macStyle, setMacStyle] = useState<'glass' | 'classic'>('glass')
   const [macNativeGlass, setMacNativeGlass] = useState(false)
   const [macNativePills, setMacNativePills] = useState(false)
   const [appMode, setAppMode] = useState<'app' | 'installer' | 'uninstaller'>('app')
@@ -72,11 +71,11 @@ export default function App() {
   useEffect(() => {
     api.app_info().then((i: any) => {
       initSettings(i.settings); setVersion(i.version); setPlatform(i.platform || ''); setAppMode(i.mode || 'app')
+      if (typeof i.system_dark === 'boolean') setSysDark(i.system_dark)
       const q = new URLSearchParams(location.search)
       const t = i.settings?.theme
-      const ms = q.get('glass') === '0' ? 'classic' : q.get('glass') === '1' ? 'glass' : i.settings?.mac_ui_style === 'classic' ? 'classic' : 'glass'
-      setMacStyle(ms)
-      setPref(q.get('dark') || q.get('t') === 'dark' ? 'dark' : q.get('t') === 'light' ? 'light' : t === 'dark' || t === 'system' ? t : 'light')
+      // 真实桌面端 URL 里的 ?t=dark|light 仅用于首帧开屏动画配色，不可覆盖用户保存的 theme='system' 偏好
+      setPref(!isReal() && (q.get('dark') || q.get('t') === 'dark') ? 'dark' : !isReal() && q.get('t') === 'light' ? 'light' : t === 'dark' || t === 'system' ? t : 'light')
       if (!windowsPreview) setPanel(q.get('page') === 'settings' ? 'settings' : queryTool() ? 'tools' : '')
       setReady(true)
     })
@@ -94,7 +93,7 @@ export default function App() {
     return stop
   }, [ready, windowsPreview, isRdeskWin])
   const isMac = platform === 'darwin'
-  const macGlass = isMac && macStyle !== 'classic' && !windowsPreview && !isRdeskWin && appMode === 'app'
+  const macGlass = isMac && !windowsPreview && !isRdeskWin && appMode === 'app'
   const theme = useMemo(() => buildTheme(mode, macGlass), [mode, macGlass])
   useEffect(() => {
     const d = document.documentElement.dataset
@@ -144,13 +143,15 @@ export default function App() {
   }, [ready, appMode, mode])
   // 顶栏原生那一块（空白拖动区 + 右上角按钮）跟着换色：等网页这一帧真的画出新主题后再通知后端。
   // 以前是先换原生再切网页，整页换主题要重算样式，网页要晚 30~110ms 才变，原生那块先跳色很扎眼；现在只差一次接口调用（几毫秒）
+  // macOS 选“系统”时传 'system' 解除 NSWindow 显式外观锁定，使其与系统深浅色保持同步。
   useEffect(() => {
     if (!(ready && appMode === 'app') || isRdeskWin) return
+    const barMode = isMac && pref === 'system' ? 'system' : mode
     // 第一帧画新主题，第二帧之后 WebView2 才把它合成上屏（实测只等一帧时原生那块仍会早 20~40ms），所以等两帧
     let t: any, r2 = 0
-    const r = requestAnimationFrame(() => { r2 = requestAnimationFrame(() => { t = setTimeout(() => api.set_titlebar(mode), 0) }) })
+    const r = requestAnimationFrame(() => { r2 = requestAnimationFrame(() => { t = setTimeout(() => api.set_titlebar(barMode), 0) }) })
     return () => { cancelAnimationFrame(r); cancelAnimationFrame(r2); clearTimeout(t) }
-  }, [mode, ready, appMode, isRdeskWin])
+  }, [mode, pref, isMac, ready, appMode, isRdeskWin])
   // 弹窗（MUI 遮罩）打开时，顶栏里原生的那一块也要压暗：监听遮罩出现/消失，告诉后端。（菜单的遮罩是透明的，不算）
   useEffect(() => {
     if (!ready || appMode !== 'app' || !isReal() || isRdeskWin) return
@@ -183,10 +184,15 @@ export default function App() {
     return () => window.removeEventListener('dragover', allow, true)
   }, [])
   useEffect(() => {
+    // macOS 真实窗体中，set_titlebar('light'/'dark') 会显式设置 NSWindow.appearance，
+    // 进而污染 WKWebView 的 matchMedia('(prefers-color-scheme: dark)')；因此 macOS 真机由后端
+    // app_info().system_dark + AppleInterfaceThemeChangedNotification (theme:system) 权威同步。
+    if (isMac && isReal()) return
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)'); if (!mq) return
     const f = (e: MediaQueryListEvent) => setSysDark(e.matches)
     mq.addEventListener('change', f); return () => mq.removeEventListener('change', f)
-  }, [])
+  }, [isMac])
+  useEvent('theme:system', (d: any) => { if (typeof d?.dark === 'boolean') setSysDark(d.dark) })
   useEvent('update:state', (d: any) => {
     setUpd(d)
     if (d?.state === 'busy') { setUpdBusy(true); setUpdErr('') }
@@ -388,9 +394,6 @@ export default function App() {
   const changePref = useCallback((m: 'light' | 'dark' | 'system') => {
     setPref(m); api.settings_set('theme', m)
   }, [])      // 引用要稳定，页面组件才能 memo
-  const changeMacStyle = useCallback((s: 'glass' | 'classic') => {
-    setMacStyle(s); api.settings_set('mac_ui_style', s)
-  }, [])
   if (!ready) return null
   if (isRdeskWin) return <ThemeProvider theme={theme}><RemoteDesktopWindow alias={rdeskWinAlias} dark={mode === 'dark'} /></ThemeProvider>
   if (appMode !== 'app') return <ThemeProvider theme={theme}>{appMode === 'installer' ? <Installer /> : <Uninstaller />}</ThemeProvider>
@@ -514,8 +517,8 @@ export default function App() {
       </Paper>
       {!windowsPreview && <>
         <ToolsDialog open={panel === 'tools'} onClose={closePanel} />
-        <PanelDialog open={panel === 'settings'} onClose={closePanel} label="设置" width={720} height={isMac ? 540 : 478} head={<Typography sx={{ fontSize: 17, fontWeight: 700 }}>设置</Typography>}>
-          <ErrorBoundary name="设置"><Settings pref={pref} setPref={changePref} version={version} isMac={isMac} macStyle={macStyle} setMacStyle={changeMacStyle} /></ErrorBoundary>
+        <PanelDialog open={panel === 'settings'} onClose={closePanel} label="设置" width={720} height={478} head={<Typography sx={{ fontSize: 17, fontWeight: 700 }}>设置</Typography>}>
+          <ErrorBoundary name="设置"><Settings pref={pref} setPref={changePref} version={version} /></ErrorBoundary>
         </PanelDialog>
       </>}
       <NoticeHost />

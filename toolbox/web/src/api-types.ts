@@ -116,7 +116,7 @@ export interface Api {
   /** 切换独立远程桌面窗口的全屏状态。 */
   rdesk_win_fullscreen(alias: any, on: any): Promise<any>
   reveal(path: any): Promise<any>
-  /** Win11：把系统标题栏染成和页面同色；macOS：切换原生 NSWindow 深浅色外观。 */
+  /** Win11：把系统标题栏染成和页面同色；macOS：切换原生 NSWindow 深浅色外观（'system' 清除显式锁定以真正跟随系统）。 */
   set_titlebar(mode: any): Promise<any>
   settings_set(key: any, value: any): Promise<any>
   share_close(): Promise<any>

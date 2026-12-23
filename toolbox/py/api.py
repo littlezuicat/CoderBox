@@ -3312,9 +3312,9 @@ class Api:
             self._inst("busy", "正在准备更新…")
             if self._update_pending or self._update_install_run():
                 self._update_restart()
-        except Exception:                                    # noqa: BLE001
+        except Exception as e:                               # noqa: BLE001
             ulog.exception("更新失败")
-            self._inst("err", "更新失败，请稍后重试")
+            self._inst("err", updater.why(e))
         finally:
             self._inst_lock.release()
 
@@ -3324,15 +3324,10 @@ class Api:
         if not updater.exe_path():
             self._inst("err", "源码开发模式不支持自动安装")
             return False
-        avail = self._update_available
-        info, mode = avail if avail else (None, None)
-        if info is None or mode is None:
-            try:
-                info = updater.check(cur)
-                mode = updater.plan(info, cur) if info else None
-            except Exception:
-                self._inst("err", "获取更新信息失败，请稍后重试")
-                return False
+        # 每次都重新问最新版：提示可能是很久以前查到的，那个版本的更新包也许已经从服务器上清掉了
+        info = updater.retry(lambda: updater.check(cur))
+        mode = updater.plan(info, cur) if info else None
+        self._update_available = (info, mode) if mode else None
         if not info or mode is None:
             self._inst("ok", "最新")
             return False

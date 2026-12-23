@@ -239,6 +239,59 @@ def _replace(src, dst, wait=8.0):
             time.sleep(0.2)
 
 
+RETRY_WAIT = (1, 3)         # 网络断一下：隔这么多秒再试，都不行才算失败
+
+
+def retry(fn):
+    """联网的一步：断线、超时、服务器临时出错就隔一会儿再试；其他错误（404、签名不对…）直接抛。"""
+    for wait in (*RETRY_WAIT, None):
+        try:
+            return fn()
+        except requests.exceptions.RequestException as e:
+            r = getattr(e, "response", None)
+            if wait is None or (r is not None and r.status_code < 500):
+                raise
+            time.sleep(wait)
+
+
+def _fetch(url, part, size, progress, cancelled):
+    """下载到 part，断了就从头再来。返回 SHA-256。"""
+    def once():
+        sha, got = hashlib.sha256(), 0
+        with requests.get(url, stream=True, timeout=20, headers={"User-Agent": "MajingToolbox/" + APP_VERSION}) as r:
+            r.raise_for_status()
+            with open(part, "wb") as f:
+                for blk in r.iter_content(1 << 16):
+                    if cancelled():
+                        raise InterruptedError("已取消")
+                    f.write(blk)
+                    sha.update(blk)
+                    got += len(blk)
+                    progress(got, size)
+        if got != size:
+            raise requests.exceptions.ConnectionError("下载不完整（%d / %d 字节）" % (got, size))
+        return sha.hexdigest()
+    return retry(once)
+
+
+def why(e):
+    """更新失败的原因，一句话给用户看。"""
+    if isinstance(e, requests.exceptions.RequestException):
+        r = getattr(e, "response", None)
+        if r is None:
+            return "连不上更新服务器，检查一下网络或代理"
+        return "这个版本的更新包已经下架，请重试" if r.status_code == 404 else "更新服务器出错了（%d），请稍后重试" % r.status_code
+    if isinstance(e, updatesig.BadSignature):
+        return str(e)
+    if isinstance(e, PermissionError):
+        return "更新文件被别的程序占用（多半是杀毒软件），请稍后重试"
+    if isinstance(e, OSError) and e.errno == 28:
+        return "磁盘满了，装不下更新"
+    if isinstance(e, OSError) and e.errno is None and str(e):         # 自己抛的，本来就是写给用户看的
+        return str(e)
+    return "更新失败，请稍后重试"
+
+
 def download_payload(info, progress=lambda got, total: None, cancelled=lambda: False):
     """下载负载包、校验（大小、SHA-256、zip 完整、里面的版本和运行时 id 对得上），解压到负载包目录。返回目录。"""
     import shutil
@@ -247,21 +300,7 @@ def download_payload(info, progress=lambda got, total: None, cancelled=lambda: F
     info.verify("payload")
     os.makedirs(update_dir(), exist_ok=True)
     part = os.path.join(update_dir(), p["file"] + ".part")
-    sha = hashlib.sha256()
-    got = 0
-    with requests.get(p["url"], stream=True, timeout=30, headers={"User-Agent": "MajingToolbox/" + APP_VERSION}) as r:
-        r.raise_for_status()
-        with open(part, "wb") as f:
-            for blk in r.iter_content(1 << 16):
-                if cancelled():
-                    raise InterruptedError("已取消")
-                f.write(blk)
-                sha.update(blk)
-                got += len(blk)
-                progress(got, p["size"])
-    if got != p["size"]:
-        raise IOError("下载不完整（%d / %d 字节），请重试" % (got, p["size"]))
-    if sha.hexdigest() != p["sha256"]:
+    if _fetch(p["url"], part, p["size"], progress, cancelled) != p["sha256"]:
         raise IOError("下载的更新包校验不通过，已放弃，请重试")
     with zipfile.ZipFile(part) as z:
         if z.testzip() is not None:
@@ -290,21 +329,7 @@ def download(info, progress=lambda got, total: None, cancelled=lambda: False):
     os.makedirs(update_dir(), exist_ok=True)
     final = os.path.join(update_dir(), "MajingToolbox-%s.exe" % info.version)
     part = final + ".part"
-    sha = hashlib.sha256()
-    got = 0
-    with requests.get(info.url, stream=True, timeout=30, headers={"User-Agent": "MajingToolbox/" + APP_VERSION}) as r:
-        r.raise_for_status()
-        with open(part, "wb") as f:
-            for blk in r.iter_content(1 << 16):
-                if cancelled():
-                    raise InterruptedError("已取消")
-                f.write(blk)
-                sha.update(blk)
-                got += len(blk)
-                progress(got, info.size)
-    if got != info.size:
-        raise IOError("下载不完整（%d / %d 字节），请重试" % (got, info.size))
-    if sha.hexdigest() != info.sha256:
+    if _fetch(info.url, part, info.size, progress, cancelled) != info.sha256:
         raise IOError("下载的文件校验不通过（可能被网络篡改或没下完整），已放弃，请重试")
     with open(part, "rb") as f:
         if f.read(2) != b"MZ":

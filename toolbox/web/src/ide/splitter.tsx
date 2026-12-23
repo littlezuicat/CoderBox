@@ -3,6 +3,8 @@ import KeyboardArrowRightRounded from '@mui/icons-material/KeyboardArrowRightRou
 import { Box } from '@mui/material'
 import { useState } from 'react'
 
+import { EASE } from '../components/motion'
+
 // 可拖的分隔条。
 // onDrag = 每次移动的增量；onDragTotal = 从按下到现在的总位移（做“卡住再拽才收起”用），回调里的 stop() 可以立刻结束这次拖动。
 // grip = 正中间的把手：点一下收起/展开左边那一栏，按住拖和拖分隔条一样。
@@ -46,7 +48,7 @@ export function Splitter({ dir, onDrag, onDragStart, onDragEnd, onDragTotal, gri
         <Box data-grip role="button" tabIndex={0} aria-label={tip} aria-expanded={grip.open} title={tip}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); grip.onToggle() } }}
           sx={(th) => ({ position: 'absolute', top: '50%', left: '50%', width: 13, height: 46, transform: 'translate(-50%, -50%)', borderRadius: '7px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
-            border: '1px solid', borderColor: th.palette.mode === 'dark' ? '#4a4e66' : '#cfd2d8', bgcolor: th.palette.mode === 'dark' ? '#373a50' : '#ffffff', color: 'text.secondary', transition: 'color .15s, border-color .15s, height .18s cubic-bezier(.2,.8,.2,1)',
+            border: '1px solid', borderColor: th.palette.mode === 'dark' ? '#4a4e66' : '#cfd2d8', bgcolor: th.palette.mode === 'dark' ? '#373a50' : '#ffffff', color: 'text.secondary', transition: `color .15s, border-color .15s, height .2s ${EASE}`,
             '& svg': { fontSize: 15, mx: '-2px' }, '&:hover, &:focus-visible': { color: 'primary.main', borderColor: 'primary.main', height: 54 } })}>
           {grip.open ? <KeyboardArrowLeftRounded /> : <KeyboardArrowRightRounded />}
         </Box>

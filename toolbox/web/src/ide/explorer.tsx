@@ -582,7 +582,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
         </Box>
       )}
 
-      <Menu open={!!menu && hasMenu} onClose={() => setMenu(null)} anchorReference="anchorPosition" anchorPosition={menu ? { top: menu.y, left: menu.x } : undefined} transitionDuration={{ enter: 110, exit: 40 }} slotProps={{ paper: { sx: { borderRadius: 2, minWidth: 250 } } }} onContextMenu={(e) => { e.preventDefault(); setMenu(null) }}>
+      <Menu open={!!menu && hasMenu} onClose={() => setMenu(null)} anchorReference="anchorPosition" anchorPosition={menu ? { top: menu.y, left: menu.x } : undefined} slotProps={{ paper: { sx: { borderRadius: 2, minWidth: 250 } } }} onContextMenu={(e) => { e.preventDefault(); setMenu(null) }}>
         {item('新建文件…', '', () => startCreate('file'))}
         {item('新建文件夹…', '', () => startCreate('dir'))}
         <Divider />

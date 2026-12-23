@@ -80,7 +80,7 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
           <Typography noWrap title={cur.remark ? `${cur.remark}（${a}）` : undefined} sx={{ fontWeight: 700, fontSize: 15, minWidth: 28 }}>{cur.remark || a}</Typography>
           <SysInfoBadge info={sysInfo} addr={addr} placement="bottom" extra={onDesk && desk.deskSessions[a]?.mode === 'lan' ? <LiveStreamStatsTooltip statsKey={`host:${a}`} /> : undefined} />
           {onDesk ? <LinkState desk={desk} alias={a} dark={dark} />
-            : sample?.state === 'ok' && !!sample.gpus.length && <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary', minWidth: 0, flexShrink: 3 }}>{modelSummary(sample.gpus)}</Typography>}
+            : sample?.state === 'ok' && !!sample.gpus.length && <Typography noWrap sx={{ fontSize: 12, color: 'text.secondary', minWidth: 0, flexShrink: 3 }}>{modelSummary(sample.gpus)}</Typography>}
         </Box>, slots.name)}
       {createPortal(
         <Box role="toolbar" aria-label={`${cur.remark || a} 的工具`} sx={{ display: 'flex', alignItems: 'center', gap: 0.35 }}>
@@ -96,10 +96,10 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
           {live && <Tool tip={cur.temp_share || desk.deskSessions[a]?.tempShare ? '断开连接' : '关闭远控'} danger disabled={closing} onClick={() => desk.closeDesktop(a, false)}><PowerSettingsNewRounded /></Tool>}
           <Tool tip="更多" onClick={(el) => { const r = el.getBoundingClientRect(); onMore(r.left - 60, r.bottom + 6) }}><MoreHorizRounded /></Tool>
         </Box>, slots.tools)}
-      <Bubble anchor={pop?.k === 'train' ? pop.el : null} onClose={() => setPop(null)} width={320} label="训练">
+      <Bubble anchor={pop?.k === 'train' ? pop.el : null} onClose={() => setPop(null)} width={290} label="训练">
         <TrainingPop alias={a} sample={sample} onLog={(r) => { setPop(null); if (onDesk) desk.setDeskView((m) => ({ ...m, [a]: false })); emitLocal('ide:log', { alias: a, path: r.log, name: r.name }) }} />
       </Bubble>
-      <Bubble anchor={pop?.k === 'disk' ? pop.el : null} onClose={() => setPop(null)} width={290} label="硬盘"><DiskPop info={sysInfo?.alias === a || (sysInfo && !sysInfo.ok) ? sysInfo : null} /></Bubble>
+      <Bubble anchor={pop?.k === 'disk' ? pop.el : null} onClose={() => setPop(null)} width={270} label="硬盘"><DiskPop info={sysInfo?.alias === a || (sysInfo && !sysInfo.ok) ? sysInfo : null} /></Bubble>
     </>
   )
 }

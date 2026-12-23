@@ -1,5 +1,7 @@
 // 取自 clash-verge-rev（GPL-3.0）：pages/_theme.tsx 与 pages/_layout/hooks/use-custom-theme.ts，去掉了 Tauri 相关部分
-import { alpha, createTheme, Shadows } from '@mui/material'
+import { alpha, createTheme, Fade, Shadows } from '@mui/material'
+
+import { DialogUnfold, EASE, POP, Unfold } from './components/motion'
 
 export const defaultTheme = {
   primary_color: '#007AFF', secondary_color: '#FC9B76', primary_text: '#000000', secondary_text: '#3C3C4399',
@@ -24,6 +26,12 @@ export function buildTheme(mode: 'light' | 'dark') {
     },
     shadows: Array(25).fill('none') as Shadows,
     typography: { fontFamily: dt.font_family, fontSize: 13 },
+    components: {
+      MuiPopover: { defaultProps: { slots: { transition: Unfold as any } } },
+      MuiMenu: { defaultProps: { slots: { transition: Unfold as any } } },
+      MuiDialog: { defaultProps: { slots: { transition: DialogUnfold as any }, transitionDuration: POP } },
+      MuiTooltip: { defaultProps: { slots: { transition: Fade as any }, slotProps: { transition: { timeout: { enter: 140, exit: 90 } } } } },
+    },
   })
   const root = document.documentElement
   root.style.setProperty('--divider-color', mode === 'light' ? 'rgba(0, 0, 0, 0.06)' : 'rgba(255, 255, 255, 0.06)')
@@ -49,11 +57,11 @@ export function buildTheme(mode: 'light' | 'dark') {
     .MuiAlert-standardError { background-color: ${alpha(dt.error_color, 0.18)} !important; color: #FFB4AE !important; }
     .MuiAlert-standardSuccess { background-color: ${alpha(dt.success_color, 0.18)} !important; color: #9DE8B4 !important; }
     .MuiAlert-standardInfo { background-color: ${alpha(dt.info_color, 0.18)} !important; color: #A9D2FF !important; }` : ''}
-    /* ---- 动画（整个工具箱统一在这里定：曲线一致、时间都很短，不拖沓；系统设置了“减少动态效果”就全部关掉） ---- */
-    @keyframes mj-pop-in { from { opacity: 0; transform: translateY(6px) scale(.97); } to { opacity: 1; transform: none; } }
+    /* ---- 动画（手感统一是「展开」，曲线和时长在 components/motion.tsx；这里只放用 CSS 写更省事的小动画。系统设置了“减少动态效果”就全部关掉） ---- */
+    @keyframes mj-pop-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
     @keyframes mj-tab-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
     @keyframes mj-fade-in { from { opacity: 0; } to { opacity: 1; } }
-    .mj-tab { animation: mj-tab-in .16s cubic-bezier(.2,.8,.2,1) both; }
+    .mj-tab { animation: mj-tab-in .2s ${EASE} both; }
     .mj-fade { animation: mj-fade-in .2s ease-out both; }
     @keyframes mj-tick-pop { from { opacity: 0; transform: scale(.4); } 60% { opacity: 1; transform: scale(1.12); } to { transform: none; } }
     @keyframes mj-tick-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
@@ -62,14 +70,12 @@ export function buildTheme(mode: 'light' | 'dark') {
     .mj-pop, .mj-tick { animation: mj-tick-pop .32s cubic-bezier(.2,.8,.2,1) both; }          /* 出结果的图标：弹一下 */
     .mj-tick { transform-origin: 50% 50%; }
     .mj-tick path { stroke-dasharray: 1; animation: mj-tick-draw .26s .16s ease-out both; }      /* 完成的勾：画出来 */
-    .MuiDialog-paper { animation: mj-pop-in .2s cubic-bezier(.2,.8,.2,1) both; }              /* 弹窗：放大到位 */
     .mj-morphing, .mj-morphing .MuiDialogContent-root, .mj-morphing [data-morph-scroll] { overflow: hidden !important; }        /* 变形途中（components/morph.ts）不出滚动条 */
-    .MuiAlert-root { animation: mj-pop-in .2s cubic-bezier(.2,.8,.2,1) both; }
+    .MuiAlert-root { animation: mj-pop-in .24s ${EASE} both; }
     .MuiButton-root, .MuiIconButton-root, .MuiButtonBase-root { transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .12s ease, opacity .15s ease; }
     .MuiButton-root:active:not(.Mui-disabled), .MuiIconButton-root:active:not(.Mui-disabled) { transform: scale(.95); }   /* 按下去有个小回弹 */
     .MuiSwitch-thumb { transition: transform .15s ease; }
-    .MuiMenu-paper, .MuiPopover-paper { transform-origin: top left; }
-    @media (prefers-reduced-motion: reduce) { .mj-tab, .mj-fade, .mj-pop, .mj-tick, .mj-tick path, .MuiDialog-paper, .MuiAlert-root { animation: none !important; } .MuiButton-root:active, .MuiIconButton-root:active { transform: none !important; } }
+    @media (prefers-reduced-motion: reduce) { .mj-tab, .mj-fade, .mj-pop, .mj-tick, .mj-tick path, .mj-spin, .MuiAlert-root { animation: none !important; } .MuiButton-root:active, .MuiIconButton-root:active { transform: none !important; } }
     /* 滚动条：细一点、圆角、平时淡淡的，鼠标放上去才明显（编辑器、终端自己画滚动条，不受影响） */
     ::-webkit-scrollbar { width: 10px; height: 10px; }
     ::-webkit-scrollbar-track { background: transparent; }

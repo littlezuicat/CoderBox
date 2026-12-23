@@ -8,7 +8,7 @@ import { BarePages } from './base-page'
 export function PanelDialog({ open, onClose, label, head, width, height, children }: { open: boolean; onClose: () => void; label: string; head: ReactNode; width: number; height: number; children: ReactNode }) {
   return (
     <Dialog open={open} onClose={onClose} keepMounted aria-label={label}
-      PaperProps={{ sx: { borderRadius: 3, width, maxWidth: 'calc(100vw - 48px)', height, maxHeight: 'calc(100vh - 64px)', m: 0, overflow: 'hidden', animation: open ? undefined : 'none !important' } }}>
+      PaperProps={{ sx: { borderRadius: 3, width, maxWidth: 'calc(100vw - 48px)', height, maxHeight: 'calc(100vh - 64px)', m: 0, overflow: 'hidden' } }}>
       <Box sx={{ display: 'flex', alignItems: 'center', flex: '0 0 54px', pl: 2, pr: 1.2, borderBottom: 1, borderColor: 'divider', userSelect: 'none' }}>
         <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center' }}>{head}</Box>
         <IconButton size="small" aria-label="关闭" onClick={onClose} sx={{ color: 'text.secondary' }}><CloseRounded fontSize="small" /></IconButton>

@@ -19,7 +19,7 @@ from majing.core.sshpool import exec_client
 log = logging.getLogger("majing.pyls")
 VER = "1.40.2"
 IDLE = 15 * 60                            # 这么久没有任何请求就退出，把内存还给服务器
-MEM_MB = 2048
+MEM_MB = 2048                             # 内存上限；小内存的机器取总内存的四分之一
 ASK = {"textDocument/hover", "textDocument/completion", "textDocument/definition", "textDocument/references", "textDocument/semanticTokens/full", "completionItem/resolve"}
 LATEST = {"textDocument/hover", "textDocument/completion", "textDocument/semanticTokens/full"}      # 新的来了，旧的就不用答了
 SYNC = {"textDocument/didOpen", "textDocument/didChange", "textDocument/didClose"}
@@ -52,10 +52,12 @@ P=$HOME/.cache/majing/pyls-%s
 [ -x "$P/node" ] && [ -f "$P/basedpyright/langserver.index.js" ] || { echo MJNO; exit 0; }
 echo "MJOK	$$"
 export LC_ALL=zh_CN.UTF-8
-exec nice -n 5 "$P/node" --max-old-space-size=%d "$P/basedpyright/langserver.index.js" --stdio
-''' % (VER, MEM_MB)
+M=$(awk '/^MemTotal/{print int($2/4096)}' /proc/meminfo 2>/dev/null); [ "${M:-0}" -gt 0 ] && [ "$M" -lt %d ] || M=%d
+exec nice -n 5 "$P/node" --max-old-space-size=$M "$P/basedpyright/langserver.index.js" --stdio
+''' % (VER, MEM_MB, MEM_MB)
 
 emit = None                               # 回调 (类型, 数据)，api 里设置
+missing = None                            # 回调 alias：这台没有组件（pylsetup 去装），api 里设置
 _LOCK = threading.Lock()
 _S = {}                                   # alias -> Session
 _OPENING = {}                             # alias -> 锁：同一台只起一个
@@ -341,6 +343,8 @@ def open_(alias, path, folder=""):
             return {"ok": True, "sid": s.sid}
         except FileNotFoundError:
             _NONE[alias] = time.time() + 600
+            if missing:
+                missing(alias)
             return {"ok": False}
         except Exception as e:                                   # noqa: BLE001
             log.info("%s 的代码分析没起来：%s", alias, str(e) or type(e).__name__)
@@ -416,6 +420,13 @@ def slim(x):
     if x.get("additionalTextEdits"):
         o["e"] = _edits(x)
     return o
+
+
+def ready(alias):
+    """组件刚装好：马上能用，让界面把开着的文件接上。"""
+    _NONE.pop(alias, None)
+    if emit:
+        emit("py:ready", {"alias": alias})
 
 
 def stop(alias):

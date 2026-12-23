@@ -3,6 +3,7 @@ import { Alert, Box, LinearProgress, Typography, useTheme } from '@mui/material'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, emitLocal } from '../bridge'
 import { useGpu } from '../components/gpu-board'
+import { EASE } from '../components/motion'
 import RemoteDesktopPane, { publishDeskStats } from '../components/remote-desktop-pane'
 import SysInfoBar, { type SysInfo } from '../components/sysinfo-bar'
 import { CUR_DIR } from '../ide/explorer'
@@ -139,7 +140,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
     <Box ref={hostRoot} sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
       {active && cur && <HostBar desk={desk} cur={cur} addr={addrOf(cur)} sysInfo={sysInfo} sample={gpuSamples[cur.alias]} dark={dark} checking={chk[cur.alias]?.st === 'checking'} vscBusy={!!vscBusy[cur.alias]}
         onVscode={() => void openVscode(cur.alias)} onMore={(x, y) => manage.openMenu(cur, x, y)} />}
-      <Box sx={{ width: listW, flexShrink: 0, minHeight: 0, overflow: 'hidden', bgcolor: 'background.default', transition: hostDragging ? 'none' : 'width .24s cubic-bezier(.35,.1,.15,1)' }}>
+      <Box sx={{ width: listW, flexShrink: 0, minHeight: 0, overflow: 'hidden', bgcolor: 'background.default', transition: hostDragging ? 'none' : `width .24s ${EASE}` }}>
         <Box key={hostListOpen ? 'list' : 'rail'} className="mj-fade" sx={{ width: listW, height: '100%', boxSizing: 'border-box', p: 0.5, pt: 0, display: 'flex', flexDirection: 'column' }}>
           {hostListOpen
             ? <HostList hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} />

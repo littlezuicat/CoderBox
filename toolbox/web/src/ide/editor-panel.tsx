@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { getSetting, putSetting, useEvent } from '../hooks'
+import { EASE } from '../components/motion'
 import { StatStrip, type SysInfo } from '../components/sysinfo-bar'
 import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
@@ -415,7 +416,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
         ) : <StatStrip info={info ?? null} />}
         </Box>
         {/* 终端收起时，终端那一行并进这一行：展开箭头放在最右边，宽度从 0 长出来，左边的文字跟着平滑往左挪 */}
-        <Box sx={{ flexShrink: 0, width: !dockOpen && onOpenDock ? 26 : 0, ml: !dockOpen && onOpenDock ? 0.3 : 0, overflow: 'hidden', display: 'flex', justifyContent: 'center', transition: 'width .2s cubic-bezier(.2,.8,.2,1), margin .2s cubic-bezier(.2,.8,.2,1)' }}>
+        <Box sx={{ flexShrink: 0, width: !dockOpen && onOpenDock ? 26 : 0, ml: !dockOpen && onOpenDock ? 0.3 : 0, overflow: 'hidden', display: 'flex', justifyContent: 'center', transition: `width .24s ${EASE}, margin .24s ${EASE}` }}>
           <Tooltip title="展开终端"><IconButton size="small" tabIndex={dockOpen ? -1 : 0} onClick={onOpenDock} sx={{ p: 0.15 }}><KeyboardArrowUpRounded sx={{ fontSize: 17 }} /></IconButton></Tooltip>
         </Box>
       </Box>

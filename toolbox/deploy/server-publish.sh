@@ -77,8 +77,8 @@ fi
 [ -n "$EXE" ] && $SUDO install -m 644 "$EXE" "$WEBROOT/MajingToolbox.exe"
 $SUDO install -m 644 "$PAYLOAD" "$WEBROOT/payload/payload-$VER.zip"
 [ -n "$FFMPEG" ] && $SUDO install -m 644 "$FFMPEG" "$WEBROOT/ffmpeg-8.1-win64.tar.xz"
-# 负载包只留最近 6 个
-(cd "$WEBROOT/payload" && ls -1 payload-*.zip | sort -V | head -n -6 | xargs -r $SUDO rm -f)
+# 负载包只留最近 30 个（约 200 MB）：旧版客户端只在启动时查一次更新，留少了它记住的那个包会先被清掉，怎么点都更新失败
+(cd "$WEBROOT/payload" && ls -1 payload-*.zip | sort -V | head -n -30 | xargs -r $SUDO rm -f)
 
 python3 - "$OLDJSON" "$VER" "$RUNTIME" "$NOTES" "$WEBROOT/MajingToolbox.exe" "$WEBROOT/payload/payload-$VER.zip" "${EXE:+1}" "$PSIG" "$ESIG" <<'PY' > "$WORK/new.json"
 import hashlib, json, os, sys

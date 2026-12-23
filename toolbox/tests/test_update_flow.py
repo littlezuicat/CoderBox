@@ -110,6 +110,20 @@ class FlowTest(unittest.TestCase):
         self.api._update_install_once()
         self.assertEqual(self.relaunch.call_count, 1)
 
+    def test_installs_latest_not_remembered(self):
+        """bohe 遇到的：提示的是 2.0.281，点的时候那个包已经从服务器清掉了。要装点击这一刻最新的。"""
+        old = types.SimpleNamespace(version="9.9.1", payload={"size": 1}, size=1, notes="")
+        self.api._update_available = (old, "payload")
+        self.api._update_install_once()
+        self.assertIs(self.download.call_args[0][0], self.info)
+
+    def test_no_network_says_so(self):
+        err = updater.requests.exceptions.ConnectionError("x")
+        with mock.patch.object(updater, "RETRY_WAIT", (0, 0)), mock.patch.object(updater, "check", mock.Mock(side_effect=err)) as c:
+            self.api._update_install_once()
+        self.assertEqual((c.call_count, self.download.call_count, self.last()["state"]), (3, 0, "err"))
+        self.assertIn("连不上更新服务器", self.last()["text"])
+
     def test_retry_after_failed_restart(self):
         """新版已经放好、只是重启没成功：再点就直接重启，不用再下载，也不能没反应。"""
         self.api._update_install_once()

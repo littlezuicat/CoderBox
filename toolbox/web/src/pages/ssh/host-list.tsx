@@ -1,4 +1,4 @@
-// 左栏的主机列表：标题行（添加）、多选条、主机卡片。收起后是 host-rail.tsx 的窄边
+// 左栏的主机列表：标题行（添加、收起）、多选条、主机卡片。收起后是 host-rail.tsx 的窄边
 import AddRounded from '@mui/icons-material/AddRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import EditOutlined from '@mui/icons-material/EditOutlined'
@@ -10,6 +10,7 @@ import { useFlip } from '../../components/glide'
 import { Reveal } from '../../components/reveal'
 import { GpuLine, type useGpu } from '../../components/gpu-board'
 import { ActiveRdeskIcon } from '../../components/remote-desktop-pane'
+import PanelToggleButton from '../../ide/panel-toggle'
 import { OsIcon, soft, type Host } from './shared'
 import type { HostManage } from './host-manage'
 import type { Chk } from './use-host-check'
@@ -17,9 +18,9 @@ import type { Desktop } from './use-desktop'
 
 const RELAY = 'code.zuicat.cn'          // 码境公网中转。同账号设备连上的是它才算慢；借内网里的主机转的不算
 
-export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, manage: m, onChoose, onEdit, onAdd }: {
+export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, manage: m, onChoose, onEdit, onAdd, onCollapse }: {
   hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: ReturnType<typeof useGpu>['samples']; active: boolean; preview: boolean; desk: Desktop; manage: HostManage
-  onChoose: (alias: string) => void; onEdit: (h: Host) => void; onAdd: () => void
+  onChoose: (alias: string) => void; onEdit: (h: Host) => void; onAdd: () => void; onCollapse: () => void
 }) {
   const { deskPopWins, deskSessions, deskReconn } = desk
   const { multiMode, multiSel } = m
@@ -71,7 +72,8 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
                 </Tooltip>
               </Box>
             </Reveal>
-            <Box ref={list} sx={{ flex: 1, minHeight: 60, overflow: 'auto', mx: -0.25 }}>
+            <Box ref={list} sx={{ flex: 1, minHeight: 60, overflow: 'hidden auto', ml: -0.25, mr: -0.5, scrollbarGutter: 'stable',      // 细滚动条一直占着右边那条空白：主机多了出滚动条时，卡片不变窄
+              '&::-webkit-scrollbar': { width: 6 }, '&::-webkit-scrollbar-thumb': { borderWidth: '0 1px' } }}>
               {hosts.map((h, i) => {
                 const c = chk[h.alias]
                 const checked = multiSel.includes(h.alias)
@@ -90,7 +92,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
                       m.openMenu(h, e.clientX, e.clientY)
                     }}
                     sx={{      // Clash Verge 节点卡片：白底圆角、没有描边；选中=淡蓝底 + 左边 3px 蓝条；悬停变灰
-                          position: 'relative', py: 1, pl: 0.9, pr: 0.8, mb: 0.8, mx: 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: (multiMode ? checked : sel === h.alias) ? 'primary.main' : 'transparent',
+                          position: 'relative', py: 1, pl: 0.9, pr: 0.8, mb: 0.8, ml: 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: (multiMode ? checked : sel === h.alias) ? 'primary.main' : 'transparent',
                           bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; const on = multiMode ? checked : sel === h.alias; return on ? alpha(th.palette.primary.main, d ? 0.16 : 0.12) : d ? '#282a36' : '#ffffff' },
                           transition: 'background-color .15s',
                           '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; const on = multiMode ? checked : sel === h.alias; return on ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#33364a' : '#eeeeee' } },
@@ -140,6 +142,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
       <Box sx={{ display: 'flex', alignItems: 'center', pl: 1, pr: 0.6, height: 44, flex: '0 0 auto' }}>
         <Typography sx={{ fontWeight: 700, fontSize: 14.5, flex: 1 }}>主机</Typography>
         <Tooltip title="添加主机"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
+        <PanelToggleButton open onClick={onCollapse} label="主机列表" />
       </Box>
       {body}
     </Box>

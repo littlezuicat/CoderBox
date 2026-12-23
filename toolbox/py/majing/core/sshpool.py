@@ -37,7 +37,7 @@ def delete_host(alias):
         if pool_d.pop(alias, None) is not None:
             _store_pool(pool_d)
         hm = _load_host_meta()
-        if (hm["remarks"].pop(alias, None) is not None) or (hm["pinned"].pop(alias, None) is not None):
+        if any([hm[k].pop(alias, None) is not None for k in ("remarks", "pinned", "envs")]):
             _save_host_meta(hm)
         _put_status(alias, None)
     unmark_temp_share(alias)

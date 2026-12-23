@@ -8,6 +8,7 @@ import time
 import paramiko
 from majing.core.sshconf import _LOCK, _put_status
 from majing.core.sshconn import _login_stop, _params, _run, connect, detect_os
+from majing.core.sshenv import enter_line
 
 
 # ------------------------------------------------------------------ 内嵌命令行（交互式 shell）
@@ -122,6 +123,9 @@ def term_open(alias, cols, rows, on_data, on_close):
             chan.invoke_shell()
         if force_utf8 and not env_ok:
             chan.send(b" export LANG=C.UTF-8 2>/dev/null; clear\r")
+        line = enter_line(alias)                                      # 用户在「环境」里选过：新终端先进那个环境，掉线重连也一样
+        if line:
+            chan.send(line.encode(enc, "replace") + b"\r")
     except ConnectionError as e:
         _put_status(alias, {"ok": False, "error": str(e)})
         return {"ok": False, "error": str(e), "conn": True, "stop": _login_stop(e)}

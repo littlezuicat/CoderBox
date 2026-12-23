@@ -39,6 +39,34 @@ def procs(home):
     return [(int(p), c) for p, c in (x.split(None, 1) for x in out.splitlines() if len(x.split(None, 1)) == 2) if "MajingToolbox" in c and "e2e_update" not in c and "xvfb" not in c.lower()]
 
 
+def diagnose(home, env, exe):
+    """没通过时把现场打出来：还活着的进程卡在哪、有没有崩溃报告；再直接启动一次新版，看是不是重启这一步的问题。"""
+    now = procs(home)
+    print("还在的进程：%s" % now, flush=True)
+    if sys.platform != "darwin":
+        return
+    for p, _ in now[-1:]:
+        r = subprocess.run(["sample", str(p), "2"], capture_output=True, text=True)
+        print("\n".join((r.stdout + r.stderr).splitlines()[:90]))
+    for f in glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/*")) + glob.glob(home + "/Library/Logs/DiagnosticReports/*"):
+        print("---- 崩溃报告 " + f)
+        print(open(f, errors="replace").read()[:5000])
+    for p, _ in now:
+        os.kill(p, signal.SIGKILL)
+    for extra in ([], ["--after-update=999999"]):
+        for f in glob.glob(home + "/.local/share/MajingToolbox/payload/*/.verified"):
+            os.remove(f)
+        for f in glob.glob(home + "/.local/share/MajingToolbox/payload/*/.launching"):
+            os.remove(f)
+        log = os.path.join(home, "direct.txt")
+        with open(log, "wb") as o:
+            c = subprocess.Popen([os.path.abspath(exe)] + extra, env=env, stdout=o, stderr=o, start_new_session=True)
+        time.sleep(12)
+        print("直接启动 %s：退出码 %s，加载成功 %s\n%s" % (extra, c.poll(), glob.glob(home + "/.local/share/MajingToolbox/payload/*/.verified"),
+                                                open(log, errors="replace").read()[-3000:]), flush=True)
+        c.kill()
+
+
 def run(exe):
     live = json.load(urllib.request.urlopen(urllib.request.Request(FEED, headers={"User-Agent": "MajingToolbox-e2e"}), timeout=20))
     want = live["version"]
@@ -51,7 +79,8 @@ def run(exe):
     out = open(os.path.join(home, "out.txt"), "wb")
     first = subprocess.Popen([os.path.abspath(exe)], env=env, stdout=out, stderr=out, start_new_session=True)
     t0, ok, seen = time.time(), False, set()
-    while time.time() - t0 < 150:
+    while time.time() - t0 < 80:
+        first.poll()                                         # 收掉退出的旧进程，不然新进程以为它还在，白等 20 秒
         for v in (OLD, want):
             for m in (".ok", ".launching", ".verified"):
                 if (v, m) not in seen and os.path.exists(os.path.join(store, v, m)):
@@ -64,6 +93,8 @@ def run(exe):
             print("旧进程已退出：%s；新进程：%s" % (first.poll() is not None, [c[-90:] for _, c in now]))
             break
         time.sleep(0.5)
+    if not ok:
+        diagnose(home, env, exe)
     for p, _ in procs(home):
         try:
             os.kill(p, signal.SIGTERM)

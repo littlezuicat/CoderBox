@@ -13,7 +13,7 @@ import paramiko
 from majing.core.sshconf import (
     MARK, _LOCK, _blocks, _load_host_meta, _load_pool, _load_pw, _put_status, _read_lines, _save_host_meta, _store_pool,
     _store_pw, _write_lines, load_status, unmark_temp_share)
-from majing.core.sshconn import _params, _run, _run_long, connect, detect_os
+from majing.core.sshconn import _fresh_fail, _params, _run, _run_long, connect, detect_os
 
 log = logging.getLogger("majing.ssh")
 
@@ -76,8 +76,38 @@ def _check_gen(alias, gen, c):
         raise ConnectionError("主机信息刚改过，请重新连接。")
 
 
-def _drop(alias):
+def _link_lost(e):
+    """是用着的连接断了，还是服务器正常答复的“没权限、不存在、失败”。后者连接好好的：不能关，别的功能正共用着它。"""
+    if _fresh_fail(e):
+        return False                                             # 新建连接就没连上，里面已经试过了
+    return isinstance(e, (EOFError, paramiko.SSHException, ConnectionError, TimeoutError)) or isinstance(e, OSError) and str(e) == "Socket is closed"
+
+
+def steady(alias, fn):
+    """跑 fn()（只读、能重来的）；中途连接断了就重连再跑一遍，只一遍。"""
+    try:
+        return fn()
+    except Exception as e:                                       # noqa: BLE001
+        if not _link_lost(e) or isinstance(e, TimeoutError):     # 超时的不重来：对方可能还在跑，再来一遍只会更慢
+            raise
+        log.info("%s 的连接中途断了（%s），重连再试一次", alias, e)
+        drop_exec(alias)
+        return fn()
+
+
+def err_text(e, fallback=""):
+    """给界面看的报错：断线时底层给的是英文内部说法。"""
+    if isinstance(e, TimeoutError):
+        return "对方太久没有回应，请稍后再试"
+    return "连接断开了，请再试一次" if _link_lost(e) else str(e)[:200] or fallback
+
+
+def _drop(alias, c=None):
+    """关掉浏览用的长连接。给了 c 就只关这一条：可能别的线程已经重新连好了，别把新的也关了。"""
     with _LOCK:
+        ent = _POOL.get(alias)
+        if ent and c is not None and ent[0] is not c:
+            return
         ent = _POOL.pop(alias, None)
     if ent:
         try:

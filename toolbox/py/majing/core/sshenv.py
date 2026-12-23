@@ -7,7 +7,7 @@ import re
 import shlex
 from majing.core.sshconf import _LOCK, _load_host_meta, _save_host_meta
 from majing.core.sshconn import _run, detect_os
-from majing.core.sshpool import _lease, drop_exec, exec_client
+from majing.core.sshpool import _lease, drop_exec, err_text, exec_client, steady
 
 SYSTEM = "system"          # 不用 conda
 _SEEN = {}                 # alias -> 上次探测的结果，切换环境时用它核对
@@ -137,23 +137,27 @@ def _can(sh):
     return sh in _UNIX or sh in ("fish", "cmd", "powershell")
 
 
+def _probe(alias):
+    c = exec_client(alias)
+    kind = detect_os(c)
+    win = kind == "Windows" or kind.upper().startswith(("MINGW", "MSYS", "CYGWIN"))
+    if win:
+        sh = "powershell" if "%" in _run(c, "echo %COMSPEC%", 10)[1] else "cmd"
+        enc = base64.b64encode(_PS1.encode("utf-16-le")).decode()
+        _, out, err = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, 40)
+    else:
+        sh = ""
+        _, out, err = _run(c, "sh -c " + shlex.quote(_SH), 60)
+    return _parse(out, win, sh), err
+
+
 def env_info(alias):
     """探测一次。cur = 新终端会进的环境；没选过就是服务器自己默认的那个。"""
     try:
-        c = exec_client(alias)
-        kind = detect_os(c)
-        win = kind == "Windows" or kind.upper().startswith(("MINGW", "MSYS", "CYGWIN"))
-        if win:
-            sh = "powershell" if "%" in _run(c, "echo %COMSPEC%", 10)[1] else "cmd"
-            enc = base64.b64encode(_PS1.encode("utf-16-le")).decode()
-            _, out, err = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, 40)
-        else:
-            sh = ""
-            _, out, err = _run(c, "sh -c " + shlex.quote(_SH), 60)
-        r = _parse(out, win, sh)
+        r, err = steady(alias, lambda: _probe(alias))
     except Exception as e:                                        # noqa: BLE001
         drop_exec(alias)
-        return {"ok": False, "error": str(e)[:200]}
+        return {"ok": False, "error": err_text(e, "没读到环境信息")}
     if not r:
         return {"ok": False, "error": (err or "没读到环境信息").strip()[:200]}
     with _LOCK:

@@ -74,6 +74,7 @@ export default function CurvesPane({ alias, path: want, active, onClose }: { ali
   const [path, setPath] = useState(want || lists.get(alias)?.[0]?.path || '')
   const [data, setData] = useState<Data | null>(null)
   const [err, setErr] = useState('')
+  const [cut, setCut] = useState(false)                             // 文件夹太大，到时间没找完
   const [menu, setMenu] = useState<HTMLElement | null>(null)
   const [tune, setTune] = useState<HTMLElement | null>(null)
   const [axis, setAxis] = useSetting('curve.xaxis', 'auto')         // auto = 训练代码 define_metric 指定的，没指定就是步数
@@ -91,7 +92,7 @@ export default function CurvesPane({ alias, path: want, active, onClose }: { ali
 
   const list = async () => {
     const r: any = await api.ssh_curve_runs(alias, WS.roots[alias] || '').catch((e: any) => ({ ok: false, error: String(e) }))
-    if (r.ok) { lists.set(alias, r.runs); setRuns(r.runs); setPath((p) => p || r.runs[0]?.path || '') } else { setRuns((old) => old || []); setErr((e) => e || r.error || '没读到训练记录') }
+    if (r.ok) { setCut(!!r.cut); lists.set(alias, r.runs); setRuns(r.runs); setPath((p) => p || r.runs[0]?.path || '') } else { setRuns((old) => old || []); setErr((e) => e || r.error || '没读到训练记录') }
   }
   useEffect(() => { void list() }, [alias])
   useEffect(() => { if (want) setPath(want) }, [want])
@@ -143,7 +144,7 @@ export default function CurvesPane({ alias, path: want, active, onClose }: { ali
           <ButtonBase aria-label="选择训练" onClick={(e) => { setMenu(e.currentTarget); void list() }} disabled={!runs} sx={{ minWidth: 0, height: 26, px: 0.8, borderRadius: 1.2, fontFamily: 'inherit', gap: 0.7, '&:hover': { bgcolor: 'action.hover' } }}>
             <Typography noWrap sx={{ fontSize: 13, fontWeight: 700 }}>{run?.name || data?.name || '正在读取…'}</Typography>
             {run && box.w > 560 && <Typography noWrap sx={{ fontSize: 12, color: 'text.secondary', flexShrink: 0 }}>{when(run)}</Typography>}
-            <ExpandMoreRounded sx={{ fontSize: 17, color: 'text.secondary', flexShrink: 0 }} />
+            {runs ? <ExpandMoreRounded sx={{ fontSize: 17, color: 'text.secondary', flexShrink: 0 }} /> : <CircularProgress size={11} thickness={5} aria-label="正在找其他训练" sx={{ ml: 0.3, color: 'text.secondary' }} />}
           </ButtonBase>
         ) : <Typography sx={{ fontSize: 13, fontWeight: 700 }}>曲线</Typography>}
         {state && box.w > 440 && <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, fontSize: 12, color: STATE[state][1], flexShrink: 0, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{state === 'running' && <Live on />}{STATE[state][0]}{data?.step != null && box.w > 640 && <Box component="span" sx={{ color: 'text.secondary', ml: 0.4 }}>第 {num(data.step)} 步</Box>}</Box>}
@@ -161,7 +162,7 @@ export default function CurvesPane({ alias, path: want, active, onClose }: { ali
       {err && <Alert severity="error" sx={{ m: 1.2, borderRadius: 2, py: 0.2 }}>{err}</Alert>}
       {data?.note && <Alert severity="warning" sx={{ m: 1.2, borderRadius: 2, py: 0.2 }}>{data.note}</Alert>}
       <Box ref={body} sx={{ flex: 1, minHeight: 0, overflow: one ? 'hidden' : 'hidden auto', scrollbarGutter: 'stable' }}>
-        {!data && !err && (nothing ? <Typography sx={{ p: 4, textAlign: 'center', fontSize: 13, color: 'text.secondary' }}>没找到 wandb 记录</Typography> : <Box sx={{ p: 3 }}><CircularProgress size={18} /></Box>)}
+        {!data && !err && (nothing ? <Typography sx={{ p: 4, textAlign: 'center', fontSize: 13, color: 'text.secondary' }}>{cut ? '文件夹太大，没找完，也还没找到 wandb 记录' : '没找到 wandb 记录'}</Typography> : <Box sx={{ p: 3 }}><CircularProgress size={18} /></Box>)}
         {data && !data.more && !groups.length && !still.length && <Typography sx={{ p: 4, textAlign: 'center', fontSize: 13, color: 'text.secondary' }}>{data.series.length ? '没有匹配的指标' : '这次训练还没有记下数值'}</Typography>}
         {box.w > 0 && one && (
           <Box sx={{ height: '100%', px: `${PAD}px`, pt: 0.6 }}>
@@ -219,6 +220,7 @@ export default function CurvesPane({ alias, path: want, active, onClose }: { ali
             <Box sx={{ fontSize: 12, color: 'text.secondary', fontVariantNumeric: 'tabular-nums' }}>{when(r)}</Box>
           </MenuItem>
         ))}
+        {cut && <Box component="li" sx={{ px: 2, pt: 0.6, pb: 0.4, fontSize: 12, color: 'text.secondary' }}>文件夹太大，没找完</Box>}
       </Menu>
     </Box>
   )

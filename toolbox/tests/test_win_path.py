@@ -21,6 +21,9 @@ class Client:
         self.env = {**os.environ, "PATH": path}
         self.lines, self.lose_err = [], lose_err
 
+    def get_transport(self):
+        return self
+
     def exec_command(self, line, timeout=None):
         self.lines.append(line)
         p = subprocess.run("cmd.exe /D /C " + line, capture_output=True, env=self.env, timeout=30)

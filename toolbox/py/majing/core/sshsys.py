@@ -8,7 +8,7 @@ import re
 import shlex
 import sys
 from majing.core.sshconn import _run, detect_os
-from majing.core.sshpool import drop_exec, exec_client
+from majing.core.sshpool import drop_exec, err_text, exec_client
 
 
 _SYS_LINUX = r"""
@@ -216,4 +216,4 @@ def sysinfo(alias):
                 "disks": disks, "cloudPath": cloud}
     except Exception as e:                                # noqa: BLE001
         drop_exec(alias)
-        return {"ok": False, "error": str(e)[:200]}
+        return {"ok": False, "error": err_text(e, "没读到系统信息")}

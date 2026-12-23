@@ -61,10 +61,11 @@ export function twema(xs: number[], ys: number[], w: number) {
   let sum = 0, weight = 0
   return ys.map((y, i) => { const k = keep ** (((xs[i] - xs[Math.max(0, i - 1)]) / range) * 1000); sum = sum * k + y; weight = weight * k + 1; return sum / weight })
 }
-/** 去掉最低和最高各 5% 之后的范围 */
+/** 不算离群值的范围：最低和最高各 5% 先不看，剩下的跨度再往两头放宽一倍，落在里面的都算正常（一路升降的线，开头和最新一段不会被切掉） */
 export function inner(ys: number[]): [number, number] {
   const s = [...ys].sort((a, b) => a - b), at = (q: number) => s[Math.round((s.length - 1) * q)]
-  return [at(0.05), at(0.95)]
+  const lo = at(0.05), hi = at(0.95), w = hi - lo, ok = s.filter((v) => v >= lo - w && v <= hi + w)
+  return [ok[0], ok[ok.length - 1]]
 }
 /** 离 x 最近的点；xs 从小到大 */
 export function nearest(xs: number[], x: number) {

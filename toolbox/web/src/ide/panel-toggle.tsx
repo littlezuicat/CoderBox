@@ -5,7 +5,7 @@ import KeyboardArrowRightRounded from '@mui/icons-material/KeyboardArrowRightRou
 import { IconButton, Tooltip } from '@mui/material'
 
 const MacSidebarIcon = () => (
-  <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <rect x="2.25" y="3.5" width="15.5" height="13" rx="2.6" />
     <line x1="7.5" y1="3.8" x2="7.5" y2="16.2" />
     <line x1="4.4" y1="7" x2="5.5" y2="7" />

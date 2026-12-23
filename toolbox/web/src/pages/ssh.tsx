@@ -9,6 +9,7 @@ import SysInfoBar, { type SysInfo } from '../components/sysinfo-bar'
 import { CUR_DIR } from '../ide/explorer'
 import IdePane from '../ide/ide-pane'
 import { Splitter } from '../ide/splitter'
+import { applyWorkspaceZoom, getWorkspaceZoom, ZOOM_STEP } from '../ide/workspace-zoom'
 import { UserMenu } from '../components/user-menu'
 import { groupSessions } from '../components/share-people'
 import { getSetting, putSetting, useEvent } from '../hooks'
@@ -104,14 +105,57 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
   const [hostListOpen, setHostListOpen] = useState(true)      // 左边主机列表收起/展开：每次启动都展开，收起只在本次运行内有效
   const toggleHostList = () => setHostListOpen((o) => !o)
   // 主机列表左右拖着改宽度（和文件栏一样：太窄先卡住，再往左拽过阈值才收起；收起后按住往右拽能一路拉出来）
-  const HOST_MIN = macGlass ? 236 : 180                           // macOS 侧栏需容纳红绿灯 + Logo + 标准 34px 双按钮胶囊
+  const HOST_MIN = macGlass ? 264 : 180                           // macOS 侧栏需容纳 92px 红绿灯安全区 + Logo + 38px 原生饱满双按钮胶囊
   const [hostW, setHostW] = useState(() => {
     const saved = Number(getSetting('ide.hostlist_w2', 0))
-    return saved ? Math.max(saved, HOST_MIN) : (macGlass ? 248 : HOST_MIN)
+    return saved ? Math.max(saved, HOST_MIN) : (macGlass ? 272 : HOST_MIN)
   })
   useEffect(() => {
     setHostW((w) => Math.max(w, HOST_MIN))
   }, [HOST_MIN])
+  // ---- 右侧工作区 Safari 式缩放（Cmd + / Cmd - / Cmd 0），保持顶栏与左侧栏比例稳如磐石
+  const zoomRef = useRef<number>(getWorkspaceZoom())
+  const [zoomHud, setZoomHud] = useState<number | null>(null)
+  const zoomHudTimer = useRef(0)
+  useEffect(() => {
+    if (preview) {
+      document.documentElement.style.setProperty('--mj-zoom', '1')
+      return
+    }
+    const z = getWorkspaceZoom()
+    zoomRef.current = z
+    applyWorkspaceZoom(z, false)
+  }, [preview])
+  useEffect(() => {
+    if (!active || preview) return
+    const showHud = (z: number) => {
+      setZoomHud(Math.round(z * 100))
+      window.clearTimeout(zoomHudTimer.current)
+      zoomHudTimer.current = window.setTimeout(() => setZoomHud(null), 1200)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.metaKey || e.ctrlKey || e.altKey || document.documentElement.dataset.rdFs) return
+      let next: number | null = null
+      if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+' || e.key === '=') {
+        next = zoomRef.current + ZOOM_STEP
+      } else if (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.key === '-' || e.key === '_') {
+        next = zoomRef.current - ZOOM_STEP
+      } else if (e.code === 'Digit0' || e.code === 'Numpad0' || e.key === '0') {
+        next = 1
+      }
+      if (next === null) return
+      e.preventDefault()
+      e.stopPropagation()
+      const applied = applyWorkspaceZoom(next, true)
+      zoomRef.current = applied
+      showHud(applied)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.clearTimeout(zoomHudTimer.current)
+    }
+  }, [active, preview])
   const [hostDragging, setHostDragging] = useState(false)             // 拖的时候宽度要紧跟鼠标，不能有过渡动画
   const hostRoot = useRef<HTMLDivElement>(null)
   const hostOpenRef = useRef(hostListOpen); hostOpenRef.current = hostListOpen
@@ -194,7 +238,20 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
       </Box>
       <Box ref={right} sx={{ flex: 1, minWidth: 0, display: 'flex', position: 'relative', bgcolor: macGlass ? 'transparent' : 'background.paper' }}>
       <Splitter dir="v" className={macGlass ? 'lg-splitter-pane' : undefined} onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
-      <Box className={macGlass ? 'lg-content-frame' : undefined} sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      <Box className={macGlass ? 'lg-content-frame' : undefined} sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
+        {zoomHud !== null && (
+          <Box sx={{
+            position: 'absolute', top: 12, right: 16, zIndex: 30, pointerEvents: 'none',
+            px: 1.5, py: 0.45, borderRadius: 999, fontSize: 12.5, fontWeight: 600, fontVariantNumeric: 'tabular-nums',
+            color: dark ? '#f4f6fc' : '#1d1d1f',
+            bgcolor: dark ? 'rgba(40, 43, 54, 0.86)' : 'rgba(255, 255, 255, 0.88)',
+            border: '0.5px solid', borderColor: dark ? 'rgba(255,255,255,0.18)' : 'rgba(15,23,42,0.12)',
+            boxShadow: dark ? '0 8px 24px rgba(0,0,0,0.42)' : '0 8px 22px rgba(15,23,42,0.14)',
+            backdropFilter: 'blur(18px) saturate(180%)',
+          }}>
+            {zoomHud}%
+          </Box>
+        )}
         {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
         {!cur ? (loaded && !hosts.length && !preview ? <FirstHost onPick={(way) => setDlg({ host: null, way })} />
           : loaded && !preview && sorted.every((h) => chk[h.alias] && chk[h.alias].st !== 'checking') ? <PickHost hosts={sorted} live={(a) => chk[a]?.st === 'ok'} onPick={setSel} /> : null) : (

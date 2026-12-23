@@ -26,10 +26,10 @@ function Tool({ tip, on, open, disabled, danger, prominent, macGlass, onClick, c
     <Tooltip title={open ? '' : tip} placement="bottom" disableFocusListener><span>
       <ButtonBase className={macGlass ? 'lg-pill-btn' : undefined} data-active={on || open ? '1' : undefined} data-prominent={prominent ? '1' : undefined} aria-label={tip} aria-pressed={on} aria-expanded={open} disabled={disabled} onClick={(e) => onClick(e.currentTarget)}
         sx={(th) => (macGlass ? {
-          position: 'relative', width: 30, height: 28, borderRadius: 999, flexShrink: 0,
+          position: 'relative', width: 36, height: 32, borderRadius: 999, flexShrink: 0,
           color: prominent ? '#fff' : on || open ? 'primary.main' : 'text.primary',
-          opacity: prominent || on || open ? 1 : 0.82,
-          '& svg': { fontSize: 17 },
+          opacity: prominent || on || open ? 1 : 0.86,
+          '& svg': { fontSize: 20 },
           '&:hover': { opacity: 1, color: prominent ? '#fff' : danger ? 'error.main' : on || open ? 'primary.main' : 'text.primary' },
           '&.Mui-disabled': { opacity: 0.35 },
         } : {
@@ -42,8 +42,8 @@ function Tool({ tip, on, open, disabled, danger, prominent, macGlass, onClick, c
   )
 }
 // 圆柱形的盘（MUI 自带的那个像一列清单）
-const DiskIcon = () => (
-  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+const DiskIcon = ({ size = 17 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
     <ellipse cx="12" cy="5.6" rx="7.4" ry="2.9" /><path d="M4.6 5.6v12.8c0 1.600 3.300 2.900 7.400 2.900s7.400-1.300 7.400-2.900V5.600M4.600 12c0 1.600 3.300 2.900 7.400 2.900s7.400-1.300 7.400-2.900" />
   </svg>
 )
@@ -104,19 +104,19 @@ export function HostBar({ macGlass = false, desk, cur, addr, sysInfo, sample, da
         macGlass ? (
           <Box role="toolbar" aria-label={`${cur.remark || a} 的工具`} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             <Box className="lg-pill-group">
-              {sample?.state !== 'nogpu' && <Tool macGlass tip={runs.length ? `训练${f !== null ? ` · ${Math.floor(f * 100)}%` : ''}` : '训练'} open={pop?.k === 'train'} onClick={toggle('train')}><TrainIcon runs={runs} /></Tool>}
-              {sample?.state !== 'nogpu' && <Tool macGlass tip="曲线" on={!!curves[a] && !onDesk} disabled={checking} onClick={() => showCurves()}><ShowChartRounded sx={{ fontSize: '18px !important' }} /></Tool>}
-              <Tool macGlass tip="CPU、内存、硬盘" open={pop?.k === 'status'} onClick={toggle('status')}><DiskIcon />{full && <Dot color={full} />}</Tool>
+              {sample?.state !== 'nogpu' && <Tool macGlass tip={runs.length ? `训练${f !== null ? ` · ${Math.floor(f * 100)}%` : ''}` : '训练'} open={pop?.k === 'train'} onClick={toggle('train')}><TrainIcon runs={runs} macGlass /></Tool>}
+              {sample?.state !== 'nogpu' && <Tool macGlass tip="曲线" on={!!curves[a] && !onDesk} disabled={checking} onClick={() => showCurves()}><ShowChartRounded sx={{ fontSize: '21px !important' }} /></Tool>}
+              <Tool macGlass tip="CPU、内存、硬盘" open={pop?.k === 'status'} onClick={toggle('status')}><DiskIcon size={20} />{full && <Dot color={full} />}</Tool>
             </Box>
             <Box className="lg-pill-group">
-              <Tool macGlass tip={vscBusy ? '正在准备环境…' : '用 VS Code 打开'} disabled={checking || vscBusy} onClick={onVscode}>{vscBusy ? <CircularProgress size={15} color="inherit" /> : <VsCodeIcon />}</Tool>
+              <Tool macGlass tip={vscBusy ? '正在准备环境…' : '用 VS Code 打开'} disabled={checking || vscBusy} onClick={onVscode}>{vscBusy ? <CircularProgress size={17} color="inherit" /> : <VsCodeIcon sx={{ fontSize: '19px !important' }} />}</Tool>
               {!noDesk && <Tool macGlass tip={again ? '远控 · 正在重连' : onDesk ? '回到文件' : live ? '远控 · 还连着' : '远控'} on={onDesk} prominent={onDesk} disabled={!onDesk && (checking || !!desk.rdBusy[a] || closing)} onClick={() => void desk.openDesktop(a)}>
-                {desk.rdBusy[a] || again ? <CircularProgress size={15} color={again ? 'warning' : 'inherit'} /> : <DesktopWindowsOutlined sx={{ fontSize: '17px !important' }} />}
+                {desk.rdBusy[a] || again ? <CircularProgress size={17} color={again ? 'warning' : 'inherit'} /> : <DesktopWindowsOutlined sx={{ fontSize: '20px !important' }} />}
                 {live && !onDesk && !again && <Dot color="success.main" />}
               </Tool>}
-              {onDesk && <Tool macGlass tip="全屏" onClick={() => desk.setDeskFs(a)}><FullscreenRounded sx={{ fontSize: '19px !important' }} /></Tool>}
-              {live && <Tool macGlass tip={cur.temp_share || desk.deskSessions[a]?.tempShare ? '断开连接' : '关闭远控'} danger disabled={closing} onClick={() => desk.closeDesktop(a, false)}><PowerSettingsNewRounded sx={{ fontSize: '17px !important' }} /></Tool>}
-              <Tool macGlass tip="更多" onClick={(el) => { const r = el.getBoundingClientRect(); onMore(r.left - 60, r.bottom + 8) }}><MoreHorizRounded sx={{ fontSize: '18px !important' }} /></Tool>
+              {onDesk && <Tool macGlass tip="全屏" onClick={() => desk.setDeskFs(a)}><FullscreenRounded sx={{ fontSize: '22px !important' }} /></Tool>}
+              {live && <Tool macGlass tip={cur.temp_share || desk.deskSessions[a]?.tempShare ? '断开连接' : '关闭远控'} danger disabled={closing} onClick={() => desk.closeDesktop(a, false)}><PowerSettingsNewRounded sx={{ fontSize: '20px !important' }} /></Tool>}
+              <Tool macGlass tip="更多" onClick={(el) => { const r = el.getBoundingClientRect(); onMore(r.left - 60, r.bottom + 8) }}><MoreHorizRounded sx={{ fontSize: '21px !important' }} /></Tool>
             </Box>
           </Box>
         ) : (

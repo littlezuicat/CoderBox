@@ -84,6 +84,9 @@ if [ ! -x "$APP_BIN" ]; then
   exit 1
 fi
 
+echo "== [4.5/6] 升级 Mach-O SDK 标记以启用 macOS 26+ 原生 Liquid Glass 窗体 =="
+"$PYTHON_BIN" "$ROOT/tools/patch_macho_sdk.py" "$APP_BIN" --sdk "${MAC_LIQUID_GLASS_SDK:-26.0}"
+
 echo "== [5/6] 代码签名 =="
 if [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
   echo "使用 Developer ID 签名: $APPLE_SIGN_IDENTITY"

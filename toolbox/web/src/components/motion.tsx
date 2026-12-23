@@ -7,7 +7,7 @@ export const EASE = 'cubic-bezier(.35,.1,.15,1)'
 export const MOVE = { enter: 300, exit: 240 }            // 一大块内容展开 / 收起、面板改宽高
 export const POP = { enter: 240, exit: 160 }             // 从按钮里展开的小面板、菜单、对话框：短一点才跟手
 const runs = new WeakMap<HTMLElement, Animation>()
-const DROP = { enter: 260, exit: 120 }                   // 水滴
+const DROP = { enter: 280, exit: 160 }                   // 水滴
 export const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
 /** 高度从 from（占完整高度的比例，或上一次动到一半的地方）变到 to；oy 是展开的起点离面板顶部多远，起点在下面就往上展开。 */
@@ -27,19 +27,19 @@ function unfold(n: HTMLElement, open: boolean, shut: number, oy: number) {
   a.finished.then(() => { if (runs.get(n) === a) delete (n as any).offsetHeight }).catch(() => { /* 被下一次打断 */ })
 }
 
-/** 图标和头像的小面板：像水滴一样从图标的位置冒出来，过一点头再收住；点掉时缩回图标。起点就是 MUI 算好的 transform-origin。 */
+/** 图标和头像的小面板：像水滴一样从图标的位置柔和地冒出来，不过冲（冲过头再收住用户嫌猛）；点掉时缩回图标。起点就是 MUI 算好的 transform-origin。 */
 export const Drop = forwardRef<HTMLElement, FadeProps>(function Drop({ onEntering, onExit, timeout: _t, ...rest }, ref) {
   const play = (n: HTMLElement, frames: Keyframe[], o: KeyframeAnimationOptions) => {
     const was = runs.get(n), now = was?.playState === 'running' ? getComputedStyle(n).transform : ''      // 冒到一半就点掉：从这一帧缩回去
     was?.cancel()
     if (!still()) runs.set(n, n.animate(now ? [{ ...frames[0], transform: now }, ...frames.slice(1)] : frames, o))
   }
-  return <Fade ref={ref} {...rest} timeout={still() ? 0 : { enter: 110, exit: DROP.exit }} easing="ease-out"
+  return <Fade ref={ref} {...rest} timeout={still() ? 0 : { enter: 180, exit: DROP.exit }} easing="ease-out"
     onEntering={(n, a) => {
       onEntering?.(n, a)
-      play(n, [{ transform: 'scale(.2, .12)', borderRadius: '80px' }, { transform: 'scale(1.02, 1.03)', borderRadius: '22px', offset: 0.7 }, { transform: 'none', borderRadius: getComputedStyle(n).borderRadius }], { duration: DROP.enter, easing: 'cubic-bezier(.3,.7,.25,1)' })
+      play(n, [{ transform: 'scale(.55, .45)', borderRadius: '44px' }, { transform: 'none', borderRadius: getComputedStyle(n).borderRadius }], { duration: DROP.enter, easing: EASE })
     }}
-    onExit={(n) => { onExit?.(n); play(n, [{ transform: 'none' }, { transform: 'scale(.5, .4)' }], { duration: DROP.exit, easing: 'ease-in', fill: 'forwards' }) }} />
+    onExit={(n) => { onExit?.(n); play(n, [{ transform: 'none' }, { transform: 'scale(.72, .65)' }], { duration: DROP.exit, easing: 'ease-out', fill: 'forwards' }) }} />
 })
 
 /** 菜单、下拉框。起点用 MUI 算好的 transform-origin，所以往上开、往下开都对。 */

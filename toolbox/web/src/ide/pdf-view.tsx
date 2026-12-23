@@ -66,7 +66,7 @@ const zoomLabel = (z: string) => (z === 'page-width' ? '适应宽度' : z === 'p
 const Btn = ({ tip, onClick, children, on, disabled }: { tip: string; onClick: () => void; children: React.ReactNode; on?: boolean; disabled?: boolean }) => (
   <IconButton size="small" title={tip} onClick={onClick} disabled={disabled} sx={{ borderRadius: 1, bgcolor: on ? 'action.selected' : 'transparent' }}>{children}</IconButton>
 )
-const inputSx = { height: 24, fontSize: 13, border: 1, borderColor: 'divider', borderRadius: 0.8, bgcolor: 'var(--mj-strip)', color: 'text.primary', outline: 'none', '&:focus': { borderColor: 'primary.main' } }
+const inputSx = { height: 24, fontSize: 13, border: 1, borderColor: 'divider', borderRadius: 0.8, bgcolor: 'background.default', color: 'text.primary', outline: 'none', '&:focus': { borderColor: 'primary.main' } }
 
 export default function PdfView({ pv, dark, onMeta }: { pv: { bytes?: Uint8Array; doc?: any; size: number }; dark: boolean; onMeta: (s: string) => void }) {
   const wrap = useRef<HTMLDivElement>(null)

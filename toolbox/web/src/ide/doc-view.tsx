@@ -395,7 +395,7 @@ function parseRtfToHtml(bytes: Uint8Array): string {
 
 const ZOOMS = ['fit', '0.75', '1', '1.25', '1.5', '2']
 const zoomLabel = (z: string) => (z === 'fit' ? '适应宽度' : Math.round(parseFloat(z) * 100) + '%')
-const inputSx = { height: 24, fontSize: 13, border: 1, borderColor: 'divider', borderRadius: 0.8, bgcolor: 'var(--mj-strip)', color: 'text.primary', outline: 'none', '&:focus': { borderColor: 'primary.main' } }
+const inputSx = { height: 24, fontSize: 13, border: 1, borderColor: 'divider', borderRadius: 0.8, bgcolor: 'background.default', color: 'text.primary', outline: 'none', '&:focus': { borderColor: 'primary.main' } }
 
 const Btn = ({ tip, onClick, children, disabled }: { tip: string; onClick: () => void; children: React.ReactNode; disabled?: boolean }) => (
   <IconButton size="small" title={tip} onClick={onClick} disabled={disabled} sx={{ borderRadius: 1 }}>{children}</IconButton>

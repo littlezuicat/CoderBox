@@ -358,10 +358,10 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <Box sx={{ display: 'flex', flex: '0 0 36px', minWidth: 0, bgcolor: 'var(--mj-strip)', borderBottom: 1, borderColor: 'divider' }}>
+      <Box sx={{ display: 'flex', flex: '0 0 36px', minWidth: 0, bgcolor: 'background.default', borderBottom: 1, borderColor: 'divider' }}>
         <TabStrip tabs={tabs} cur={cur} dark={dark} onShow={show} onClose={(ps) => void closeAll(ps)} />
         {py && (
-          <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', px: 0.6, bgcolor: 'var(--mj-strip)' }}>
+          <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', px: 0.6, bgcolor: 'background.default' }}>
             <Tooltip title={running ? '' : '运行'}><span><IconButton size="small" aria-label="运行" disabled={running} onClick={() => void run(cur)} sx={{ width: 28, height: 28, color: 'success.main' }}>
               {running ? <CircularProgress size={15} color="inherit" /> : <PlayArrowRounded sx={{ fontSize: 22 }} />}
             </IconButton></span></Tooltip>

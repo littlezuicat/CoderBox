@@ -2235,6 +2235,14 @@ class Api:
         """主机的系统、CPU、内存、系统盘（型号和占用）。界面点开主机或点刷新时调用一次，不定时。"""
         return sshhosts.sysinfo(alias)
 
+    def ssh_env(self, alias):
+        """主机的环境：工具装没装、有哪些 conda 环境、新终端会进哪个。点开「环境」时读一次，只读。"""
+        return sshhosts.env_info(alias)
+
+    def ssh_set_env(self, alias, env):
+        """以后新开的终端进哪个环境（只记在本机，不改服务器）。"""
+        return sshhosts.set_env(alias, env)
+
     def ssh_read_file(self, alias, path):
         """编辑器打开远程文本文件：返回 text / encoding（utf-8、utf-8-sig、gb18030…）。
         读的过程中推 ssh:readprogress {alias, path, got, total}，编辑器据此画进度条。"""

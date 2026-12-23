@@ -1,12 +1,10 @@
 ---
-import { Icon } from 'astro-icon/components';
 import Layout from '~/layouts/PageLayout.astro';
 
 import Logo from '~/components/Logo.astro';
 import BrandSlants from '~/components/common/BrandSlants.astro';
 import Button from '~/components/ui/Button.astro';
-import Bento from '~/components/widgets/Bento.astro';
-import SshDemo from '~/components/widgets/SshDemo.astro';
+import HeroShow from '~/components/widgets/HeroShow.astro';
 import Steps2 from '~/components/widgets/Steps2.astro';
 import FAQs from '~/components/widgets/FAQs.astro';
 import CallToAction from '~/components/widgets/CallToAction.astro';
@@ -20,8 +18,15 @@ const metadata = {
 
 const REPO = 'https://github.com/littlezuicat/CoderBox';
 
-const highlights = ['深度学习实验', '多机 SSH', '文件传输', '训练进度'];
 const phrases = ['SSH', '数据集', 'GPU'];
+
+// 顺序和 tools/record-hero.mjs 里的分段一致
+const features = [
+  { title: '多主机 SSH', description: '一个窗口切换所有训练机，文件和会话各自保留。' },
+  { title: '拖拽传文件', description: '数据集、权重拖进去就传，支持断点续传。' },
+  { title: '训练进度与曲线', description: '自动识别训练，看进度、剩余时间和 loss。' },
+  { title: 'PPT、PDF 与格式转换', description: '幻灯片定成 4K 图，修复 PDF 划词，转换音视频。' },
+];
 
 const faqs = [
   {
@@ -64,96 +69,30 @@ const faqs = [
 <Layout metadata={metadata}>
   <section id="research-hero" class="research-hero">
     <BrandSlants class="hero-slants" />
-    <div class="research-hero-layout mx-auto grid">
-      <div class="research-hero-copy min-w-0">
-        <div>
-          <p
-            class="hero-badge inline-flex rounded-full border border-primary/20 bg-primary/5 px-3.5 py-1 text-sm font-semibold text-primary dark:bg-primary/10"
-          >
-            开源 · 免费 · 本机运行
-          </p>
-          <h1 class="font-heading font-bold text-heading">
-            <span class="hero-brand">
-              <Logo class="mx-0 w-[4.15em] rtl:mr-0" />
-              <span>工具箱</span>
-            </span>
-            <span class="hero-action">
-              一站管理<span class="sr-only"> SSH、数据集与 GPU</span><research-typewriter
-                aria-hidden="true"
-                data-phrases={JSON.stringify(phrases)}
-                ><span data-word>{phrases[0]}</span><span class="typewriter-caret"></span></research-typewriter
-              >
-            </span>
-          </h1>
-          <ul class="hero-highlights text-muted">
-            {
-              highlights.map((label) => (
-                <li class="inline-flex items-center gap-1.5 rounded-full border border-primary/15">
-                  <Icon
-                    name="tabler:check"
-                    class="size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
-                    aria-hidden="true"
-                  />
-                  {label}
-                </li>
-              ))
-            }
-          </ul>
+    <div class="research-hero-layout">
+      <div class="research-hero-copy">
+        <h1 class="font-heading font-bold text-heading">
+          <span class="hero-brand">
+            <Logo class="mx-0 w-[4.15em] rtl:mr-0" />
+            <span>工具箱</span>
+          </span>
+          <span class="hero-action">
+            一站管理<span class="sr-only"> SSH、数据集与 GPU</span><research-typewriter
+              aria-hidden="true"
+              data-phrases={JSON.stringify(phrases)}
+              ><span data-word>{phrases[0]}</span><span class="typewriter-caret"></span></research-typewriter
+            >
+          </span>
+        </h1>
+        <div class="flex flex-wrap justify-center gap-3">
+          <Button variant="primary" text="免费下载" href={getPermalink('/download')} icon="tabler:download" />
+          <Button text="GitHub" href={REPO} target="_blank" icon="tabler:brand-github" />
         </div>
-        <div class="hero-download">
-          <div class="flex flex-wrap gap-3">
-            <Button variant="primary" text="免费下载" href={getPermalink('/download')} icon="tabler:download" />
-            <Button text="GitHub" href={REPO} target="_blank" icon="tabler:brand-github" />
-          </div>
-          <p class="mt-4 text-sm leading-relaxed text-muted">支持 Windows 10+ · macOS 12+（Apple 芯片 / Intel）</p>
-        </div>
+        <p class="text-sm text-balance text-muted">免费开源 · 支持 Windows 10+ · macOS 12+（Apple 芯片 / Intel）</p>
       </div>
-      <SshDemo />
+      <HeroShow items={features} />
     </div>
   </section>
-
-  <Bento
-    id="features"
-    title="从连接训练机到跟踪实验"
-    items={[
-      {
-        title: '多主机 SSH 管理',
-        description: '在一个工作区切换训练机，为不同主机保留各自的文件树和会话。支持同步 SSH 配置、密钥登录和跳板机。',
-        clip: 'ssh',
-        span: 3,
-      },
-      {
-        title: 'SFTP 文件传输',
-        description: '在远程文件树里浏览、预览和管理文件，批量传输数据集、模型权重与实验产物。支持并发传输和断点续传。',
-        clip: 'sftp',
-        span: 3,
-      },
-      {
-        title: 'GPU 与训练进度',
-        description: '查看各台主机的 GPU 利用率、显存和温度。识别训练后，可在主机列表查看进度和预计结束时间。',
-        clip: 'gpu',
-        span: 6,
-      },
-      {
-        title: 'PPT 定图',
-        description: '通过本机的 PowerPoint 或 WPS 将幻灯片渲染为 4K 图片并装回 PPT，保留演讲者备注。',
-        clip: 'ppt',
-        span: 2,
-      },
-      {
-        title: 'PDF 划词修复',
-        description: '修复 PDF 中选不中或复制乱序的文字层，另存为新文件。',
-        clip: 'pdf',
-        span: 2,
-      },
-      {
-        title: '格式转换',
-        description: '用本机 FFmpeg 转换图片、音频和视频。编码兼容时，可直接换封装。',
-        clip: 'convert',
-        span: 2,
-      },
-    ]}
-  />
 
   <Steps2
     id="steps"
@@ -214,22 +153,18 @@ const faqs = [
   }
 
   .research-hero-layout {
-    width: min(calc(100% - 40px), 880px);
-    gap: clamp(28px, 5vw, 48px);
-    padding-block: clamp(36px, 5vw, 68px);
+    width: min(calc(100% - 32px), 1560px);
+    margin-inline: auto;
+    padding-block: clamp(24px, 4svh, 56px) clamp(56px, 7vw, 104px);
   }
 
   .research-hero-copy {
     display: flex;
     flex-direction: column;
     align-items: center;
-    container-type: inline-size;
-    gap: 26px;
+    gap: clamp(14px, 2svh, 22px);
+    margin-bottom: clamp(24px, 3.4svh, 44px);
     text-align: center;
-  }
-
-  .hero-badge {
-    margin-bottom: clamp(18px, 2.2vw, 56px);
   }
 
   .hero-brand {
@@ -237,7 +172,7 @@ const faqs = [
     align-items: center;
     justify-content: center;
     gap: 0.13em;
-    font-size: clamp(24px, 13.2cqi, 84px);
+    font-size: clamp(36px, 4vw, 60px);
     line-height: 1.08;
     letter-spacing: -0.045em;
     white-space: nowrap;
@@ -245,71 +180,11 @@ const faqs = [
 
   .hero-action {
     display: block;
-    margin-top: 0.48em;
-    font-size: clamp(23px, 8cqi, 49px);
+    margin-top: 0.4em;
+    font-size: clamp(24px, 2.3vw, 34px);
     line-height: 1.2;
-    letter-spacing: -0.045em;
+    letter-spacing: -0.035em;
     white-space: nowrap;
-  }
-
-  .hero-highlights {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: clamp(6px, 0.48vw, 12px);
-    margin-top: clamp(20px, 1.8vw, 45px);
-    font-size: clamp(13px, 0.8vw, 20px);
-  }
-
-  .hero-highlights li {
-    padding: 0.26em 0.68em;
-    white-space: nowrap;
-  }
-
-  @container (max-width: 430px) {
-    .hero-highlights {
-      display: grid;
-      width: fit-content;
-      grid-template-columns: repeat(2, max-content);
-      margin-inline: auto;
-    }
-  }
-
-  .hero-download > div {
-    justify-content: center;
-  }
-
-  @media (min-width: 1200px) {
-    .research-hero-layout {
-      width: min(92%, 2260px);
-      grid-template-columns: minmax(0, 1fr) minmax(720px, 65%);
-      align-items: center;
-      column-gap: 4.2%;
-      padding-block: clamp(48px, min(5.8vw, 10svh), 150px) clamp(58px, 6vw, 150px);
-      --ssh-demo-max-height: max(430px, calc(100svh - 150px));
-    }
-
-    .research-hero-copy {
-      align-items: flex-start;
-      gap: clamp(36px, 6.5svh, 100px);
-      text-align: start;
-    }
-
-    .hero-highlights {
-      margin-inline: 0;
-    }
-
-    .hero-brand,
-    .hero-highlights,
-    .hero-download > div {
-      justify-content: flex-start;
-    }
-
-    .hero-download :global(.btn-primary),
-    .hero-download :global(.btn-secondary) {
-      min-width: clamp(128px, 10.9vw, 280px);
-      font-size: clamp(16px, 1.1vw, 28px);
-    }
   }
 
   research-typewriter {

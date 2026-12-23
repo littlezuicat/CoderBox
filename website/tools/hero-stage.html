@@ -1,0 +1,291 @@
+<!doctype html>
+<!-- 录首页大笔记本用的“桌面”：壁纸、桌面图标、任务栏，工具箱的演示界面放在窗口里。record-hero.mjs 每一帧调一次 render()。 -->
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+    }
+    html,
+    body {
+      height: 100%;
+      overflow: hidden;
+      background: #0b1a33;
+      font:
+        12px 'Segoe UI',
+        'Microsoft YaHei UI',
+        sans-serif;
+    }
+    #cam,
+    #wall,
+    #dim,
+    #tool {
+      position: absolute;
+    }
+    #cam {
+      width: 1200px;
+      height: 668px;
+      transform-origin: 0 0;
+    }
+    #wall {
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .icon {
+      position: absolute;
+      left: 14px;
+      width: 76px;
+      text-align: center;
+      color: #fff;
+      text-shadow: 0 1px 3px rgb(0 0 0 / 0.55);
+      padding: 6px 2px;
+      border-radius: 6px;
+      line-height: 1.25;
+    }
+    .icon :is(svg, img) {
+      display: block;
+      width: 42px;
+      height: 42px;
+      margin: 0 auto 5px;
+      filter: drop-shadow(0 2px 4px rgb(0 0 0 / 0.25));
+    }
+    .icon.on {
+      background: rgb(255 255 255 / 0.2);
+    }
+    #win,
+    #tool {
+      left: 108px;
+      top: 24px;
+      width: 984px;
+      height: 580px;
+    }
+    #win {
+      position: absolute;
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow:
+        0 0 0 1px rgb(0 0 0 / 0.14),
+        0 30px 70px -14px rgb(3 14 36 / 0.6);
+    }
+    iframe {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+    #dim {
+      left: 108px;
+      top: 24px;
+      width: 984px;
+      height: 580px;
+      border-radius: 10px;
+      background: rgb(0 0 0 / 0.42);
+      pointer-events: none;
+    }
+    #bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 40px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgb(240 246 253 / 0.82);
+      color: #16243c;
+    }
+    .dark #bar {
+      background: rgb(17 26 43 / 0.86);
+      color: #e8eef8;
+    }
+    #task {
+      position: relative;
+      width: 34px;
+      height: 34px;
+      padding: 5px;
+      border-radius: 6px;
+      background: rgb(255 255 255 / 0.5);
+    }
+    .dark #task {
+      background: rgb(255 255 255 / 0.1);
+    }
+    #task :is(svg, img) {
+      display: block;
+      width: 24px;
+      height: 24px;
+    }
+    #task i {
+      position: absolute;
+      left: 50%;
+      bottom: 1px;
+      height: 3px;
+      border-radius: 2px;
+      background: #0d6ed6;
+      transform: translateX(-50%);
+    }
+    .dark #task i {
+      background: #5db7fd;
+    }
+    #time {
+      position: absolute;
+      right: 16px;
+      font-size: 11.5px;
+    }
+    #cur {
+      position: absolute;
+      left: 0;
+      top: 0;
+      pointer-events: none;
+    }
+    #cur > svg {
+      position: absolute;
+      left: -2px;
+      top: -2px;
+      width: 23px;
+      height: 27px;
+      transform-origin: 2px 2px;
+      filter: drop-shadow(0 2px 3px rgb(0 0 0 / 0.35));
+    }
+    #ring {
+      position: absolute;
+      left: -17px;
+      top: -17px;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: #5db7fd;
+    }
+    #drag {
+      position: absolute;
+      left: 6px;
+      top: 8px;
+      width: 76px;
+      text-align: center;
+      opacity: 0.88;
+      color: #fff;
+    }
+    #drag svg {
+      display: block;
+      width: 42px;
+      height: 42px;
+      margin: 0 auto 4px;
+    }
+    #drag b {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: #0d6ed6;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+  </style>
+  <body>
+    <svg width="0" height="0" style="position: absolute">
+      <symbol id="tar" viewBox="0 0 42 42">
+        <path d="M9 3h17l8 8v26a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="#fff" />
+        <path d="M26 3l8 8h-6a2 2 0 0 1-2-2z" fill="#c4d5ea" />
+        <path d="M15 5h3v3h-3zM18 8h3v3h-3zM15 11h3v3h-3zM18 14h3v3h-3zM15 17h6v7h-6z" fill="#e2a21c" />
+        <rect x="7" y="28" width="27" height="8" fill="#e2a21c" />
+      </symbol>
+      <symbol id="ppt" viewBox="0 0 42 42">
+        <path d="M9 3h17l8 8v26a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="#fff" />
+        <path d="M26 3l8 8h-6a2 2 0 0 1-2-2z" fill="#f3cdbf" />
+        <circle cx="20.5" cy="19" r="7" fill="#f0a487" />
+        <path d="M20.5 12a7 7 0 0 1 7 7h-7z" fill="#d2492a" />
+        <rect x="7" y="29" width="27" height="7" fill="#d2492a" />
+      </symbol>
+    </svg>
+    <div id="cam">
+      <svg id="wall" viewBox="0 0 1200 668" preserveAspectRatio="none"></svg>
+      <div class="icon" id="i-app" style="top: 22px"><img src="/app.ico" alt="" />码境工具箱</div>
+      <div class="icon" id="i-tar" style="top: 112px">
+        <svg><use href="#tar" /></svg>val-set.tar
+      </div>
+      <div class="icon" id="i-ppt" style="top: 202px">
+        <svg><use href="#ppt" /></svg>期末答辩.pptx
+      </div>
+      <div id="win"><iframe id="main"></iframe></div>
+      <div id="dim"></div>
+      <div id="tool"><iframe id="ppt-frame"></iframe></div>
+      <div id="bar">
+        <div id="task"><img src="/app.ico" alt="" /><i></i></div>
+        <span id="time">14:20</span>
+      </div>
+      <div id="cur">
+        <div id="ring"></div>
+        <div id="drag">
+          <svg><use></use></svg><b></b>
+        </div>
+        <svg viewBox="0 0 24 28">
+          <path
+            d="M2 2v19.500l5-4.6 3.3 7.6 3.7-1.6-3.3-7.4 6.8-.600z"
+            fill="#111"
+            stroke="#fff"
+            stroke-width="1.7"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </div>
+    </div>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const dark = new URLSearchParams(location.search).has('dark');
+      document.documentElement.classList.toggle('dark', dark);
+      // 壁纸：Logo 里的斜杠（斜率 76 : 151）
+      const [c0, c1, c2] = dark ? ['#060d1c', '#0f2547', '#1c4f8f'] : ['#0d4fa3', '#3f9af0', '#b9e0ff'];
+      const bars = [
+        [60, 150, 0.1],
+        [250, 56, 0.2],
+        [350, 230, 0.16],
+        [630, 84, 0.26],
+        [760, 190, 0.14],
+        [990, 70, 0.22],
+      ];
+      $('wall').innerHTML =
+        `<defs><linearGradient id="g" x1="0" y1="1" x2="1" y2="0"><stop stop-color="${c0}"/><stop offset=".55" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient><linearGradient id="s" x1="0" y1="1" x2="0" y2="0"><stop stop-color="#fff" stop-opacity=".15"/><stop offset="1" stop-color="#fff"/></linearGradient></defs><rect width="1200" height="668" fill="url(#g)"/>` +
+        bars
+          .map(
+            ([x, w, o]) =>
+              `<path d="M${x} 668L${x + 336} 0h${w}L${x + w} 668z" fill="url(#s)" opacity="${dark ? o * 0.6 : o}"/>`
+          )
+          .join('');
+      const q = `nosplash=1${dark ? '&dark=1' : ''}`;
+      $('main').src = `/index.html?preview=windows&${q}`;
+      $('ppt-frame').src = `/index.html?page=ppt&${q}`;
+
+      window.render = (s) => {
+        $('cam').style.transform = `scale(${s.cam[2]}) translate(${-s.cam[0]}px,${-s.cam[1]}px)`;
+        // 窗口开关：从任务栏图标的位置长出来
+        const w = s.win;
+        $('win').style.transform = `translate(0,${(1 - w) * 250}px) scale(${0.35 + 0.65 * w})`;
+        $('win').style.opacity = Math.min(1, w * 1.6);
+        $('win').style.visibility = w > 0.01 ? '' : 'hidden';
+        $('task').lastElementChild.style.width = `${6 + 10 * w}px`;
+        $('dim').style.opacity = s.tool;
+        const t = $('tool').style,
+          c = s.clip;
+        t.visibility = s.tool > 0.01 ? '' : 'hidden';
+        t.opacity = s.tool;
+        if (c) {
+          t.clipPath = `inset(${c[1]}px ${984 - c[0] - c[2]}px ${580 - c[1] - c[3]}px ${c[0]}px round 14px)`;
+          t.transformOrigin = `${c[0] + c[2] / 2}px ${c[1] + c[3] / 2}px`;
+          t.transform = `scale(${0.92 + 0.08 * s.tool})`;
+        }
+        $('cur').style.transform = `translate(${s.cur[0]}px,${s.cur[1]}px)`;
+        $('cur').lastElementChild.style.transform = `scale(${s.down ? 0.84 : 1})`;
+        $('ring').style.opacity = s.ring < 1 ? 0.55 * (1 - s.ring) : 0;
+        $('ring').style.transform = `scale(${0.3 + 1.2 * s.ring})`;
+        $('drag').style.display = s.drag ? '' : 'none';
+        if (s.drag) {
+          $('drag')
+            .querySelector('use')
+            .setAttribute('href', '#' + s.drag[0]);
+          $('drag').querySelector('b').textContent = s.drag[1];
+        }
+        for (const id of ['app', 'tar', 'ppt']) $('i-' + id).classList.toggle('on', s.icon === id);
+      };
+    </script>
+  </body>
+</html>

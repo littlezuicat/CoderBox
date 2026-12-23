@@ -40,6 +40,15 @@ window.majingTerminal = {
     send('ctrl', false);
     terminal.reset();
   },
+  // 只填进命令行，不回车
+  type(text) {
+    terminal.paste(text);
+    terminal.focus();
+  },
+  fontSize(size) {
+    terminal.options.fontSize = size;
+    refit();
+  },
   key(key) {
     const cursorPrefix = terminal.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b[';
     const keys = { Esc: '\x1b', Tab: '\t', '↑': cursorPrefix + 'A', '↓': cursorPrefix + 'B',
@@ -53,6 +62,8 @@ window.majingTerminal = {
   },
 };
 
-new ResizeObserver(() => fit.fit()).observe(container);
-fit.fit();
+// 界面切走时网页会被摘下来，大小变成 0，别跟着把终端缩没了
+const refit = () => { if (container.clientWidth > 80 && container.clientHeight > 40) fit.fit(); };
+new ResizeObserver(refit).observe(container);
+refit();
 send('ready', [terminal.cols, terminal.rows]);

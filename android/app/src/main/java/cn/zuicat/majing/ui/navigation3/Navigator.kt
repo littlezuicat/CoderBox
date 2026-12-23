@@ -2,9 +2,6 @@ package cn.zuicat.majing.ui.navigation3
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
 import top.yukonga.miuix.kmp.nav.core.NavBackStack
 import top.yukonga.miuix.kmp.nav.core.NavKey
 import top.yukonga.miuix.kmp.nav.core.rememberNavBackStack
@@ -17,8 +14,6 @@ import top.yukonga.miuix.kmp.nav.core.rememberNavBackStack
 class Navigator(
     val backStack: NavBackStack,
 ) {
-
-    private val resultBus = mutableMapOf<String, MutableSharedFlow<Any>>()
 
     /**
      * Push a key onto the back stack, idempotently: a double tap pushing the same route value
@@ -75,38 +70,6 @@ class Navigator(
     }
 
     /**
-     * Navigate expecting a result. Caller should subscribe via observeResult(requestKey).
-     */
-    fun navigateForResult(route: Route, requestKey: String) {
-        ensureChannel(requestKey)
-        push(route)
-    }
-
-    /**
-     * Set a result for the given request and then pop.
-     */
-    fun <T : Any> setResult(requestKey: String, value: T) {
-        ensureChannel(requestKey).tryEmit(value)
-        pop()
-    }
-
-    /**
-     * Observe results for a given request key as a SharedFlow.
-     */
-    @Suppress("UNCHECKED_CAST")
-    fun <T : Any> observeResult(requestKey: String): SharedFlow<T> {
-        return ensureChannel(requestKey) as SharedFlow<T>
-    }
-
-    /**
-     * Clear the last emitted result for the request key.
-     */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun clearResult(requestKey: String) {
-        ensureChannel(requestKey).resetReplayCache()
-    }
-
-    /**
      * Get current NavKey on the back stack.
      */
     fun current() = backStack.lastOrNull()
@@ -115,11 +78,6 @@ class Navigator(
      * Get current size of back stack.
      */
     fun backStackSize() = backStack.size
-
-    private fun ensureChannel(key: String): MutableSharedFlow<Any> {
-        return resultBus.getOrPut(key) { MutableSharedFlow(replay = 1, extraBufferCapacity = 0) }
-    }
-
 }
 
 @Composable

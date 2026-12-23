@@ -8,5 +8,4 @@ app/build/
 *.aab
 *.keystore
 *.jks
-rustdesk-repo/
-app/src/main/jniLibs/arm64-v8a/*.so
+*.p12

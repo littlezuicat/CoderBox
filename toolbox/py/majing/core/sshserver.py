@@ -251,20 +251,19 @@ def local_ips():
         s.close()
     except Exception:
         pass
-    try:
-        for ai in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ips.append(ai[4][0])
-    except Exception:
-        pass
     if sys.platform == "darwin":
-        for iface in ("en0", "en1", "en2", "en3"):
-            try:
-                r = subprocess.run(["ipconfig", "getifaddr", iface], capture_output=True, text=True, timeout=1.5)
-                ip = (r.stdout or "").strip()
-                if ip:
-                    ips.append(ip)
-            except Exception:
-                pass
+        # Mac 上按主机名查自己的地址（getaddrinfo）经常要卡几十秒，更新后旧程序因此退不掉；直接读网卡
+        try:
+            r = subprocess.run(["/sbin/ifconfig", "-a"], capture_output=True, text=True, timeout=3)
+            ips += re.findall(r"^\s+inet (\d+\.\d+\.\d+\.\d+)", r.stdout or "", re.M)
+        except Exception:
+            pass
+    else:
+        try:
+            for ai in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ips.append(ai[4][0])
+        except Exception:
+            pass
     out = []
     for ip in ips:
         if ip.startswith(("127.", "169.254.", "0.", "198.18.", "198.19.")) or ip in out:      # 198.18/15 是 Clash 等工具的虚拟网卡，别人连不上

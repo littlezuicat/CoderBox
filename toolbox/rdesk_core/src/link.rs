@@ -476,6 +476,16 @@ impl KeyGate {
 
 // ------------------------------------------------------------------ 自动调码率
 
+/// 从多少开始要：上次稳定的码率；没连过的内网从 8 Mbps 起，几秒内翻上去。一上来就要 30 Mbps，Wi-Fi 会先堵两三秒（延迟 380 ms）
+pub fn start_kbps(max: u32, last: u32, lan: bool) -> u32 {
+    let floor = if lan { 3000 } else { 500 }.min(max);
+    match last {
+        0 if lan => max.min(8000),
+        0 => max,
+        k => k.clamp(floor, max),
+    }
+}
+
 /// 按线路实际能跑多少来定码率。被控端的显卡编码是固定码率，线路带不动时画面全堵在路上：
 /// 622 的 Wi-Fi 上行只有约 11 Mbps，按内网 30 Mbps 要，延迟从 5 ms 涨到 600 ms，画面一顿一顿。
 /// 延迟探测和画面走同一条连接，所以“往返比平时多出来的部分”就是排队的时间。
@@ -501,7 +511,7 @@ impl RateCtl {
         Self {
             max,
             floor,
-            kbps: if start > 0 { start.clamp(floor, max) } else { max },
+            kbps: start_kbps(max, start, lan),
             hi: if lan { 70 } else { 280 },
             lo: if lan { 30 } else { 120 },
             base: u64::MAX,
@@ -538,12 +548,21 @@ impl RateCtl {
             return None;
         }
         let near = self.wall.is_some_and(|(w, t)| self.kbps * 10 >= w * 8 && t.elapsed() < Duration::from_secs(60));
-        let (need, up) = if near { (10, 1.08) } else { (4, 1.35) };
+        let (need, up) = match self.wall {
+            None => (1, 1.6),                 // 还没堵过：快点加上去
+            Some(_) if near => (10, 1.08),
+            Some(_) => (4, 1.35),
+        };
         if self.good_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(need) {
             return None;
         }
         self.good_since = None;
-        self.set(((self.kbps as f32 * up) as u32).min(self.max))
+        // 编码器常常只用掉给它的一半，照倍数往上翻，内容一忙就一头撞上线路上限：最多加到实收的两倍
+        let to = ((self.kbps as f32 * up) as u32).min(rx * 2).min(self.max);
+        if to * 20 < self.kbps * 21 && to < self.max {
+            return None;
+        }
+        self.set(to)
     }
 
     fn set(&mut self, to: u32) -> Option<u32> {
@@ -563,18 +582,27 @@ mod tests {
 
     #[test]
     fn rate_drops_to_what_the_link_carries() {
-        let mut r = RateCtl::new(30000, 0, true);
+        let mut r = RateCtl::new(30000, 30000, true);
         r.changed -= Duration::from_secs(5);
         assert_eq!(r.sample(5, 9000), None);
         assert_eq!(r.sample(180, 11000), None, "抖一下不算");
         assert_eq!(r.sample(200, 11000), Some(8250));
         assert_eq!(r.sample(400, 11000), None, "刚降过，等它生效");
-        let mut q = RateCtl::new(30000, 0, true);
+        let mut q = RateCtl::new(30000, 30000, true);
         q.changed -= Duration::from_secs(5);
         q.sample(5, 100);
         q.sample(300, 100);
         assert_eq!(q.sample(300, 100), None, "画面没在传，降码率没用");
         assert_eq!(RateCtl::new(1200, 9000, false).kbps, 1200);
+        let mut u = RateCtl::new(30000, 0, true);
+        u.sample(3, 7800);
+        u.good_since = Some(Instant::now() - Duration::from_secs(2));
+        assert_eq!(u.sample(3, 7800), Some(12800), "线路空着，快点加");
+        u.good_since = Some(Instant::now() - Duration::from_secs(2));
+        assert_eq!(u.sample(3, 6500), None, "给的都没用完，不加");
+        assert_eq!(RateCtl::new(1200, 0, false).kbps, 1200);
+        assert_eq!(RateCtl::new(30000, 0, true).kbps, 8000, "没连过的内网不一上来就要满");
+        assert_eq!(RateCtl::new(30000, 21000, true).kbps, 21000);
     }
 
     #[test]

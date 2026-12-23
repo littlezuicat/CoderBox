@@ -11,7 +11,7 @@ import threading
 import time
 
 from majing import APP_VERSION, history, installer
-from majing.core import account, clashfix, devsec, ffsetup, gpumon, hostcheck, media, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
+from majing.core import account, clashfix, devsec, ffsetup, fswatch, gpumon, hostcheck, media, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -98,6 +98,7 @@ class Api:
         pyls.emit = self._emit
         pyls.missing = lambda alias: self._thread(self._auto_pyls, alias, True)
         pylsetup.on_ready = pyls.ready
+        sshagent.on_change = lambda alias, files, gone: self._emit("fs:chg", {"alias": alias, "files": files, "gone": gone})
         sshagent.on_sub = lambda alias, dirs: self._emit("fs:sub", {"alias": alias, "dirs": dirs})
         sshpool.on_route = lambda alias, info: self._emit("ssh:route", {"alias": alias, **info})       # 长连接自动换到优先级更高的地址
         sshpool.on_sftp_progress = lambda alias, info: self._emit("sftp:progress", {"alias": alias, **info})  # SFTP 自动配置/重连进度
@@ -2245,8 +2246,14 @@ class Api:
     def ssh_restore(self, alias, pairs):
         return sshhosts.fs_restore(alias, pairs)
 
-    def ssh_mv(self, alias, parent, names, dest):
-        return sshhosts.fs_move(alias, parent, names, dest)
+    def ssh_move(self, alias, paths, dest):
+        """移到 dest 里。返回 {ok, count, pairs, dirs: {目录: 现在的内容}, error?}，移了一半出错也带着 pairs 和 dirs。"""
+        return sshhosts.fs_move_to(alias, paths, dest)
+
+    def ssh_watch(self, alias, dirs=None, files=None):
+        """盯着这些文件夹和文件（隔 20 秒报一次到，不报就停）。有变化推 fs:sub / fs:chg {alias, files: [[路径, mtime, 大小]], gone}。"""
+        fswatch.watch(alias, dirs, files)
+        return {"ok": True}
 
     def ssh_cp(self, alias, parent, names, dest):
         return sshhosts.fs_copy(alias, parent, names, dest)

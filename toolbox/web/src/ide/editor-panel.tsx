@@ -41,6 +41,7 @@ type F = {
   saving?: boolean
   saveErr?: string
   saveAsk?: 'conflict' | 'unencodable'      // 保存被拦下来，等用户选：服务器上的文件被改过 / 原编码存不下新字符
+  mtime?: number              // 上次读到或存下时，服务器上的修改时间
   rev?: string                // 打开（或上次保存）时的版本号，保存时拿去和服务器上的核对
   error?: string
   why?: string                // 打不开的原因：big 太大、bin 不是文本、view 预览不了（都还能下载）；空 = 没读到
@@ -120,7 +121,7 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
     try { r = await api.ssh_write_file(alias, path, text, f.enc, force ? '' : f.rev || '') } catch (e) { r = { ok: false, error: String(e) } }
     f.saving = false
     if (!r.ok) { f.saveErr = r.error || '保存失败'; f.saveAsk = r.conflict ? 'conflict' : r.unencodable ? 'unencodable' : undefined; bump(); say(f.saveErr!); return false }
-    f.saved = ver; f.saveErr = ''; f.rev = r.rev; syncTabs(); bump(); say(`已保存 ${base(path)}`)
+    f.saved = ver; f.saveErr = ''; f.rev = r.rev; f.mtime = r.mtime; syncTabs(); bump(); say(`已保存 ${base(path)}`)
     if (isCacheable(base(path))) putCached(alias, path, { text, enc: f.enc, size: text.length, mtime: r.mtime ?? 0, rev: r.rev })
     if (files.current.get(path) === f && f.model.getAlternativeVersionId() !== f.saved) { f.timer = window.setTimeout(() => saveFile(path), 600) }      // 保存的过程中又改了
     return true
@@ -132,10 +133,47 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
     if (files.current.get(path) !== f) return
     if (!r?.ok) { f.saveErr = r?.error || '读取失败'; bump(); return }
     f.applying = true; f.model.pushEditOperations([], [{ range: f.model.getFullModelRange(), text: r.text }], () => null); f.applying = false
-    f.saved = f.model.getAlternativeVersionId(); f.enc = r.encoding || f.enc; f.rev = r.rev; f.saveErr = ''; f.saveAsk = undefined
+    f.saved = f.model.getAlternativeVersionId(); f.enc = r.encoding || f.enc; f.rev = r.rev; f.mtime = r.mtime; f.saveErr = ''; f.saveAsk = undefined
     if (isCacheable(base(path))) putCached(alias, path, { text: r.text, enc: f.enc, size: r.size ?? r.text.length, mtime: r.mtime ?? 0, rev: r.rev })
     syncTabs(); bump()
   }
+  // 重读服务器上的内容；内容变了而且用户没改过，就换成新的（光标、滚动位置保留）。
+  // 期间用户改过、存过的：保留打开时的版本号，真有冲突会在保存时拦下来
+  const recheck = async (path: string) => {
+    const f = files.current.get(path), rev = f?.rev
+    const r: any = await readRemote(alias, path).catch(() => null)          // 没读到就继续用手上的
+    const same = () => files.current.get(path) === f && f?.model && f.rev === rev && !f.saving && f.model.getAlternativeVersionId() === f.saved
+    if (!r?.ok || typeof r.text !== 'string' || !f || !same()) return
+    f.rev = r.rev; f.mtime = r.mtime
+    if (r.text === f.model.getValue()) return
+    const isCur = curRef.current === path
+    const view = isCur ? ed.current?.saveViewState() : f.view
+    f.applying = true; f.model.setValue(r.text); f.applying = false
+    f.saved = f.model.getAlternativeVersionId(); f.enc = r.encoding || f.enc; syncTabs()
+    if (isCur && view) ed.current?.restoreViewState(view); else f.view = view
+  }
+  // 盯着开着的文件：服务器上变了（训练脚本改写、别处编辑）就跟着更新；自己存的那次不算
+  useEvent('fs:chg', (d: any) => {
+    if (d?.alias !== alias) return
+    for (const [path, mtime] of (d.files || []) as [string, number, number][]) {
+      const f = files.current.get(path)
+      if (!f || f.saving) continue
+      if (f.model) { if (f.mtime !== mtime && f.model.getAlternativeVersionId() === f.saved) void recheck(path) }
+      else if (f.kind === 'image') void loadPreview(alias, path, 'image').then((r) => {
+        if (files.current.get(path) !== f || !('pv' in r)) { if ('pv' in r) freePreview(r.pv); return }
+        const old = f.pv; f.pv = r.pv; bump(); window.setTimeout(() => freePreview(old), 1000)
+      }).catch(() => {})
+    }
+  })
+  const eyes = visible && connected ? tabs.map((t) => t.path).filter((p) => { const f = files.current.get(p); return !!f?.model || f?.kind === 'image' }).join('\n') : ''
+  useEffect(() => {
+    if (!eyes) return
+    const go = () => { if (!document.hidden) void api.ssh_watch(alias, null, eyes.split('\n')).catch(() => {}) }
+    go()
+    const t = window.setInterval(go, 20000)
+    return () => clearInterval(t)
+  }, [alias, eyes])
+  useEffect(() => { if (!eyes) return; return () => { void api.ssh_watch(alias, null, []).catch(() => {}) } }, [alias, !eyes])
   const toUtf8 = (path: string) => { const f = files.current.get(path); if (f) { f.enc = 'utf-8'; saveFile(path) } }
   // 等用户选怎么处理冲突时，自动保存先停下，不然每敲几个字就又弹一次
   const autoSave = (path: string) => { const f = files.current.get(path); if (!f || f.saveAsk) return; window.clearTimeout(f.timer); const p = getPrefs(); if (!p.autoSave) return; f.timer = window.setTimeout(() => saveFile(path), SAVE_DELAY * 1000) }
@@ -232,11 +270,11 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
       })
       return
     }
-    const build = (text: string, encoding: string, rev?: string) => {
+    const build = (text: string, encoding: string, rev?: string, mtime?: number) => {
       dropTemp(alias, path)
       const model = monaco.editor.createModel(text, langOf(path), monaco.Uri.parse(`remote://${alias}${path}`))
       model.updateOptions({ tabSize: 4 })
-      const f: F = { model, kind: 'text', enc: encoding, saved: model.getAlternativeVersionId(), loadId: lid, rev }
+      const f: F = { model, kind: 'text', enc: encoding, saved: model.getAlternativeVersionId(), loadId: lid, rev, mtime }
       model.onDidChangeContent(() => { if (files.current.get(path)?.applying) return; syncTabs(); autoSave(path) })
       files.current.set(path, f)
       if (curRef.current === path) show(path)
@@ -247,21 +285,9 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
     const cached = cacheable ? getCached(alias, path) : undefined
     if (cached) {
       // 小文件有缓存：先用缓存秒开，再悄悄读一遍服务器上的最新内容；内容变了而且用户还没改过，就换成新的（光标、滚动位置保留）
-      build(cached.text, cached.enc, cached.rev)
+      build(cached.text, cached.enc, cached.rev, cached.mtime)
       if (isFresh(alias, path)) return
-      readRemote(alias, path).then((r: any) => {
-        if (!r?.ok || typeof r.text !== 'string') return
-        const cur = files.current.get(path)
-        // 校对期间用户已经改过、或者已经存过：保留打开时的版本号，真有冲突会在保存时拦下来
-        if (!cur?.model || cur.loadId !== lid || cur.rev !== cached.rev || cur.model.getAlternativeVersionId() !== cur.saved) return
-        cur.rev = r.rev
-        if (r.text === cur.model.getValue()) return
-        const isCur = curRef.current === path
-        const view = isCur ? ed.current?.saveViewState() : cur.view
-        cur.applying = true; cur.model.setValue(r.text); cur.applying = false
-        cur.saved = cur.model.getAlternativeVersionId(); cur.enc = r.encoding || cur.enc; syncTabs()
-        if (isCur && view) ed.current?.restoreViewState(view); else cur.view = view
-      }).catch(() => { /* 校对失败就继续用缓存里的 */ })
+      void recheck(path)
       return
     }
     readRemote(alias, path).then((r: any) => {
@@ -273,7 +299,7 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
         bump(); say(msg)
         return
       }
-      build(r.text, r.encoding, r.rev)
+      build(r.text, r.encoding, r.rev, r.mtime)
     }).catch((err: any) => {
       const curEntry = files.current.get(path)
       if (!curEntry || curEntry.loadId !== lid) return
@@ -332,10 +358,10 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <Box sx={{ display: 'flex', flex: '0 0 36px', minWidth: 0, bgcolor: 'background.default', borderBottom: 1, borderColor: 'divider' }}>
+      <Box sx={{ display: 'flex', flex: '0 0 36px', minWidth: 0, bgcolor: 'var(--mj-strip)', borderBottom: 1, borderColor: 'divider' }}>
         <TabStrip tabs={tabs} cur={cur} dark={dark} onShow={show} onClose={(ps) => void closeAll(ps)} />
         {py && (
-          <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', px: 0.6, bgcolor: 'background.default' }}>
+          <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', px: 0.6, bgcolor: 'var(--mj-strip)' }}>
             <Tooltip title={running ? '' : '运行'}><span><IconButton size="small" aria-label="运行" disabled={running} onClick={() => void run(cur)} sx={{ width: 28, height: 28, color: 'success.main' }}>
               {running ? <CircularProgress size={15} color="inherit" /> : <PlayArrowRounded sx={{ fontSize: 22 }} />}
             </IconButton></span></Tooltip>

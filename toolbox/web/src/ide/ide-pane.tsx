@@ -98,17 +98,17 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
   return (
     <Box ref={wrap} sx={{ position: 'absolute', inset: 0, display: active ? 'flex' : 'none', minHeight: 0 }}>
       {!exOpen && (
-        <Box sx={{ flex: '0 0 40px', minWidth: 0, borderRight: 1, borderColor: 'divider', bgcolor: 'background.paper', display: 'flex', flexDirection: 'column', alignItems: 'center', pt: 0.6 }}>
+        <Box sx={{ flex: '0 0 40px', minWidth: 0, borderRight: 1, borderColor: 'divider', bgcolor: 'var(--mj-side)', display: 'flex', flexDirection: 'column', alignItems: 'center', pt: 0.6 }}>
           <PanelToggleButton open={false} onClick={() => setExOpen(true)} label="文件栏" placement="right" />
         </Box>
       )}
-      <Box sx={{ flex: `0 0 ${exW}px`, minWidth: 0, borderRight: 0, bgcolor: 'background.paper', display: exOpen ? 'block' : 'none' }}>
+      <Box sx={{ flex: `0 0 ${exW}px`, minWidth: 0, borderRight: 0, bgcolor: 'var(--mj-side)', display: exOpen ? 'block' : 'none' }}>
         <Box sx={{ height: '100%', display: searching ? 'none' : 'block' }}>
           <Explorer alias={alias} compact={preview} startFolder={startFolder} cloudPath={info?.cloudPath} active={active && exOpen} onOpen={openAt} onSearch={preview ? undefined : openSearch} onTerm={(d) => { setDockOpen(true); setTermReq({ dir: d, n: ++nt.current }) }} onResult={(ok, conn, err) => onResult?.(alias, ok, conn, err)} />
         </Box>
         {searching > 0 && <SearchPanel alias={alias} dark={dark} focusKey={searching} onOpen={openAt} onClose={() => setSearching(0)} />}
       </Box>
-      <Splitter dir="v" onDragTotal={(_t, _stop, abs) => exDrag(abs)} />
+      <Box sx={{ display: 'flex', bgcolor: exOpen ? 'var(--mj-side)' : 'transparent' }}><Splitter dir="v" onDragTotal={(_t, _stop, abs) => exDrag(abs)} /></Box>
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' }}>
         <Box sx={{ flex: 1, minHeight: 80, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
           <ErrorBoundary name="编辑器"><Suspense fallback={<Box sx={{ p: 3, display: 'flex', gap: 1, alignItems: 'center', color: 'text.secondary' }}><CircularProgress size={16} />正在加载编辑器…</Box>}>

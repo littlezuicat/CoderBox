@@ -3,11 +3,13 @@
 
 SFTP 列一次目录要来回 4～6 趟（定位、打开、读、再读到空、关闭），跨公网每趟几十毫秒，加起来就是半秒。VS Code 的做法是在服务器上
 常驻一个服务，一趟就拿到结果。这里照这个思路：SSH 连上后在同一条连接里跑一小段 Python（代码随命令带过去，不落盘、不装东西），
-连接一断它自己退出。只读：只会列目录、读文件、找模块文件，写文件仍然走 SFTP。没有 python3、Windows、起不来的，一律退回 SFTP。
+连接一断它自己退出。会列目录、读文件、找模块文件、盯着打开的文件夹有没有变化，以及改名移动（不覆盖同名的）；写文件内容仍然走 SFTP。
+没有 python3、Windows、起不来的，一律退回 SFTP。
 """
 import base64
 import json
 import logging
+import re
 import struct
 import threading
 import time
@@ -20,7 +22,7 @@ _MAGIC = b"\x00MJFS1\n"
 
 # 在服务器上跑的部分。要兼容 Python 3.5
 REMOTE = r'''
-import json, os, stat, struct, sys, threading, time
+import errno, json, os, stat, struct, sys, threading, time
 I, O, L, S = sys.stdin.buffer, sys.stdout.buffer, threading.Lock(), threading.Semaphore(8)
 SKIP = {"node_modules", ".git", "__pycache__", ".cache", ".venv", "venv", ".npm", ".conda", "site-packages"}
 def send(h, b=b""):
@@ -28,8 +30,16 @@ def send(h, b=b""):
     with L:
         O.write(struct.pack(">II", len(d), len(b)) + d + b)
         O.flush()
+SEEN, W = {}, {"d": [], "f": [], "t": 0}
+def mt(p):
+    try:
+        s = os.stat(p)
+        return (getattr(s, "st_mtime_ns", s.st_mtime), s.st_size, s.st_ino, int(s.st_mtime))
+    except OSError:
+        return None
 def ls(p):
     r = []
+    SEEN[p] = mt(p)
     for e in os.scandir(p):
         try:
             s = e.stat(follow_symlinks=False)
@@ -49,6 +59,68 @@ def find(roots, parts):
         for f in (b + ".py", os.path.join(b, "__init__.py"), b + ".pyi"):
             if os.path.isfile(f):
                 return f
+def free(p):
+    if not os.path.lexists(p):
+        return p
+    b, x = (p, "") if os.path.isdir(p) else os.path.splitext(p)
+    if os.path.splitext(b)[1].lower() == ".tar":
+        b, x = b[:-4], b[-4:] + x
+    k = 2
+    while os.path.lexists("%s (%d)%s" % (b, k, x)):
+        k += 1
+    return "%s (%d)%s" % (b, k, x)
+def move(ps, d):
+    done, err = [], None
+    for p in ps:
+        try:
+            if os.path.dirname(p) == d:
+                continue
+            os.lstat(p)
+            t = free(os.path.join(d, os.path.basename(p)))
+            os.rename(p, t)
+            done.append([p, t])
+        except OSError as x:
+            err = err or [{errno.EXDEV: "dev", errno.EACCES: "perm", errno.EPERM: "perm", errno.ENOENT: "none"}.get(x.errno, "other"), os.path.basename(p), str(x)[:200]]
+    m = {}
+    for x in set([d] + [os.path.dirname(p) for p in ps]):
+        try:
+            m[x] = ls(x)
+        except OSError:
+            pass
+    return {"pairs": done, "err1": err, "dirs": m}
+def watch():
+    files, slow = {}, {}
+    while True:
+        time.sleep(1)
+        now = time.time()
+        if now - W["t"] > 60:
+            continue
+        for d in W["d"]:
+            a, b = SEEN.get(d), mt(d)
+            if a == b and d in SEEN:
+                continue
+            n, g = slow.get(d, (0, 1))
+            if now < n:
+                continue
+            if b is None:
+                SEEN[d] = None
+                send({"i": 0, "gone": [d]})
+                continue
+            slow[d] = (now + g, min(8, g * 2) if now - n < 3 else 1)
+            try:
+                send({"i": 0, "sub": {d: ls(d)}})
+            except OSError:
+                pass
+        c = []
+        for f in W["f"]:
+            b = mt(f)
+            if b and f in files and files[f] != b:
+                c.append([f, b[3], b[1]])
+            files[f] = b or files.get(f)
+        if c:
+            send({"i": 0, "chg": c})
+        for f in [f for f in files if f not in W["f"]]:
+            del files[f]
 def do(q):
     i, p = q["i"], q.get("p")
     try:
@@ -79,6 +151,13 @@ def do(q):
             with open(p, "rb") as f:
                 b = f.read(q["max"] + 1)
             send({"i": i, "size": s.st_size, "mtime": int(s.st_mtime)}, b)
+        elif q["op"] == "mv":
+            h = move(q["ps"], q["d"])
+            h["i"] = i
+            send(h)
+        elif q["op"] == "watch":
+            W.update(d=q["ds"], f=q["fs"], t=time.time())
+            send({"i": i})
         elif q["op"] == "find":
             send({"i": i, "path": find(q["roots"], q["parts"])})
     except PermissionError:
@@ -92,6 +171,7 @@ def go(q):
         do(q)
 O.write(b"\0MJFS1\n")
 O.flush()
+threading.Thread(target=watch, daemon=True).start()
 for line in iter(I.readline, b""):
     threading.Thread(target=go, args=(json.loads(line.decode()),), daemon=True).start()
 os._exit(0)
@@ -106,10 +186,11 @@ def command():
 class Agent:
     """一条 SSH 连接上的小助手。call() 可以多线程同时用，应答按编号对上。"""
 
-    def __init__(self, transport, on_sub=None):
+    def __init__(self, transport, on_sub=None, on_change=None):
         self.ready = threading.Event()
         self.dead = False
         self.on_sub = on_sub
+        self.on_change = on_change
         self._n = 0
         self._wait = {}
         self._lock = threading.Lock()
@@ -149,6 +230,10 @@ class Agent:
                 if h.get("sub") is not None:
                     if self.on_sub:
                         self.on_sub(h["sub"])
+                    continue
+                if not h.get("i"):
+                    if self.on_change:
+                        self.on_change(h.get("chg") or [], h.get("gone") or [])
                     continue
                 with self._lock:
                     w = self._wait.pop(h.get("i"), None)
@@ -194,7 +279,8 @@ class Agent:
         return (w[1], w[2]) if len(w) > 1 else None
 
 
-on_sub = None               # 回调 (alias, {目录: 条目})：列目录时顺带读好的下一层（api 里设置）
+on_sub = None               # 回调 (alias, {目录: 条目})：列目录时顺带读好的下一层、盯着的文件夹有变化（api 里设置）
+on_change = None            # 回调 (alias, [[文件, mtime, 大小]], [没了的文件夹])
 _LOCK = threading.Lock()
 
 
@@ -214,7 +300,8 @@ def start(alias, client, is_windows):
                 client.__dict__["_tb_agent_tries"] = 9
                 return
             t0 = time.time()
-            a = Agent(client.get_transport(), lambda m: on_sub and on_sub(alias, {k: entries(v) for k, v in m.items()}))
+            a = Agent(client.get_transport(), lambda m: on_sub and on_sub(alias, {k: entries(v) for k, v in m.items()}),
+                      lambda f, g: on_change and on_change(alias, f, g))
             client.__dict__["_tb_agent"] = a
             if a.ready.wait(20):
                 log.info("%s 的文件小助手已就绪（%.1f 秒）", alias, time.time() - t0)
@@ -236,9 +323,14 @@ def of(client):
     return a if t is not None and t.is_active() else None
 
 
+SAVE_TMP = re.compile(r"^\..*\.mj-[0-9a-f]{8}\.tmp$|^\.mj-up\.\w+$")          # 保存、上传途中的临时文件，一闪而过，不显示
+
+
 def entries(rows):
     out = []
     for name, is_dir, size, mtime, link in rows:
+        if SAVE_TMP.match(name):
+            continue
         e = {"name": name, "dir": bool(is_dir), "size": size, "mtime": mtime}
         if link:
             e["link"] = True

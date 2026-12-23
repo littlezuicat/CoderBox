@@ -92,6 +92,7 @@ class AgentTest(unittest.TestCase):
 
     def test_death_does_not_hang(self):
         self.ch.p.kill()
+        self.ch.p.wait(5)
         t = time.time()
         self.assertIsNone(self.a.call("ls", p=self.d))
         self.assertLess(time.time() - t, 5)

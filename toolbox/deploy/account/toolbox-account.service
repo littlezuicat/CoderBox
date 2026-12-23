@@ -1,0 +1,39 @@
+# /etc/systemd/system/toolbox-account.service —— 工具箱账号服务（www.zuicat.cn/toolbox/api/account/）
+[Unit]
+Description=Majing Toolbox account service
+After=network-online.target coderland.service phone-gateway.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=toolbox-account
+StateDirectoryMode=0700
+Environment=PYTHONUNBUFFERED=1 LISTEN_HOST=127.0.0.1 LISTEN_PORT=8796 DATA_DIR=/var/lib/toolbox-account
+# 码境的发信账号、短信网关的密钥都是现成的，直接借用。internal.env 里是和码境约定的 CODERLAND_TOOLBOX_SECRET，oauth.env 里是 GITHUB_* / GOOGLE_*
+EnvironmentFile=/etc/coderland/smtp.env
+EnvironmentFile=/etc/phone-gateway/gateway.env
+EnvironmentFile=/etc/toolbox-account/internal.env
+EnvironmentFile=-/etc/toolbox-account/oauth.env
+# 短信网关的 socket 只有 zuicat 组能连
+SupplementaryGroups=zuicat
+ExecStart=/usr/bin/python3 -I -u /opt/toolbox-account/account_server.py
+Restart=always
+RestartSec=3
+MemoryMax=256M
+TasksMax=256
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

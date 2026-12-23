@@ -2892,17 +2892,34 @@ class Api:
         """对主机列表里任意一台带有图形桌面环境的已授权主机一键打开内置远程桌面。"""
         quiet = bool(reconnect)
         try:
-            return sshhosts.open_remote_desktop(
+            return self._follow_viewer(alias, sshhosts.open_remote_desktop(
                 alias,
                 bool(force_relay),
                 on_progress=None if quiet else (lambda pct, text: self._emit("rdesk:progress", {"alias": alias, "pct": pct, "text": text, "done": False})),
                 reconnect=quiet,
-            )
+            ))
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": "打开远程桌面失败：%s" % e}
         finally:
             if not quiet:
                 self._emit("rdesk:progress", {"alias": alias, "pct": 100, "text": "", "done": True})
+
+    def _follow_viewer(self, alias, r):
+        """画面开在原版窗口里时，窗口一关就告诉界面。"""
+        s = rdesk.viewer_session(alias) if r and r.get("native") else None
+        if s is not None:
+            def run():
+                code = s.wait()
+                if rdesk.viewer_session(alias) is None:      # 关了又马上重开的，别把新的标成断开
+                    rdesk.close_embedded_client(alias)
+                    self._emit("rdesk:win-closed", {"alias": alias, "failed": bool(code), "by_peer": s.by_peer})
+            threading.Thread(target=run, daemon=True).start()
+        return r
+
+    def rdesk_show(self, alias):
+        """把这台主机的原版远控窗口拿到最前面。"""
+        s = rdesk.viewer_session(alias)
+        return {"ok": bool(s and s.show())}
 
     def _rdesk_win_hwnds(self):
         with self._rdesk_win_lock:
@@ -3327,10 +3344,10 @@ class Api:
     def rdesk_setup(self, alias):
         """在远程 Windows 主机上自动安装或更新最新版码境工具箱、在桌面会话静默启动并打开远程桌面。"""
         try:
-            return sshhosts.setup_remote_desktop(
+            return self._follow_viewer(alias, sshhosts.setup_remote_desktop(
                 alias,
                 on_progress=lambda pct, text: self._emit("rdesk:setup", {"alias": alias, "pct": pct, "text": text}),
-            )
+            ))
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": "自动安装/更新失败：%s" % e}
 

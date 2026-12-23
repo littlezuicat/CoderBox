@@ -243,6 +243,25 @@ def _desk_via(alias, bridge, lan_ips, port):
     return False
 
 
+def _keep_bridge(alias, bridge, again, lan_ips, port):
+    """画面开在原版窗口里：它掉线会自己重连，这时让对方也重新连回来（对方那头的备用连接只留一分半）。"""
+    from majing.core import rdesk
+    s = rdesk.viewer_session(alias)
+    if s is None:
+        return
+
+    def redial():
+        for i in range(2):
+            try:
+                again(exec_client(alias))
+                break
+            except Exception as e:                           # noqa: BLE001
+                log.info("重新接 %s 的桌面，第 %d 次没成：%s", alias, i + 1, e)
+                drop_exec(alias)                             # 断网后留下的旧连接，换一条再试
+        _lan_way(alias, bridge, lan_ips, port)
+    bridge.redial, bridge.viewer = redial, s
+
+
 def _lan_way(alias, bridge, lan_ips, port, wait=1.5):
     """内网的路：等对方连回来；0.3 秒还没到就同时去借别的主机转，谁先通用谁（以前先干等 1.5 秒，622 每次都白等）。"""
     if bridge.wait_ready(0.3):
@@ -1020,6 +1039,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
+                    _keep_bridge(alias, bridge, lambda c2: _run(c2, cmd, timeout=20), d.get("lan_ips"), d.get("direct_port") or rdesk.DIRECT_PORT)
                 if not r.get("ok"):
                     return r
                 _prog(100, "远程桌面已启动")
@@ -1147,6 +1167,8 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
+                    _keep_bridge(alias, bridge, lambda c2: ((_try_win_agent_fast_prep(c2, alias, body_bytes, want_ver) or {}).get("rev_started")
+                                                                  or _spawn_win_rev_fallback(c2, my_lan_ips, bridge.lan_port, bridge.token, dport)), lan_list, dport)
                 if not r.get("ok"):
                     return r
                 _prog(100, "远程桌面已启动")
@@ -1262,6 +1284,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     )
                     if r.get("ok") and rev_target and r.get("target") == rev_target:
                         used_bridge = True
+                        _keep_bridge(alias, bridge, lambda c2: _run(c2, mac_rpc_cmd, timeout=20), lan_list, dport)
                     if not r.get("ok"):
                         return r
                     _prog(100, "远程桌面已启动")
@@ -1303,6 +1326,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     )
                     if r.get("ok") and rev_target and r.get("target") == rev_target:
                         used_bridge = True
+                        _keep_bridge(alias, bridge, lambda c2: _run(c2, rev_cmd, timeout=5), lan_ips, rdesk.DIRECT_PORT)
                     if not r.get("ok"):
                         return r
                     _prog(100, "远程桌面已启动")
@@ -1380,6 +1404,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
+                    _keep_bridge(alias, bridge, lambda c2: _run(c2, rev_snippet, timeout=5), lan_ips, rdesk.DIRECT_PORT)
                 if not r.get("ok"):
                     return r
                 _prog(100, "远程桌面已启动")

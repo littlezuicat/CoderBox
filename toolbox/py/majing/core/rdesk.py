@@ -31,6 +31,8 @@ import threading
 import time
 import urllib.request
 
+from . import rdesk_viewer
+
 log = logging.getLogger("majing.rdesk")
 
 SERVER_DOMAIN = os.environ.get("MAJING_RDESK_DOMAIN") or "todesk.zuicat.cn"
@@ -42,6 +44,7 @@ AGENT_VERSION = "1.1.2"
 DIRECT_PORT = 21118
 RELAY_PORT = 21117
 REND_PORT = 21116
+VIEWER_IDLE = 10.0      # 原版客户端看着时，对方这么多秒没动静就断开让它重连
 
 
 def _mac_arch_dmg():
@@ -581,6 +584,13 @@ def check_remote_outbound_doc(doc, my_ident=None):
         if smid and smid in my_chain:
             return {"ok": False, "loopback": True, "error": "不允许回环控制：当前存在循环远程桌面控制链（SSH 仍可正常使用）"}
     return None
+
+
+def viewer_session(session_key):
+    """这台主机开着的原版远控窗口；没开就是 None。"""
+    with _LOCK:
+        p = _EMBED_PROCS.get(str(session_key or ""))
+    return p if isinstance(p, rdesk_viewer.ViewerSession) and p.poll() is None else None
 
 
 def close_all_embedded():
@@ -1528,18 +1538,25 @@ def _set_tcp_fast(sock):
             pass
 
 
-def _splice_pair(a, b, on_done=None):
-    """双向零拷贝感 TCP 转发（64KB 块 + TCP_NODELAY），任一端关闭（或 a 设了超时、到点没动静）就两头一起收尾。"""
+def _splice_pair(a, b, on_done=None, on_hangup=None):
+    """双向零拷贝感 TCP 转发（64KB 块 + TCP_NODELAY），任一端关闭（或 a 设了超时、到点没动静）就两头一起收尾。
+    a 是原版客户端时也要正常关：给它 RST 的话它弹一个要人选的框（10054，再试 / 中继连接），不会自己重连。
+    on_hangup：b 先干净地挂断时叫一声（对方点了断开；断网是超时或报错，不算）。"""
+    ended = []
+
     def _pipe(src, dst):
         try:
             while True:
                 data = src.recv(65536)
                 if not data:
+                    if src is b and not ended and on_hangup:
+                        on_hangup()
                     break
                 dst.sendall(data)
         except OSError:
             pass
         finally:
+            ended.append(src)
             for s in (src, dst):
                 try:
                     s.shutdown(socket.SHUT_RDWR)
@@ -1590,6 +1607,9 @@ class RevBridge:
         self._active = 0
         self._ever_used = False
         self._last_ts = time.time()
+        self.viewer = None       # 用原版客户端看时是它的 ViewerSession：窗口开着桥就不收
+        self.redial = None       # 让对方重新连回来；原版客户端掉线后自己重连，得有人给它接线
+        self._redialing = False
 
         self.lan_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.lan_sock.bind(("0.0.0.0", 0))
@@ -1694,11 +1714,17 @@ class RevBridge:
             rsock = self._ready.get_nowait()
         except queue.Empty:
             pass
-        deadline = time.time() + 5.0
+        deadline = time.time() + (15.0 if self.redial else 5.0)
         while rsock is None and not self.closed and time.time() < deadline:
             try:
-                cand = self._standby.get(timeout=0.5)
+                rsock = self._ready.get_nowait()
+                break
             except queue.Empty:
+                pass
+            try:
+                cand = self._standby.get(timeout=0.3)
+            except queue.Empty:
+                self._ask_redial()
                 continue
             try:
                 cand.sendall(b"\x01")
@@ -1725,7 +1751,35 @@ class RevBridge:
                 self._active = max(0, self._active - 1)
                 self._last_ts = time.time()
 
-        _splice_pair(lsock, rsock, on_done=_done)
+        if self.viewer is not None:                          # 对方每秒都有心跳；一直没动静就是网断了，原版客户端自己不会发现，画面会一直定住
+            rsock.settimeout(VIEWER_IDLE)
+        _splice_pair(lsock, rsock, on_done=_done, on_hangup=self._hangup if self.viewer is not None else None)
+
+    def _hangup(self):
+        """对方点了断开：原版客户端会自己重连，不收掉的话对方的断开等于没用。"""
+        if self.closed or self.viewer.poll() is not None:
+            return
+        log.info("对方断开了远控，关掉窗口：%s", self.target)
+        self.viewer.by_peer = True
+        self.close()
+        self.viewer.terminate()
+
+    def _ask_redial(self):
+        with self._lock:
+            if self._redialing or not self.redial:
+                return
+            self._redialing = True
+
+        def run():
+            try:
+                self.ready_ev.clear()
+                self.redial()
+            except Exception as e:                           # noqa: BLE001
+                log.info("让对方重新连回来没成：%s", e)
+            finally:
+                time.sleep(1.0)
+                self._redialing = False
+        threading.Thread(target=run, daemon=True).start()
 
     def _reaper(self):
         while not self.closed:
@@ -1734,6 +1788,11 @@ class RevBridge:
                 idle = time.time() - self._last_ts
                 active = self._active
                 ever = self._ever_used
+            if self.viewer is not None:
+                if self.viewer.poll() is not None:
+                    self.close()
+                    return
+                continue
             if active == 0 and ((ever and idle > 90) or (not ever and idle > 45)):
                 self.close()
                 return
@@ -2667,7 +2726,8 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
             except Exception:                                # noqa: BLE001
                 pass
 
-    core_exe = embedded_core_exe()
+    native = rdesk_viewer.enabled() and bool(bundled_installer() or os.path.isfile(_unpacked_exe()))
+    core_exe = "" if native else embedded_core_exe()
     if core_exe:
         _emit(78, "正在检测本机网络环境…")
     else:
@@ -2687,7 +2747,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     peer_ip = ""
 
     # 1) 优先正向局域网直连探测（同网段直接连对端 :21118，0 消耗 jing 带宽；已有反向内网桥时限时 120ms 并行探测）
-    if not force_relay and lan_ips:
+    if not force_relay and lan_ips and not (native and rev_target):      # 原版窗口优先走桥：断网和对方断开都靠它分辨
         _emit(83, "正在探测局域网直连…")
         lan_hit = _probe_lan_direct(lan_ips, direct_port, probe["tun_ifs"], timeout=(0.12 if rev_target else 0.25))
         if lan_hit:
@@ -2798,7 +2858,20 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
             "tun_bypassed": bypassed,
         }
 
+    skey = str(session_key or target)
+    label = str((target_meta or {}).get("alias") or skey)
+    try:                                                     # 窗口标题用备注名，和左边主机列表一致
+        from . import sshconf
+        label = str((sshconf._load_host_meta().get("remarks") or {}).get(label) or label)
+    except Exception:                                        # noqa: BLE001
+        pass
     _prepare_peer_prefs(target, force_relay=bool(force_relay))
+    if native:
+        close_embedded_client(skey)
+        try:
+            rdesk_viewer.write_prefs(_cfg_dir(), target, label, mode == "lan")
+        except OSError as e:
+            log.warning("写原版远控窗口的设置失败：%s", e)
     _emit(95, "正在打开远程桌面窗口（%s）…" % mode_zh)
 
     argv = [exe, "--connect", target]
@@ -2816,8 +2889,18 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     else:
         pop_kw["start_new_session"] = True
     subprocess.Popen(argv, **pop_kw)
+    if native:
+        with _LOCK:
+            _EMBED_PROCS[skey] = rdesk_viewer.ViewerSession(exe, target, label)
+        rec = dict(target_meta or {})
+        rec.setdefault("alias", skey)
+        rec.setdefault("rd_id", rd_id)
+        rec["lan_ips"] = list(dict.fromkeys(list(rec.get("lan_ips") or []) + list(lan_ips or []) + ([peer_ip] if peer_ip else [])))
+        rec["public_ip"] = rec.get("public_ip") or public_ip
+        register_outbound(skey, rec)
     return {
         "ok": True,
+        "native": native,
         "target": target,
         "mode": mode,
         "peer_ip": peer_ip,

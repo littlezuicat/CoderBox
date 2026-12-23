@@ -139,8 +139,8 @@ export interface Api {
   /** 主控连接共享设备（coderland -ssh <ID或用户名>）：校验码境登录 → 请求对方点击允许（或并行密码直连）→ 保存备注 → 自动配置密钥。 */
   ssh_connect_share(code: any, alias?: string, password?: string): Promise<any>
   ssh_cp(alias: any, parent: any, names: any, dest: any): Promise<any>
-  /** 读一次训练记下的全部数值；more=True 表示还没读完，接着再调；rev 没变只回 same。only = 放大看的那个指标。 */
-  ssh_curve_read(alias: any, path: any, rev?: string, points?: number, only?: any): Promise<any>
+  /** 读一次训练记下的全部数值；more=True 表示还没读完，接着再调；rev 没变只回 same。view = 横轴、分多少段、只要哪个指标、放大的范围。 */
+  ssh_curve_read(alias: any, path: any, rev?: string, view?: any): Promise<any>
   /** 「曲线」里能选的训练：正在跑的，加上打开的文件夹里找到的 W&B 本地记录。只读。 */
   ssh_curve_runs(alias: any, root?: string): Promise<any>
   ssh_delete(alias: any): Promise<any>

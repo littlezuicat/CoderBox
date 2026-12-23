@@ -361,25 +361,33 @@ export const mock: any = {
     const now = Date.now() / 1000, mk = (id: string, name: string, started: string, live = false) => ({ path: `/home/demo/projects/llm-train/wandb/offline-run-${started.replace(/[-:]/g, '').replace(' ', '_')}00-${id}/run-${id}.wandb`, id, name, dir: '/home/demo/projects/llm-train/wandb', started, mtime: now - (live ? 20 : 90000), size: 9e6, live })
     return { ok: true, runs: alias === 'nas' ? [] : [mk('a1b2c3', 'llama-lora-r16', '2026-12-23 08:10', true), mk('d4e5f6', 'llama-lora-r8', '2026-12-21 21:35'), mk('x7y8z9', 'baseline', '2026-12-20 10:02')] }
   },
-  ssh_curve_read: async (_a: string, path: string, rev = '', points = 500, only: string | null = null) => {
-    await sleep(350)
-    const live = path.includes('a1b2c3'), t0 = ((window as any).__curve0 ??= Date.now()), first = !rev && !only && live && !(window as any).__curveSeen
-    const N = live ? (first ? 700 : 1800 + Math.floor((Date.now() - t0) / 1000) * 2) : 4000
-    if (first) (window as any).__curveSeen = true
-    const seed = path.length + path.charCodeAt(path.length - 8)
+  ssh_curve_read: async (_a: string, path: string, rev = '', view: any = {}) => {
+    await sleep(view.cached ? 80 : 350)
+    const { axis = 'auto', points = 300, only, lo, hi } = view, W = window as any
+    const live = path.includes('a1b2c3'), t0 = (W.__curve0 ??= Date.now()), first = !rev && !view.cached && live && !W.__curveSeen
+    const N = live ? (first ? 700 : 1800 + Math.floor((Date.now() - t0) / 1000) * 2) : 4000, now = `${N}:${axis}`
+    if (first) W.__curveSeen = true
+    const seed = path.length + path.charCodeAt(path.length - 8), epoch = (i: number) => +(i / 180).toFixed(3)
     const rnd = (i: number, k: number) => { const v = Math.sin(i * 12.9898 + k * 78.233 + seed) * 43758.5453; return v - Math.floor(v) - 0.5 }
     const make = (key: string, every: number, f: (i: number, k: number) => number, k: number, bad = 0) => {
-      const all: number[] = []; for (let i = every; i <= N; i += every) all.push(i)
-      const keep = all.length <= points ? all : all.filter((_, j) => j % Math.ceil(all.length / points) === 0 || j === all.length - 1)
-      const y = keep.map((i) => +f(i, k).toPrecision(6))
-      return { key, x: keep, t: keep.map((i) => i * 7.3), y, n: all.length, min: Math.min(...y), max: Math.max(...y), bad, bad_step: bad ? 1210 : null }
+      const ax = axis === 'auto' ? (key.startsWith('val') ? 'epoch' : 'step') : axis === key ? 'step' : axis
+      let pts: [number, number][] = []
+      for (let i = every; i <= N; i += every) pts.push([ax === 'step' ? i : ax === 'epoch' ? epoch(i) : i * 7.3 + (ax === 'wall' ? Math.floor(t0 / 1000) - 14000 : 0), +f(i, k).toPrecision(6)])
+      const ys = pts.map((p) => p[1]), info = { key, axis: ax, n: ys.length, min: Math.min(...ys), max: Math.max(...ys), bad, bad_step: bad ? 1210 : null }
+      if (lo != null) pts = pts.filter((p) => p[0] >= lo && p[0] <= hi)
+      if (pts.length <= 1000) return { ...info, x: pts.map((p) => p[0]), y: pts.map((p) => p[1]) }
+      const out: number[][] = [], w = (pts[pts.length - 1][0] - pts[0][0]) / points; let at = -1
+      for (const [x, y] of pts) { const b = Math.min(points - 1, Math.floor((x - pts[0][0]) / w)); if (b !== at) { out.push([x, y, y, y]); at = b } else { const t = out[out.length - 1]; t[0] = x; t[1] = y; t[2] = Math.min(t[2], y); t[3] = Math.max(t[3], y) } }
+      return { ...info, x: out.map((t) => t[0]), y: out.map((t) => t[1]), lo: out.map((t) => t[2]), hi: out.map((t) => t[3]) }
     }
     const loss = (a: number, b: number) => (i: number, k: number) => a * Math.exp(-i / 500) + b + rnd(i, k) * 0.35 * (0.3 + Math.exp(-i / 700))
     const psnr = (top: number) => (i: number, k: number) => top - 9 * Math.exp(-i / 600) + rnd(i, k) * 0.5
+    const base = { ok: true, rev: now, more: first, got: first ? 3.4e6 : 9e6, size: 9e6, finished: !live, state: live ? '' : path.includes('x7y8z9') ? 'failed' : 'finished', name: '', note: '', step: N }
+    if (rev === now && !only) return { ...base, same: true }
     const series = [make('train/loss', 1, loss(2.6, 0.42), 1), make('train/pixel_loss', 1, loss(1.1, 0.2), 2), make('train/grad_norm', 1, (i, k) => 1.2 + Math.abs(rnd(i, k)) * (i % 300 < 4 ? 14 : 1.6), 3, 3), make('train/lr', 1, (i) => 3e-4 * (i < 200 ? i / 200 : 0.5 + 0.5 * Math.cos((i / 5000) * Math.PI)), 4),
       make('val/loss', 100, loss(2.4, 0.5), 5), make('val/psnr', 100, psnr(31.4), 6), make('val/ssim', 100, (i, k) => 0.93 - 0.3 * Math.exp(-i / 600) + rnd(i, k) * 0.012, 7),
-      ...['img001', 'img002', 'img010'].map((n, j) => make('val_per_image/psnr_' + n, 100, psnr(28 + j * 2), 8 + j)), make('epoch', 1, (i) => Math.floor(i / 180) + 1, 0), make('samples', 1, (i) => i * 64, 0), make('train/weight_decay', 1, () => 0.01, 0), make('total_epoch', 1, () => 28, 0)]
-    return { ok: true, rev: String(N), more: first, got: first ? 3.4e6 : 9e6, size: 9e6, finished: !live, name: '', note: '', step: N, series: only ? series.filter((s) => s.key === only) : series }
+      ...['img001', 'img002', 'img010'].map((n, j) => make('val_per_image/psnr_' + n, 100, psnr(28 + j * 2), 8 + j)), make('epoch', 1, epoch, 0), make('samples', 1, (i) => i * 64, 0), make('train/weight_decay', 1, () => 0.01, 0), make('total_epoch', 1, () => 28, 0)]
+    return { ...base, axes: ['epoch', 'samples'], series: only ? series.filter((s) => s.key === only) : series }
   },
   ssh_run_line: async (alias: string, path: string) => { await sleep(250); const i = path.lastIndexOf('/'), id = S.envs?.[alias] || '/home/demo/miniconda3/envs/base'; return { ok: true, line: `cd ${path.slice(0, i)} && ${id === 'system' ? '/usr/bin/python3' : id + '/bin/python'} ${path.slice(i + 1)}` } },
   ssh_set_env: async (alias: string, env: string) => { await sleep(80); S.envs = { ...S.envs, [alias]: env }; return { ok: true, cur: env } },

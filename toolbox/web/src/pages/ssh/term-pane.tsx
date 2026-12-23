@@ -11,6 +11,8 @@ import { createPortal } from 'react-dom'
 import { api } from '../../bridge'
 import { rounded } from '../../components/common'
 import { useEvent } from '../../hooks'
+import { atPrompt } from '../../ide/term-idle'
+import { notify } from '../../components/notice'
 import { softMsg, type PaneResult } from './shared'
 
 // ----------------------------------------------------------------------------------- 内嵌命令行（一台主机可以开多个会话）
@@ -29,7 +31,12 @@ const TERM_THEME = {
   },
 }
 
-function TermSession({ alias, visible, onResult, initCd }: { alias: string; visible: boolean; onResult?: PaneResult; initCd?: string }) {
+/** 编辑器点「运行」时用：这个会话能不能接着跑，能就把命令送进去。 */
+type Runner = { idle: () => boolean; run: (line: string) => void }
+export type TermReq = { n: number; dir?: string; run?: string } | null      // dir = 新开一个会话并进这个目录；run = 跑这行命令
+
+function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: { alias: string; visible: boolean; onResult?: PaneResult; initCd?: string; initRun?: string; runners: Map<number, Runner>; k: number }) {
+  const R = useRef({ typed: false, stale: false, last: '', queue: initRun || '' })      // typed 用户敲过字；stale 开着之后又换了环境；last 上次运行的命令；queue 等连上再送
   const box = useRef<HTMLDivElement>(null)
   const S = useRef<{ term?: Terminal; fit?: FitAddon; id: string | null; buf: { id: string; data: string }[]; alive: boolean; started: boolean; lastCols: number; lastRows: number; retry?: { n: number; until: number; timer?: number } }>({ id: null, buf: [], alive: true, started: false, lastCols: 0, lastRows: 0 })
   const [status, setStatus] = useState<'connecting' | 'on' | 'closed' | 'retry'>('connecting')
@@ -48,6 +55,22 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
     r.n++; setStatus('retry'); setMsg(`第 ${r.n} 次重连`)
     r.timer = window.setTimeout(() => { if (S.current.alive && S.current.retry === r) connect(true) }, wait)
   }
+  const send = (line: string) => { const s = S.current; if (!s.id) { R.current.queue = line; return } const clear = R.current.typed || R.current.last ? (/^cd \/d |; & '/.test(line) ? '\x1b' : '\x15') : ''; R.current.queue = ''; R.current.last = line; api.term_input(s.id, clear + line + '\r');      // 提示符上有没敲完的字先清掉
+    s.term?.scrollToBottom(); s.term?.focus() }
+  // 刚开、没动过的会话直接能用；跑过或敲过字的，要停在提示符上才行
+  const idle = () => {
+    const r = R.current, s = S.current, b = s.term?.buffer.active
+    if (r.stale || r.queue || status === 'closed' || status === 'retry') return false
+    if (!r.typed && !r.last) return true
+    if (!s.id || !r.last || !b || b.type !== 'normal') return false
+    const rows: string[] = [], end = b.baseY + b.cursorY
+    for (let i = Math.max(0, end - 3000); i <= end; i++) { const ln = b.getLine(i); if (!ln) continue; const t = ln.translateToString(true); if (ln.isWrapped && rows.length) rows[rows.length - 1] += t; else rows.push(t) }
+    return atPrompt(rows, r.last, rows[rows.length - 1] || '')
+  }
+  runners.set(k, { idle, run: send })
+  useEffect(() => () => { runners.delete(k) }, [])
+  useEvent('env:changed', (d: any) => { if (d?.alias === alias) R.current.stale = true })
+  const quiet = useRef(0)      // 上次收到输出的时间
   const connSeq = useRef(0)
   const connect = async (auto = false) => {
     const s = S.current; const term = s.term!
@@ -68,8 +91,15 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
     }
     if (auto && term.buffer.active.cursorX > 0) term.write('\r\n')
     stopRetry(); s.id = r.id; setStatus('on')
-    s.buf.filter((x) => x.id === r.id).forEach((x) => term.write(x.data)); s.buf = []
+    const early = s.buf.filter((x) => x.id === r.id); early.forEach((x) => term.write(x.data)); s.buf = []
     if (initCd && !/^\/[A-Za-z]:/.test(initCd)) { const dir = initCd; api.term_input(r.id, "cd '" + dir.replace(/'/g, "'\\''") + "' && clear\n") }      // 从文件树“在此打开终端”来的：进到那个目录（Windows 主机暂不处理）
+    if (R.current.queue) {      // 等欢迎语和提示符出完（安静 0.35 秒）再送，不然命令会在前面多回显一遍；最多等 5 秒
+      const id = r.id, t0 = Date.now(); quiet.current = early.length ? t0 : 0
+      const t = window.setInterval(() => {
+        if (!s.alive || s.id !== id) { clearInterval(t); return }
+        if ((quiet.current && Date.now() - quiet.current > 350) || Date.now() - t0 > 5000) { clearInterval(t); if (R.current.queue) send(R.current.queue) }
+      }, 60)
+    }
     term.focus()
   }
   useEffect(() => {
@@ -79,7 +109,7 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
     })
     const fit = new FitAddon(); term.loadAddon(fit); term.open(box.current!)
     S.current.term = term; S.current.fit = fit; S.current.started = false; S.current.lastCols = 0; S.current.lastRows = 0
-    term.onData((d) => { if (S.current.id) api.term_input(S.current.id, d) })
+    term.onData((d) => { if (!/^\x1b(\[[\d;?>]*[cRnIO]|[\]P])/.test(d)) R.current.typed = true; if (S.current.id) api.term_input(S.current.id, d) })
     term.onResize(({ cols, rows }) => {
       const s = S.current
       if (!s.id || (cols === s.lastCols && rows === s.lastRows)) return
@@ -110,7 +140,7 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
 
   // 改了这台主机的密码/地址：没连上的终端马上用新的重新连
   useEvent('host:saved', (d: any) => { const s = S.current; if (d?.alias === alias && s.alive && s.started && !s.id) void connect() })
-  useEvent('term:data', (d: any) => { const s = S.current; if (s.id === d.id) s.term?.write(d.data); else if (!s.id) s.buf.push(d) })
+  useEvent('term:data', (d: any) => { const s = S.current; if (s.id === d.id) { quiet.current = Date.now(); s.term?.write(d.data) } else if (!s.id) s.buf.push(d) })
   useEvent('term:close', (d: any) => {
     const s = S.current
     if (s.id !== d.id) return
@@ -139,17 +169,25 @@ function TermSession({ alias, visible, onResult, initCd }: { alias: string; visi
 }
 
 const MAX_SESSIONS = 8
-export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req }: { alias: string; active: boolean; onResult?: PaneResult; slot?: HTMLElement | null; onEmpty?: () => void; tabsSlot?: HTMLElement | null; req?: { dir: string; n: number } | null }) {
+export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req }: { alias: string; active: boolean; onResult?: PaneResult; slot?: HTMLElement | null; onEmpty?: () => void; tabsSlot?: HTMLElement | null; req?: TermReq }) {
   const [list, setList] = useState<number[]>([1])
   const [cur, setCur] = useState(1)
   const next = useRef(2)
   const cds = useRef<Map<number, string>>(new Map())
   const lastReq = useRef(0)
+  const runs = useRef<Map<number, string>>(new Map())
+  const added = useRef(false)      // 会话清空后点「运行」：已经开了一个，下面别再补一个空的
+  const runners = useRef<Map<number, Runner>>(new Map()).current
   useEffect(() => {
     if (!req || req.n === lastReq.current) return
     lastReq.current = req.n
-    if (list.length >= MAX_SESSIONS) return
-    const k = next.current++; cds.current.set(k, req.dir); setList((l) => [...l, k]); setCur(k)
+    if (req.run) {      // 先用眼前这个，再找别的闲着的，都在忙就另开一个
+      const free = [cur, ...list].find((k) => list.includes(k) && runners.get(k)?.idle())
+      if (free) { setCur(free); runners.get(free)!.run(req.run); return }
+    }
+    if (list.length >= MAX_SESSIONS) { if (req.run) notify(`${MAX_SESSIONS} 个终端会话都在用，关掉一个再运行`); return }
+    added.current = true
+    const k = next.current++; if (req.dir) cds.current.set(k, req.dir); if (req.run) runs.current.set(k, req.run); setList((l) => [...l, k]); setCur(k)
   }, [req])
   const add = () => { if (list.length >= MAX_SESSIONS) return; const k = next.current++; setList((l) => [...l, k]); setCur(k) }
   // 关掉最后一个会话 = 关掉终端并让上层把终端面板收起；再展开时自动开一个新会话
@@ -158,7 +196,7 @@ export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req
     setList(n); if (cur === k && n.length) setCur(n[Math.max(0, i - 1)])
     if (!n.length) onEmpty?.()
   }
-  useEffect(() => { if (active && !list.length) { const k = next.current++; setList([k]); setCur(k) } }, [active, list.length])
+  useEffect(() => { if (list.length) added.current = false; else if (active && !added.current) { const k = next.current++; setList([k]); setCur(k) } }, [active, list.length])
   const addBtn = <Tooltip title={list.length >= MAX_SESSIONS ? `最多 ${MAX_SESSIONS} 个会话` : '新建会话（再开一个命令行）'}><span><IconButton size="small" disabled={list.length >= MAX_SESSIONS} onClick={add}><AddRounded fontSize="small" /></IconButton></span></Tooltip>
   if (slot !== undefined) {
     // 新布局：“+”放在面板右上角，多个会话缩成右侧一列小图标（只有一个会话时不显示这一列）
@@ -169,7 +207,7 @@ export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req
           {addBtn}
         </>, slot)}
         <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
-          {list.map((k) => <TermSession key={k} alias={alias} visible={active && k === cur} onResult={onResult} />)}
+          {list.map((k) => <TermSession key={k} k={k} runners={runners} alias={alias} visible={active && k === cur} onResult={onResult} initRun={runs.current.get(k)} />)}
         </Box>
         {list.length > 1 && (
           <Box sx={{ flex: '0 0 32px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.3, pt: 0.5, overflowY: 'auto' }}>
@@ -198,7 +236,7 @@ export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req
     <Box sx={{ display: active ? 'flex' : 'none', height: '100%', minHeight: 0 }}>
       {tabsSlot && active && createPortal(actions, tabsSlot)}
       <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
-        {list.map((k) => <TermSession key={k} alias={alias} visible={active && k === cur} onResult={onResult} initCd={cds.current.get(k)} />)}
+        {list.map((k) => <TermSession key={k} alias={alias} visible={active && k === cur} onResult={onResult} initCd={cds.current.get(k)} initRun={runs.current.get(k)} k={k} runners={runners} />)}
       </Box>
       <Box sx={{ flex: '0 0 34px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.3, pt: 0.6, overflowY: 'auto' }}>
         {!tabsSlot && actions}

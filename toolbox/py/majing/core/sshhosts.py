@@ -52,7 +52,7 @@ from majing.core.sshfs import (  # noqa: F401
     fs_stat, fs_trash, fs_write_bytes, fs_write_text, upload)
 from majing.core.sshsys import (  # noqa: F401
     CONTAINER_DISK_BYTES, CONTAINER_GPU_DISK_BYTES, _SYS_DARWIN, _SYS_LINUX, _SYS_WIN, _fnum, _num_or, os_brief, sysinfo)
-from majing.core.sshenv import enter_line, env_info, set_env  # noqa: F401
+from majing.core.sshenv import enter_line, env_info, run_line, set_env  # noqa: F401
 from majing.core.sshshare import (  # noqa: F401
     _SHARE_FINISH_LOCK, _SHARE_WAITS, _SHARE_WAIT_LOCK, _query_share_mode, _remove_pub_fallback, cancel_share_connect, cleanup_temp_shares, connect_share, disconnect_temp_share)
 

@@ -27,4 +27,17 @@ assert.ok(ms < 300, `3 万个文件过滤用了 ${ms.toFixed(0)} 毫秒`)
 // 看日志：颜色码去掉，进度条只留最后一次刷新
 const { cleanLog } = await load('src/ide/log-text.ts')
 assert.equal(cleanLog('\x1b[32mepoch 1\x1b[0m\n 10%|#  \r 20%|## \r 30%|###\r\nloss 0.1\r\n'), 'epoch 1\n 30%|###\nloss 0.1\n')
+// 点「运行」时能不能复用上次那个终端：停在提示符上才行
+const { atPrompt } = await load('src/ide/term-idle.ts')
+const cmd = 'cd /w/sr && /mc/bin/python t.py'
+const idle = (p, cur, more = []) => atPrompt([p + cmd, ...more, cur], cmd, cur)
+assert.ok(idle('(sr) root@gpu:~# ', '(sr) root@gpu:/w/sr# '))
+assert.ok(idle('root@gpu:~# ', 'root@gpu:/w/sr# ', ['loss 0.1']))
+assert.ok(idle('➜  ~ ', '➜  sr git:(main) ✗ '))
+assert.ok(atPrompt(['(sr) C:\\Users\\a>x', '(sr) D:\\w>'], 'x', '(sr) D:\\w>'))
+assert.ok(!idle('root@gpu:~# ', ' 12%|#2   | 12/100 [00:01<00:10, 9.1it/s]'))
+assert.ok(!idle('root@gpu:~# ', ''))
+assert.ok(!idle('root@gpu:~# ', '>>> '))
+assert.ok(!idle('root@gpu:~# ', 'root@gpu:~# ' + cmd))
+assert.ok(!atPrompt(['loss 0.1', 'root@gpu:~# '], cmd, 'root@gpu:~# '))
 console.log('全部通过')

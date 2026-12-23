@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """主机检测的节奏：连不上要退避，密码不对要停，有长连接就不新建。"""
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -66,6 +67,21 @@ class CheckTest(unittest.TestCase):
         self.live = mock.Mock(tb_via="key", tb_internal=True, tb_addr={"host": "1.2.3.4", "port": 22})
         self.assertEqual(self.rounds(3600), 0)
         self.assertTrue(hostcheck.check("h", auto=True)["ok"])
+
+    def test_live_moves_to_lan(self):
+        """长连接走着中转、内网又通了：要把长连接换过去；经别的主机借道的内网不算公网，不用反复测。"""
+        self.params["addrs"] = [{"host": "10.0.0.9", "port": 22, "via": "w"}, {"host": "1.2.3.4", "port": 22}]
+        self.live = mock.Mock(tb_via="share", tb_internal=False, tb_addr={"host": "1.2.3.4", "port": 22})
+        self.result = {"ok": True, "via": "key", "ms": 5, "addr": self.params["addrs"][0]}
+        moved = threading.Event()
+
+        def to_lan(a):
+            self.live = mock.Mock(tb_via="key", tb_internal=False, tb_addr=self.params["addrs"][0])
+            moved.set()
+        with mock.patch.object(sshhosts, "far", lambda a: self.live.tb_addr["host"] == "1.2.3.4"), mock.patch.object(sshhosts, "to_lan", to_lan):
+            hostcheck.check("h", auto=True)
+            self.assertTrue(moved.wait(2))
+            self.assertEqual(self.rounds(3600), 0)
 
     def test_live_over_wan_rechecks_for_lan(self):
         self.params["addrs"].append({"host": "192.168.1.5", "port": 22})

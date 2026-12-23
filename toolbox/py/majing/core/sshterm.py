@@ -7,6 +7,7 @@ import threading
 import time
 
 import paramiko
+from majing.settings import settings
 from majing.core.sshconf import _LOCK, _put_status
 from majing.core.sshconn import _login_stop, _params, _run, connect, detect_os
 from majing.core.sshenv import enter_line, switch_line
@@ -65,8 +66,29 @@ class _TermCodec:
         return text.encode(self.mode or self.enc, "replace")
 
 
+def _encoding(alias, c):
+    """问编码要跑一遍对方的登录脚本，装了 conda 的常要一两秒。问到过就记住：开终端直接用，后台再问一遍，变了下次生效。没问成的不记。"""
+    p = _params(alias)
+    key = "%s@%s:%s" % (p.get("user"), p.get("host"), p.get("port"))
+
+    def ask():
+        r = _remote_encoding(c)
+        known = settings.get("term_enc", {})
+        if r and known.get(key) != list(r):
+            settings.set("term_enc", {**known, key: list(r)})
+        return r
+
+    old = settings.get("term_enc", {}).get(key)
+    if not old:
+        return ask() or ("utf-8", False, False)
+    t = threading.Timer(3, ask)                              # 先让终端把欢迎语和提示符出完
+    t.daemon = True
+    t.start()
+    return tuple(old)
+
+
 def _remote_encoding(c):
-    """交互 shell 的字符编码与 Windows OpenSSH 提示符探测，返回 (编码名, 是否需要强制 UTF-8, 是否去掉 Windows OpenSSH 默认的 user@host 提示符前缀)。
+    """交互 shell 的字符编码与 Windows OpenSSH 提示符探测，返回 (编码名, 是否需要强制 UTF-8, 是否去掉 Windows OpenSSH 默认的 user@host 提示符前缀)，没问成返回 None。
     Windows 的 OpenSSH 按控制台代码页输出（中文系统是 GBK/cp936），且 sshd 会强行注入 PROMPT=user@host $P$G；
     Linux 看登录 shell 的 locale：UTF-8 → 不动；GBK/GB2312/GB18030 → 按 gb18030 解码；POSIX/ASCII → 开 shell 时要求用 UTF-8。"""
     import codecs
@@ -98,8 +120,7 @@ def _remote_encoding(c):
             return ("utf-8" if m.group(1) == "65001" else name), False, clean_prompt
         return "utf-8", False, clean_prompt
     except Exception:
-        pass
-    return "utf-8", False, False
+        return None
 
 
 def term_open(alias, cols, rows, on_data, on_close):
@@ -109,7 +130,7 @@ def term_open(alias, cols, rows, on_data, on_close):
     import uuid
     try:
         c, via = connect(_params(alias))
-        enc, force_utf8, win_clean_prompt = _remote_encoding(c)
+        enc, force_utf8, win_clean_prompt = _encoding(alias, c)
         chan = c.get_transport().open_session()
         env_ok = True
         if force_utf8:

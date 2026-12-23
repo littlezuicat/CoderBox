@@ -1,9 +1,8 @@
 // 主机列表收起后的窄边：每台一个系统图标，下面两条小条是负载和显存，悬停看名字
 import AddRounded from '@mui/icons-material/AddRounded'
 import DnsOutlined from '@mui/icons-material/DnsOutlined'
-import PersonRounded from '@mui/icons-material/PersonRounded'
 import { alpha, Box, ButtonBase, IconButton, Tooltip } from '@mui/material'
-import { Fragment, memo, useRef, type RefObject } from 'react'
+import { memo, useRef, type RefObject } from 'react'
 
 import { barColor, gpuLoad, modelSummary, type Sample } from '../../components/gpu-board'
 import PanelToggleButton from '../../ide/panel-toggle'
@@ -22,13 +21,7 @@ export function HostRail({ hosts, sel, chk, gpuSamples, desk, manage, onChoose, 
         <Tooltip title="添加主机" placement="right"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
       </Box>
       <Box sx={{ flex: 1, minHeight: 0, width: '100%', overflow: 'hidden auto', '&::-webkit-scrollbar': { width: 0 } }}>
-        {hosts.map((h, i) => (
-            <Fragment key={h.alias}>
-              {i === 0 && h.same_account && <Tooltip placement="right" title="同账号设备"><PersonRounded aria-label="同账号设备" sx={{ display: 'block', fontSize: 14, mx: 'auto', mb: 0.3, color: 'text.secondary' }} /></Tooltip>}
-              {i > 0 && hosts[i - 1].same_account && !h.same_account && <Tooltip placement="right" title="添加的主机"><DnsOutlined aria-label="添加的主机" sx={{ display: 'block', fontSize: 14, mx: 'auto', mt: 0.8, mb: 0.4, color: 'text.secondary' }} /></Tooltip>}
-              <RailItem h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={sel === h.alias} act={act} />
-            </Fragment>
-        ))}
+        {hosts.map((h) => <RailItem key={h.alias} h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={sel === h.alias} act={act} />)}
       </Box>
     </Box>
   )

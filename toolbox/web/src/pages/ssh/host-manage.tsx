@@ -9,6 +9,7 @@ import { Alert, Box, Button, Chip, Divider, ListItemIcon, ListItemText, Menu, Me
 import { useState } from 'react'
 import { api } from '../../bridge'
 import { AskDialog } from '../../components/common'
+import { PopOut } from '../../components/motion'
 import { Reveal } from '../../components/reveal'
 import { deleteEffect, type Host } from './shared'
 import { notify } from '../../components/notice'
@@ -119,7 +120,9 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
         disableRestoreFocus          // 菜单项打开的弹窗里有输入框，菜单收起时别把焦点抢回去
         anchorReference="anchorPosition"
         anchorPosition={ctxMenu ? { top: ctxMenu.top, left: ctxMenu.left } : undefined}
+        slots={{ transition: PopOut as any }}
         PaperProps={{
+          className: 'mj-drop mj-mid',
           sx: {
             borderRadius: 2.5,
             minWidth: 164,

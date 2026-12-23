@@ -1,5 +1,5 @@
 // 全工具箱的动画手感在这里定。默认是「展开」——高度撑开、同时淡入，收起时原路折回去，用同一条曲线。
-// 弹窗里多出一块内容用 reveal.tsx；同一个弹窗换内容用 morph.ts；顶栏图标和头像的小面板是水滴，单独在 bubble.tsx（用户定的）；菜单和下拉框用 Unfold，对话框用 DialogUnfold（后两个在 theme.ts 里设成默认，不用自己写）
+// 弹窗里多出一块内容用 reveal.tsx；同一个弹窗换内容用 morph.ts；顶栏图标和头像的小面板用 Drop（水滴），右键菜单用 PopOut（从中间冒出来），都是用户定的；下拉框用 Unfold，对话框用 DialogUnfold（后两个在 theme.ts 里设成默认，不用自己写）
 import { Fade, type FadeProps } from '@mui/material'
 import { forwardRef, useCallback, useRef, useState } from 'react'
 
@@ -60,6 +60,37 @@ export const Unfold = forwardRef<HTMLElement, FadeProps>(function Unfold({ onEnt
     onEntering={(n, a) => { onEntering?.(n, a); unfold(n, true, 0, oy(n)) }}             // MUI 在 onEntering 里摆位置，要等它摆完
     onExit={(n) => { onExit?.(n); unfold(n, false, 0, oy(n)) }} />
 })
+
+// ---- 从很小一团冒出来放大：只缩放底板（.mj-drop 的 ::before，样式在 theme.ts），文字一直是原大小、原位置，只淡入。
+// 文字跟着一起缩放的话，途中是拉伸出来的，发糊，停下那一刻才重画清楚，看着像“整理”了一下
+function sprout(n: HTMLElement, ms: number) {
+  quiet(ms + 60)
+  const plate = { pseudoElement: '::before', duration: ms, easing: 'cubic-bezier(.3,.7,.25,1)' }
+  n.animate([
+    { transform: 'scale(.18, .1)', opacity: 0 },
+    { opacity: 1, offset: 0.35 },
+    { transform: 'scale(1.02, 1.03)', opacity: 1, offset: 0.72 },
+    { transform: 'none', opacity: 1 },
+  ], plate)
+  // 圆角只能由主线程画，和位移写在一起会拖着整段都走主线程，所以分开
+  const r = parseFloat(getComputedStyle(n).borderTopLeftRadius) || 0
+  n.animate([{ borderRadius: '80px' }, { borderRadius: `${r + 8}px`, offset: 0.72 }, { borderRadius: `${r}px` }], plate)
+  n.firstElementChild?.animate([{ opacity: 0 }, { opacity: 0, offset: 0.4 }, { opacity: 1 }], { duration: ms * 0.88, easing: 'ease-out' })
+}
+function wither(n: HTMLElement, ms: number) {
+  quiet(ms + 50)
+  n.animate([{ transform: 'none' }, { transform: 'scale(.75, .56)' }], { pseudoElement: '::before', duration: ms, easing: 'ease-in', fill: 'forwards' })
+  n.firstElementChild?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms * 0.5, easing: 'ease-out', fill: 'forwards' })
+}
+const sprouting = (enter: number, exit: number) => forwardRef<HTMLElement, FadeProps>(function Sprout({ onEnter, onExit, timeout: _t, ...rest }, ref) {
+  return <Fade ref={ref} {...rest} timeout={still() ? 0 : { enter: 40, exit }}
+    onEnter={(n, a) => { onEnter?.(n, a); if (still()) return; n.getAnimations({ subtree: true }).forEach((x) => { if (!(x instanceof CSSAnimation || x instanceof CSSTransition)) x.cancel() }); sprout(n, enter) }}
+    onExit={(n) => { onExit?.(n); if (!still()) wither(n, exit) }} />
+})
+/** 顶栏图标、头像的小面板：从按钮那里长出来。面板要带 mj-drop 这个类。 */
+export const Drop = sprouting(340, 150)
+/** 右键菜单：从自己正中间冒出来。面板要带 mj-drop mj-mid 两个类。 */
+export const PopOut = sprouting(POP.enter, 120)
 
 /** 对话框：居中，从八成高展开到位。 */
 export const DialogUnfold = forwardRef<HTMLElement, FadeProps>(function DialogUnfold({ onEntering, timeout: _t, ...rest }, ref) {

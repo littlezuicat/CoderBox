@@ -2,13 +2,15 @@
 import { Box, Divider, Menu, MenuItem, type SvgIconProps } from '@mui/material'
 import { Fragment, type ComponentType } from 'react'
 
+import { PopOut } from '../components/motion'
+
 type Item = { icon: ComponentType<SvgIconProps>; label: string; key?: string; danger?: boolean; disabled?: boolean; run: () => void }
 export type Act = Item | false | null | undefined
 export function ActMenu({ at, onClose, groups }: { at: { x: number; y: number } | null; onClose: () => void; groups: Act[][] }) {
   const gs = groups.map((g) => g.filter((a): a is Item => !!a)).filter((g) => g.length)
   return (
     <Menu open={!!at} onClose={onClose} anchorReference="anchorPosition" anchorPosition={at ? { top: at.y, left: at.x } : undefined} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onClose() }}
-      slotProps={{ paper: { sx: { borderRadius: 2.5, minWidth: 196 } }, list: { sx: { py: 0.6 } } }}>
+      slots={{ transition: PopOut as any }} slotProps={{ paper: { className: 'mj-drop mj-mid', sx: { borderRadius: 2.5, minWidth: 196 } }, list: { sx: { py: 0.6 } } }}>
       {gs.map((g, i) => (
         <Fragment key={i}>
           {i > 0 && <Divider sx={{ my: '5px !important', mx: 1.2 }} />}

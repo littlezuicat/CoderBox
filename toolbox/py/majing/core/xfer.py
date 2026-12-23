@@ -271,10 +271,12 @@ def _plan_up(sftp, locals_, remote_dir, mode):
                 cache[d] = None
         return cache[d]
 
-    def unique(rdir, name):
+    def unique(rdir, name, isdir=False):
         ent = listing(rdir) or {}
         used = taken.setdefault(rdir, set())
-        base, ext = posixpath.splitext(name)
+        base, ext = (name, "") if isdir else posixpath.splitext(name)      # 文件夹的点不是扩展名
+        if posixpath.splitext(base)[1].lower() == ".tar":
+            base, ext = base[:-4], base[-4:] + ext
         cand, k = name, 2
         while cand in ent or cand in used:
             cand = "%s (%d)%s" % (base, k, ext)
@@ -307,7 +309,7 @@ def _plan_up(sftp, locals_, remote_dir, mode):
         p = os.path.normpath(p)
         name = os.path.basename(p)
         if os.path.isdir(p):
-            top = posixpath.join(remote_dir, unique(remote_dir, name) if mode == "rename" else name)
+            top = posixpath.join(remote_dir, unique(remote_dir, name, True) if mode == "rename" else name)
             add_dir(top)
             for root, dnames, fnames in os.walk(p):
                 dnames.sort()

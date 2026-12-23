@@ -35,6 +35,10 @@ const join = (a: string, b: string) => (a.endsWith('/') ? a + b : a + '/' + b)
 const parentOf = (p: string) => { const s = p.replace(/\/+$/, ''); const i = s.lastIndexOf('/'); return i <= 0 ? '/' : s.slice(0, i) }
 const baseOf = (p: string) => p.replace(/\/+$/, '').split('/').pop() || '/'
 export const ARC = /\.(zip|jar|tar|tgz|tbz2|txz|tar\.(gz|bz2|xz|zst|lz)|7z|rar|gz|bz2|xz)$/i
+// 选中了文件夹又选中了它里面的东西：只动外面那个，里面的会跟着走（不然移完外面的，里面的就“文件不存在”了）
+const tops = (items: Item[]) => { const s = new Set(items.map((i) => i.path)); return items.filter((i) => { for (let p = parentOf(i.path); p !== '/'; p = parentOf(p)) if (s.has(p)) return false; return true }) }
+const byName = (a: Ent, b: Ent) => (a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1)
+const ROW = 24                 // 每一行的高度，拖动时的高亮框按它算位置
 const groupByDir = (items: Item[]) => { const m = new Map<string, string[]>(); items.forEach((i) => { const d = parentOf(i.path); m.set(d, [...(m.get(d) || []), i.name]) }); return m }
 
 const sameList = (a: Ent[] | undefined, b: Ent[]) => !!a && a.length === b.length && a.every((x, i) => x.name === b[i].name && x.dir === b[i].dir && x.size === b[i].size && x.mtime === b[i].mtime)
@@ -75,6 +79,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const [undos, setUndos] = useState<Undo[]>([])
   const [picker, setPicker] = useState(false)
   const dirsRef = useRef(dirs); dirsRef.current = dirs
+  const openRef = useRef(open); openRef.current = open
   const anchor = useRef('')
   const box = useRef<HTMLDivElement>(null)
   const chord = useRef(0)
@@ -232,6 +237,31 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     return () => window.clearTimeout(t)
   }, [dirs, root, initBusy])
   const refresh = (p: string) => load(p)
+  const reload = (ds: Iterable<string>) => Promise.all([...new Set(ds)].filter((d) => d === root || dirsRef.current[d]).map((d) => loadEx(d, true, true)))
+  // 文件夹换了位置：它和它里面已经读好的内容、展开状态跟着走
+  const relocate = (pairs: string[][]) => {
+    const to = (p: string) => { for (const [a, b] of pairs) if (p === a || p.startsWith(a + '/')) return b + p.slice(a.length); return p }
+    setDirs((m) => Object.fromEntries(Object.entries(m).map(([p, l]) => [to(p), l])))
+    setOpen((o) => new Set([...o].map(to)))
+  }
+
+  // ---- 盯着展开的文件夹：服务器上多了、少了文件，后端推 fs:sub 过来；文件夹没了推 fs:chg
+  useEvent('fs:chg', (d: any) => {
+    if (d?.alias !== alias || !d.gone?.length) return
+    const dead = (p: string) => d.gone.some((g: string) => p !== root && (p === g || p.startsWith(g + '/')))
+    setDirs((m) => (Object.keys(m).some(dead) ? Object.fromEntries(Object.entries(m).filter(([p]) => !dead(p))) : m))
+    setOpen((o) => ([...o].some(dead) ? new Set([...o].filter((p) => !dead(p))) : o))
+  })
+  const [seen, setSeen] = useState(!document.hidden)
+  useEffect(() => { const f = () => setSeen(!document.hidden); document.addEventListener('visibilitychange', f); return () => document.removeEventListener('visibilitychange', f) }, [])
+  const eyes = active && seen && root && !initBusy ? [...open].filter((p) => dirs[p]).sort().join('\n') : ''
+  useEffect(() => {
+    if (!eyes) return
+    const go = () => { void api.ssh_watch(alias, eyes.split('\n')).catch(() => {}) }
+    const a = window.setTimeout(go, 200), b = window.setInterval(go, 20000)
+    return () => { clearTimeout(a); clearInterval(b) }
+  }, [alias, eyes])
+  useEffect(() => { if (!eyes) return; return () => { void api.ssh_watch(alias, []).catch(() => {}) } }, [alias, !eyes])
 
   // ---- 预加载一层：展开着的文件夹里，下一层的子文件夹提前在后台读好，点开时不用再等。
   // 每次最多同时读 2 个，读不了的（没权限、断线）悄悄跳过；node_modules、.git 这类又大又用不到的不读。
@@ -268,8 +298,9 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   useEvent('ssh:done', (d: any) => {
     if (!mine.current || d.alias !== alias) return
     mine.current = false; setProg(null)
+    if (!d.ok && d.kind === 'up' && upDir.current) void reload([upDir.current])       // 传了一半：已经上去的也要看得到
     if (!d.ok) return setInfo(d.cancelled ? '已取消。' : d.error || '传输失败。')
-    if (d.kind === 'up') { setInfo(`已上传 ${d.count} 个文件到 ${baseOf(upDir.current)}。`); if (upDir.current) refresh(upDir.current); return }
+    if (d.kind === 'up') { const to = upDir.current; setInfo(`已上传 ${d.count} 个文件到 ${baseOf(to)}。`); if (to) void loadEx(to, true, true).then(() => setOpen((o) => new Set(o).add(to))); return }
     if (d.kind === 'clip') setInfo(`已复制 ${d.count} 个文件，到 Windows 里按 Ctrl+V 就能粘贴出来。`)
     else setInfo(`已下载 ${d.count} 个文件到 ${d.dest || '下载文件夹'}。`)
   })
@@ -302,7 +333,8 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   // ---- 上传：按钮，或把文件/文件夹拖进窗口（传到选中的文件夹；没选就传到根目录）
   const upload = async (paths: string[]) => {
     if (!paths?.length || mine.current || !root) return
-    const dir = pasteDir() || root
+    const dir = (Date.now() - osDrop.current.at < 3000 && osDrop.current.dir) || pasteDir() || root          // 从 Windows 拖进来：松在哪个文件夹上就传到哪
+    osDrop.current = { dir: '', at: 0 }
     upDir.current = dir; mine.current = true; progAt.current = Date.now(); setProg({ sent: 0, total: 0, file: '' }); setInfo(`上传到 ${baseOf(dir)}…`)
     const r = await api.ssh_upload(alias, paths, dir).catch((e: any) => ({ ok: false, error: String(e?.message || e) }))
     if (!r.ok) { mine.current = false; setProg(null); setInfo(r.error || '上传失败') }
@@ -311,77 +343,113 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
 
   // 按住文件/文件夹拖动：松在某个文件夹上 = 移动到那里；拖出窗口外（资源管理器、桌面）= 下载
   // （虚拟文件：拖的时候不下载，放下那一刻才从服务器读）。拖动中悬停的文件夹高亮，悬停久了会自动展开。
-  const [dropOn, setDropOn] = useState('')
-  const [ghost, setGhost] = useState<null | { x: number; y: number; name: string; n: number; dir: boolean; paths: Set<string> }>(null)      // 跟着鼠标的“拿起来”标签
+  // 拖动时不重画整棵树：标签和高亮框直接改位置。整个目标文件夹（连同它展开的内容）一整块亮，文件夹那一行和鼠标所在的一行更亮。
+  const [ghost, setGhost] = useState<null | { name: string; n: number; dir: boolean; paths: Set<string> }>(null)      // 跟着鼠标的“拿起来”标签
   const dragging = useRef(false)
-  const moveTo = async (picked: Item[], dest: string) => {
-    const groups = groupByDir(picked)
+  const ghostEl = useRef<HTMLDivElement>(null), listEl = useRef<HTMLDivElement>(null), rootEl = useRef<HTMLDivElement>(null)
+  const zoneEl = useRef<HTMLDivElement>(null), headEl = useRef<HTMLDivElement>(null), spotEl = useRef<HTMLDivElement>(null)
+  const at = useRef({ x: 0, y: 0, dir: '' })
+  const osDrop = useRef({ dir: '', at: 0 })
+  const paint = (dir: string, row: string) => {
+    at.current.dir = dir
+    const list = listEl.current
+    rootEl.current?.toggleAttribute('data-drop', !!dir && dir === root)
+    list?.toggleAttribute('data-drop', !!dir && dir === root)
+    const put = (el: HTMLElement | null, i: number, n: number) => { if (!el) return; el.style.display = i < 0 ? 'none' : 'block'; if (i >= 0) { el.style.top = `${i * ROW}px`; el.style.height = `${n * ROW}px` } }
+    const idx = (p: string) => (p ? view.findIndex((v) => !('edit' in v) && v.path === p) : -1)
+    const h = dir === root ? -1 : idx(dir)
+    let n = 1
+    if (h >= 0) while (h + n < view.length) { const v = view[h + n]; if ('edit' in v ? v.depth <= (view[h] as any).depth : !v.path.startsWith(dir + '/')) break; n++ }
+    put(zoneEl.current, h, n); put(headEl.current, h, 1); put(spotEl.current, dir && row !== dir ? idx(row) : -1, 1)
+  }
+  const paintRef = useRef(paint); paintRef.current = paint
+  // 鼠标底下是哪一行、松手会放进哪个文件夹
+  const hit = (el0: Element | null) => {
+    const el = el0?.closest('[data-exrow]') as HTMLElement | null
+    if (!el && el0 && box.current?.contains(el0) && el0.closest('[data-exblank]')) return { dir: root, row: '' }       // 松在文件树下面的空白处 = 移到最外层（根文件夹）
+    if (!el || !box.current?.contains(el)) return { dir: '', row: '' }
+    const row = el.getAttribute('data-exrow') || ''
+    return { dir: el.getAttribute('data-dir') === '1' ? row : parentOf(row), row }       // 悬停在文件上 = 它所在的文件夹
+  }
+  useEffect(() => { if (at.current.dir && dragging.current) { const h = hit(document.elementFromPoint(at.current.x, at.current.y)); paintRef.current(h.dir, h.row) } })           // 悬停久了文件夹自己展开，高亮框跟着变长
+  const moveTo = async (all: Item[], dest: string, label = '移动'): Promise<boolean> => {
+    const picked = tops(all).filter((it) => parentOf(it.path) !== dest)
+    if (!picked.length) return true
+    for (const it of picked) if (it.dir && (dest === it.path || dest.startsWith(it.path + '/'))) { setInfo('不能把文件夹移动到它自己里面。'); return false }
     picked.forEach((it) => dropCached(alias, it.path, it.dir))           // 文件要换位置了：旧位置的缓存作废
-    for (const it of picked) if (it.dir && (dest === it.path || dest.startsWith(it.path + '/'))) return setInfo('不能把文件夹移动到它自己里面。')
-    setWork(true); setInfo('')
-    let n = 0, e = ''
-    const moved: string[][] = []
-    try {
-      for (const [dir, names] of groups) {
-        if (dir === dest) continue
-        const r = await api.ssh_mv(alias, dir, names, dest)
-        if (!r.ok) { e = r.error || '移动失败'; break }
-        n += r.count ?? names.length; moved.push(...(r.pairs || []))
-      }
-    } catch (err: any) { e = String(err?.message || err) } finally { setWork(false) }
-    if (e) return setInfo(e)
-    if (!n) return
-    pushUndo({ label: `移动 ${n} 项`, run: () => api.ssh_mv_paths(alias, moved.map(([a, b]: string[]) => [b, a])), refresh: [dest, ...groups.keys()] })
-    setInfo(`已移动 ${n} 项到 ${baseOf(dest)}`)
-    for (const d of new Set([dest, ...groups.keys()])) if (d === dest || dirsRef.current[d]) await refresh(d)
-    setOpen((o) => new Set(o).add(dest)); setSel(new Set())
+    const from = [...new Set(picked.map((it) => parentOf(it.path)))], was = dirsRef.current, wasOpen = open
+    // 松手就先挪过去，不等服务器；目标里有重名的（服务器会加序号）、或者还没读过的，等结果回来再换
+    const names = new Set((was[dest] || []).map((e) => e.name))
+    const early = !!was[dest] && picked.every((it) => !names.has(it.name)) && new Set(picked.map((it) => it.name)).size === picked.length
+    if (early) {
+      const gone = new Set(picked.map((it) => it.path)), moved = from.flatMap((d) => (was[d] || []).filter((e) => gone.has(join(d, e.name))))
+      setDirs((m) => { const n = { ...m }; for (const d of from) if (n[d]) n[d] = n[d].filter((e) => !gone.has(join(d, e.name))); n[dest] = [...(n[dest] || []), ...moved].sort(byName); return n })
+      relocate(picked.map((it) => [it.path, join(dest, it.name)]))
+    }
+    setOpen((o) => new Set(o).add(dest)); setSel(new Set()); setInfo('')
+    const slow = window.setTimeout(() => setWork(true), 400)
+    let r: any
+    try { r = await api.ssh_move(alias, picked.map((it) => it.path), dest) } catch (err: any) { r = { ok: false, error: String(err?.message || err) } } finally { clearTimeout(slow); setWork(false) }
+    const pairs: string[][] = r.pairs || []
+    if (early && pairs.length < picked.length) { setDirs(was); setOpen(new Set(wasOpen).add(dest)); relocate(pairs) } else if (!early) relocate(pairs)
+    if (r.dirs && Object.keys(r.dirs).length) { const t = Date.now(); for (const d of Object.keys(r.dirs)) stamp.current[d] = t; setDirs((m) => ({ ...m, ...r.dirs })) } else void reload([dest, ...from])
+    if (pairs.length) pushUndo({ label: `${label} ${pairs.length} 项`, run: () => api.ssh_mv_paths(alias, pairs.map(([a, b]) => [b, a])), refresh: [dest, ...from] })
+    setInfo(r.ok ? `已移动 ${pairs.length} 项到 ${baseOf(dest)}` : r.error || '移动失败')
+    return !!r.ok
   }
   const startDrag = (e: React.MouseEvent, path: string, ent: Ent) => {
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || dragging.current) return
     const x0 = e.clientX, y0 = e.clientY
-    let started = false, hover = '', hoverT = 0
+    let started = false, hover = '', row = '', hoverT = 0
     const picked: Item[] = sel.has(path) ? selItems() : [{ path, name: ent.name, dir: ent.dir }]
-    const finish = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); clearTimeout(hoverT); setDropOn(''); setGhost(null); dragging.current = false; document.body.style.cursor = '' }
-    const dirAt = (x: number, y: number) => {
-      const at = document.elementFromPoint(x, y)
-      const el = at?.closest('[data-exrow]') as HTMLElement | null
-      if (!el && at && box.current?.contains(at) && at.closest('[data-exblank]')) return root       // 松在文件树下面的空白处 = 移到最外层（根文件夹）
-      if (!el || !box.current?.contains(el)) return ''
-      const p = el.getAttribute('data-exrow') || ''
-      return el.getAttribute('data-dir') === '1' ? p : parentOf(p)       // 悬停在文件上 = 它所在的文件夹
-    }
+    const stop = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); clearTimeout(hoverT); paintRef.current('', ''); setGhost(null); document.body.style.cursor = '' }
     const move = (m: MouseEvent) => {
       if (!started) {
         if (Math.hypot(m.clientX - x0, m.clientY - y0) < 6) return
         started = true; dragging.current = true
         if (!sel.has(path)) { setSel(new Set([path])); anchor.current = path }
         document.body.style.cursor = 'grabbing'
+        at.current = { x: m.clientX, y: m.clientY, dir: '' }
+        setGhost({ name: ent.name, n: tops(picked).length, dir: ent.dir, paths: new Set(picked.map((i) => i.path)) })
       }
       if (m.clientX < 0 || m.clientY < 0 || m.clientX >= window.innerWidth || m.clientY >= window.innerHeight) {
         // 拖出窗口：交给系统拖放（此时左键还按着）
-        window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); clearTimeout(hoverT); setDropOn(''); setGhost(null); document.body.style.cursor = ''
+        stop()
         setInfo(`正在拖出 ${picked.length} 项，放到资源管理器或桌面里就开始复制…`)
         api.ssh_drag(alias, picked).then((r: any) => { if (!r?.ok) setInfo(r?.error || '拖出失败') }).finally(() => { dragging.current = false })
         return
       }
-      setGhost({ x: m.clientX, y: m.clientY, name: ent.name, n: picked.length, dir: ent.dir, paths: new Set(picked.map((i) => i.path)) })
-      const d = dirAt(m.clientX, m.clientY)
-      if (d !== hover) {
-        hover = d; setDropOn(d); clearTimeout(hoverT)
-        if (d && d !== root && !open.has(d)) hoverT = window.setTimeout(() => toggle(d), 700)
+      at.current.x = m.clientX; at.current.y = m.clientY
+      if (ghostEl.current) ghostEl.current.style.transform = `translate(${m.clientX + 14}px, ${m.clientY + 10}px)`
+      const h = hit(document.elementFromPoint(m.clientX, m.clientY))
+      if (h.dir === hover && h.row === row) return
+      row = h.row
+      paintRef.current(h.dir, h.row)
+      if (h.dir !== hover) {
+        hover = h.dir; clearTimeout(hoverT)
+        if (hover && hover !== root && !openRef.current.has(hover)) { const d = hover; hoverT = window.setTimeout(() => toggle(d), 700) }
       }
     }
     const up = () => {
-      const wasStarted = started, dest = hover
-      finish()
-      if (wasStarted) {
-        suppressClick.current = true; setTimeout(() => { suppressClick.current = false }, 0)
-        if (dest) moveTo(picked, dest)
-      }
+      stop(); dragging.current = false
+      if (!started) return
+      suppressClick.current = true; setTimeout(() => { suppressClick.current = false }, 0)
+      if (hover) void moveTo(picked, hover)
     }
     window.addEventListener('mousemove', move); window.addEventListener('mouseup', up)
   }
   const suppressClick = useRef(false)
+  // 从 Windows 拖文件进来：pywebview 在 document 上拦了拖放事件，元素自己的 onDragOver 收不到，挂在 window 的捕获阶段；外面拖进来的坐标有时是物理像素，只认事件目标
+  const hitRef = useRef(hit); hitRef.current = hit
+  useEffect(() => {
+    if (!active) return
+    let t = 0
+    const clear = () => { clearTimeout(t); if (!dragging.current) paintRef.current('', '') }
+    const over = (e: DragEvent) => { if (dragging.current) return; const h = hitRef.current(e.target as Element | null); paintRef.current(h.dir, h.row); clearTimeout(t); t = window.setTimeout(clear, 350) }
+    const drop = (e: DragEvent) => { osDrop.current = { dir: hitRef.current(e.target as Element | null).dir, at: Date.now() }; clear() }
+    window.addEventListener('dragover', over, true); window.addEventListener('drop', drop, true)
+    return () => { clear(); window.removeEventListener('dragover', over, true); window.removeEventListener('drop', drop, true) }
+  }, [active])
 
   const clickRow = (e: React.MouseEvent, path: string, ent: Ent) => {
     if (suppressClick.current) return
@@ -396,12 +464,13 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   }
 
   // ---- 操作
-  const run = async (fn: () => Promise<any>, ok: string, reload: string) => {
+  const run = async (fn: () => Promise<any>, ok: string, dir: string) => {
     setWork(true); setInfo('')
     let r: any
     try { r = await fn() } catch (e: any) { r = { ok: false, error: String(e?.message || e) } } finally { setWork(false) }
+    void loadEx(dir, true, true)                          // 没成也刷新：多半是服务器上已经变了
     if (!r.ok) { setInfo(r.error || '操作失败'); return false }
-    setInfo(ok); await refresh(reload); return true
+    setInfo(ok); return true
   }
   const pushUndo = (u: Undo) => setUndos((s) => [...s.slice(-49), u])
   const doUndo = async () => {
@@ -409,9 +478,8 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     setUndos((s) => s.slice(0, -1)); setWork(true); setInfo('')
     let r: any
     try { r = await u.run() } catch (e: any) { r = { ok: false, error: String(e?.message || e) } } finally { setWork(false) }
-    if (!r?.ok) return setInfo(r?.error || '撤销失败')
-    setInfo('已撤销：' + u.label)
-    for (const d of new Set(u.refresh)) if (d === root || dirsRef.current[d]) await refresh(d)
+    setInfo(r?.ok ? '已撤销：' + u.label : r?.error || '撤销失败')
+    await reload(u.refresh)
   }
   // 行内新建 / 重命名（像 VS Code：树里直接出现一行输入框）
   const startCreate = async (kind: 'file' | 'dir') => {
@@ -439,7 +507,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     }
   }
   const editRow = (depth: number, isDir: boolean, key: string) => edit && (
-    <Box key={key} sx={{ display: 'flex', alignItems: 'center', height: 24, mx: 0.5, pl: `${4 + depth * 11}px`, pr: 0.8, fontSize: 12.5 }}>
+    <Box key={key} sx={{ display: 'flex', alignItems: 'center', height: ROW, mx: 0.5, pl: `${4 + depth * 11}px`, pr: 0.8, fontSize: 12.5 }}>
       <Box sx={{ width: 16, flexShrink: 0, display: 'flex' }}>{isDir ? <ChevronRightRounded sx={{ fontSize: 16 }} /> : null}</Box>
       {isDir ? <FolderGlyph size={20} mr={0.5} /> : <FileIcon name={edit.text || 'x'} dark={dark} size={20} mr={0.5} />}
       <Tooltip open={!!edit.err} title={edit.err || ''} placement="bottom-start" arrow>
@@ -477,24 +545,23 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const doPaste = async () => {
     const c = CLIP; if (!c || !root) return
     if (c.alias !== alias) return setInfo('暂不支持跨主机粘贴：请先“下载”，再把文件拖进这台主机。')
-    const dest = pasteDir(), groups = groupByDir(c.items)
+    const dest = pasteDir()
+    if (c.cut) { if (await moveTo(c.items, dest)) { CLIP = null; setClipVer((v) => v + 1) } return }
+    const groups = groupByDir(tops(c.items))
     setWork(true); setInfo('')
     let n = 0, e = ''
-    const moved: string[][] = [], made: string[] = []
+    const made: string[] = []
     try {
       for (const [dir, names] of groups) {
-        if (c.cut && dir === dest) continue
-        const r = await (c.cut ? api.ssh_mv(alias, dir, names, dest) : api.ssh_cp(alias, dir, names, dest))
+        const r = await api.ssh_cp(alias, dir, names, dest)
+        made.push(...(r.created || []))
         if (!r.ok) { e = r.error || '操作失败'; break }
-        n += r.count ?? names.length; moved.push(...(r.pairs || [])); made.push(...(r.created || []))
+        n += r.count ?? names.length
       }
     } catch (err: any) { e = String(err?.message || err) } finally { setWork(false) }
-    if (e) return setInfo(e)
-    if (c.cut) { CLIP = null; setClipVer((v) => v + 1) }
-    if (c.cut && moved.length) pushUndo({ label: `移动 ${n} 项`, run: () => api.ssh_mv_paths(alias, moved.map(([a, b]) => [b, a])), refresh: [dest, ...groups.keys()] })
-    if (!c.cut && made.length) pushUndo({ label: `复制 ${n} 项`, run: () => api.ssh_rm_paths(alias, made), refresh: [dest] })
-    setInfo(`已${c.cut ? '移动' : '复制'} ${n} 项到 ${baseOf(dest)}`)
-    for (const d of new Set([dest, ...groups.keys()])) if (d === dest || dirsRef.current[d]) await refresh(d)
+    if (made.length) pushUndo({ label: `复制 ${made.length} 项`, run: () => api.ssh_rm_paths(alias, made), refresh: [dest] })
+    setInfo(e || `已复制 ${n} 项到 ${baseOf(dest)}`)
+    await reload([dest])
     setOpen((o) => new Set(o).add(dest))
   }
   // 没选中任何东西（在空白处右键）时，复制的是打开的这个文件夹本身
@@ -510,7 +577,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     if (!items.length) return
     items.forEach((it) => dropCached(alias, it.path, it.dir))
     setWork(true); setInfo('')
-    const groups = groupByDir(items)
+    const groups = groupByDir(tops(items))
     let n = 0, e = ''
     const trashed: string[][] = []
     try {
@@ -528,7 +595,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     } catch (err: any) { e = String(err?.message || err) } finally { setWork(false) }
     setSel(new Set())
     if (trashed.length) pushUndo({ label: `删除 ${trashed.length} 项`, run: () => api.ssh_restore(alias, trashed), refresh: [...groups.keys()] })
-    for (const d of groups.keys()) if (dirsRef.current[d]) await refresh(d)
+    await reload(groups.keys())
     setInfo(e || `已删除 ${n} 项`)
   }
   const doArchive = () => {
@@ -574,7 +641,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     <Box ref={box} tabIndex={0} onKeyDown={onKey} sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, userSelect: 'none', outline: 'none' }}
       onContextMenu={(e) => { e.preventDefault(); setSel(new Set()); setMenu({ x: e.clientX, y: e.clientY }) }}>
       {ghost && (
-        <Box sx={{ position: 'fixed', left: ghost.x + 14, top: ghost.y + 10, zIndex: 3000, pointerEvents: 'none', display: 'flex', alignItems: 'center', gap: 0.7, px: 1, height: 26, borderRadius: 1.5, fontSize: 13, maxWidth: 260,
+        <Box ref={ghostEl} style={{ transform: `translate(${at.current.x + 14}px, ${at.current.y + 10}px)` }} sx={{ position: 'fixed', left: 0, top: 0, zIndex: 3000, pointerEvents: 'none', display: 'flex', alignItems: 'center', gap: 0.7, px: 1, height: 26, borderRadius: 1.5, fontSize: 13, maxWidth: 260,
           bgcolor: 'background.paper', color: 'text.primary', border: 1, borderColor: 'primary.main', boxShadow: 4 }}>
           {ghost.dir ? <FolderGlyph mr={0} /> : <FileIcon name={ghost.name} dark={dark} />}
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ghost.name}</span>
@@ -598,12 +665,12 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
         </>}
         <Tooltip title="刷新"><span><IconButton size="small" disabled={initBusy} onClick={() => (root ? open.forEach((p) => refresh(p)) : loadRoot())}><RefreshRounded sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>
       </Box>
-      {root && <Box data-exrow={root} data-dir="1" onClick={() => toggle(root)} sx={{ outline: dropOn === root ? '1px solid' : 'none', outlineColor: 'primary.main', outlineOffset: -1, display: 'flex', alignItems: 'center', px: 0.8, height: 25, flexShrink: 0, cursor: 'pointer', fontSize: 12, fontWeight: 700, '&:hover': { bgcolor: 'action.hover' } }}>
+      {root && <Box ref={rootEl} data-exrow={root} data-dir="1" onClick={() => toggle(root)} sx={{ '&[data-drop]': { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.3) }, display: 'flex', alignItems: 'center', px: 0.8, height: 25, flexShrink: 0, cursor: 'pointer', fontSize: 12, fontWeight: 700, '&:hover': { bgcolor: 'action.hover' } }}>
         <ChevronRightRounded sx={{ fontSize: 16, transition: 'transform .16s ease', transform: open.has(root) ? 'rotate(90deg)' : 'none' }} /><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{baseOf(root).toUpperCase()}</span>
       </Box>}
       {prog ? <LinearProgress variant={prog.total ? 'determinate' : 'indeterminate'} value={pct} sx={{ height: 2, flexShrink: 0 }} />
         : (root && (busy.size > 0 || work)) && <LinearProgress sx={{ height: 2, flexShrink: 0 }} />}
-      <Box data-exblank="1" onClick={(e) => { if (e.target === e.currentTarget) { setSel(new Set()); anchor.current = ''; box.current?.focus() } }} sx={{ flex: 1, minHeight: 0, overflow: 'auto', pb: 1 }}>   {/* 点空白处 = 取消选中，新建/粘贴就落在最外层 */}
+      <Box ref={listEl} data-exblank="1" onClick={(e) => { if (e.target === e.currentTarget) { setSel(new Set()); anchor.current = ''; box.current?.focus() } }} sx={{ flex: 1, minHeight: 0, overflow: 'auto', pb: 1, '&[data-drop]': { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.1) } }}>   {/* 点空白处 = 取消选中，新建/粘贴就落在最外层 */}
         {!root && (initBusy || sftpProg) ? (
           <Box sx={{ px: 2, py: 4, display: 'flex', flexDirection: 'column', gap: 1 }}>
             <LinearProgress variant={sftpProg?.pct ? 'determinate' : 'indeterminate'} value={sftpProg?.pct || 0} sx={{ borderRadius: 1, height: 5 }} />
@@ -617,10 +684,12 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
             {!root && <Typography onClick={loadRoot} sx={{ fontSize: 12.5, color: 'primary.main', cursor: 'pointer', fontWeight: 600, width: 'fit-content' }}>重试连接</Typography>}
           </Box>
         )}
+        <Box sx={{ position: 'relative' }}>
+        {[zoneEl, headEl, spotEl].map((r, i) => <Box key={i} ref={r} sx={{ display: 'none', position: 'absolute', left: 4, right: 4, borderRadius: '5px', pointerEvents: 'none', bgcolor: (th: any) => alpha(th.palette.primary.main, [0.12, 0.3, 0.2][i]) }} />)}
         {view.map((v, vi) => 'edit' in v ? editRow(v.depth, edit?.kind === 'dir', 'edit' + vi) : (edit?.kind === 'rename' && edit.dir === parentOf(v.path) && edit.old === v.ent.name) ? editRow(v.depth, v.ent.dir, v.path) : (({ path, ent, depth }) => (
           <Box key={path} data-exrow={path} data-dir={ent.dir ? '1' : '0'} onClick={(e) => clickRow(e, path, ent)} onMouseEnter={() => rest(path, ent)} onMouseLeave={() => window.clearTimeout(restT.current)} onMouseDown={(e) => startDrag(e, path, ent)}
             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); box.current?.focus(); if (!sel.has(path)) { setSel(new Set([path])); anchor.current = path } setMenu({ x: e.clientX, y: e.clientY }) }}
-            sx={{ display: 'flex', alignItems: 'center', height: 24, mx: 0.5, borderRadius: '5px', pl: `${4 + depth * 11}px`, pr: 0.8, cursor: 'pointer', userSelect: 'none', fontSize: 12.5, transition: 'background-color .1s', bgcolor: sel.has(path) ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'transparent', outline: dropOn && ent.dir && dropOn === path ? '1px solid' : 'none', ...(dropOn && ent.dir && dropOn === path ? { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.16) } : {}), outlineColor: 'primary.main', outlineOffset: -1, '&:hover': { bgcolor: sel.has(path) ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'action.hover' },
+            sx={{ display: 'flex', alignItems: 'center', height: ROW, position: 'relative', mx: 0.5, borderRadius: '5px', pl: `${4 + depth * 11}px`, pr: 0.8, cursor: 'pointer', userSelect: 'none', fontSize: 12.5, transition: 'background-color .1s', bgcolor: sel.has(path) && !ghost ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'transparent', '&:hover': ghost ? {} : { bgcolor: sel.has(path) ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'action.hover' },
               opacity: ghost?.paths.has(path) || (CLIP?.cut && CLIP.alias === alias && CLIP.items.some((i) => i.path === path)) ? 0.5 : 1 }}>
             <Box sx={{ width: 16, flexShrink: 0, display: 'flex' }}>{ent.dir ? <ChevronRightRounded sx={{ fontSize: 16, transition: 'transform .16s ease', transform: open.has(path) ? 'rotate(90deg)' : 'none' }} /> : null}</Box>
             {ent.dir ? <FolderGlyph size={20} mr={0.5} /> : <FileIcon name={ent.name} dark={dark} size={20} mr={0.5} />}
@@ -628,6 +697,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
             {busy.has(path) && <Box sx={{ ml: 'auto', width: 10, height: 10, borderRadius: '50%', border: 2, borderColor: 'primary.main', borderTopColor: 'transparent', animation: 'spin 0.8s linear infinite', '@keyframes spin': { to: { transform: 'rotate(360deg)' } } }} />}
           </Box>
         ))(v))}
+        </Box>
       </Box>
       {(prog || (info && !/^(已|正在|上传到)/.test(info))) && (      // 成功/进度的提示不占地方（文件树里已经看得到结果）；传输进度和出错的提示才显示
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1, py: 0.5, borderTop: 1, borderColor: 'divider' }}>

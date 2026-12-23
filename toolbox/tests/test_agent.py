@@ -55,9 +55,9 @@ class AgentTest(unittest.TestCase):
         for n, t in (("a.py", "x = 1\n"), ("pkg/__init__.py", ""), ("pkg/m.py", "y = 2\n"), ("big.bin", "z" * 3_000_000)):
             with open(os.path.join(d, n), "w", newline="") as f:
                 f.write(t)
-        self.subs = []
+        self.subs, self.chg, self.gone = [], [], []
         ch = Chan(b"Welcome to Ubuntu\n")                         # 登录脚本先打印的东西不能搅乱应答
-        self.a = sshagent.Agent(mock.Mock(open_session=lambda timeout=0: ch), self.subs.append)
+        self.a = sshagent.Agent(mock.Mock(open_session=lambda timeout=0: ch), self.subs.append, lambda f, g: (self.chg.extend(f), self.gone.extend(g)))
         self.addCleanup(lambda: (ch.p.kill(), ch.p.wait(), shut(ch.p.stdin), shut(ch.p.stdout)))
         self.ch = ch
         self.assertTrue(self.a.ready.wait(10))
@@ -83,6 +83,51 @@ class AgentTest(unittest.TestCase):
         self.assertTrue(f("pkg", "m").endswith("m.py"))
         self.assertTrue(f("pkg").endswith("__init__.py"))
         self.assertIsNone(f("pkg", "nope"))
+
+    def test_move(self):
+        d, j = self.d, os.path.join
+        os.makedirs(j(d, "to"))
+        open(j(d, "to", "a.py"), "w").close()
+        h = self.a.call("mv", ps=[j(d, "a.py"), j(d, "没有"), j(d, "pkg")], d=j(d, "to"))[0]
+        self.assertEqual([os.path.basename(b) for _a, b in h["pairs"]], ["a (2).py", "pkg"], "同名加序号；中间一个没成，后面的照移")
+        self.assertEqual(h["err1"][:2], ["none", "没有"])
+        self.assertEqual({k: sorted(x[0] for x in v) for k, v in h["dirs"].items()}, {d: ["big.bin", "to"], j(d, "to"): ["a (2).py", "a.py", "pkg"]})
+
+    def test_watch(self):
+        d, j = self.d, os.path.join
+        self.a.call("ls", p=d)
+        self.a.call("ls", p=j(d, "pkg", "sub"))
+        self.a.call("watch", ds=[d, j(d, "pkg", "sub")], fs=[j(d, "a.py")])
+        time.sleep(1.5)
+        self.assertEqual((self.subs, self.chg, self.gone), ([], [], []), "没变化就不出声")
+        open(j(d, "new.txt"), "w").close()
+        os.rmdir(j(d, "pkg", "sub"))
+        with open(j(d, "a.py"), "w") as f:
+            f.write("x = 1234\n")
+        for _ in range(60):
+            if self.subs and self.chg and self.gone:
+                break
+            time.sleep(0.05)
+        self.assertIn("new.txt", [x[0] for x in self.subs[0][d]])
+        self.assertEqual(self.chg[0][0], j(d, "a.py"))
+        self.assertEqual(self.gone, [j(d, "pkg", "sub")])
+
+    def test_move_picks_outer_folder_only(self):
+        self.assertEqual(sshfs._tops(["/a/.git", "/a/.git/hooks", "/a/.git/hooks/x", "/a/.gitx", "/b"]), ["/a/.git", "/a/.gitx", "/b"])
+        self.assertFalse(sshfs.fs_move_to("h", ["/a/b"], "/a/b/c")["ok"])
+
+    def test_move_without_agent(self):
+        import sftpstub as stub
+        for n in ("s", "t"):
+            os.makedirs(os.path.join(self.d, n))
+        for n in ("s/x.tar.gz", "s/y", "t/x.tar.gz"):
+            open(os.path.join(self.d, n), "w").close()
+        r = stub.Remote(self.d)
+        with mock.patch.object(sshfs, "_agent", lambda a: (None, None)), mock.patch.object(sshfs, "_lease", r.lease), \
+                mock.patch.object(sshfs, "fs_list", lambda a, p: {"ok": True, "entries": sorted(os.listdir(r.real(p)))}):
+            out = sshfs.fs_move_to("h", ["/s/x.tar.gz", "/s/y", "/s/gone"], "/t")
+        self.assertEqual((out["ok"], out["pairs"]), (False, [["/s/x.tar.gz", "/t/x (2).tar.gz"], ["/s/y", "/t/y"]]))
+        self.assertEqual(out["dirs"], {"/t": ["x (2).tar.gz", "x.tar.gz", "y"], "/s": []}, "移了一半也要把现在的样子带回去")
 
     def test_many_at_once(self):
         out = {}

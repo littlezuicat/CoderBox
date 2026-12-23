@@ -2,6 +2,7 @@
 """训练曲线：找出主机上的 W&B 本地记录，把一次训练里记下的全部数值读出来。只读；解析在本机做，不占训练机的算力。
 文件格式的底层（分块、protobuf 字段）复用 wandbprogress；那边只关心进度计数，这里要全部指标。"""
 import base64
+import fnmatch
 import io
 import json
 import math
@@ -19,6 +20,7 @@ _CHUNK = 4 * 1024 * 1024
 _MAX_CHUNK = 32 * 1024 * 1024
 _KEEP = 6                                  # 内存里最多留几条记录
 MAX_RUNS = 80
+RAW = 1000                                 # 不超过这么多点就全画，超过才分段（和 W&B 一样）
 LIVE = 600                                 # 文件这么多秒内写过、又没有结束标记，就算还在跑（离线模式一两分钟才落一次盘）
 
 # $1… = 要找的文件夹；以 = 开头的是已经知道的记录目录。每条输出：大小、修改时间、路径、文件开头一小段（里面有名字）
@@ -64,10 +66,10 @@ def _flat(key, value, out, depth=0):
 
 
 class Series:
-    __slots__ = ("at", "val", "bad", "bad_step")
+    __slots__ = ("at", "val", "bad", "bad_at")
 
     def __init__(self):
-        self.at, self.val, self.bad, self.bad_step = [], [], 0, None
+        self.at, self.val, self.bad, self.bad_at = [], [], 0, None
 
 
 class Curves:
@@ -75,8 +77,9 @@ class Curves:
 
     def __init__(self):
         self.offset, self.size, self.chunk = 0, 0, _CHUNK
-        self.name, self.start, self.finished, self.broken = "", 0, False, ""
-        self.steps, self.times, self.series = [], [], {}
+        self.name, self.start, self.finished, self.code, self.broken = "", 0, False, 0, ""
+        self.steps, self.times, self.walls, self.series = [], [], [], {}
+        self.defs = []                                            # 训练代码里 define_metric 的设置：(名字, 是不是通配, 横轴名, 横轴序号)
         self.first_ts = None
         self.lock = threading.Lock()
 
@@ -105,8 +108,48 @@ class Curves:
                         self.name = data.decode("utf-8", "replace")[:160]
                     elif tag == 17:
                         self.start = dict(_fields(data)).get(1, 0)
+            elif field == 12:
+                self._define(body)
             elif field == 18:
-                self.finished = True
+                self.finished, self.code = True, dict(_fields(body)).get(1, 0)
+
+    def _define(self, body):
+        d = dict(_fields(body))
+        name, glob = d.get(1, b""), d.get(2, b"")
+        text = lambda b: b.decode("utf-8", "replace").replace("\\.", ".") if isinstance(b, bytes) else ""   # noqa: E731
+        self.defs.append((text(glob or name), bool(glob), text(d.get(4, b"")), d.get(5, 0)))
+
+    def axis_of(self, key):
+        """这个指标默认按什么画：训练代码指定过就用它（一般是 epoch），没指定就是步数。"""
+        for pick in (False, True):                                # 写明名字的优先，其次才是 train/* 这种通配
+            for name, glob, step, index in self.defs:
+                if glob is pick and (fnmatch.fnmatchcase(key, name) if glob else key == name):
+                    if not step and isinstance(index, int) and 0 < index <= len(self.defs):
+                        step = self.defs[index - 1][0]
+                    if step and step != key and step in self.series:
+                        return step
+        return "step"
+
+    def axes(self):
+        """能当横轴的指标：名字像计数器，而且一直没往回走。"""
+        return [k for k, s in self.series.items() if _COUNTER.search(k) and "best" not in k.lower() and len(s.val) > 1 and s.val[0] < s.val[-1] and all(a <= b for a, b in zip(s.val, s.val[1:]))]
+
+    def _xs(self, axis):
+        """每一行记录在这个横轴上的位置。横轴是某个指标时，没记它的行沿用上一次的值。"""
+        if axis == "time":
+            return self.times
+        if axis == "wall":
+            return self.walls
+        s = self.series.get(axis)
+        if s is None:
+            return self.steps
+        out, last, j = [], math.nan, 0
+        for at in range(len(self.steps)):
+            if j < len(s.at) and s.at[j] == at:
+                last = s.val[j]
+                j += 1
+            out.append(last)
+        return out
 
     def _history(self, body):
         row, step = [], None
@@ -147,6 +190,7 @@ class Curves:
         if ts is not None and self.first_ts is None:
             self.first_ts = ts - (run or 0)
         self.steps.append(meta.get("_step", step if step is not None else at))
+        self.walls.append(ts if ts is not None else math.nan)
         self.times.append(run if run is not None else ts - self.first_ts if ts is not None else math.nan)
         for key, value in row:
             if key[:1] == "_":
@@ -157,19 +201,26 @@ class Curves:
                 s.val.append(value)
             else:
                 s.bad += 1
-                if s.bad_step is None:
-                    s.bad_step = self.steps[at]
+                if s.bad_at is None:
+                    s.bad_at = at
 
-    def view(self, points=500, only=None):
-        """给界面画的数据：点太多时每一小段留最低和最高两个点，尖峰不会被抹掉。"""
-        out = []
+    def view(self, axis="auto", points=300, only=None, lo=None, hi=None):
+        """给界面画的数据，取点方式照 W&B 的 full fidelity：横轴均分成小段，线画每段最后一个值，每段的最低最高另给，画成浅色带。
+        lo、hi = 放大看的那一段横轴，只在这一段里重新分段，放得够大就是每个点都画。"""
+        out, cache = [], {}
         for key, s in self.series.items():
             if only is not None and key != only:
                 continue
-            idx = _thin(s.val, points)
-            out.append({"key": key, "x": [_short(self.steps[s.at[i]]) for i in idx], "t": [_short(self.times[s.at[i]], 7) for i in idx], "y": [_short(s.val[i]) for i in idx],
-                        "n": len(s.val), "min": _short(min(s.val)) if s.val else None, "max": _short(max(s.val)) if s.val else None,
-                        "bad": s.bad, "bad_step": None if s.bad_step is None else _short(s.bad_step)})
+            ax = self.axis_of(key) if axis == "auto" else axis
+            if ax == key or (ax not in ("step", "time", "wall") and ax not in self.series):
+                ax = "step"                                       # epoch 自己按 epoch 画没有意义
+            xs = cache.get(ax)
+            if xs is None:
+                xs = cache[ax] = self._xs(ax)
+            item = {"key": key, "axis": ax, "n": len(s.val), "min": _short(min(s.val)) if s.val else None, "max": _short(max(s.val)) if s.val else None,
+                    "bad": s.bad, "bad_step": None if s.bad_at is None else _short(self.steps[s.bad_at])}
+            item.update(_buckets([xs[a] for a in s.at], s.val, points, lo, hi, 13 if ax == "wall" else 7))
+            out.append(item)
         return out
 
 
@@ -181,22 +232,40 @@ def _short(v, digits=6):
     return float("%.*g" % (digits, v))
 
 
-def _thin(val, points):
-    n = len(val)
-    if n <= points:
-        return range(n)
-    half, keep = max(2, points // 2), {0, n - 1}
-    for b in range(half):
-        lo, hi = b * n // half, (b + 1) * n // half
-        part = val[lo:hi]
-        keep.add(lo + part.index(min(part)))
-        keep.add(lo + part.index(max(part)))
-    return sorted(keep)
+def _buckets(xs, ys, points, lo=None, hi=None, digits=7):
+    pts = [(x, y) for x, y in zip(xs, ys) if x == x]              # 去掉没有横坐标的
+    if any(a[0] > b[0] for a, b in zip(pts, pts[1:])):
+        pts.sort(key=lambda p: p[0])                              # 续训会让步数往回跳
+    if lo is not None and hi is not None:
+        first, last = 0, len(pts)
+        while first < last and pts[first][0] < lo:
+            first += 1
+        while last > first and pts[last - 1][0] > hi:
+            last -= 1
+        pts = pts[max(0, first - 1):last + 1]                     # 两头各多带一个点，线才能连到边上
+    if len(pts) <= RAW:
+        return {"x": [_short(p[0], digits) for p in pts], "y": [_short(p[1]) for p in pts]}
+    x0, width = pts[0][0], (pts[-1][0] - pts[0][0]) / points or 1
+    out, now = [], None
+    for x, y in pts:
+        b = min(points - 1, int((x - x0) / width))
+        if b != now:
+            out.append([x, y, y, y])
+            now = b
+        else:
+            t = out[-1]
+            t[0], t[1] = x, y
+            if y < t[2]:
+                t[2] = y
+            elif y > t[3]:
+                t[3] = y
+    return {"x": [_short(t[0], digits) for t in out], "y": [_short(t[1]) for t in out], "lo": [_short(t[2]) for t in out], "hi": [_short(t[3]) for t in out]}
 
 
 # ------------------------------------------------------------------ 从主机上取
 _RUNS = {}                                 # (alias, 文件) -> Curves，最近看的在后面
 _LOCK = threading.Lock()
+_COUNTER = re.compile(r"(^|[/_.])(global_step|epoch|iter|iteration|step|update|sample|token)s?$", re.I)
 
 
 def _entry(path, size, mtime, now, head):
@@ -299,10 +368,18 @@ def _fetch(alias, path, offset, count):
             return size, b"".join(f.readv([(o, min(32768, end - o)) for o in range(offset, end, 32768)]))
 
 
-def read_run(alias, path, rev="", points=500, only=None, budget=2.0):
-    """读一条记录的全部数值。大文件分几次读：每次最多花 budget 秒，more=True 就接着再调。rev 没变只回 same。"""
+def _state(run):
+    """和 W&B 一样分：有结束标记看退出码；没有结束标记的由界面按还在不在写判断是在跑还是中断了。"""
+    return ("failed" if run.code else "finished") if run.finished else ""
+
+
+def read_run(alias, path, rev="", view=None, budget=2.0):
+    """读一条记录的全部数值。大文件分几次读：每次最多花 budget 秒，more=True 就接着再调。rev 没变只回 same。
+    view = {axis 横轴, points 分多少段, only 只要哪个指标, lo/hi 放大的范围, cached 只用已经读到的、不去主机上看有没有新的}。"""
     if not _RUN.fullmatch((path.rsplit("/", 2) + ["", ""])[1]) or not path.endswith(".wandb"):
         return {"ok": False, "error": "不是训练记录"}
+    view = view or {}
+    only, axis = view.get("only"), view.get("axis") or "auto"
     with _LOCK:
         run = _RUNS.pop((alias, path), None) or Curves()
         _RUNS[alias, path] = run
@@ -311,7 +388,7 @@ def read_run(alias, path, rev="", points=500, only=None, budget=2.0):
     try:
         with run.lock:
             t0, more = time.monotonic(), False
-            while not run.broken:
+            while not run.broken and not (view.get("cached") and run.offset):
                 size, raw = _fetch(alias, path, run.offset, run.chunk)
                 if size < run.offset:                             # 文件被重新写过：从头来
                     lock = run.lock
@@ -328,12 +405,13 @@ def read_run(alias, path, rev="", points=500, only=None, budget=2.0):
                     run.broken = "有一条记录太大，后面的没有读"
                 if time.monotonic() - t0 >= budget:
                     break
-            now = "%d:%d:%d" % (run.offset, run.finished, bool(run.broken))
-            base = {"ok": True, "rev": now, "more": more and not run.broken, "got": run.offset, "size": run.size, "finished": run.finished, "name": run.name, "note": run.broken,
+            now = "%d:%d:%d:%s" % (run.offset, run.finished, bool(run.broken), axis)
+            base = {"ok": True, "rev": now, "more": more and not run.broken, "got": run.offset, "size": run.size, "finished": run.finished, "state": _state(run), "name": run.name, "note": run.broken,
                     "step": _short(run.steps[-1]) if run.steps else None}
             if rev == now and only is None:
                 return {**base, "same": True}
-            return {**base, "series": run.view(max(50, min(int(points), 5000)), only)}
+            points = max(50, min(int(view.get("points") or 300), 3000))
+            return {**base, "axes": run.axes(), "series": run.view(axis, points, only, view.get("lo"), view.get("hi"))}
     except FileNotFoundError as e:
         return {"ok": False, "error": str(e) if str(e).startswith("这条") else "这条训练记录已经不在了"}
     except Exception as e:                                        # noqa: BLE001

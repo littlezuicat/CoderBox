@@ -2042,9 +2042,9 @@ class Api:
         """「曲线」里能选的训练：正在跑的，加上打开的文件夹里找到的 W&B 本地记录。只读。"""
         return wandbcurves.list_runs(alias, root, gpumon.monitor.wandb_dirs(alias))
 
-    def ssh_curve_read(self, alias, path, rev="", points=500, only=None):
-        """读一次训练记下的全部数值；more=True 表示还没读完，接着再调；rev 没变只回 same。only = 放大看的那个指标。"""
-        return wandbcurves.read_run(alias, path, rev, points, only)
+    def ssh_curve_read(self, alias, path, rev="", view=None):
+        """读一次训练记下的全部数值；more=True 表示还没读完，接着再调；rev 没变只回 same。view = 横轴、分多少段、只要哪个指标、放大的范围。"""
+        return wandbcurves.read_run(alias, path, rev, view)
 
     def ssh_save(self, h, old_alias=None):
         def login(alias):

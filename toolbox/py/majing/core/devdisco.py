@@ -26,6 +26,7 @@ import time
 
 import requests
 
+import majing
 from majing import APP_VERSION
 from majing.core import account
 
@@ -352,6 +353,8 @@ def wait_back(ls, rtok, timeout):
 def open_rev(dev, timeout=4.0):
     """请对端设备主动连回本机（经 presence 下发事件），返回已连上、已核对口令的 socket；不成功抛 ConnectionError。
     适用：对方在 192.168 路由器后面（我们连不进去），但它能连到我们的 10.x 地址。"""
+    if majing.IN_CLI:
+        raise ConnectionError("命令行里不用反向直连。")       # 要开对外端口，Windows 会弹防火墙提示
     tok = account.token()
     me = monitor.device_id()
     if not tok or not me:

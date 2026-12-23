@@ -10,6 +10,7 @@ import logging
 import sys
 import traceback
 
+import majing
 from majing import APP_VERSION
 from majing.cli.base import CliError, Ctx, EXIT, drive_like_remote, fix_msys_args
 
@@ -201,6 +202,7 @@ def _setup_stdio():
 
 
 def main(argv=None):
+    majing.IN_CLI = True
     _setup_stdio()
     argv = list(sys.argv[1:] if argv is None else argv)
     try:                                                     # 日志：和工具箱同一份（设置里的档位），命令行的调用也留痕，方便反馈问题

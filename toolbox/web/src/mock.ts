@@ -353,9 +353,10 @@ export const mock: any = {
     if (alias === 'cloud-hk') return { ok: false, error: '连接超时，请检查网络。' }
     const conda = alias !== 'nas', has: Record<string, string> = { driver: '535.129.03', cuda: '11.8', conda: conda ? '24.1.2' : '', uv: '', gcc: '11.4.0', cmake: '3.22.1', git: '2.34.1', tmux: '3.2a', docker: '', ffmpeg: '', node: '20.11.0' }
     const names: Record<string, string> = { driver: '显卡驱动', cuda: 'CUDA', conda: 'conda', uv: 'uv', gcc: 'GCC', cmake: 'CMake', git: 'Git', tmux: 'tmux', docker: 'Docker', ffmpeg: 'FFmpeg', node: 'Node.js' }
-    const envs = [['system', '系统环境', '3.10.12', ''], ...(conda ? [['base', 'base', '3.11.7', ''], ['llm', 'llm', '3.11.9', '2.6.0'], ['sr', 'sr', '3.10.13', '2.1.0'], ['mamba', 'mamba', '3.10.18', '2.1.1'], ['data', 'data', '3.12.1', ''], ['old', 'old', '3.8.18', '1.12.1'], ['eval', 'eval', '3.10.13', '2.3.0'], ['notebook', 'notebook', '3.11.4', '']] : [])].map(([id, name, py, torch]) => ({ id: id === 'system' ? id : `/home/demo/miniconda3/envs/${id}`, name, py, torch }))
+    const envs = [['system', '系统环境', '3.10.12', ''], ...(conda ? [['base', 'base', '3.11.7', ''], ['llm', 'llm', '3.11.9', '2.6.0'], ['sr', 'sr', '3.10.13', '2.1.0'], ['mamba', 'mamba', '3.10.18', '2.1.1'], ['data', 'data', '3.12.1', ''], ['old', 'old', '3.8.18', '1.12.1'], ['eval', 'eval', '3.10.13', '2.3.0'], ['notebook', 'notebook', '3.11.4', '']] : [])].map(([id, name, py, torch]) => ({ id: id === 'system' ? id : `/home/demo/miniconda3/envs/${id}`, name, py, torch, exe: id === 'system' ? '/usr/bin/python3' : `/home/demo/miniconda3/envs/${id}/bin/python` }))
     return { ok: true, can: true, cur: S.envs?.[alias] || envs[conda ? 1 : 0].id, envs, tools: Object.keys(names).filter((k) => conda || !['driver', 'cuda'].includes(k)).map((id) => ({ id, name: names[id], on: !!has[id], ver: has[id] })) }
   },
+  ssh_run_line: async (alias: string, path: string) => { await sleep(250); const i = path.lastIndexOf('/'), id = S.envs?.[alias] || '/home/demo/miniconda3/envs/base'; return { ok: true, line: `cd ${path.slice(0, i)} && ${id === 'system' ? '/usr/bin/python3' : id + '/bin/python'} ${path.slice(i + 1)}` } },
   ssh_set_env: async (alias: string, env: string) => { await sleep(80); S.envs = { ...S.envs, [alias]: env }; return { ok: true, cur: env } },
   ssh_sysinfo: async (alias: string) => ({ ok: true, hasDesktop: alias !== 'nas', family: 'linux', name: 'Ubuntu 22.04.4 LTS', arch: 'x86_64', container: true, gpus: 2, cloudPath: windowsPreview && alias === previewExperiment.host ? previewExperiment.folder : '/home/demo/projects', cpu: { model: 'AMD EPYC 7763 64-Core Processor', cores: 128, usage: 23 }, mem: { total: 268435456000, used: 98000000000 }, disks: [{ kind: 'system', mount: '/', total: 214748364800, used: 70000000000, nominal: true }, { kind: 'mount', mount: '/data0', total: 210000000000, used: 200000000 }, { kind: 'cloud', mount: '/cloud', total: 1073741824000, used: 457000000000 }] }),
   ssh_tail: async (_a: string, path: string, offset?: number | null) => {
@@ -536,6 +537,7 @@ export const mock: any = {
     return { ok: true, id, via: 'key' }
   },
   term_input: (id: string, data: string) => {
+    if (data.length > 1 && data.endsWith('\r')) { emitLocal('term:data', { id, data: data.replace(/[\x15\x1b\r]/g, '') + '\r\n' }); if (/python/.test(data)) { setTimeout(() => emitLocal('term:data', { id, data: 'epoch 1/2  loss 0.412\r\nepoch 2/2  loss 0.287\r\n' }), 600); setTimeout(() => emitLocal('term:data', { id, data: terminalPrompts.get(id) ?? '$ ' }), 1500) } return true }
     emitLocal('term:data', { id, data: data === '\r' ? '\r\n' + (terminalPrompts.get(id) ?? '$ ') : data })
     return true
   },

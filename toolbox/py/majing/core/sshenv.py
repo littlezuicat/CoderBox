@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""主机的环境：装了哪些工具、有哪些 conda 环境，以及新开的终端进哪个环境。探测全程只读。
+"""主机的环境：装了哪些工具、有哪些 conda 环境，新开的终端进哪个环境、用哪个 Python 跑脚本。探测全程只读。
 对外统一从 majing.core.sshhosts 引用。"""
 import base64
 import json
@@ -7,7 +7,7 @@ import re
 import shlex
 from majing.core.sshconf import _LOCK, _load_host_meta, _save_host_meta
 from majing.core.sshconn import _run, detect_os
-from majing.core.sshpool import drop_exec, exec_client
+from majing.core.sshpool import _lease, drop_exec, exec_client
 
 SYSTEM = "system"          # 不用 conda
 _SEEN = {}                 # alias -> 上次探测的结果，切换环境时用它核对
@@ -51,7 +51,7 @@ v gcc gcc -dumpfullversion; v cmake cmake --version; v git git --version; v tmux
 v ffmpeg ffmpeg -version; v node node --version; v uv uv --version
 # 系统自带的 Python：把 conda 的目录从 PATH 里去掉再找
 PATH=$(printf %s "$PATH" | tr ':' '\n' | while IFS= read -r d; do case "$d/" in "${B:-//}"/*|"${X:-//}"/*) ;; *) printf '%s:' "$d";; esac; done)
-for p in python3 python; do command -v $p >/dev/null 2>&1 && { echo "PY=$(T 5 $p --version 2>&1)"; echo "TORCH=$(T 8 $p -c 'import importlib.metadata as m;print(m.version("torch"))' 2>/dev/null)"; break; }; done
+for p in python3 python; do command -v $p >/dev/null 2>&1 && { echo "PY=$(T 5 $p --version 2>&1)"; echo "PYX=$(command -v $p)"; echo "TORCH=$(T 8 $p -c 'import importlib.metadata as m;print(m.version("torch"))' 2>/dev/null)"; break; }; done
 echo DONE=1
 """
 
@@ -82,7 +82,7 @@ V gcc gcc '-dumpfullversion'
 foreach($n in 'cmake','git','docker','node','uv'){V $n $n '--version'}
 V ffmpeg ffmpeg '-version'
 $p=(Get-Command python -All -CommandType Application|?{$_.Source -notmatch 'WindowsApps' -and !(Test-Path "$(Split-Path $_.Source)\conda-meta")}|select -First 1).Source
-if($p){"PY="+(& $p --version 2>&1);"TORCH="+(& $p -c 'import importlib.metadata as m;print(m.version(chr(116)+chr(111)+chr(114)+chr(99)+chr(104)))' 2>$null)}
+if($p){"PYX=$p";"PY="+(& $p --version 2>&1);"TORCH="+(& $p -c 'import importlib.metadata as m;print(m.version(chr(116)+chr(111)+chr(114)+chr(99)+chr(104)))' 2>$null)}
 'DONE=1'
 """
 
@@ -124,8 +124,8 @@ def _parse(out, windows=False, sh=""):
     cur = next((e["id"] for e in envs if kv.get("CUR") and e["real"] == kv["CUR"]), SYSTEM)
     first = [e for e in envs if e["name"] == "base"]
     envs = first + sorted((e for e in envs if e not in first), key=lambda e: e["name"].lower())
-    rows = [{"id": SYSTEM, "name": "系统环境", "py": _ver(kv.get("PY")), "torch": _ver(kv.get("TORCH"))}]
-    rows += [{k: e[k] for k in ("id", "name", "py", "torch")} for e in envs]
+    rows = [{"id": SYSTEM, "name": "系统环境", "py": _ver(kv.get("PY")), "torch": _ver(kv.get("TORCH")), "exe": kv.get("PYX", "")}]
+    rows += [{**{k: e[k] for k in ("id", "name", "py", "torch")}, "exe": e["id"] + ("\\python.exe" if windows else "/bin/python") if e["py"] else ""} for e in envs]
     skip = {"tmux"} if windows else set()
     if "driver" not in vers:                                      # 没有 N 卡的机器不提驱动和 CUDA
         skip |= {"driver"} | ({"cuda"} if "cuda" not in vers else set())
@@ -217,3 +217,50 @@ def enter_line(alias):
         return (" while [ -n \"$CONDA_PREFIX\" ]; do conda deactivate || break; done; "
                 "export PATH=\"$(printf %%s \"$PATH\" | tr : '\\n' | grep -vxF %s | paste -sd: -)\"; clear" % q(base + "/bin"))
     return " . %s && conda activate %s && clear" % (q(base + "/etc/profile.d/conda.sh"), q(env))
+
+
+# ------------------------------------------------------------------ 运行 Python 脚本
+def _workdir(alias, path):
+    """在哪个目录里跑：脚本所在的 git 仓库根目录；不在仓库里就是脚本自己的目录。
+    不用「文件栏打开的文件夹」：那里常常是整个云盘，脚本里的相对路径会全错。"""
+    here = path.rsplit("/", 1)[0] or "/"
+    try:
+        with _lease(alias) as (_c, s):
+            d = here
+            while d.strip("/") and not re.match(r"^/[A-Za-z]:$", d):
+                try:
+                    s.stat(d + "/.git")
+                    return d
+                except OSError:
+                    d = d.rsplit("/", 1)[0]
+    except Exception:                                             # noqa: BLE001
+        pass
+    return here
+
+
+def _run_line(sh, exe, cwd, path):
+    """拼出在终端里跑脚本的那一行。path、cwd 是文件栏里的写法（Windows 是 /C:/…）。"""
+    rel = path[len(cwd.rstrip("/")) + 1:]
+    if sh in ("cmd", "powershell"):
+        win = re.sub(r"^/([A-Za-z]:)", r"\1", cwd if not re.match(r"^/[A-Za-z]:$", cwd) else cwd + "/").replace("/", "\\")
+        rel = rel.replace("/", "\\")
+        if sh == "cmd":
+            return 'cd /d "%s" && "%s" "%s"' % (win, exe, rel)
+        q = lambda s: "'" + s.replace("'", "''") + "'"            # noqa: E731
+        return "cd %s; & %s %s" % (q(win), q(exe), q(rel))
+    return "cd %s && %s %s" % (shlex.quote(cwd), shlex.quote(exe), shlex.quote(rel if rel[:1] != "-" else "./" + rel))
+
+
+def run_line(alias, path):
+    """用当前选中的环境跑这个脚本，返回要送进终端的命令 {ok, line}。这里不执行。"""
+    if any(ord(ch) < 32 for ch in path):
+        return {"ok": False, "error": "文件名里有特殊字符，没法运行"}
+    if alias not in _SEEN:
+        r = env_info(alias)
+        if not r["ok"]:
+            return r
+    seen, pick = _SEEN[alias], _pref(alias)
+    env = next((e for e in seen["envs"] if e["id"] == (pick["id"] if pick else seen["default"])), None)
+    if not env or not env["exe"]:
+        return {"ok": False, "error": "「%s」里没有 Python，请换一个环境" % (env["name"] if env else "选中的环境")}
+    return {"ok": True, "line": _run_line(seen["sh"], env["exe"], _workdir(alias, path), path)}

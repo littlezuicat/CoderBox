@@ -168,6 +168,8 @@ export interface Api {
   ssh_rm(alias: any, parent: any, names: any): Promise<any>
   ssh_rm_paths(alias: any, paths: any): Promise<any>
   ssh_rmdir(alias: any, path: any): Promise<any>
+  /** 编辑器里点「运行」：用选中的环境跑这个 Python 脚本该敲的命令。只返回命令，由界面送进内置终端。 */
+  ssh_run_line(alias: any, path: any): Promise<any>
   ssh_save(h: any, old_alias?: any): Promise<any>
   ssh_search_files(alias: any, root: any): Promise<any>
   ssh_search_text(alias: any, root: any, pattern: any, regex?: boolean, case_?: boolean, word?: boolean, includes?: any, excludes?: any): Promise<any>

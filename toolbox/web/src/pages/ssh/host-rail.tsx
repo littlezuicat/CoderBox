@@ -25,7 +25,7 @@ export function HostRail({ hosts, sel, chk, gpuSamples, desk, manage, onChoose, 
         {hosts.map((h, i) => (
             <Fragment key={h.alias}>
               {i === 0 && h.same_account && <Tooltip placement="right" title="同账号设备"><PersonRounded aria-label="同账号设备" sx={{ display: 'block', fontSize: 14, mx: 'auto', mb: 0.3, color: 'text.secondary' }} /></Tooltip>}
-              {i > 0 && hosts[i - 1].same_account && !h.same_account && <Box role="separator" sx={{ height: '1px', bgcolor: 'divider', mx: 1.4, mt: 0.2, mb: 0.9 }} />}
+              {i > 0 && hosts[i - 1].same_account && !h.same_account && <Tooltip placement="right" title="添加的主机"><DnsOutlined aria-label="添加的主机" sx={{ display: 'block', fontSize: 14, mx: 'auto', mt: 0.8, mb: 0.4, color: 'text.secondary' }} /></Tooltip>}
               <RailItem h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={sel === h.alias} act={act} />
             </Fragment>
         ))}

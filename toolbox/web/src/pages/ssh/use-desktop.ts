@@ -21,6 +21,7 @@ export function useDesktop(hostsRef: { current: Host[] }, sel: string) {
   const [deskClosing, setDeskClosing] = useState<Record<string, boolean>>({})                    // 主动关闭远控时的过渡退场动画态
   const [deskReconn, setDeskReconn] = useState<Record<string, { active: boolean; remainingSec: number; attempt: number }>>({})
   const [deskFs, setDeskFs] = useState<string>('')                                               // 当前处于全屏远控的主机别名
+  const [noDesk, setNoDesk] = useState<Record<string, boolean>>({})                              // 试过、确实没有图形桌面的主机
   const closeTimersRef = useRef<Record<string, number>>({})
   const deskClosingRef = useRef(deskClosing); deskClosingRef.current = deskClosing
   const deskViewRef = useRef(deskView); deskViewRef.current = deskView
@@ -128,7 +129,7 @@ export function useDesktop(hostsRef: { current: Host[] }, sel: string) {
           has_old_toolbox: !!r.has_old_toolbox,
         })
       } else if (r?.no_desktop || String(r?.error || '').includes('未检测到')) {
-        notify('未检测到远程桌面', 'warning')
+        setNoDesk((m) => ({ ...m, [alias]: true }))          // 不提示，把「远控」图标收起来就行（用户定的）
       } else {
         notify(r?.error || '没能打开远程桌面')
       }
@@ -202,7 +203,7 @@ export function useDesktop(hostsRef: { current: Host[] }, sel: string) {
   }
 
   return {
-    rdBusy, rdProg, deskSessions, setDeskSessions, deskPopWins, deskView, setDeskView, deskClosing, deskReconn, setDeskReconn, deskFs, setDeskFs,
+    noDesk, rdBusy, rdProg, deskSessions, setDeskSessions, deskPopWins, deskView, setDeskView, deskClosing, deskReconn, setDeskReconn, deskFs, setDeskFs,
     rdSetup, setRdSetup, rdSetupBusy, rdSetupProg, rdSetupErr, runRemoteSetup, activateEmbeddedDesktop, openDesktop, recoverDesktop, closeDesktop,
   }
 }

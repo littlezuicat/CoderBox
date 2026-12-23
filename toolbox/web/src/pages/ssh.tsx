@@ -141,6 +141,8 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
   const addrOf = (h: Host) => target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
   const choose = (alias: string) => { setSel(alias); if (chk[alias]?.st === 'bad') void checkOne(alias) }        // 点了没连上的那台：顺手再试一次
   const listW = hostListOpen ? hostW : RAIL_W
+  // 顶栏左上角和主机列表一样宽；要在下面的动画之前设好
+  useLayoutEffect(() => { const d = document.documentElement; d.style.setProperty('--mj-left', `${listW}px`); if (hostListOpen) delete d.dataset.rail; else d.dataset.rail = '1' }, [listW, hostListOpen])
   // 收起 / 展开时右边整块平移过去，宽度只改一次：收起是先改好再滑到位，展开是滑到位再改。一帧帧改宽度的话编辑器和终端每帧都要重排，会卡
   const right = useRef<HTMLDivElement>(null), wasOpen = useRef(hostListOpen)
   useLayoutEffect(() => {
@@ -150,6 +152,9 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
     if (!n || hostDragging || still()) return
     const dx = hostW - RAIL_W, how = { duration: MOVE.exit, easing: EASE }
     quiet()
+    // 顶栏左上角那一块和主机名跟着一起动
+    document.getElementById('mj-corner')?.animate([{ width: `${hostListOpen ? RAIL_W : hostW}px` }, { width: `${hostListOpen ? hostW : RAIL_W}px` }], how)
+    document.getElementById('mj-bar-host')?.animate([{ transform: `translateX(${hostListOpen ? -dx : dx}px)` }, { transform: 'none' }], how)
     if (!hostListOpen) { const a = n.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], how); return () => a.cancel() }
     n.style.marginLeft = `${-dx}px`
     const a = n.animate([{ transform: 'none' }, { transform: `translateX(${dx}px)` }], { ...how, fill: 'forwards' })
@@ -157,8 +162,6 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
     a.onfinish = done
     return done
   }, [hostListOpen])
-  // 顶栏里当前主机的名字和右边内容的左沿对齐；收起列表时不跟着挪
-  useLayoutEffect(() => { document.documentElement.style.setProperty('--mj-left', `${Math.min(hostW, 260) + 4}px`) }, [hostW])
 
   return (
     <Box ref={hostRoot} sx={{ display: 'flex', height: '100%', minHeight: 0, overflow: 'hidden', bgcolor: 'background.default' }}>

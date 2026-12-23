@@ -58,6 +58,7 @@ assert.ok(Math.abs(twema(xs, noisy, 0.99)[100] - 10) < 0.2)
 const dense = Array.from({ length: 1001 }, (_, i) => i / 10), ramp = (v) => twema(v, v, 0.99).at(-1)
 assert.ok(Math.abs(ramp(xs) - ramp(dense)) < 1)                                             // 点密十倍，平滑程度差不多
 assert.deepEqual(inner([...Array(99).fill(1), 1000]), [1, 1])
+assert.deepEqual(inner(xs), [0, 100])                                                       // 一路往上走的线，开头和最新一段都要在
 assert.deepEqual([logTicks(0.002, 50, 5), logTicks(0.2, 0.9, 3)], [[0.01, 0.1, 1, 10], [0.2, 0.4, 0.6, 0.8]])
 const day0 = new Date(2026, 11, 23).getTime() / 1000
 assert.deepEqual(clockTicks(day0 + 60, day0 + 7 * 3600, 3).map((t) => t.label), ['03:00', '06:00'])

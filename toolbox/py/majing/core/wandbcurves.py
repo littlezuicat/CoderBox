@@ -41,6 +41,30 @@ done
 exit 0
 """.replace("__MAX__", str(MAX_RUNS))
 
+# Windows：同样的输出。走 SFTP 一层层翻，几百个文件夹要一分钟；在对方机器上找快得多。不进系统目录和联接（重定向的文件夹会绕圈）。
+# 放数据集的文件夹动辄上百万个文件，在机械盘上光列一遍就要好几分钟（GetDirectories 和 EnumerateDirectories 都会闷头列完，中途停不下来）。
+# 所以逐条看：一个文件夹看过 3000 项就不看了，每条都查时间，到 8 秒就交出已经找到的，最后多一行 CUT
+_LIST_WIN = r"""
+$ErrorActionPreference='SilentlyContinue'
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
+$w=[Diagnostics.Stopwatch]::StartNew()
+[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$q=New-Object Collections.Queue;$d=@(__KNOWN__)
+foreach($r in @(__ROOT__)){$q.Enqueue(@($r,0))}
+:all while($q.Count){$p,$n=$q.Dequeue();$i=0
+foreach($x in ([IO.DirectoryInfo]$p).EnumerateFileSystemInfos()){
+if($w.ElapsedMilliseconds -gt 8000){$cut=1;break all}
+if(++$i -gt 3000){break}
+if(($x.Attributes -band 1040) -ne 16){continue}
+if($x.Name -eq 'wandb'){$d+=$x.FullName}
+elseif($n -lt 5 -and $x.Name -notmatch '^([.$]|(node_modules|site-packages|envs|pkgs|AppData|Windows|ProgramData|Program Files.*)$)'){$q.Enqueue(@($x.FullName,($n+1)))}}}
+$d|select -Unique|%{Get-ChildItem -LiteralPath $_ -Directory -Filter '*run-*'}|%{Get-ChildItem -LiteralPath $_.FullName -File -Filter 'run-*.wandb'}|?{$_.Length}|sort LastWriteTimeUtc -Descending|select -First __MAX__|%{
+$f=[IO.File]::Open($_.FullName,'Open','Read','ReadWrite');$b=New-Object byte[] 16384;$n=$f.Read($b,0,16384);$f.Close()
+$o=New-Object IO.MemoryStream;$z=New-Object IO.Compression.GZipStream($o,[IO.Compression.CompressionMode]::Compress);$z.Write($b,0,$n);$z.Close()
+"$($_.Length)`t$(([DateTimeOffset]$_.LastWriteTimeUtc).ToUnixTimeSeconds())`t$($_.FullName)`t$([Convert]::ToBase64String($o.ToArray()))"}
+if($cut){'CUT'}
+""".replace("__MAX__", str(MAX_RUNS))
+
 _READ = r"""
 stat -Lc %s -- "$1" || exit 3
 dd if="$1" bs=65536 iflag=skip_bytes,count_bytes skip="$2" count="$3" status=none 2>/dev/null | gzip -1 | base64 -w0
@@ -289,34 +313,47 @@ def _entry(path, size, mtime, now, head):
 
 def list_runs(alias, root="", known=()):
     """这台主机上的训练记录，最近写过的在前。root = 文件栏打开的文件夹；known = 正在跑的训练对应的记录目录。"""
-    try:
+    def go():
         c = sshhosts.exec_client(alias)
-        kind = sshhosts.detect_os(c)
-        if kind == "Linux":
+        kind, win = sshhosts.detect_os(c), False
+        if kind == "Linux" or kind == "Windows" or kind.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
+            win = kind != "Linux"
             args = ["=" + p.rsplit("/", 1)[0] for p in known] + [root.rstrip("/") or "/"] * bool(root.strip("/"))
-            code, out, err = sshhosts._run(c, "sh -c %s curves %s" % (shlex.quote(_LIST), shlex.join(args)), 60)
+            code, out, err = sshhosts._run(c, _win_list([a[1:] for a in args if a[:1] == "="], [a for a in args if a[:1] != "="]) if win
+                                           else "sh -c %s curves %s" % (shlex.quote(_LIST), shlex.join(args)), 60)
             stamp, _, rest = out.partition("\n")
             if code or not stamp.strip().isdigit():
                 return {"ok": False, "error": (err or "没读到训练记录").strip()[:200]}
-            runs = []
+            runs, cut = [], rest.rstrip().endswith("\nCUT") or rest.strip() == "CUT"
             for ln in rest.splitlines():
                 p = ln.split("\t")
                 if len(p) == 4 and p[0].isdigit() and p[1].isdigit():
-                    runs.append(_entry(p[2], int(p[0]), int(p[1]), int(stamp), _unzip(p[3])))
+                    runs.append(_entry("/" + p[2].replace("\\", "/") if win else p[2], int(p[0]), int(p[1]), int(stamp), _unzip(p[3])))
         else:
-            runs = _list_sftp(alias, root)
-        return {"ok": True, "runs": [r for r in runs if r]}
+            runs, cut = _list_sftp(alias, root), False
+        return {"ok": True, "runs": [r for r in runs if r], "cut": cut}
+    try:
+        return sshhosts.steady(alias, go)
     except Exception as e:                                        # noqa: BLE001
         sshhosts.drop_exec(alias)
-        return {"ok": False, "error": str(e)[:200] or "没读到训练记录"}
+        return {"ok": False, "error": sshhosts.err_text(e, "没读到训练记录")}
+
+
+def _win_list(known, roots):
+    """/C:/a 这种写法换成 C:\\a，放进脚本里。"""
+    def q(paths):
+        return ",".join("'%s'" % (p.lstrip("/").replace("/", "\\") + ("\\" if p.count("/") < 2 else "")).replace("'", "''") for p in paths if re.match(r"/?[A-Za-z]:", p))
+    ps = _LIST_WIN.replace("__KNOWN__", q(known)).replace("__ROOT__", q(roots))
+    return "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.b64encode(ps.encode("utf-16-le")).decode()
 
 
 def _list_sftp(alias, root):
-    """Windows、macOS：没有 GNU 那套命令，只在打开的文件夹往下三层里找。"""
+    """macOS：没有 GNU 那套命令，只在打开的文件夹往下三层里找，最多找 8 秒。"""
     import stat
+    t0 = time.monotonic()
     found, todo, looked = [], [(root.rstrip("/"), 0)] if root else [], 0
     with sshhosts._lease(alias) as (_c, s):
-        while todo and looked < 300:
+        while todo and looked < 300 and time.monotonic() - t0 < 8:
             d, depth = todo.pop(0)
             looked += 1
             try:
@@ -389,7 +426,7 @@ def read_run(alias, path, rev="", view=None, budget=2.0):
         with run.lock:
             t0, more = time.monotonic(), False
             while not run.broken and not (view.get("cached") and run.offset):
-                size, raw = _fetch(alias, path, run.offset, run.chunk)
+                size, raw = sshhosts.steady(alias, lambda: _fetch(alias, path, run.offset, run.chunk))
                 if size < run.offset:                             # 文件被重新写过：从头来
                     lock = run.lock
                     run.__init__()
@@ -416,4 +453,4 @@ def read_run(alias, path, rev="", view=None, budget=2.0):
         return {"ok": False, "error": str(e) if str(e).startswith("这条") else "这条训练记录已经不在了"}
     except Exception as e:                                        # noqa: BLE001
         sshhosts.drop_exec(alias)
-        return {"ok": False, "error": str(e)[:200] or "读取失败"}
+        return {"ok": False, "error": sshhosts.err_text(e, "读取失败")}

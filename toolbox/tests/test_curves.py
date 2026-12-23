@@ -5,7 +5,9 @@ import math
 import os
 import random
 import struct
+import subprocess
 import sys
+import tempfile
 import unittest
 import zlib
 from unittest import mock
@@ -206,6 +208,34 @@ class EntryTests(unittest.TestCase):
         self.assertEqual((e["name"], e["dir"], e["started"], e["live"]), ("实验甲", "/job", "2026-12-23 08:10", True))
         self.assertEqual(wc._entry(PATH, 10, 1000, 9000, b"")["name"], "job")
         self.assertFalse(wc._entry(PATH, 10, 1000, 9000, b"")["live"])
+
+
+class WindowsListTests(unittest.TestCase):
+    def test_length(self):
+        self.assertLess(len(wc._win_list(["/D:/a/wandb"] * 4, ["/C:/Users/someone/" + "长" * 60])), 8191 - 200)      # cmd 一行最多 8191 字符
+
+    @unittest.skipUnless(sys.platform == "win32", "要真的 PowerShell")
+    def test_find(self):
+        with tempfile.TemporaryDirectory() as d:
+            def put(where, rid, size=None):
+                f = os.path.join(d, where, "wandb", "offline-run-20261223_081000-" + rid)
+                os.makedirs(f)
+                with open(os.path.join(f, "run-%s.wandb" % rid), "wb") as h:
+                    h.write(datastore([RUN, history({"loss": 1})]) if size is None else b"")
+            put("实验 甲/it's [x]", "aaaa1111")
+            put("known", "bbbb2222")
+            put("envs/sr", "cccc3333")                                            # 环境目录里的不要
+            put("empty", "dddd4444", 0)
+            root = "/" + d.replace("\\", "/")
+
+            def run(_c, cmd, timeout=0):
+                r = subprocess.run(cmd, capture_output=True, timeout=timeout)
+                return r.returncode, r.stdout.decode("utf-8"), r.stderr.decode("utf-8", "replace")
+            with mock.patch.object(wc.sshhosts, "exec_client", lambda a: None), mock.patch.object(wc.sshhosts, "detect_os", lambda c: "Windows"), mock.patch.object(wc.sshhosts, "_run", run):
+                r = wc.list_runs("h", root, [root + "/known/wandb/offline-run-20261223_081000-bbbb2222"])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(sorted((x["id"], x["name"], x["live"]) for x in r["runs"]), [("aaaa1111", "实验甲", True), ("bbbb2222", "实验甲", True)])
+        self.assertIn(root + "/实验 甲/it's [x]/wandb/offline-run-20261223_081000-aaaa1111/run-aaaa1111.wandb", [x["path"] for x in r["runs"]])
 
 
 if __name__ == "__main__":

@@ -700,8 +700,16 @@ def _with_path_fix(c, cmd, once):
     return r2
 
 
+def _transport(c):
+    t = c.get_transport()
+    if t is None:                                            # 连接刚被关掉
+        raise paramiko.SSHException("连接已断开")
+    return t
+
+
 def _run(c, cmd, timeout=20):
     def once(line):
+        _transport(c)
         _, o, e = c.exec_command(line, timeout=timeout)
         out = o.read().decode("utf-8", "replace")
         err = e.read().decode("utf-8", "replace")
@@ -845,7 +853,7 @@ def _run_stdin(c, cmd, stdin_bytes, timeout=62):
 
 def _run_stdin_once(c, cmd, stdin_bytes, timeout):
     """通过 SSH exec 通道执行命令并从 stdin 喂入数据（规避 Windows cmd.exe 8191 字符命令行限制与引号转义问题）。"""
-    chan = c.get_transport().open_session()
+    chan = _transport(c).open_session()
     chan.settimeout(timeout)
     try:
         chan.exec_command(cmd)
@@ -890,7 +898,7 @@ def _run_stdin_once(c, cmd, stdin_bytes, timeout):
 def _run_long(c, cmd, timeout=3600, cap=0):
     """跑一条可能很久的命令（压缩/解压大文件）：边跑边把输出读走，免得缓冲区塞满卡住。返回 (退出码, 标准输出, 错误输出)。
     输出太长时默认只留最后 30KB（给提示用）；cap>0 表示要完整输出（搜索），最多收 cap 字节，超出就停。"""
-    chan = c.get_transport().open_session()
+    chan = _transport(c).open_session()
     chan.exec_command(cmd)
     out, err = bytearray(), bytearray()
     t0 = time.time()

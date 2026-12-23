@@ -35,7 +35,7 @@ function left(r: TrainRun, now: number) {
   return `剩 ${r.eta - now < 60 ? '不到 1 分' : fmtDur(r.eta - now)} · ${days === 0 ? '今天' : days === 1 ? '明天' : `${end.getMonth() + 1} 月 ${end.getDate()} 日`} ${hm} 结束`
 }
 
-export function TrainingPop({ alias, sample, onLog }: { alias: string; sample?: Sample; onLog: (r: TrainRun) => void }) {
+export function TrainingPop({ alias, sample, onLog, onCurve }: { alias: string; sample?: Sample; onLog: (r: TrainRun) => void; onCurve: (r: TrainRun) => void }) {
   useEffect(() => {
     const go = () => { void api.gpu_training_now(alias) }
     go()
@@ -59,7 +59,7 @@ export function TrainingPop({ alias, sample, onLog }: { alias: string; sample?: 
           <LinearProgress aria-label={`${r.name} 的进度`} variant="determinate" value={(r.fraction ?? 0) * 100} sx={{ mt: '5px', height: 4, borderRadius: 2, '& .MuiLinearProgress-bar': { borderRadius: 2 } }} />
           <Box sx={{ display: 'flex', alignItems: 'center', mt: '4px', height: 20 }}>
             <Box sx={{ flex: 1, minWidth: 0, fontSize: 12, color: 'text.secondary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{left(r, now)}</Box>
-            {r.log && <Button size="small" onClick={() => onLog(r)} sx={{ borderRadius: 1.5, fontSize: 12, fontWeight: 600, lineHeight: '20px', py: 0, px: 0.8, mr: -0.8, minWidth: 0 }}>日志</Button>}
+            {([['曲线', r.curve, onCurve], ['日志', r.log, onLog]] as const).map(([t, has, go]) => has && <Button key={t} size="small" onClick={() => go(r)} sx={{ borderRadius: 1.5, fontSize: 12, fontWeight: 600, lineHeight: '20px', py: 0, px: 0.8, minWidth: 0, '&:last-child': { mr: -0.8 } }}>{t}</Button>)}
           </Box>
         </Box>
       ))}

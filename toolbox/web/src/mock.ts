@@ -52,7 +52,7 @@ function mockSamples(): Record<string, Sample> {
     })),
     training: Object.fromEntries(jobs.map((job, index) => [
       gpuPrefix + index,
-      [{ name: job.name, fraction: job.progress / 100, eta: t + job.secondsLeft, pid: 4100 + index, log: '/home/demo/projects/train.log' }, ...(job.also ? [{ name: job.also.name, fraction: job.also.progress / 100, eta: t + job.also.secondsLeft, pid: 4200 + index, log: '' }] : [])],
+      [{ name: job.name, fraction: job.progress / 100, eta: t + job.secondsLeft, pid: 4100 + index, log: '/home/demo/projects/train.log', curve: '/home/demo/projects/llm-train/wandb/offline-run-20261223_081000-a1b2c3/run-a1b2c3.wandb' }, ...(job.also ? [{ name: job.also.name, fraction: job.also.progress / 100, eta: t + job.also.secondsLeft, pid: 4200 + index, log: '' }] : [])],
     ])),
   })
 
@@ -355,6 +355,31 @@ export const mock: any = {
     const names: Record<string, string> = { driver: '显卡驱动', cuda: 'CUDA', conda: 'conda', uv: 'uv', gcc: 'GCC', cmake: 'CMake', git: 'Git', tmux: 'tmux', docker: 'Docker', ffmpeg: 'FFmpeg', node: 'Node.js' }
     const envs = [['system', '系统环境', '3.10.12', ''], ...(conda ? [['base', 'base', '3.11.7', ''], ['llm', 'llm', '3.11.9', '2.6.0'], ['sr', 'sr', '3.10.13', '2.1.0'], ['mamba', 'mamba', '3.10.18', '2.1.1'], ['data', 'data', '3.12.1', ''], ['old', 'old', '3.8.18', '1.12.1'], ['eval', 'eval', '3.10.13', '2.3.0'], ['notebook', 'notebook', '3.11.4', '']] : [])].map(([id, name, py, torch]) => ({ id: id === 'system' ? id : `/home/demo/miniconda3/envs/${id}`, name, py, torch, exe: id === 'system' ? '/usr/bin/python3' : `/home/demo/miniconda3/envs/${id}/bin/python` }))
     return { ok: true, can: true, cur: S.envs?.[alias] || envs[conda ? 1 : 0].id, envs, tools: Object.keys(names).filter((k) => conda || !['driver', 'cuda'].includes(k)).map((id) => ({ id, name: names[id], on: !!has[id], ver: has[id] })) }
+  },
+  ssh_curve_runs: async (alias: string) => {
+    await sleep(500)
+    const now = Date.now() / 1000, mk = (id: string, name: string, started: string, live = false) => ({ path: `/home/demo/projects/llm-train/wandb/offline-run-${started.replace(/[-:]/g, '').replace(' ', '_')}00-${id}/run-${id}.wandb`, id, name, dir: '/home/demo/projects/llm-train/wandb', started, mtime: now - (live ? 20 : 90000), size: 9e6, live })
+    return { ok: true, runs: alias === 'nas' ? [] : [mk('a1b2c3', 'llama-lora-r16', '2026-12-23 08:10', true), mk('d4e5f6', 'llama-lora-r8', '2026-12-21 21:35'), mk('x7y8z9', 'baseline', '2026-12-20 10:02')] }
+  },
+  ssh_curve_read: async (_a: string, path: string, rev = '', points = 500, only: string | null = null) => {
+    await sleep(350)
+    const live = path.includes('a1b2c3'), t0 = ((window as any).__curve0 ??= Date.now()), first = !rev && !only && live && !(window as any).__curveSeen
+    const N = live ? (first ? 700 : 1800 + Math.floor((Date.now() - t0) / 1000) * 2) : 4000
+    if (first) (window as any).__curveSeen = true
+    const seed = path.length + path.charCodeAt(path.length - 8)
+    const rnd = (i: number, k: number) => { const v = Math.sin(i * 12.9898 + k * 78.233 + seed) * 43758.5453; return v - Math.floor(v) - 0.5 }
+    const make = (key: string, every: number, f: (i: number, k: number) => number, k: number, bad = 0) => {
+      const all: number[] = []; for (let i = every; i <= N; i += every) all.push(i)
+      const keep = all.length <= points ? all : all.filter((_, j) => j % Math.ceil(all.length / points) === 0 || j === all.length - 1)
+      const y = keep.map((i) => +f(i, k).toPrecision(6))
+      return { key, x: keep, t: keep.map((i) => i * 7.3), y, n: all.length, min: Math.min(...y), max: Math.max(...y), bad, bad_step: bad ? 1210 : null }
+    }
+    const loss = (a: number, b: number) => (i: number, k: number) => a * Math.exp(-i / 500) + b + rnd(i, k) * 0.35 * (0.3 + Math.exp(-i / 700))
+    const psnr = (top: number) => (i: number, k: number) => top - 9 * Math.exp(-i / 600) + rnd(i, k) * 0.5
+    const series = [make('train/loss', 1, loss(2.6, 0.42), 1), make('train/pixel_loss', 1, loss(1.1, 0.2), 2), make('train/grad_norm', 1, (i, k) => 1.2 + Math.abs(rnd(i, k)) * (i % 300 < 4 ? 14 : 1.6), 3, 3), make('train/lr', 1, (i) => 3e-4 * (i < 200 ? i / 200 : 0.5 + 0.5 * Math.cos((i / 5000) * Math.PI)), 4),
+      make('val/loss', 100, loss(2.4, 0.5), 5), make('val/psnr', 100, psnr(31.4), 6), make('val/ssim', 100, (i, k) => 0.93 - 0.3 * Math.exp(-i / 600) + rnd(i, k) * 0.012, 7),
+      ...['img001', 'img002', 'img010'].map((n, j) => make('val_per_image/psnr_' + n, 100, psnr(28 + j * 2), 8 + j)), make('epoch', 1, (i) => Math.floor(i / 180) + 1, 0), make('samples', 1, (i) => i * 64, 0), make('train/weight_decay', 1, () => 0.01, 0), make('total_epoch', 1, () => 28, 0)]
+    return { ok: true, rev: String(N), more: first, got: first ? 3.4e6 : 9e6, size: 9e6, finished: !live, name: '', note: '', step: N, series: only ? series.filter((s) => s.key === only) : series }
   },
   ssh_run_line: async (alias: string, path: string) => { await sleep(250); const i = path.lastIndexOf('/'), id = S.envs?.[alias] || '/home/demo/miniconda3/envs/base'; return { ok: true, line: `cd ${path.slice(0, i)} && ${id === 'system' ? '/usr/bin/python3' : id + '/bin/python'} ${path.slice(i + 1)}` } },
   ssh_set_env: async (alias: string, env: string) => { await sleep(80); S.envs = { ...S.envs, [alias]: env }; return { ok: true, cur: env } },

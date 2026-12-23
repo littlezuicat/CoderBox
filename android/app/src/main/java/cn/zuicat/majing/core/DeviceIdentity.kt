@@ -138,33 +138,6 @@ object DeviceIdentity {
         return privPem to pubLine
     }
 
-    @Synchronized
-    fun importUniversalSshKey(privatePem: String, publicLine: String) {
-        configureJschCrypto()
-        if (privatePem.isBlank()) return
-        val privBytes = privatePem.toByteArray(Charsets.UTF_8)
-        val resolvedPub = if (publicLine.isNotBlank()) {
-            publicLine.trim()
-        } else {
-            val jsch = JSch()
-            val kp = KeyPair.load(jsch, privBytes, null)
-            val out = ByteArrayOutputStream()
-            kp.writePublicKey(out, "majing-toolbox")
-            kp.dispose()
-            out.toString(Charsets.UTF_8.name()).trim()
-        }
-        KeystoreCrypto.writeProtected(universalPrivateKeyFile(), privBytes)
-        universalPublicKeyFile().writeText(resolvedPub)
-    }
-
-    fun universalPublicKeyFingerprint(): String {
-        val (_, pub) = ensureUniversalSshKey()
-        val blob = publicBlobFromAuthorizedLine(pub)
-        val sha = MessageDigest.getInstance("SHA-256").digest(blob)
-        val b64 = Base64.getEncoder().withoutPadding().encodeToString(sha)
-        return "SHA256:$b64"
-    }
-
     /** Utility for building raw OpenSSH wire blob for unit testing. */
     fun buildEd25519WireBlob(raw32PubKey: ByteArray): ByteArray {
         require(raw32PubKey.size == 32)

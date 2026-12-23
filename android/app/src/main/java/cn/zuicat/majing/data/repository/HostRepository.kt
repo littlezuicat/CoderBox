@@ -2,8 +2,9 @@ package cn.zuicat.majing.data.repository
 
 import cn.zuicat.majing.BuildConfig
 import cn.zuicat.majing.core.AccountClient
+import cn.zuicat.majing.core.AppLog
 import cn.zuicat.majing.core.AutoHostSyncState
-import cn.zuicat.majing.core.DeviceIdentity
+import cn.zuicat.majing.core.HostShare
 import cn.zuicat.majing.core.HostSyncCrypto
 import cn.zuicat.majing.core.KeystoreCrypto
 import cn.zuicat.majing.core.exchangeAutoHostVault
@@ -17,7 +18,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -59,10 +59,7 @@ data class HostSyncStatus(
     val error: String = "",
 )
 
-/**
- * Local encrypted SSH hosts repository + passphrase-free automatic 3-way cloud sync
- * (Windows / macOS / Android via `/toolbox/api/vault?ns=hosts`, schema `majing-hosts-v1`).
- */
+/** 主机列表：加密存在本机，登录后和电脑版双向同步（/toolbox/api/vault?ns=hosts）。 */
 object HostRepository {
     private const val POLL_INTERVAL_MS = 45_000L
     private const val DEBOUNCE_MS = 1_500L
@@ -73,12 +70,10 @@ object HostRepository {
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var debounceJob: Job? = null
-    private var pollJob: Job? = null
 
     private fun dataDir(): File = File(majingApp.filesDir, "majing").apply { mkdirs() }
     private fun hostsFile(): File = File(dataDir(), "hosts.bin")
     private fun autoSyncStateFile(): File = File(dataDir(), "hostsync_auto.json")
-    private fun legacySyncStateFile(): File = File(dataDir(), "hostsync.bin")
 
     private val _hosts = MutableStateFlow<List<SshHost>>(emptyList())
     val hosts: StateFlow<List<SshHost>> = _hosts.asStateFlow()
@@ -88,13 +83,15 @@ object HostRepository {
 
     private var store: LocalHostsStore = LocalHostsStore()
 
+    private fun sorted(list: List<SshHost>) = list.sortedWith(compareByDescending<SshHost> { it.pinned }.thenByDescending { it.pinnedAt }.thenBy { it.title.lowercase() })
+
     @Synchronized
     fun ensureLoaded() {
         val raw = KeystoreCrypto.readProtected(hostsFile())
         if (raw != null) {
             runCatching {
                 store = json.decodeFromString<LocalHostsStore>(raw.toString(Charsets.UTF_8))
-                _hosts.value = store.hosts
+                _hosts.value = sorted(store.hosts)
             }
         }
         refreshStatusSnapshot()
@@ -104,7 +101,7 @@ object HostRepository {
     private fun persist() {
         val text = json.encodeToString(store)
         KeystoreCrypto.writeProtected(hostsFile(), text.toByteArray(Charsets.UTF_8))
-        _hosts.value = store.hosts
+        _hosts.value = sorted(store.hosts)
     }
 
     @Synchronized
@@ -146,7 +143,7 @@ object HostRepository {
         scheduleAutoSync()
     }
 
-    // ---------------- Passphrase-Free Automatic Cloud Sync ----------------
+    // ---------------- 自动同步 ----------------
 
     private fun loadAutoState(): AutoHostSyncState {
         return runCatching {
@@ -194,19 +191,14 @@ object HostRepository {
         return _syncStatus.value
     }
 
-    fun startAutoSyncLoop() {
-        synchronized(this) {
-            if (pollJob?.isActive == true) return
-            pollJob = syncScope.launch {
-                while (isActive) {
-                    if (!AccountClient.loadToken().isNullOrBlank()) {
-                        syncAuto()
-                    } else {
-                        refreshStatusSnapshot(busy = false, error = "")
-                    }
-                    delay(POLL_INTERVAL_MS)
-                }
+    /** 软件开着的时候隔一会儿同步一次，顺带收别人分享来的主机。 */
+    suspend fun runAutoSync(onShared: (HostShare.Imported) -> Unit) {
+        while (true) {
+            if (AccountClient.loadToken() != null) {
+                syncAuto()
+                runCatching { HostShare.receive() }.onSuccess { it.forEach(onShared) }
             }
+            delay(POLL_INTERVAL_MS)
         }
     }
 
@@ -229,18 +221,19 @@ object HostRepository {
         syncScope.launch { syncAuto() }
     }
 
-    fun clearSyncState() {
+    /** 登录、退出、换账号之后：上次同步到哪一版的记录作废，登录着就马上同步。 */
+    fun onAccountChanged() {
         syncScope.launch {
             syncMutex.withLock {
                 runCatching { autoSyncStateFile().delete() }
-                runCatching { legacySyncStateFile().delete() }
                 refreshStatusSnapshot(busy = false, error = "")
             }
+            syncAuto()
         }
     }
 
     private fun verifySession(token: String) {
-        check(AccountClient.loadToken() == token) { "码境账号会话已变更" }
+        check(AccountClient.loadToken() == token) { "账号已切换" }
     }
 
     private fun httpAutoSync(token: String, body: JSONObject? = null): Pair<Int, JSONObject> {
@@ -253,7 +246,10 @@ object HostRepository {
         if (body == null) reqBuilder.get() else reqBuilder.put(body.toString().toRequestBody(JSON_MEDIA))
         majingApp.okhttpClient.newCall(reqBuilder.build()).execute().use { resp ->
             val j = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
-            if (resp.code == 401) throw IllegalStateException("码境账号登录已失效，请重新登录")
+            if (resp.code == 401) {
+                AccountClient.expire(token)
+                error("登录已失效，请重新登录")
+            }
             if (!resp.isSuccessful && (body == null || resp.code != 409)) {
                 error(j?.optString("error").orEmpty().ifBlank { "同步服务器出错 (${resp.code})" })
             }
@@ -288,6 +284,7 @@ object HostRepository {
                 saveAutoState(outcome.state)
                 outcome.remoteChanged
             }
+            res.exceptionOrNull()?.let { AppLog.add("主机同步没成功", it) }
             refreshStatusSnapshot(
                 busy = false,
                 error = res.exceptionOrNull()?.message.orEmpty(),
@@ -310,6 +307,8 @@ object HostRepository {
                     .put("extra_addrs", JSONArray(h.extraAddrs))
                     .put("proxy_jump", h.proxyJump)
                     .put("note", h.note)
+                    .put("pinned", h.pinned)
+                    .put("pinned_at", h.pinnedAt)
                     .put("is_share", h.isShare)
                     .put("share_code", h.shareCode)
                     .put("use_common_key", h.useCommonKey)
@@ -350,6 +349,7 @@ object HostRepository {
                 append(extraList.joinToString("\u0001")).append('\u0000')
                 append(h.optString("proxy_jump", "")).append('\u0000')
                 append(h.optString("note", "")).append('\u0000')
+                append(h.optBoolean("pinned", false)).append('\u0000')
                 append(h.optBoolean("is_share", false)).append('\u0000')
                 append(h.optString("share_code", "")).append('\u0000')
                 append(h.optLong("updated_at", 0L))
@@ -420,6 +420,8 @@ object HostRepository {
                 extraAddrs = extras,
                 proxyJump = o.optString("proxy_jump", ""),
                 note = o.optString("note", ""),
+                pinned = o.optBoolean("pinned", false),
+                pinnedAt = o.optLong("pinned_at", 0L),
                 isShare = o.optBoolean("is_share", false),
                 shareCode = o.optString("share_code", ""),
                 useCommonKey = o.optBoolean("use_common_key", false),
@@ -427,7 +429,8 @@ object HostRepository {
             )
             if (isHostDeleted(rh, delMap[alias])) continue
             val lh = localMap[alias]
-            if (lh == null || rh.updatedAt > lh.updatedAt) {
+            // 时间打平以云端为准，和电脑版 _settle 一致，免得两边来回互相盖
+            if (lh == null || rh.updatedAt >= lh.updatedAt) {
                 localMap[alias] = rh
             }
         }

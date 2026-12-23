@@ -19,6 +19,7 @@ import { useRef, useState } from 'react'
 import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { rounded } from '../components/common'
+import { EASE } from '../components/motion'
 import { Reveal } from '../components/reveal'
 import { DoneTick } from '../components/glide'
 
@@ -322,7 +323,7 @@ export default function SecurityPage({ active }: { active?: boolean }) {
                 <Typography sx={{ fontSize: 14.5, fontWeight: 600 }}>{g.title}</Typography>
                 <Typography noWrap sx={{ flex: 1, minWidth: 0, textAlign: 'right', fontSize: 13.5, color: 'text.secondary' }}>{summary(g)}</Typography>
                 <Tooltip title="重新检测这一组"><span><IconButton size="small" disabled={gRun} onClick={(e) => { e.stopPropagation(); runGroup(g.key) }}>{gRun ? <CircularProgress size={18} /> : <RefreshRounded fontSize="small" />}</IconButton></span></Tooltip>
-                <ExpandMoreRounded sx={{ fontSize: 22, color: 'text.secondary', transition: 'transform .26s cubic-bezier(.2,.8,.2,1)', transform: open ? 'rotate(180deg)' : 'none' }} />
+                <ExpandMoreRounded sx={{ fontSize: 22, color: 'text.secondary', transition: `transform .24s ${EASE}`, transform: open ? 'rotate(180deg)' : 'none' }} />
               </Box>
               <Reveal show={open}>
                 <Box sx={{ px: 1.4, pb: 1.2 }}>

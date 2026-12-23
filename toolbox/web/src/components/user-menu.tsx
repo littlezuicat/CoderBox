@@ -15,9 +15,9 @@ import { AskDialog } from './common'
 
 function Row({ icon, text, side, sideColor = 'text.secondary', onClick }: { icon: ReactNode; text: string; side?: ReactNode; sideColor?: string; onClick: () => void }) {
   return (
-    <ButtonBase onClick={onClick} sx={{ width: '100%', justifyContent: 'flex-start', gap: 1.3, height: 38, px: 1.3, borderRadius: 2, fontFamily: 'inherit', fontSize: 13.5, fontWeight: 600, '&:hover, &:focus-visible': { bgcolor: 'action.hover' }, '& > svg:first-of-type': { fontSize: 19, color: 'text.secondary', flexShrink: 0 } }}>
+    <ButtonBase onClick={onClick} sx={{ width: '100%', justifyContent: 'flex-start', gap: 1.2, height: 34, px: 1.1, borderRadius: 2, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, '&:hover, &:focus-visible': { bgcolor: 'action.hover' }, '& > svg:first-of-type': { fontSize: 18, color: 'text.secondary', flexShrink: 0 } }}>
       {icon}<span>{text}</span>
-      {side && <Box component="span" sx={{ ml: 'auto', pl: 1.5, fontSize: 12.5, fontWeight: 600, color: sideColor, whiteSpace: 'nowrap' }}>{side}</Box>}
+      {side && <Box component="span" sx={{ ml: 'auto', pl: 1.5, fontSize: 12, fontWeight: 600, color: sideColor, whiteSpace: 'nowrap' }}>{side}</Box>}
     </ButtonBase>
   )
 }
@@ -69,22 +69,22 @@ export function UserMenu({ compact, sharing, people, onShare }: { compact: boole
           sx={{ flexShrink: 0, height: 44, gap: 1.1, px: compact ? 0 : 1, mx: compact ? 0 : 0.25, width: compact ? 44 : 'auto', justifyContent: compact ? 'center' : 'flex-start', borderRadius: 2, fontFamily: 'inherit', bgcolor: at ? 'action.selected' : 'transparent', '&:hover': { bgcolor: at ? 'action.selected' : 'action.hover' } }}>
           <Badge overlap="circular" color="success" variant={people ? 'standard' : 'dot'} badgeContent={people} invisible={!sharing && !people} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
             sx={{ '& .MuiBadge-badge': { border: '2px solid', borderColor: 'background.default', boxSizing: 'content-box', ...(people ? { minWidth: 13, height: 13, fontSize: 10, p: 0 } : { width: 7, height: 7 }) } }}>{face(28)}</Badge>
-          {!compact && <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600, minWidth: 0 }}>{name}</Typography>}
+          {!compact && <Typography noWrap sx={{ fontSize: 13, fontWeight: 600, minWidth: 0 }}>{name}</Typography>}
         </ButtonBase>
       </Tooltip>
-      <Bubble anchor={at} onClose={() => setAt(null)} up align="left" width={232} label="账号和设置">
+      <Bubble anchor={at} onClose={() => setAt(null)} up align="left" width={224} label="账号和设置">
         <Box sx={{ p: 0.8 }}>
-          <ButtonBase onClick={go(() => emitLocal('ui:open', 'settings'))} sx={{ width: '100%', justifyContent: 'flex-start', gap: 1.3, p: 1.1, mb: 0.4, borderRadius: 2, fontFamily: 'inherit', textAlign: 'left', '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}>
-            {face(38)}
+          <ButtonBase onClick={go(() => emitLocal('ui:open', 'settings'))} sx={{ width: '100%', justifyContent: 'flex-start', gap: 1.2, px: 1.1, py: 0.8, mb: 0.3, borderRadius: 2, fontFamily: 'inherit', textAlign: 'left', '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}>
+            {face(34)}
             <Box sx={{ minWidth: 0 }}>
-              <Typography noWrap sx={{ fontSize: 15, fontWeight: 700 }}>{inn ? name : '登录码境账号'}</Typography>
-              {inn && acct.username && acct.username !== name && <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary' }}>@{acct.username}</Typography>}
+              <Typography noWrap sx={{ fontSize: 14, fontWeight: 700, lineHeight: 1.35 }}>{inn ? name : '登录码境账号'}</Typography>
+              {inn && acct.username && acct.username !== name && <Typography noWrap sx={{ fontSize: 12, color: 'text.secondary', lineHeight: 1.35 }}>@{acct.username}</Typography>}
             </Box>
           </ButtonBase>
-          <Row icon={<RemoteControlIcon size={19} />} text="让别人连这台电脑" side={people ? `${people} 人` : sharing ? '共享中' : undefined} sideColor="success.main" onClick={go(onShare)} />
+          <Row icon={<RemoteControlIcon size={18} />} text="让别人连这台电脑" side={people ? `${people} 人` : sharing ? '共享中' : undefined} sideColor="success.main" onClick={go(onShare)} />
           <Row icon={<AppsRounded />} text="小工具" onClick={go(() => emitLocal('ui:open', 'tools'))} />
           <Row icon={<SettingsOutlined />} text="设置" onClick={go(() => emitLocal('ui:open', 'settings'))} />
-          <Box sx={{ height: '1px', bgcolor: 'divider', mx: 1.2, my: 0.6 }} />
+          <Box sx={{ height: '1px', bgcolor: 'divider', mx: 1.1, my: 0.5 }} />
           <Row icon={<SyncRounded className={check === '检查中…' ? 'mj-spin' : undefined} />} text={fresh ? '更新' : '检查更新'} onClick={update}
             side={fresh ? `v${upd.version}` : check || (version && `v${version}`)} sideColor={fresh ? 'primary.main' : check === '检查失败' ? 'error.main' : 'text.secondary'} />
           {inn && <Row icon={<LogoutRounded />} text="退出登录" onClick={go(() => setAskOut(true))} />}

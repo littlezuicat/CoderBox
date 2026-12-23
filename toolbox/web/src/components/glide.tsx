@@ -2,12 +2,13 @@
 import { Box, type SxProps, type Theme } from '@mui/material'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 
+import { EASE, MOVE, still } from './motion'
+
 const spots = new Map<string, number[]>()        // memo → 上次停的位置
-const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
 /** 里面选中的那一项加 data-on="1"，它下面会垫一块底色（pill 定颜色和圆角），换选中时底色滑过去。选项自己不要再画选中底色。
  * memo：同一条选项栏在几个页面里各画了一份（文件页的子标签），给同一个名字，换页时从上一份停的位置接着滑。 */
-export function Glide({ children, pill, sx, ms = 260, memo, ...rest }: { memo?: string; children: ReactNode; pill: SxProps<Theme>; sx?: SxProps<Theme>; ms?: number; role?: string; 'aria-label'?: string }) {
+export function Glide({ children, pill, sx, ms = MOVE.exit, memo, ...rest }: { memo?: string; children: ReactNode; pill: SxProps<Theme>; sx?: SxProps<Theme>; ms?: number; role?: string; 'aria-label'?: string }) {
   const box = useRef<HTMLElement | null>(null), bar = useRef<HTMLElement | null>(null)
   const last = useRef('')
   const place = (move: boolean) => {
@@ -18,7 +19,7 @@ export function Glide({ children, pill, sx, ms = 260, memo, ...rest }: { memo?: 
     if (k === last.current) return
     const from = !last.current && memo ? spots.get(memo) : undefined
     if (from && move) { b.style.transition = 'none'; b.style.transform = `translate(${from[0]}px, ${from[1]}px)`; b.style.width = `${from[2]}px`; void b.offsetWidth }
-    b.style.transition = move && (last.current || from) && !still() ? `transform ${ms}ms cubic-bezier(.3,1.2,.4,1), width ${ms}ms cubic-bezier(.3,1.2,.4,1), height ${ms}ms` : 'none'
+    b.style.transition = move && (last.current || from) && !still() ? `transform ${ms}ms ${EASE}, width ${ms}ms ${EASE}, height ${ms}ms ${EASE}` : 'none'
     b.style.transform = `translate(${at[0]}px, ${at[1]}px)`; b.style.width = `${at[2]}px`; b.style.height = `${at[3]}px`; b.style.opacity = '1'
     last.current = k
     if (memo) spots.set(memo, at)
@@ -49,7 +50,7 @@ export function useFlip<T extends HTMLElement = HTMLDivElement>(order: string) {
       if (!k) continue
       top.set(k, c.offsetTop)
       const old = was.current.top.get(k)
-      if (move && old !== undefined && old !== c.offsetTop) c.animate([{ transform: `translateY(${old - c.offsetTop}px)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' })
+      if (move && old !== undefined && old !== c.offsetTop) c.animate([{ transform: `translateY(${old - c.offsetTop}px)` }, { transform: 'none' }], { duration: MOVE.exit, easing: EASE })
     }
     was.current = { order, top }
   })

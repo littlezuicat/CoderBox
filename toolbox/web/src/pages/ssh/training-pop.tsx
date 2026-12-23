@@ -1,5 +1,4 @@
 // 顶栏「训练」：图标外圈是进度环，点开看每个训练。只显示、只能看日志，不提供结束训练的入口（用户定的）
-import ArticleOutlined from '@mui/icons-material/ArticleOutlined'
 import LocalFireDepartmentRounded from '@mui/icons-material/LocalFireDepartmentRounded'
 import { Box, Button, LinearProgress, Typography } from '@mui/material'
 import { useEffect } from 'react'
@@ -46,23 +45,21 @@ export function TrainingPop({ alias, sample, onLog }: { alias: string; sample?: 
   const runs = trainRuns(sample), now = Date.now() / 1000
   if (!runs.length) {
     const busy = sample?.state === 'ok' && !stale(sample) && sample.gpus.some((g) => g.util >= 10 || g.mem_used >= g.mem_total * 0.1)
-    return <Typography sx={{ px: 2, py: 2.4, textAlign: 'center', fontSize: 13.5, color: 'text.secondary' }}>{!sample || stale(sample) || sample.state === 'error' ? '还没读到这台的训练' : busy ? '显卡占用中，没认出训练' : '没有在跑的训练'}</Typography>
+    return <Typography sx={{ px: 1.75, py: 1.75, textAlign: 'center', fontSize: 13, color: 'text.secondary' }}>{!sample || stale(sample) || sample.state === 'error' ? '还没读到这台的训练' : busy ? '显卡占用中，没认出训练' : '没有在跑的训练'}</Typography>
   }
   return (
-    <Box sx={{ px: 1.9, py: 0.6 }}>
-      {runs.map((r, i) => (
-        <Box key={r.key} sx={{ py: 1.3, borderTop: i ? 1 : 0, borderColor: 'divider' }}>
-          <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>
-            <Typography noWrap title={r.name} sx={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 700 }}>{r.name}</Typography>
-            <Typography sx={{ fontSize: 12.5, color: 'text.secondary', flexShrink: 0 }}>卡 {r.gpus.join('、')}</Typography>
+    <Box sx={{ px: 1.75, py: 1.4, display: 'flex', flexDirection: 'column', gap: 1.5, lineHeight: 1.35 }}>
+      {runs.map((r) => (
+        <Box key={r.key}>
+          <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, fontVariantNumeric: 'tabular-nums' }}>
+            <Box title={r.name} sx={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.name}</Box>
+            <Box sx={{ fontSize: 12, color: 'text.secondary', flexShrink: 0 }}>卡 {r.gpus.join('、')}</Box>
+            <Box sx={{ minWidth: 34, textAlign: 'right', fontSize: 13, fontWeight: 600 }}>{r.fraction === null ? '—' : pct(r.fraction)}</Box>
           </Box>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2, mt: 0.7 }}>
-            <LinearProgress aria-label={`${r.name} 的进度`} variant="determinate" value={(r.fraction ?? 0) * 100} sx={{ flex: 1, height: 6, borderRadius: 3, '& .MuiLinearProgress-bar': { borderRadius: 3 } }} />
-            <Typography sx={{ minWidth: 44, textAlign: 'right', fontSize: 14, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{r.fraction === null ? '—' : pct(r.fraction)}</Typography>
-          </Box>
-          <Box sx={{ display: 'flex', alignItems: 'center', mt: 0.5, minHeight: 28 }}>
-            <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: 12.5, color: 'text.secondary', fontVariantNumeric: 'tabular-nums' }}>{left(r, now)}</Typography>
-            {r.log && <Button size="small" startIcon={<ArticleOutlined />} onClick={() => onLog(r)} sx={{ borderRadius: 2, fontWeight: 700, py: 0.2, mr: -0.8, minWidth: 0 }}>日志</Button>}
+          <LinearProgress aria-label={`${r.name} 的进度`} variant="determinate" value={(r.fraction ?? 0) * 100} sx={{ mt: '5px', height: 4, borderRadius: 2, '& .MuiLinearProgress-bar': { borderRadius: 2 } }} />
+          <Box sx={{ display: 'flex', alignItems: 'center', mt: '4px', height: 20 }}>
+            <Box sx={{ flex: 1, minWidth: 0, fontSize: 12, color: 'text.secondary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{left(r, now)}</Box>
+            {r.log && <Button size="small" onClick={() => onLog(r)} sx={{ borderRadius: 1.5, fontSize: 12, fontWeight: 600, lineHeight: '20px', py: 0, px: 0.8, mr: -0.8, minWidth: 0 }}>日志</Button>}
           </Box>
         </Box>
       ))}

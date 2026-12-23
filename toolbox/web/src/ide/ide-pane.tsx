@@ -4,6 +4,7 @@ import KeyboardArrowUpRounded from '@mui/icons-material/KeyboardArrowUpRounded'
 import { Box, CircularProgress, IconButton, Tooltip } from '@mui/material'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 
+import { EASE } from '../components/motion'
 import type { SysInfo } from '../components/sysinfo-bar'
 import { ErrorBoundary } from '../components/error-boundary'
 import Explorer from './explorer'
@@ -96,7 +97,7 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
           const workspaceHeight = wrap.current?.clientHeight || 700
           setDockH((height) => clamp((height ?? workspaceHeight * initialDockPercentage / 100) - delta, 90, workspaceHeight - 140))
         }} />}
-        <Box sx={{ flexGrow: 0, flexShrink: 0, flexBasis: dockOpen ? (dockH ?? initialDockPercentage + '%') : 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', transition: dockAnim ? 'flex-basis .22s cubic-bezier(.2,.8,.2,1)' : 'none' }}>
+        <Box sx={{ flexGrow: 0, flexShrink: 0, flexBasis: dockOpen ? (dockH ?? initialDockPercentage + '%') : 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', transition: dockAnim ? `flex-basis .24s ${EASE}` : 'none' }}>
           <Box sx={{ flex: '0 0 30px', display: 'flex', alignItems: 'center', px: 0.5 }}>
             <Box onClick={() => setDockOpen(true)} sx={{ px: 1.4, height: '100%', display: 'flex', alignItems: 'center', cursor: 'pointer', fontSize: 12.5, fontWeight: 700, borderBottom: 2, borderColor: 'primary.main' }}>终端</Box>
             <Box sx={{ flex: 1 }} />

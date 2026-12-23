@@ -1093,17 +1093,20 @@ class Api:
                         nswin.setToolbarStyle_(getattr(appkit, "NSWindowToolbarStyleUnified", 3))
                 except Exception:                            # noqa: BLE001
                     pass
-                # 清除 pywebview 默认给标题栏父视图染上的不透明底色
+                # 清除 pywebview 默认给标题栏父视图染上的不透明底色（防止顶部出现不透明灰/黑条）
                 try:
                     cv = nswin.contentView()
                     sv = cv.superview() if cv is not None else None
-                    if sv is not None and sv.subviews().count() > 0:
-                        last = sv.subviews().lastObject()
-                        if hasattr(last, "setBackgroundColor_"):
-                            last.setBackgroundColor_(appkit.NSColor.clearColor())
+                    if sv is not None:
+                        for sub in list(sv.subviews()):
+                            if sub is not cv and hasattr(sub, "setBackgroundColor_"):
+                                try:
+                                    sub.setBackgroundColor_(appkit.NSColor.clearColor())
+                                except Exception:            # noqa: BLE001
+                                    pass
                 except Exception:                            # noqa: BLE001
                     pass
-                # 底层原生实时透底材质（NSVisualEffectView BehindWindow）+ WKWebView 透明绘制
+                # 底层原生实时透底材质（NSVisualEffectMaterialSidebar）+ WKWebView 透明绘制
                 if wv is not None:
                     try:
                         host = getattr(self, "_mac_vfx", None)
@@ -1112,7 +1115,7 @@ class Api:
                             host = appkit.NSVisualEffectView.alloc().initWithFrame_(bounds)
                             host.setAutoresizingMask_(appkit.NSViewWidthSizable | appkit.NSViewHeightSizable)
                             host.setBlendingMode_(getattr(appkit, "NSVisualEffectBlendingModeBehindWindow", 0))
-                            mat = getattr(appkit, "NSVisualEffectMaterialUnderWindowBackground", getattr(appkit, "NSVisualEffectMaterialSidebar", 7))
+                            mat = getattr(appkit, "NSVisualEffectMaterialSidebar", 7)
                             host.setMaterial_(mat)
                             host.setState_(getattr(appkit, "NSVisualEffectStateFollowsWindowActiveState", 0))
                             wv.removeFromSuperview()
@@ -1130,8 +1133,10 @@ class Api:
                         native_glass = True
                     except Exception:                        # noqa: BLE001
                         native_glass = False
-                return {"ok": True, "native_glass": native_glass}
+                has_glass_view = bool(native_glass and hasattr(appkit, "NSGlassEffectView"))
+                return {"ok": True, "native_glass": native_glass, "native_pills": has_glass_view}
             else:
+                self._mac_clear_glass_views()
                 nswin.setStyleMask_(mask & ~NSFullSize)
                 nswin.setTitlebarAppearsTransparent_(False)
                 nswin.setTitleVisibility_(getattr(appkit, "NSWindowTitleVisible", 0))
@@ -1147,9 +1152,80 @@ class Api:
                 nswin.setOpaque_(True)
                 nswin.setBackgroundColor_(appkit.NSColor.windowBackgroundColor())
                 nswin.setHasShadow_(True)
-                return {"ok": True, "native_glass": False}
+                return {"ok": True, "native_glass": False, "native_pills": False}
 
         return self._mac_run_on_ui(_apply)
+
+    def _mac_clear_glass_views(self):
+        """移除已创建的原生 NSGlassEffectView 胶囊视图。"""
+        views = getattr(self, "_mac_glass_views", None) or []
+        for gv in views:
+            try:
+                gv.removeFromSuperview()
+            except Exception:                                # noqa: BLE001
+                pass
+        self._mac_glass_views = []
+
+    def win_glass_rects(self, rects):
+        """macOS 26+：在 WKWebView 正下方、NSVisualEffectView 正上方精准定位原生 AppKit.NSGlassEffectView 液态玻璃胶囊。
+        rects：[{x, y, w, h, r?}, ...]（窗口 CSS 逻辑像素坐标，原点在左上角）。非 macOS 26+ 返回 False 并由前端优雅降级。"""
+        if sys.platform != "darwin":
+            return False
+        try:
+            appkit = __import__("AppKit")
+            glass_cls = getattr(appkit, "NSGlassEffectView", None)
+            host = getattr(self, "_mac_vfx", None)
+            wv = getattr(self, "_mac_wk", None)
+            nswin = getattr(self._window, "native", None)
+            if glass_cls is None or host is None or wv is None or nswin is None:
+                return False
+            items = []
+            if isinstance(rects, (list, tuple)):
+                for it in rects[:16]:
+                    if not isinstance(it, dict):
+                        continue
+                    w = float(it.get("w", 0) or 0)
+                    h = float(it.get("h", 0) or 0)
+                    if w < 10 or h < 10:
+                        continue
+                    items.append((
+                        float(it.get("x", 0) or 0),
+                        float(it.get("y", 0) or 0),
+                        w,
+                        h,
+                        float(it.get("r", 0) or (h / 2.0)),
+                    ))
+
+            def _sync():
+                pool = getattr(self, "_mac_glass_views", None)
+                if pool is None:
+                    pool = []
+                    self._mac_glass_views = pool
+                host_h = float(host.bounds().size.height)
+                app = nswin.appearance()
+                while len(pool) < len(items):
+                    gv = glass_cls.alloc().initWithFrame_(appkit.NSMakeRect(0, 0, 0, 0))
+                    if hasattr(gv, "setStyle_"):
+                        gv.setStyle_(0)                      # NSGlassEffectViewStyleRegular
+                    if app is not None:
+                        gv.setAppearance_(app)
+                    host.addSubview_positioned_relativeTo_(gv, appkit.NSWindowBelow, wv)
+                    pool.append(gv)
+                for idx, (x, y, w, h, r) in enumerate(items):
+                    gv = pool[idx]
+                    gv.setFrame_(appkit.NSMakeRect(x, host_h - y - h, w, h))
+                    if hasattr(gv, "setCornerRadius_"):
+                        gv.setCornerRadius_(min(r, h / 2.0))
+                    if app is not None:
+                        gv.setAppearance_(app)
+                    gv.setHidden_(False)
+                for idx in range(len(items), len(pool)):
+                    pool[idx].setHidden_(True)
+                return True
+
+            return bool(self._mac_run_on_ui(_sync))
+        except Exception:                                    # noqa: BLE001
+            return False
 
     def win_borderless(self, on):
         """新布局：客户区铺满窗口、顶部功能栏当标题栏。Win11 保留系统标题栏样式以支持贴靠布局浮层；
@@ -1775,6 +1851,8 @@ class Api:
                             vfx = getattr(self, "_mac_vfx", None)
                             if vfx is not None:
                                 vfx.setAppearance_(app)
+                            for gv in getattr(self, "_mac_glass_views", None) or []:
+                                gv.setAppearance_(app)
                         return True
 
                     return bool(self._mac_run_on_ui(_apply))

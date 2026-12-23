@@ -616,6 +616,7 @@ export const mock: any = {
   set_titlebar: () => true,
   win_dim: () => true,
   win_splash: () => true,
+  win_glass_rects: () => false,
   account_status: () => (S.acct ? { bound: true, name: '演示用户', username: 'demo', avatar: '' } : { bound: false }),
   account_login: () => { setTimeout(() => { S.acct = true; emitLocal('account:event', { state: 'ok', status: { bound: true, name: '演示用户', username: 'demo', avatar: '' } }) }, 4000); return { ok: true, user_code: 'K7XM-4P9Q', url: 'https://code.zuicat.cn/toolbox-auth.html?code=K7XM-4P9Q' } },
   account_cancel: () => true,

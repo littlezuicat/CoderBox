@@ -26,11 +26,12 @@ function Tool({ tip, on, open, disabled, danger, prominent, macGlass, onClick, c
     <Tooltip title={open ? '' : tip} placement="bottom" disableFocusListener><span>
       <ButtonBase className={macGlass ? 'lg-pill-btn' : undefined} data-active={on || open ? '1' : undefined} data-prominent={prominent ? '1' : undefined} aria-label={tip} aria-pressed={on} aria-expanded={open} disabled={disabled} onClick={(e) => onClick(e.currentTarget)}
         sx={(th) => (macGlass ? {
-          position: 'relative', width: 28, height: 28, borderRadius: 999, flexShrink: 0,
-          color: prominent ? '#fff' : on || open ? 'primary.main' : 'text.secondary',
-          '& svg': { fontSize: 18 },
-          '&:hover': { color: prominent ? '#fff' : danger ? 'error.main' : on || open ? 'primary.main' : 'text.primary' },
-          '&.Mui-disabled': { opacity: 0.4 },
+          position: 'relative', width: 30, height: 28, borderRadius: 999, flexShrink: 0,
+          color: prominent ? '#fff' : on || open ? 'primary.main' : 'text.primary',
+          opacity: prominent || on || open ? 1 : 0.82,
+          '& svg': { fontSize: 17 },
+          '&:hover': { opacity: 1, color: prominent ? '#fff' : danger ? 'error.main' : on || open ? 'primary.main' : 'text.primary' },
+          '&.Mui-disabled': { opacity: 0.35 },
         } : {
           position: 'relative', width: 32, height: 32, borderRadius: 2, flexShrink: 0, color: on || open ? 'primary.main' : 'text.secondary', bgcolor: on || open ? alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.24 : 0.12) : 'transparent',
           '& svg': { fontSize: 19 }, '&:hover': { bgcolor: on || open ? undefined : 'action.hover', color: danger ? 'error.main' : on || open ? 'primary.main' : 'text.primary' }, '&.Mui-disabled': { opacity: 0.45 },
@@ -42,7 +43,7 @@ function Tool({ tip, on, open, disabled, danger, prominent, macGlass, onClick, c
 }
 // 圆柱形的盘（MUI 自带的那个像一列清单）
 const DiskIcon = () => (
-  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
     <ellipse cx="12" cy="5.6" rx="7.4" ry="2.9" /><path d="M4.6 5.6v12.8c0 1.600 3.300 2.900 7.400 2.900s7.400-1.300 7.400-2.900V5.600M4.600 12c0 1.600 3.300 2.900 7.400 2.900s7.400-1.300 7.400-2.900" />
   </svg>
 )
@@ -95,9 +96,8 @@ export function HostBar({ macGlass = false, desk, cur, addr, sysInfo, sample, da
           <SysInfoBadge info={sysInfo} addr={addr} placement="bottom" extra={onDesk && desk.deskSessions[a]?.mode === 'lan' ? <LiveStreamStatsTooltip statsKey={`host:${a}`} /> : undefined} />
           {onDesk ? <LinkState desk={desk} alias={a} dark={dark} />
             : sample?.state === 'ok' && !!sample.gpus.length && (
-              macGlass
-                ? <Typography noWrap className="lg-meta-pill" sx={{ color: 'text.secondary', minWidth: 0, flexShrink: 3 }}>{modelSummary(sample.gpus)}</Typography>
-                : <Typography noWrap sx={{ fontSize: 12, color: 'text.secondary', minWidth: 0, flexShrink: 3 }}>{modelSummary(sample.gpus)}</Typography>
+              // Apple HIG：非交互展示信息不套胶囊底框（避免 false affordance）
+              <Typography noWrap sx={{ fontSize: 12, color: 'text.secondary', minWidth: 0, flexShrink: 3 }}>{modelSummary(sample.gpus)}</Typography>
             )}
         </Box>, slots.name)}
       {createPortal(
@@ -105,7 +105,7 @@ export function HostBar({ macGlass = false, desk, cur, addr, sysInfo, sample, da
           <Box role="toolbar" aria-label={`${cur.remark || a} 的工具`} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             <Box className="lg-pill-group">
               {sample?.state !== 'nogpu' && <Tool macGlass tip={runs.length ? `训练${f !== null ? ` · ${Math.floor(f * 100)}%` : ''}` : '训练'} open={pop?.k === 'train'} onClick={toggle('train')}><TrainIcon runs={runs} /></Tool>}
-              {sample?.state !== 'nogpu' && <Tool macGlass tip="曲线" on={!!curves[a] && !onDesk} disabled={checking} onClick={() => showCurves()}><ShowChartRounded sx={{ fontSize: '20px !important' }} /></Tool>}
+              {sample?.state !== 'nogpu' && <Tool macGlass tip="曲线" on={!!curves[a] && !onDesk} disabled={checking} onClick={() => showCurves()}><ShowChartRounded sx={{ fontSize: '18px !important' }} /></Tool>}
               <Tool macGlass tip="CPU、内存、硬盘" open={pop?.k === 'status'} onClick={toggle('status')}><DiskIcon />{full && <Dot color={full} />}</Tool>
             </Box>
             <Box className="lg-pill-group">
@@ -114,9 +114,9 @@ export function HostBar({ macGlass = false, desk, cur, addr, sysInfo, sample, da
                 {desk.rdBusy[a] || again ? <CircularProgress size={15} color={again ? 'warning' : 'inherit'} /> : <DesktopWindowsOutlined sx={{ fontSize: '17px !important' }} />}
                 {live && !onDesk && !again && <Dot color="success.main" />}
               </Tool>}
-              {onDesk && <Tool macGlass tip="全屏" onClick={() => desk.setDeskFs(a)}><FullscreenRounded sx={{ fontSize: '20px !important' }} /></Tool>}
-              {live && <Tool macGlass tip={cur.temp_share || desk.deskSessions[a]?.tempShare ? '断开连接' : '关闭远控'} danger disabled={closing} onClick={() => desk.closeDesktop(a, false)}><PowerSettingsNewRounded /></Tool>}
-              <Tool macGlass tip="更多" onClick={(el) => { const r = el.getBoundingClientRect(); onMore(r.left - 60, r.bottom + 8) }}><MoreHorizRounded /></Tool>
+              {onDesk && <Tool macGlass tip="全屏" onClick={() => desk.setDeskFs(a)}><FullscreenRounded sx={{ fontSize: '19px !important' }} /></Tool>}
+              {live && <Tool macGlass tip={cur.temp_share || desk.deskSessions[a]?.tempShare ? '断开连接' : '关闭远控'} danger disabled={closing} onClick={() => desk.closeDesktop(a, false)}><PowerSettingsNewRounded sx={{ fontSize: '17px !important' }} /></Tool>}
+              <Tool macGlass tip="更多" onClick={(el) => { const r = el.getBoundingClientRect(); onMore(r.left - 60, r.bottom + 8) }}><MoreHorizRounded sx={{ fontSize: '18px !important' }} /></Tool>
             </Box>
           </Box>
         ) : (

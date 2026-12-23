@@ -239,6 +239,8 @@ export interface Api {
   win_fs(): Promise<any>
   /** 远程桌面全屏切换：盖住整块显示器（含任务栏与标题栏），退出时精准还原窗口位置/最大化状态与自定义标题栏挖孔。 */
   win_fullscreen(on: any): Promise<any>
+  /** macOS 26+：在 WKWebView 正下方、NSVisualEffectView 正上方精准定位原生 AppKit.NSGlassEffectView 液态玻璃胶囊。 */
+  win_glass_rects(rects: any): Promise<any>
   /** 打开 WebView2 的“非客户区区域”支持：网页里 CSS 标成 app-region: drag 的地方交给系统当标题栏。 */
   win_native_drag(): Promise<any>
   /** 开屏动画盖着页面的程度：True / 1 = 完全盖着，False / 0 = 已撤掉，中间的数 = 淡出过程中的不透明度。原生顶栏那几块（空白拖动区、右上角三个按钮）按它在开屏底色和顶栏底色之间取色。 */

@@ -16,12 +16,12 @@ export function TrainIcon({ runs }: { runs: TrainRun[] }) {
   return (
     <>
       {runs.length > 0 && (
-        <Box component="svg" viewBox="0 0 30 30" aria-hidden sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', transform: 'rotate(-90deg)', color: 'primary.main' }}>
+        <Box component="svg" viewBox="0 0 30 30" aria-hidden sx={{ position: 'absolute', left: '50%', top: '50%', width: 26, height: 26, transform: 'translate(-50%, -50%) rotate(-90deg)', color: 'primary.main' }}>
           <circle cx="15" cy="15" r={R} fill="none" stroke="currentColor" strokeOpacity={0.2} strokeWidth="2.2" />
           <circle cx="15" cy="15" r={R} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" pathLength={1} strokeDasharray="1 1" strokeDashoffset={1 - (f ?? 0)} style={{ transition: 'stroke-dashoffset .6s ease', opacity: f ? 1 : 0 }} />
         </Box>
       )}
-      <LocalFireDepartmentRounded sx={{ fontSize: runs.length ? '17px !important' : undefined, color: runs.length ? 'primary.main' : undefined }} />
+      <LocalFireDepartmentRounded sx={{ fontSize: runs.length ? '16px !important' : undefined, color: runs.length ? 'primary.main' : undefined }} />
     </>
   )
 }

@@ -30,7 +30,9 @@ def edit(rel, a, b):
 
 def prepare():
     edit("py/majing/__init__.py", r'APP_VERSION = "[\d.]+"', 'APP_VERSION = "%s"' % OLD)
-    edit("py/main.py", r"( +)api\._start_background\(\)\n", r"\1api._start_background()\n\1threading.Timer(3, api.update_install).start()\n")
+    edit("py/main.py", r"( +)api\._start_background\(\)\n", r"\1api._start_background()\n\1threading.Timer(3, api.update_install).start()\n"
+         # 25 秒后旧程序还没退出，就把每个线程卡在哪写到 stacks.txt（用 __import__，不影响运行时编号）
+         r'\1_f = globals()["_stk"] = open(os.path.join(os.path.expanduser("~"), "stacks.txt"), "w"); __import__("faulthandler").dump_traceback_later(25, file=_f)' "\n")
 
 
 def procs(home):
@@ -45,10 +47,14 @@ def diagnose(home, env, exe):
     print("还在的进程：%s" % now, flush=True)
     if sys.platform != "darwin":
         return
-    for p, _ in now[-1:]:
+    if os.path.exists(home + "/stacks.txt"):
+        print("旧程序各线程的位置：\n" + open(home + "/stacks.txt").read())
+    for p, _ in now:
         r = subprocess.run(["sample", str(p), "2"], capture_output=True, text=True)
-        print("\n".join((r.stdout + r.stderr).splitlines()[:90]))
+        print("\n".join((r.stdout + r.stderr).splitlines()[24:110]))
     for f in glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/*")) + glob.glob(home + "/Library/Logs/DiagnosticReports/*"):
+        if os.path.isdir(f):
+            continue
         print("---- 崩溃报告 " + f)
         print(open(f, errors="replace").read()[:5000])
     for p, _ in now:

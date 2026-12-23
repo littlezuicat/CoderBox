@@ -154,9 +154,12 @@ export interface Api {
   ssh_exe(): Promise<any>
   /** 右键“解压”：在服务器上解 zip/tar/7z/rar 等（默认解到同名新文件夹，不覆盖）。 */
   ssh_extract(alias: any, parent: any, names: any, here?: boolean): Promise<any>
+  /** 编辑器代码跳转用：在 roots 里依次找 Python 模块的源文件。 */
+  ssh_find_module(alias: any, roots: any, parts: any): Promise<any>
   /** 主机列表（和 ~/.ssh/config 同步）+ 通用密钥状态 + “自动配置密钥”开关。 */
   ssh_hosts(): Promise<any>
-  ssh_ls(alias: any, path?: string): Promise<any>
+  /** 列目录。deep：顺带把下一层子文件夹也读好，读到后推 fs:sub {alias, dirs}。 */
+  ssh_ls(alias: any, path?: string, deep?: boolean): Promise<any>
   ssh_mkdir(alias: any, parent: any, name: any): Promise<any>
   ssh_mv(alias: any, parent: any, names: any, dest: any): Promise<any>
   ssh_mv_paths(alias: any, pairs: any): Promise<any>

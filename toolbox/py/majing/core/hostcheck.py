@@ -99,13 +99,15 @@ def check(alias, auto=False):
     if auto:
         has_lan = any(sshhosts.is_internal(a["host"]) is True for a in p.get("addrs") or [])
         res = _from_live(alias, p)
-        if res and (res["internal"] or not has_lan or now - st["full"] < ROUTE_GAP):
+        if res and (res["internal"] or sshhosts.is_internal(res["addr"]["host"]) is True or not has_lan or now - st["full"] < ROUTE_GAP):
             _note(alias, st, res, now)
             sshhosts._put_status(alias, {k: v for k, v in res.items() if k != "rows"})
             return res
         if hold and not res:
             return {**last, "cached": True}
     res = sshhosts.check(alias)
+    if res.get("ok") and sshhosts.is_internal((res.get("addr") or {}).get("host") or "") is True and sshhosts.far(alias):
+        threading.Thread(target=sshhosts.to_lan, args=(alias,), daemon=True).start()      # 内网通着，长连接却还走公网：换过来
     st["full"] = now
     _note(alias, st, res, time.time())
     return res

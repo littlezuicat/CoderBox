@@ -1,4 +1,4 @@
-// 我的账号：头像、昵称、用户名、签名，和登录方式（密码、手机、邮箱、码境、GitHub、Google）。改过的那一项右边才出现「保存」
+// 我的账号：头像、用户名、签名，和登录方式（密码、手机、邮箱、码境、GitHub、Google）。改过的那一项右边才出现「保存」
 import KeyRounded from '@mui/icons-material/KeyRounded'
 import MailOutlineRounded from '@mui/icons-material/MailOutlineRounded'
 import PhotoCameraOutlined from '@mui/icons-material/PhotoCameraOutlined'
@@ -34,7 +34,7 @@ function Way({ icon, label, value, open, children, act }: { icon: ReactNode; lab
 
 export function AccountDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [d, setD] = useState<any>(null)
-  const [f, setF] = useState({ name: '', username: '', bio: '' })
+  const [f, setF] = useState({ username: '', bio: '' })
   const [can, setCan] = useState<Record<string, boolean>>({ coderland: true, phone: true, email: true })
   const [bad, setBad] = useState<{ k: string; t: string } | null>(null)
   const [busy, setBusy] = useState('')
@@ -44,7 +44,7 @@ export function AccountDialog({ open, onClose }: { open: boolean; onClose: () =>
   const [pw, setPw] = useState({ old: '', now: '' })
   const paper = useMorph(!!d)
   const waitRef = useRef(wait); waitRef.current = wait
-  const take = (r: any) => { setD(r); setF({ name: r.name, username: r.username, bio: r.bio }) }
+  const take = (r: any) => { setD(r); setF({ username: r.username, bio: r.bio }) }
   const load = async () => { const r: any = await api.account_detail(); if (r?.ok) take(r); else setBad({ k: 'all', t: r?.error || '读不到账号信息' }) }
   useEffect(() => {
     if (!open) return
@@ -78,7 +78,7 @@ export function AccountDialog({ open, onClose }: { open: boolean; onClose: () =>
     const r = await run('pw', () => api.account_set_password(pw.old, pw.now))
     if (r?.ok) { setRow(''); setPw({ old: '', now: '' }); notify(had ? '密码改好了，别的设备要重新登录。' : '密码设好了。', 'success') }
   }
-  const field = (k: 'name' | 'username' | 'bio', label: string, save: (v: string) => Promise<any>, max: number, lock?: string) => {
+  const field = (k: 'username' | 'bio', label: string, save: (v: string) => Promise<any>, max: number, lock?: string) => {
     const v = f[k], dirty = !!d && v.trim() !== d[k] && (k === 'bio' || !!v.trim())
     const go = () => { if (dirty && !busy) void run(k, () => save(v)) }
     return (
@@ -124,12 +124,11 @@ export function AccountDialog({ open, onClose }: { open: boolean; onClose: () =>
               </ButtonBase>
             </Tooltip>
             <Box sx={{ flex: 1, minWidth: 0 }}>
-              {field('name', '昵称', (v) => api.account_set_name(v), 24)}
               {field('username', '用户名', (v) => api.account_set_username(v), 32, days ? `${days} 天后才能再改` : undefined)}
+              {field('bio', '个性签名', (v) => api.account_set_bio(v), 240)}
             </Box>
           </Box>
           {bad?.k === 'avatar' && <Typography sx={{ fontSize: 12.5, mt: 0.6, color: 'error.main' }}>{bad.t}</Typography>}
-          {field('bio', '个性签名', (v) => api.account_set_bio(v), 240)}
           <Box sx={{ mt: 1.6, '& > * + *': { borderTop: '1px solid', borderColor: 'divider' } }}>
             <Way icon={<KeyRounded />} label="密码" value={d.has_password ? '已设置' : ''} open={row === 'pw'}
               act={<Button size="small" color="inherit" sx={soft} onClick={() => { setBad(null); setPw({ old: '', now: '' }); setRow(row === 'pw' ? '' : 'pw') }}>{row === 'pw' ? '收起' : d.has_password ? '修改' : '设置'}</Button>}>

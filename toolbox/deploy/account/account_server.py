@@ -54,6 +54,8 @@ COOKIE = "coderland_session"
 UNAME = re.compile(r"[A-Za-z][A-Za-z0-9._-]{2,31}")                         # 自己起的；字母开头，免得和 9 位数字的设备 ID 撞
 UNAME_OLD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")                  # 中转认得的（码境带过来的老用户名按这个放宽）
 RESERVED = {"admin", "administrator", "root", "system", "official", "support", "coderland", "majing", "zuicat"}
+ADJ = "happy lucky sunny sleepy brave gentle clever cozy merry jolly fluffy quiet witty nimble cheery mellow".split()      # 自动建的账号先叫 happypotato27 这样，用户可以改
+NOUN = "potato panda otter mango kitten koala peach penguin pumpkin rabbit hedgehog dumpling walnut squirrel lemon cookie".split()
 SESSION_TTL, UNAME_EVERY, FRESH = 180 * 86400, 30 * 86400, 600
 CODE_TTL, CODE_RESEND, CODE_TRIES = 300, 60, 5
 LOCK = threading.RLock()
@@ -221,12 +223,12 @@ def free_uname(c, want="", known=False):
             if not c.execute("SELECT 1 FROM accounts WHERE uname=?", (u.lower(),)).fetchone():
                 return u, u != want
     while True:
-        u = "mj" + "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(7))
+        u = "%s%s%d" % (secrets.choice(ADJ), secrets.choice(NOUN), 10 + secrets.randbelow(990))
         if not c.execute("SELECT 1 FROM accounts WHERE uname=?", (u,)).fetchone():
             return u, True
 
 
-def create(c, uname="", name="", aid="", avatar="", pw="", exact=False, known=False):
+def create(c, uname="", aid="", avatar="", pw="", exact=False, known=False):
     now = int(time.time())
     if exact:
         if c.execute("SELECT 1 FROM accounts WHERE uname=?", (uname.lower(),)).fetchone():
@@ -237,7 +239,7 @@ def create(c, uname="", name="", aid="", avatar="", pw="", exact=False, known=Fa
     if not aid or c.execute("SELECT 1 FROM accounts WHERE id=?", (aid,)).fetchone():
         aid = "tb" + secrets.token_hex(8)
     c.execute("INSERT INTO accounts(id,username,uname,uname_auto,uname_at,name,avatar,pw,created) VALUES(?,?,?,?,0,?,?,?,?)",
-              (aid, uname, uname.lower(), int(auto), text(name, 24) or uname, avatar, pw, now))
+              (aid, uname, uname.lower(), int(auto), uname, avatar, pw, now))
     return aid
 
 
@@ -282,8 +284,9 @@ def session(token):
 
 
 def brief(acct):
+    """昵称 2026-12-23 并进了用户名（用户要求）：display_name 只为兼容旧客户端、中转和同步，永远等于用户名。表里的 name 列不再读。"""
     a = one("SELECT * FROM accounts WHERE id=?", acct)
-    return {"id": a["id"], "username": a["username"], "display_name": a["name"], "avatar_url": a["avatar"]}
+    return {"id": a["id"], "username": a["username"], "display_name": a["username"], "avatar_url": a["avatar"]}
 
 
 def full(acct, s=None):
@@ -335,7 +338,7 @@ def cl_account(c, u):
     acct = owner(c, "coderland", u["id"])
     if acct:
         return acct, False
-    acct = create(c, u["username"], u["name"], aid=u["id"], avatar=u["avatar"], known=True)
+    acct = create(c, u["username"], aid=u["id"], avatar=u["avatar"], known=True)
     link(c, acct, "coderland", u["id"], u["username"] or u["name"])
     log("码境用户转成工具箱账号", acct)
     return acct, True
@@ -413,7 +416,7 @@ def op_register(body, _):
     limit("reg:" + dev(body), 6, 3600)
     h = hash_pw(pw)
     with tx() as c:
-        acct = create(c, uname, body.get("name"), pw=h, exact=True)
+        acct = create(c, uname, pw=h, exact=True)
         return signed_in(c, acct, body, "password", created=True)
 
 
@@ -558,7 +561,7 @@ def op_code_login(body, _):
         acct = owner(c, kind, digest(kind, v))
         created = not acct
         if created:
-            acct = create(c, name=body.get("name"))
+            acct = create(c)
             link(c, acct, kind, digest(kind, v), mask(kind, v))
         return signed_in(c, acct, body, kind, created=created)
 
@@ -663,7 +666,7 @@ def op_oauth_finish(body, s):
         acct = owner(c, p, who["key"])
         created = not acct
         if created:
-            acct = create(c, who["uname"], who["name"] or body.get("name"))
+            acct = create(c, who["uname"])
             link(c, acct, p, who["key"], who["label"])
         out = signed_in(c, acct, body, p, created=created)
     if created and who["pic"]:
@@ -716,10 +719,7 @@ def op_profile(body, s):
     with tx() as c:
         a = c.execute("SELECT * FROM accounts WHERE id=?", (s["acct"],)).fetchone()
         if "name" in body:
-            name = text(body["name"], 24)
-            if not name:
-                raise Bad("昵称不能空着。")
-            c.execute("UPDATE accounts SET name=? WHERE id=?", (name, a["id"]))
+            raise Bad("昵称已经并进用户名了，更新工具箱后改用户名就行。", "gone", 410)      # 2.1.19 还有昵称这一栏
         if "bio" in body:
             c.execute("UPDATE accounts SET bio=? WHERE id=?", (text(body["bio"], 240), a["id"]))
         if "username" in body and str(body["username"]).strip() != a["username"]:

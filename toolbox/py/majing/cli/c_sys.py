@@ -84,7 +84,7 @@ def cmd_account_status(ctx, a):
     if s.get("offline"):
         ctx.out({"bound": True, "offline": True}, "本机有登录凭证，但现在连不上账号服务器，没法确认是否有效。")
         return 0
-    ctx.out({"bound": True, "account": {k: v for k, v in s.items() if k not in ("bound",)}}, lambda: kv([("用户名", s.get("username")), ("昵称", s.get("name") or s.get("display_name")), ("状态", "已登录")]))
+    ctx.out({"bound": True, "account": {k: v for k, v in s.items() if k not in ("bound",)}}, lambda: kv([("用户名", s.get("username")), ("状态", "已登录")]))
 
 
 def cmd_account_detail(ctx, a):
@@ -94,7 +94,7 @@ def cmd_account_detail(ctx, a):
         raise CliError("E_NOT_BOUND" if d.get("code") in ("unbound", "expired") else "E_SERVER", str(d.get("error") or "读不到账号信息。"), "先运行 coderland account login。")
     names = {"phone": "手机号", "email": "邮箱", "coderland": "码境", "github": "GitHub", "google": "Google"}
     links = d.get("links") or {}
-    ctx.out({"detail": {k: v for k, v in d.items() if k not in ("ok", "bound")}}, lambda: kv([("昵称", d.get("name")), ("用户名", d.get("username")), ("密码", "已设置" if d.get("has_password") else "没设")] + [(t, links.get(k) or "未绑定") for k, t in names.items()] + [("签名", d.get("bio"))]))
+    ctx.out({"detail": {k: v for k, v in d.items() if k not in ("ok", "bound")}}, lambda: kv([("用户名", d.get("username")), ("密码", "已设置" if d.get("has_password") else "没设")] + [(t, links.get(k) or "未绑定") for k, t in names.items()] + [("签名", d.get("bio"))]))
 
 
 def cmd_account_login(ctx, a):
@@ -311,7 +311,7 @@ def register(sub, parent, Fmt):
     q = s.add_parser("status", help="是否已登录", formatter_class=Fmt, parents=[parent], description="显示登录状态（会联网确认凭证是否有效）。",
                      epilog="--json 输出：{\"ok\":true,\"bound\":bool,\"account\":{username,...}}\n")
     q.set_defaults(func=cmd_account_status)
-    q = s.add_parser("detail", help="账号详情（用户名、绑定情况）", formatter_class=Fmt, parents=[parent], description="读账号详情：昵称、用户名、绑定了哪些登录方式（号码已打码）、签名。需要已登录。",
+    q = s.add_parser("detail", help="账号详情（用户名、绑定情况）", formatter_class=Fmt, parents=[parent], description="读账号详情：用户名、绑定了哪些登录方式（号码已打码）、签名。需要已登录。",
                      epilog="--json 输出：{\"ok\":true,\"detail\":{...}}\n")
     q.set_defaults(func=cmd_account_detail)
     q = s.add_parser("login", help="登录（浏览器授权，或账号密码）", formatter_class=Fmt, parents=[parent],

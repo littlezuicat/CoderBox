@@ -204,9 +204,9 @@ if __name__ == "__main__":
 const mockRev = (t: string) => `${t.length}:${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}`
 // 工具箱账号：登录前是随机名，登录后是演示账号
 S.nick = '快乐的土豆'
-let A: any = { username: 'demo', name: '演示用户', bio: '', pw: true, links: { phone: '138****0000', coderland: 'demo' } }
+let A: any = { username: 'demo', bio: '', pw: true, links: { phone: '138****0000', coderland: 'demo' } }
 const maskTo = (k: string, t: string) => (k === 'phone' ? `${t.slice(0, 3)}****${t.slice(-4)}` : t.replace(/^(..).*(@.*)$/, '$1****$2'))
-const acctStatus = () => (S.acct ? { bound: true, name: A.name, username: A.username, avatar: '' } : { bound: false, name: S.nick })
+const acctStatus = () => (S.acct ? { bound: true, name: A.username, username: A.username, avatar: '' } : { bound: false, name: S.nick })
 const acctView = () => ({ ok: true, ...acctStatus(), bio: A.bio, has_password: A.pw, need_old: A.pw, links: A.links, username_wait: 0 })
 const tellAcct = () => emitLocal('account:event', { state: 'ok', status: acctStatus(), skipped: [] })
 const enter = (a: any) => { if (a) A = { bio: '', ...a }; S.acct = true; tellAcct(); return { ok: true, status: acctStatus() } }
@@ -628,10 +628,10 @@ export const mock: any = {
   win_glass_rects: () => false,
   account_status: () => acctStatus(),
   account_providers: () => ({ ok: true, phone: true, email: true, coderland: true, github: true, google: true }),
-  account_register: async (u: string, p: string) => (/^[A-Za-z][\w.-]{2,31}$/.test(u.trim()) ? enter({ username: u.trim(), name: S.nick, pw: !!p, links: {} }) : { ok: false, error: '用户名要 3–32 位，字母开头，只能用字母、数字、点、横线和下划线。' }),
+  account_register: async (u: string, p: string) => (/^[A-Za-z][\w.-]{2,31}$/.test(u.trim()) ? enter({ username: u.trim(), pw: !!p, links: {} }) : { ok: false, error: '用户名要 3–32 位，字母开头，只能用字母、数字、点、横线和下划线。' }),
   account_signin: async (_u: string, p: string) => { await sleep(400); return p === 'wrong' ? { ok: false, error: '账号或密码不对。' } : enter(null) },
   account_code_send: async (_k: string, _t: string) => { await sleep(500); return { ok: true, expires_in: 300, resend_in: 60 } },
-  account_code_signin: async (k: string, t: string, c: string) => { await sleep(400); return c === '123456' ? enter({ username: 'mjk7x9p2q', name: S.nick, pw: false, links: { [k]: maskTo(k, t) } }) : { ok: false, error: '验证码不对，还能试 4 次。' } },
+  account_code_signin: async (k: string, t: string, c: string) => { await sleep(400); return c === '123456' ? enter({ username: 'happypotato27', pw: false, links: { [k]: maskTo(k, t) } }) : { ok: false, error: '验证码不对，还能试 4 次。' } },
   account_web: async (p: string, bind?: boolean) => {
     S.webJob = window.setTimeout(() => {
       if (bind) { A.links = { ...A.links, [p]: 'demo' }; tellAcct() } else enter(null)
@@ -641,7 +641,6 @@ export const mock: any = {
   account_cancel: () => { window.clearTimeout(S.webJob); return true },
   account_detail: async () => { await sleep(250); return acctView() },
   account_nickname: async (n?: string) => { S.nick = n || ['快乐的土豆', '机灵的水獭', '贪睡的橘猫', '爱笑的汤圆'].filter((x) => x !== S.nick)[Math.floor(Math.random() * 3)]; tellAcct(); return { ok: true } },
-  account_set_name: async (n: string) => { A.name = n.trim(); tellAcct(); return acctView() },
   account_set_username: async (n: string) => { A.username = n.trim(); tellAcct(); return acctView() },
   account_set_bio: async (b: string) => { A.bio = b.trim(); return acctView() },
   account_set_password: async (old: string, _p: string) => { if (A.pw && old === 'wrong') return { ok: false, error: '旧密码不对。' }; A.pw = true; return acctView() },

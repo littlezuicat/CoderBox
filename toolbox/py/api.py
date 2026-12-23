@@ -3563,9 +3563,6 @@ class Api:
         account.set_guest_name(name) if name is not None else account.roll_guest_name()
         return self._acct_tell({"ok": True, "status": account.status(APP_VERSION)})
 
-    def account_set_name(self, name):
-        return self._acct_tell(account.set_name(APP_VERSION, name))
-
     def account_set_username(self, name):
         r = self._acct_tell(account.set_username(APP_VERSION, name))
         if r.get("ok") and self._share.on and not self._share.sessions:

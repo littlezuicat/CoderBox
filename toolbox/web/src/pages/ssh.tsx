@@ -156,17 +156,31 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
       window.clearTimeout(zoomHudTimer.current)
     }
   }, [macGlass, active, preview])
+  const railW = macGlass ? MAC_RAIL_W : RAIL_W
   const [hostDragging, setHostDragging] = useState(false)             // 拖的时候宽度要紧跟鼠标，不能有过渡动画
   const hostRoot = useRef<HTMLDivElement>(null)
   const hostOpenRef = useRef(hostListOpen); hostOpenRef.current = hostListOpen
-  const hostWSave = useRef(0)
+  const listBox = useRef<HTMLDivElement>(null), liveW = useRef(0)
+  // 拖着的时候直接改这几个元素的宽度，松手才交给 React：每移动一像素都让整页重算一遍的话会跟不上鼠标
+  const LEFT = '--mj-left', leftEls = () => document.querySelectorAll<HTMLElement>('[data-mj-left]')
+  const showW = (v: number) => {
+    if (liveW.current === v) return
+    liveW.current = v
+    if (listBox.current) listBox.current.style.width = `${v}px`
+    leftEls().forEach((e) => e.style.setProperty(LEFT, `${v}px`))
+  }
+  const hostDragEnd = () => {
+    const v = liveW.current
+    liveW.current = 0; setHostDragging(false)
+    if (v && hostOpenRef.current) { setHostW(v); putSetting('ide.hostlist_w2', v) }
+  }
   const hostDrag = (abs: number) => {
     const MIN = HOST_MIN, MAX = 460, PULL = 70
     const w = abs - (hostRoot.current?.getBoundingClientRect().left ?? 0)
     const open = (v: boolean) => { if (hostOpenRef.current !== v) { hostOpenRef.current = v; setHostListOpen(v) } }
-    if (w >= MIN) { open(true); const v = Math.min(w, MAX); setHostW(v); window.clearTimeout(hostWSave.current); hostWSave.current = window.setTimeout(() => putSetting('ide.hostlist_w2', v), 400) }
-    else if (w > MIN - PULL) { open(true); setHostW(MIN) }
-    else open(false)
+    if (w >= MIN) { open(true); showW(Math.min(w, MAX)) }
+    else if (w > MIN - PULL) { open(true); showW(MIN) }
+    else { open(false); showW(railW) }
   }
 
   const onSaved = (h: Host) => {
@@ -191,10 +205,9 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
 
   const addrOf = (h: Host) => target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
   const choose = (alias: string) => { setSel(alias); if (chk[alias]?.st === 'bad') void checkOne(alias) }        // 点了没连上的那台：顺手再试一次
-  const railW = macGlass ? MAC_RAIL_W : RAIL_W
   const listW = hostListOpen ? hostW : railW
   // 顶栏左上角和主机列表一样宽；要在下面的动画之前设好
-  useLayoutEffect(() => { const d = document.documentElement; d.style.setProperty('--mj-left', `${listW}px`); if (hostListOpen) delete d.dataset.rail; else d.dataset.rail = '1' }, [listW, hostListOpen])
+  useLayoutEffect(() => { const d = document.documentElement; d.style.setProperty(LEFT, `${listW}px`); if (!liveW.current) leftEls().forEach((e) => e.style.removeProperty(LEFT)); if (hostListOpen) delete d.dataset.rail; else d.dataset.rail = '1' }, [listW, hostListOpen, hostDragging])
   // 收起 / 展开时右边整块平移过去，宽度只改一次：收起是先改好再滑到位，展开是滑到位再改。一帧帧改宽度的话编辑器和终端每帧都要重排，会卡
   const right = useRef<HTMLDivElement>(null), wasOpen = useRef(hostListOpen)
   useLayoutEffect(() => {
@@ -221,15 +234,15 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
     <Box ref={hostRoot} sx={{ display: 'flex', height: '100%', minHeight: 0, overflow: macGlass ? 'visible' : 'hidden', bgcolor: macGlass ? 'transparent' : 'background.default' }}>
       {active && cur && <HostBar macGlass={macGlass} desk={desk} cur={cur} addr={addrOf(cur)} sysInfo={sysInfo} sample={gpuSamples[cur.alias]} dark={dark} checking={chk[cur.alias]?.st === 'checking'} vscBusy={!!vscBusy[cur.alias]}
         onVscode={() => void openVscode(cur.alias)} onMore={(x, y) => manage.openMenu(cur, x, y)} />}
-      <Box className={macGlass ? 'lg-sidebar-shell' : undefined} sx={macGlass ? {
-        width: listW, flexShrink: 0, minHeight: 0,
+      <Box ref={listBox} className={macGlass ? 'lg-sidebar-shell' : undefined} style={{ width: liveW.current || listW }} sx={macGlass ? {
+        flexShrink: 0, minHeight: 0,
         mt: hostListOpen ? '-52px' : 0,
         height: hostListOpen ? 'calc(100% + 52px)' : '100%',
         overflow: 'visible',
-      } : { width: listW, flexShrink: 0, minHeight: 0, overflow: 'hidden', bgcolor: 'background.default' }}>
+      } : { flexShrink: 0, minHeight: 0, overflow: 'hidden', bgcolor: 'background.default' }}>
         <Box key={hostListOpen ? 'list' : 'rail'} className={macGlass ? 'mj-fade lg-sidebar-glass' : 'mj-fade'} sx={macGlass ? {
           width: '100%', height: '100%', boxSizing: 'border-box', px: hostListOpen ? 1.25 : 0.75, pb: 1.25, pt: hostListOpen ? '52px' : 0.75, display: 'flex', flexDirection: 'column',
-        } : { width: listW, height: '100%', boxSizing: 'border-box', p: 0.5, pt: 0, display: 'flex', flexDirection: 'column' }}>
+        } : { width: '100%', height: '100%', boxSizing: 'border-box', p: 0.5, pt: 0, display: 'flex', flexDirection: 'column' }}>
           {hostListOpen
             ? <HostList macGlass={macGlass} hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} onCollapse={toggleHostList} />
             : <HostRail macGlass={macGlass} hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} desk={desk} manage={manage} onChoose={choose} onAdd={() => setDlg({ host: null })} onExpand={toggleHostList} />}
@@ -237,7 +250,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
         </Box>
       </Box>
       <Box ref={right} sx={{ flex: 1, minWidth: 0, display: 'flex', position: 'relative', bgcolor: macGlass ? 'transparent' : 'background.paper' }}>
-      <Splitter dir="v" className={macGlass ? 'lg-splitter-pane' : undefined} onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
+      <Splitter dir="v" className={macGlass ? 'lg-splitter-pane' : undefined} onDragStart={() => setHostDragging(true)} onDragEnd={hostDragEnd} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
       <Box className={macGlass ? 'lg-content-frame' : undefined} sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
         {zoomHud !== null && (
           <Box sx={{

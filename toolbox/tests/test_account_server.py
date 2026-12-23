@@ -141,8 +141,10 @@ class Password(Base):
     def test_username_rename(self):
         a = self.reg()["token"]
         self.good("/profile", {"username": "carol2"}, tok=a)
-        self.assertEqual(self.call("/profile", {"username": "carol3"}, tok=a)[1]["code"], "too_soon")
-        self.reg("carol")
+        self.good("/profile", {"username": "carol3"}, tok=a)            # 想改几次改几次（2026-12-24 用户要求去掉 30 天限制）
+        self.assertEqual(self.good("/me", tok=a)["user"]["username"], "carol3")
+        self.reg("carol")                                               # 让出来的名字别人能用
+        self.assertEqual(self.call("/profile", {"username": "carol"}, tok=a)[1]["code"], "taken")
 
 
 class Codes(Base):

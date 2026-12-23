@@ -207,7 +207,7 @@ S.nick = '快乐的土豆'
 let A: any = { username: 'demo', bio: '', pw: true, links: { phone: '138****0000', coderland: 'demo' } }
 const maskTo = (k: string, t: string) => (k === 'phone' ? `${t.slice(0, 3)}****${t.slice(-4)}` : t.replace(/^(..).*(@.*)$/, '$1****$2'))
 const acctStatus = () => (S.acct ? { bound: true, name: A.username, username: A.username, avatar: '' } : { bound: false, name: S.nick })
-const acctView = () => ({ ok: true, ...acctStatus(), bio: A.bio, has_password: A.pw, need_old: A.pw, links: A.links, username_wait: 0 })
+const acctView = () => ({ ok: true, ...acctStatus(), bio: A.bio, has_password: A.pw, need_old: A.pw, links: A.links })
 const tellAcct = () => emitLocal('account:event', { state: 'ok', status: acctStatus(), skipped: [] })
 const enter = (a: any) => { if (a) A = { bio: '', ...a }; S.acct = true; tellAcct(); return { ok: true, status: acctStatus() } }
 

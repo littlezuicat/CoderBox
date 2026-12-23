@@ -53,10 +53,9 @@ _SYS_WIN = r"""
 $o = Get-CimInstance Win32_OperatingSystem
 $c = Get-CimInstance Win32_Processor | Select-Object -First 1
 $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
-$dm = (Get-Partition -DriveLetter C -ErrorAction SilentlyContinue | Get-Disk -ErrorAction SilentlyContinue).FriendlyName
 [pscustomobject]@{ os = $o.Caption; cpu = $c.Name; cores = $c.NumberOfLogicalProcessors; cpuUse = $c.LoadPercentage;
   memTotal = [int64]$o.TotalVisibleMemorySize * 1024; memFree = [int64]$o.FreePhysicalMemory * 1024;
-  diskTotal = [int64]$d.Size; diskFree = [int64]$d.FreeSpace; disk = $dm;
+  diskTotal = [int64]$d.Size; diskFree = [int64]$d.FreeSpace;
   sysDrive = $env:SystemDrive;
   drives = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object { [pscustomobject]@{ id = $_.DeviceID; size = [int64]$_.Size; free = [int64]$_.FreeSpace } }) } | ConvertTo-Json -Compress -Depth 4
 """

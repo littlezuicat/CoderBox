@@ -1111,11 +1111,10 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     "} "
                     "$agExe = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent\\majing_rdesk_core.exe'; "
                     "$hasAg = Test-Path $agExe; "
-                    "$rdCache1 = Join-Path $env:LOCALAPPDATA 'MajingRdeskAgent\\rd_home\\AppData\\Local\\rustdesk\\rustdesk.exe'; "
-                    "$rdCache2 = Join-Path $env:LOCALAPPDATA 'MajingToolbox\\rustdesk_home\\AppData\\Local\\rustdesk\\rustdesk.exe'; "
-                    "$hasRdCache = (Test-Path $rdCache1) -or (Test-Path $rdCache2); "
-                    "$hasOldTb = Test-Path $tp; "
-                    "@{ ok = $false; need_setup = $true; os = 'windows'; setup_kind = 'agent'; agent_installed = $hasAg; has_rd_cache = $hasRdCache; has_old_toolbox = $hasOldTb } | ConvertTo-Json -Compress"
+                    "$tb = Join-Path $env:LOCALAPPDATA 'Programs\\ClaudeToolbox'; "
+                    "try { $loc = (Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ClaudeToolbox' -ErrorAction Stop).InstallLocation; if ($loc) { $tb = $loc } } catch {} "
+                    "$hasTb = Test-Path (Join-Path $tb 'ClaudeToolbox.exe'); "
+                    "@{ ok = $false; need_setup = $true; agent_installed = $hasAg; toolbox_installed = $hasTb } | ConvertTo-Json -Compress"
                 ) % want_ver
                 enc = base64.b64encode(ps_rpc.encode("utf-16-le")).decode("ascii")
                 _cr, out_r, _er = _run_ticked(
@@ -1174,8 +1173,8 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 _prog(100, "远程桌面已启动")
                 return {**r, "alias": alias, "kind": "majing-agent" if dw.get("agent") else (dw.get("kind") or "toolbox-win-ssh")}
             if isinstance(dw, dict) and dw.get("need_setup"):
-                # 已安装过轻量组件但主机重启后未唤醒或版本需热更新：静默拉起/热更新后直接连，不再弹窗打扰
-                if dw.get("agent_installed") and _allow_auto_wake:
+                # 以前装过轻量组件、只是没在运行或要更新：静默处理完直接连。组件只有 Windows 版工具箱里带着，Mac / Linux 主控走安装工具箱
+                if dw.get("agent_installed") and _allow_auto_wake and sys.platform == "win32" and rdesk.embedded_core_exe():
                     dep = _deploy_win_agent(c, alias, lambda p, t: _prog(int(35 + p * 0.45), t))
                     if not dep.get("ok"):
                         return dep
@@ -1186,13 +1185,10 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 return {
                     "ok": False,
                     "need_setup": True,
-                    "os": "windows",
-                    "setup_kind": "agent",
                     "alias": alias,
-                    "installed": bool(dw.get("agent_installed")),
-                    "has_rd_cache": bool(dw.get("has_rd_cache")),
-                    "has_old_toolbox": bool(dw.get("has_old_toolbox")),
-                    "error": "“%s”尚未安装码境轻量远控组件。" % alias,
+                    "platform": "windows",
+                    "installed": bool(dw.get("toolbox_installed")),
+                    "error": "“%s”需要安装码境工具箱才能远控。" % alias,
                 }
             return {"ok": False, "error": "未能连接“%s”的远控组件，请确认对方已登录 Windows 桌面。" % alias}
 
@@ -1506,8 +1502,7 @@ def _setup_remote_mac(c, alias, emit):
 
 
 def setup_remote_desktop(alias, on_progress=None):
-    """在远程 Windows 主机上部署「码境轻量远控组件」（无需安装完整工具箱，含精简远控后台与右下角控制浮窗）并自动连接；
-    macOS 主机沿用原有工具箱安装启动逻辑。"""
+    """给对方电脑（Windows / macOS）装好或启动码境工具箱，然后打开远程桌面。"""
     def emit(pct, text):
         if on_progress:
             try:
@@ -1526,11 +1521,13 @@ def setup_remote_desktop(alias, on_progress=None):
     if remote_os == "Darwin":
         return _setup_remote_mac(c, alias, emit)
     if remote_os != "Windows" and not remote_os.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
-        return {"ok": False, "error": "仅支持为 Windows 与 macOS 主机自动部署远控组件。"}
+        return {"ok": False, "error": "只能给 Windows 和 Mac 自动安装工具箱。"}
 
-    dep = _deploy_win_agent(c, alias, emit)
-    if not dep.get("ok"):
-        return dep
-
-    emit(96, "码境轻量远控组件已就绪，正在打开远程桌面…")
-    return open_remote_desktop(alias, _allow_auto_wake=False)
+    from majing.core import rdsetup
+    r = rdsetup.install_win(c, emit)
+    if not r.get("ok"):
+        return r
+    _WIN_AGENT_CACHE.pop(alias, None)
+    emit(96, "工具箱装好了，正在打开远程桌面…")
+    r = open_remote_desktop(alias, _allow_auto_wake=False)
+    return {"ok": False, "error": "工具箱装好了，但还连不上它，过一会儿再试。"} if r.get("need_setup") else r

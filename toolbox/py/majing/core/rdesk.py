@@ -2226,7 +2226,7 @@ def _start_cm_watcher():
                         _CM_PIDS.discard(pid)
                         cm_start_map.pop(pid, None)
                         pid_cache.pop(pid, None)
-                if len(pid_cache) > 128:
+                if len(pid_cache) > 512:                     # 太小的话，进程一多每圈都清空重查，很费 CPU
                     pid_cache.clear()
 
                 # 检测 RustDesk --cm 所有远控会话是否均已断开（主控断开后 --cm 隐藏窗会常驻，需主动终结并收起悬浮窗）

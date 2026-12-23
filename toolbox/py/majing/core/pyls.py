@@ -14,12 +14,13 @@ import time
 import urllib.parse
 from urllib.parse import quote
 
+from majing.settings import settings
 from majing.core.sshpool import exec_client
 
 log = logging.getLogger("majing.pyls")
 VER = "1.40.2"
 IDLE = 5 * 60                             # 这么久没有任何请求就退出，把内存还给服务器
-HEAP = (512, 1024, 2048)                  # 内存上限（MB）：用到七成五时分析器自己会清缓存；项目太大撑爆了就换下一档重启
+HEAP = (512, 1024, 2048)                  # 内存上限（MB）：用到七成五时分析器自己会清缓存；项目太大撑爆了就换下一档重启，并记住这台用哪一档
 # 停手几秒就主动回收一次、把空出来的内存还给系统：node 自己不急着收，同样的活会多占两三百 MB
 _GC = ('let t,b=0;const f=process.env.LS,g=()=>{const r=process.memoryUsage().rss;if(r<b*1.1)return;'
        'try{gc({type:"major",flavor:"last-resort"})}catch{gc()}b=process.memoryUsage().rss};'
@@ -67,7 +68,10 @@ _S = {}                                   # alias -> Session
 _OPENING = {}                             # alias -> 锁：同一台只起一个
 _NONE = {}                                # alias -> 没装组件，什么时候再看一次
 _SID = [0]
-_LEVEL = {}                               # alias -> 用 HEAP 的第几档
+
+
+def _level(alias):
+    return min(int(settings.get("pyls_heap", {}).get(alias, 0)), len(HEAP) - 1)
 
 
 def uri(path):
@@ -100,7 +104,7 @@ class Session:
         self.extra, self.sought = [], set()                      # 代码里 sys.path 加进去的目录；找过的模块名
         self.lock, self.last = threading.Lock(), time.time()
         self.ch = client.get_transport().open_session(timeout=15)
-        self.ch.exec_command("sh -c " + shlex.quote(_START.replace("@HEAP@", str(HEAP[_LEVEL.get(alias, 0)]))))
+        self.ch.exec_command("sh -c " + shlex.quote(_START.replace("@HEAP@", str(HEAP[_level(alias)]))))
         self.f = self.ch.makefile("rb")
         self.ch.settimeout(25)
         for _ in range(500):                                     # 登录脚本可能先打印一堆东西
@@ -209,7 +213,7 @@ class Session:
                 ln = ln.decode("utf-8", "replace").strip()
                 log.info("[%s] %s", self.alias, ln[:300])
                 if "heap out of memory" in ln:
-                    _LEVEL[self.alias] = min(_LEVEL.get(self.alias, 0) + 1, len(HEAP) - 1)
+                    settings.set("pyls_heap", {**settings.get("pyls_heap", {}), self.alias: min(_level(self.alias) + 1, len(HEAP) - 1)})
         except Exception:                                        # noqa: BLE001
             pass
 

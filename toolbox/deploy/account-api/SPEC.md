@@ -6,7 +6,7 @@ CoderLand（`/opt/coderland/server.py`，systemd 服务 `coderland`，监听 127
 | 用途 | 接口（会话 cookie `coderland_session` + `X-CSRF-Token` + `Origin: https://code.zuicat.cn`） |
 |---|---|
 | 读账号详情（含打码邮箱、是否已验证、签名） | `GET /api/profile/me` → `account.{username, display_name, profile_bio, contact_email_masked, has_contact_email, email_verified_at, avatar_url}` |
-| 改用户名（3-32 位字母数字，30 天一次，同时改显示名） | `POST /api/auth/username {username}` |
+| 改用户名（3-32 位字母数字，同时改显示名） | `POST /api/auth/username {username}` |
 | 改签名 | `POST /api/profile/bio {bio}` |
 | 换头像（≤300KB 的 png/jpg/webp 的 data URL） | `POST /api/auth/avatar {image}` |
 | 绑定/换邮箱：发 6 位验证码（5 分钟有效） | `POST /api/auth/email/send {email}` |

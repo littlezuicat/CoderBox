@@ -9,6 +9,7 @@ import sys
 import contextlib
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from majing import APP_VERSION, history, installer
 from majing.core import account, clashfix, devsec, ffsetup, fswatch, gpumon, hostcheck, media, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
@@ -89,7 +90,7 @@ class Api:
         self._key_lock = threading.Lock()
         sshpool.on_session = self._on_ssh_session
         self._ppt_stop = False
-        self._cv_job = None
+        self._cv_jobs = set()
         self._cv_stop = False
         self._pdf_stop = False
         self.mode = "app"                  # app / installer / uninstaller，由 main.py 按启动方式决定
@@ -2109,36 +2110,47 @@ class Api:
 
     def convert_stop(self):
         self._cv_stop = True
-        if self._cv_job:
-            media.cancel(self._cv_job)
+        for job in list(self._cv_jobs):
+            media.cancel(job)
         return True
 
     def _cv_run(self, items, quality, vscale, iscale):
-        used = set()
-        try:
-            for idx, it in enumerate(items):
-                if self._cv_stop:
-                    self._emit("cv:file", {"idx": idx, "state": "cancel"})
-                    continue
-                kind, target = it["kind"], it["target"]
-                spec = media.target_spec(kind, target)
-                if not spec:
-                    self._emit("cv:file", {"idx": idx, "state": "err", "error": "不支持的目标格式"})
-                    continue
+        """音视频一个个转（ffmpeg 自己会用满 CPU）；图片每张只用一个核，几张一起转。"""
+        used, lock = set(), threading.Lock()
+
+        def one(idx, it):
+            if self._cv_stop:
+                self._emit("cv:file", {"idx": idx, "state": "cancel"})
+                return
+            kind, target = it["kind"], it["target"]
+            spec = media.target_spec(kind, target)
+            if not spec:
+                self._emit("cv:file", {"idx": idx, "state": "err", "error": "不支持的目标格式"})
+                return
+            with lock:                                       # 同名的要错开，不能两张同时占一个名字
                 out = _unique_out(it["path"], spec[1], used, self.download_dir())
-                job = media.Job(it["path"], out, kind, target, quality, {"video": vscale, "image": iscale}.get(kind, "orig"))
-                self._cv_job = job
-                self._emit("cv:file", {"idx": idx, "state": "run"})
-                err = media.run_job(job, lambda f, eta, idx=idx: self._emit("cv:progress", {"idx": idx, "f": f, "eta": eta}))
-                self._cv_job = None
-                if err:
-                    self._emit("cv:file", {"idx": idx, "state": "cancel" if err == "已取消" else "err", "error": err})
-                    if err != "已取消":
-                        self._log("convert", it["path"], "", False, str(err))
-                else:
-                    self._made.add(out)
-                    self._emit("cv:file", {"idx": idx, "state": "done", "output": out, "size": os.path.getsize(out)})
-                    self._log("convert", it["path"], out, True, "转成 " + str(target).upper())
+            job = media.Job(it["path"], out, kind, target, quality, {"video": vscale, "image": iscale}.get(kind, "orig"))
+            self._cv_jobs.add(job)
+            self._emit("cv:file", {"idx": idx, "state": "run"})
+            err = "已取消" if self._cv_stop else media.run_job(job, lambda f, eta: self._emit("cv:progress", {"idx": idx, "f": f, "eta": eta}))
+            self._cv_jobs.discard(job)
+            if err:
+                self._emit("cv:file", {"idx": idx, "state": "cancel" if err == "已取消" else "err", "error": err})
+                if err != "已取消":
+                    self._log("convert", it["path"], "", False, str(err))
+                return
+            self._made.add(out)
+            self._emit("cv:file", {"idx": idx, "state": "done", "output": out, "size": os.path.getsize(out)})
+            self._log("convert", it["path"], out, True, "转成 " + str(target).upper())
+
+        try:
+            with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as ex:
+                imgs = [ex.submit(one, i, it) for i, it in enumerate(items) if it["kind"] == "image"]
+                for i, it in enumerate(items):
+                    if it["kind"] != "image":
+                        one(i, it)
+                for f in imgs:
+                    f.result()
         finally:
             self._busy.pop("cv", None)
             self._emit("cv:done", None)
@@ -3342,14 +3354,14 @@ class Api:
             return {"ok": False, "error": str(e)}
 
     def rdesk_setup(self, alias):
-        """在远程 Windows 主机上自动安装或更新最新版码境工具箱、在桌面会话静默启动并打开远程桌面。"""
+        """给对方电脑一键装好（或更新、启动）码境工具箱，再打开远程桌面。"""
         try:
             return self._follow_viewer(alias, sshhosts.setup_remote_desktop(
                 alias,
                 on_progress=lambda pct, text: self._emit("rdesk:setup", {"alias": alias, "pct": pct, "text": text}),
             ))
         except Exception as e:                               # noqa: BLE001
-            return {"ok": False, "error": "自动安装/更新失败：%s" % e}
+            return {"ok": False, "error": "安装失败：%s" % e}
 
     def share_connect_cancel(self, code=""):
         """取消正在等待对方授权的共享连接申请。"""

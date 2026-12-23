@@ -4,6 +4,8 @@ import io
 import os
 import shutil
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -55,18 +57,88 @@ class IdTest(unittest.TestCase):
             self.assertEqual(sshdesk._live_rd_id(None, "a", {"rd_id": "777777777"}), "777777777")   # 它又换了，不用旧结论
 
 
+class LanWayTest(unittest.TestCase):
+    """两条内网路一起走：不再先干等 1.5 秒。"""
+
+    def _go(self, borrow, back=None):
+        b = rdesk.RevBridge()
+        self.addCleanup(b.close)
+        if back is not None:
+            threading.Timer(back, b.ready_ev.set).start()
+        t = time.time()
+        with mock.patch.object(sshdesk, "_desk_via", side_effect=lambda *a: borrow(b)) as via:
+            r = sshdesk._lan_way("a", b, ["10.1.1.1"], 21118)
+        return r, time.time() - t, via.called
+
+    def test_borrow_starts_early(self):
+        r, took, _ = self._go(lambda b: b.ready_ev.set())
+        self.assertTrue(r)
+        self.assertLess(took, 0.8)
+
+    def test_direct_answer_needs_no_helper(self):
+        r, took, called = self._go(lambda b: None, back=0.05)
+        self.assertEqual((r, called), (True, False))
+
+    def test_slow_direct_still_counts(self):
+        self.assertTrue(self._go(lambda b: False, back=0.9)[0])
+
+    def test_no_way(self):
+        r, took, _ = self._go(lambda b: False)
+        self.assertFalse(r)
+        self.assertLess(took, 2.2)
+
+
+class DeadControllerTest(unittest.TestCase):
+    """主控没了又没说一声（崩溃、换网），而且接收窗口还满着：对方那头要自己断开，别占着 RustDesk。"""
+
+    def _run(self, start):
+        lan, desk = socket.create_server(("127.0.0.1", 0)), socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(lan.close)
+        self.addCleanup(desk.close)
+        start(lan.getsockname()[1], desk.getsockname()[1])
+        lan.settimeout(8)
+        desk.settimeout(8)
+        me, _ = lan.accept()
+        self.addCleanup(me.close)
+        got = b""
+        while len(got) < 32:
+            got += me.recv(32 - len(got))
+        me.sendall(b"\x01")
+        d, _ = desk.accept()
+        d.settimeout(0.5)
+        end = time.time() + 1.5                              # 有心跳就一直连着（超过一次超时的时间）
+        while time.time() < end:
+            me.sendall(b"hb")
+            self.assertEqual(d.recv(2), b"hb")
+            time.sleep(0.2)
+        d.settimeout(6)
+        t = time.time()
+        with self.assertRaises(OSError):                     # 之后主控不读也不发；RustDesk 一直往外发，堵满后应当很快出错
+            while time.time() - t < 6:
+                d.sendall(b"v" * 65536)
+        self.assertLess(time.time() - t, 4)
+
+    def test_linux_helper(self):
+        def start(lan, desk):
+            p = subprocess.Popen([sys.executable, "-c", sshdesk._LINUX_REV_PY, "127.0.0.1", str(lan), "t" * 32, str(desk), "1", "mjrd-test"])
+            self.addCleanup(p.wait, 5)
+            self.addCleanup(p.kill)
+        self._run(start)
+
+
 class ViaTest(unittest.TestCase):
     def setUp(self):
         for d in (sshdesk._VIA, sshdesk._NO_VIA):
             p = mock.patch.dict(d, clear=True)
             p.start()
             self.addCleanup(p.stop)
-        self.bridge = mock.Mock(closed=False)
+        self.bridge = mock.Mock(closed=False, ready_ev=threading.Event())
         self.tried = []
 
     def _go(self, hosts, helpers, ok, ips=("10.12.93.31", "192.168.1.101")):
-        def dial(c, via, ip, port, mark=True):
+        def dial(c, via, ip, port, mark=True, idle=0):
             self.tried.append((via, ip))
+            self.assertGreater(idle, 5)                      # 主控没了要自己断开
             self.assertFalse(mark)                           # 失败不能连累 SSH 的借道
             return mock.Mock() if (via, ip) in ok else None
         with mock.patch.object(sshdesk, "list_hosts", return_value=hosts), mock.patch.object(sshdesk, "exec_client"), \

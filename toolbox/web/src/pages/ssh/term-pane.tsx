@@ -12,6 +12,7 @@ import { api } from '../../bridge'
 import { rounded } from '../../components/common'
 import { useEvent } from '../../hooks'
 import { atPrompt } from '../../ide/term-idle'
+import { useWorkspaceZoom } from '../../ide/workspace-zoom'
 import { notify } from '../../components/notice'
 import { softMsg, type PaneResult } from './shared'
 
@@ -54,6 +55,8 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
   const [msg, setMsg] = useState('')
   const termDark = useTheme().palette.mode === 'dark'
   const darkRef = useRef(termDark)
+  const zoom = useWorkspaceZoom()
+  const zoomRef = useRef(zoom); zoomRef.current = zoom
 
   const stopRetry = () => { const s = S.current; if (s.retry?.timer) clearTimeout(s.retry.timer); s.retry = undefined }
   // 连接断了（对方重启、网络断）自动重连：间隔 1、2、3、5 秒…，最多试 5 分钟；shell 自己退出（敲 exit）不重连
@@ -117,7 +120,7 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
   }
   useEffect(() => {
     const term = new Terminal({
-      fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace', fontSize: 13.5, cursorBlink: true, scrollback: 5000, allowProposedApi: true,
+      fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace', fontSize: Math.max(9, Math.round(13.5 * zoomRef.current * 10) / 10), cursorBlink: true, scrollback: 5000, allowProposedApi: true,
       theme: TERM_THEME[darkRef.current ? 'dark' : 'light'],
     })
     const fit = new FitAddon(); term.loadAddon(fit); term.open(box.current!)
@@ -129,7 +132,8 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
       s.lastCols = cols; s.lastRows = rows
       api.term_resize(s.id, cols, rows)
     })
-    term.attachCustomKeyEventHandler((e) => {      // 选中文字时 Ctrl+C 是复制；Ctrl+Shift+C/V 也可用
+    term.attachCustomKeyEventHandler((e) => {      // 选中文字时 Ctrl+C 是复制；Ctrl+Shift+C/V 也可用；Cmd+/-/0 留给工作区缩放不发往远端 shell
+      if (e.type === 'keydown' && e.metaKey && !e.ctrlKey && !e.altKey && (e.code === 'Equal' || e.code === 'Minus' || e.code === 'Digit0' || e.code === 'NumpadAdd' || e.code === 'NumpadSubtract' || e.code === 'Numpad0' || e.key === '+' || e.key === '=' || e.key === '-' || e.key === '0')) { return false }
       if (e.type === 'keydown' && e.ctrlKey && (e.key === 'c' || e.key === 'C') && (term.hasSelection() || e.shiftKey)) { navigator.clipboard?.writeText(term.getSelection()); return false }
       return true
     })
@@ -139,6 +143,15 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
     return () => { S.current.alive = false; S.current.started = false; stopRetry(); ro.disconnect(); if (S.current.id) api.term_close(S.current.id); S.current.id = null; term.dispose() }
   }, [alias])
   useEffect(() => { darkRef.current = termDark; if (S.current.term) S.current.term.options.theme = TERM_THEME[termDark ? 'dark' : 'light'] }, [termDark])      // 切换主题时终端跟着换
+  useEffect(() => {
+    const s = S.current
+    if (!s.term) return
+    s.term.options.fontSize = Math.max(9, Math.round(13.5 * zoom * 10) / 10)
+    const raf = requestAnimationFrame(() => {
+      if (box.current && box.current.offsetParent) { try { s.fit?.fit() } catch { /* 隐藏时忽略 */ } }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [zoom])
   useEffect(() => {
     if (!visible) return
     const t = window.setTimeout(() => {
@@ -228,7 +241,7 @@ export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req
           {list.map((k) => <TermSession key={k} k={k} runners={runners} alias={alias} visible={active && k === cur} onResult={onResult} initRun={runs.current.get(k)} />)}
         </Box>
         {list.length > 1 && (
-          <Box sx={{ flex: '0 0 32px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.3, pt: 0.5, overflowY: 'auto' }}>
+          <Box sx={{ flex: '0 0 32px', zoom: 'var(--mj-zoom, 1)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.3, pt: 0.5, overflowY: 'auto' }}>
             {list.map((k) => (
               <Tooltip key={k} title={`会话 ${k}`} placement="left">
                 <Box onClick={() => setCur(k)} onAuxClick={(e) => { if (e.button === 1) close(k) }}
@@ -256,7 +269,7 @@ export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req
       <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
         {list.map((k) => <TermSession key={k} alias={alias} visible={active && k === cur} onResult={onResult} initCd={cds.current.get(k)} initRun={runs.current.get(k)} k={k} runners={runners} />)}
       </Box>
-      <Box sx={{ flex: '0 0 34px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.3, pt: 0.6, overflowY: 'auto' }}>
+      <Box sx={{ flex: '0 0 34px', zoom: 'var(--mj-zoom, 1)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.3, pt: 0.6, overflowY: 'auto' }}>
         {!tabsSlot && actions}
         {list.map((k) => (
           <Tooltip key={k} title={`会话 ${k}`} placement="left">

@@ -13,9 +13,9 @@ import type { HostManage } from './host-manage'
 import type { Chk } from './use-host-check'
 
 const MacPlusIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
-    <line x1="10" y1="4" x2="10" y2="16" />
-    <line x1="4" y1="10" x2="16" y2="10" />
+  <svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+    <line x1="10" y1="3.75" x2="10" y2="16.25" />
+    <line x1="3.75" y1="10" x2="16.25" y2="10" />
   </svg>
 )
 
@@ -27,7 +27,7 @@ export function HostRail({ macGlass = false, hosts, sel, chk, gpuSamples, desk, 
   return (
     <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
       {macGlass && railSlot && createPortal(
-        // 与展开态 100% 保持相同尺寸（34px）与相同顺序：左=侧栏切换，右=+ 添加主机
+        // 与展开态 100% 保持相同尺寸（38px）与相同顺序：左=侧栏切换，右=+ 添加主机
         <Box className="lg-pill-group" sx={{ mr: 0.75 }}>
           <PanelToggleButton className="lg-pill-btn" macStyle open={false} onClick={onExpand} label="主机列表" placement="bottom" />
           <Tooltip title="添加主机" placement="bottom"><IconButton className="lg-pill-btn" size="small" aria-label="添加主机" onClick={onAdd}><MacPlusIcon /></IconButton></Tooltip>
@@ -60,8 +60,8 @@ const RailItem = memo(function RailItem({ macGlass, h, c, sample, on, act }: { m
           bgcolor: !macGlass && on ? alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.2 : 0.14) : 'transparent',
           '&:hover': { bgcolor: on ? (macGlass ? 'var(--lg-item-active-hover-bg)' : alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.26 : 0.2)) : macGlass ? 'var(--lg-item-hover-bg)' : 'action.hover' } })}>
         <Box sx={{ position: 'relative', mb: load ? '1px' : 0, opacity: c?.st === 'bad' ? 0.5 : 1 }}>
-          {h.os ? <OsIcon os={h.os} size={20} /> : <DnsOutlined sx={{ fontSize: 20, display: 'block' }} />}
-          <Box sx={{ position: 'absolute', right: -4, bottom: -3, width: 8, height: 8, borderRadius: '50%', border: '1.5px solid', borderColor: 'background.default', boxSizing: 'content-box', bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled' }} />
+          {h.os ? <OsIcon os={h.os} size={macGlass ? 24 : 20} /> : <DnsOutlined sx={{ fontSize: macGlass ? 24 : 20, display: 'block' }} />}
+          <Box sx={{ position: 'absolute', right: -3, bottom: -2, width: 8.5, height: 8.5, borderRadius: '50%', border: '1.5px solid', borderColor: 'background.default', boxSizing: 'content-box', bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled' }} />
         </Box>
         {load && <>{bar(load.util)}{bar(load.mem)}</>}
       </ButtonBase>

@@ -15,7 +15,7 @@ html[data-mac-glass='1'] {
   --lg-r-popover: 16px;
   --lg-r-dialog: 20px;
   --lg-r-pill: 999px;
-  --lg-pill-h: 34px;
+  --lg-pill-h: 38px;
   --lg-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', 'Helvetica Neue', sans-serif;
   --lg-mono: 'SF Mono', Menlo, Monaco, ui-monospace, Consolas, monospace;
 
@@ -267,7 +267,7 @@ html[data-mac-glass='1'] .lg-topbar {
 // 右半边顶栏背景条（从侧栏分隔线延伸到窗口最右沿，与右侧主内容宽度一致）
 html[data-mac-glass='1'] .lg-topbar-right-bg {
   position: absolute;
-  left: var(--mj-left, 248px);
+  left: var(--mj-left, 272px);
   top: 0;
   right: 0;
   bottom: 0;
@@ -294,14 +294,14 @@ html[data-mac-glass='1'][data-mac-native-pills='1'][data-rail='1'] .lg-topbar-ri
   background: transparent;
 }
 
-// ---- 核心灵魂：macOS 27 原生 Liquid Glass 胶囊组（全顶栏 100% 统一高 34px，对标图 7 放大图）----
+// ---- 核心灵魂：macOS 27 原生 Liquid Glass 胶囊组（全顶栏 100% 统一高 38px，像素级对标原生 Mail / Safari）----
 html[data-mac-glass='1'] .lg-pill-group {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   height: var(--lg-pill-h);
-  padding: 0 4px;
+  padding: 0 5px;
   border-radius: var(--lg-r-pill);
   background: var(--lg-glass-bg);
   -webkit-backdrop-filter: var(--lg-glass-backdrop);
@@ -342,12 +342,12 @@ html[data-mac-glass='1'][data-mac-native-pills='1'] .lg-topbar .lg-pill-group {
   }
 }
 
-// 胶囊组内按钮：全顶栏统一尺寸 30×28（视觉饱满、图标居中且与图 7 比例一致）
+// 胶囊组内按钮：全顶栏统一尺寸 36×32（对标原生 macOS 27 Mail / Safari 胶囊体量）
 html[data-mac-glass='1'] .lg-pill-btn {
   position: relative;
   z-index: 1;
-  width: 30px !important;
-  height: 28px !important;
+  width: 36px !important;
+  height: 32px !important;
   border-radius: var(--lg-r-pill) !important;
   transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease, box-shadow 0.15s ease !important;
 

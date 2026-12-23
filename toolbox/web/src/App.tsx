@@ -395,7 +395,8 @@ export default function App() {
   if (isRdeskWin) return <ThemeProvider theme={theme}><RemoteDesktopWindow alias={rdeskWinAlias} dark={mode === 'dark'} /></ThemeProvider>
   if (appMode !== 'app') return <ThemeProvider theme={theme}>{appMode === 'installer' ? <Installer /> : <Uninstaller />}</ThemeProvider>
   const showWinBtns = windowsPreview || (isReal() && !cap && platform === 'win32')
-  const macTrafficW = fs ? 14 : 80
+  // macOS 26/27 原生 SDK 下红绿灯为 close(19..33) mini(42..56) zoom(65..79) cy=26，右沿 79px + 13px 呼吸安全区 = 92px
+  const macTrafficW = fs ? 14 : 92
   return (
     <ThemeProvider theme={theme}>
       {updateDialog}
@@ -404,8 +405,8 @@ export default function App() {
         {/* 左上角：Windows 与主机列表同底贴边；macOS Liquid Glass 通顶通左连续侧栏，预留红绿灯安全区并与 52px 顶栏同轴居中 */}
         <Box id="mj-corner" className={macGlass ? 'lg-corner' : undefined} onMouseDown={barDown}
           sx={macGlass ? {
-            position: 'absolute', left: 0, top: 0, zIndex: 4, width: 'var(--mj-left, 248px)', height: 52,
-            boxSizing: 'border-box', pl: `${macTrafficW}px`, pr: '12px', display: 'flex', alignItems: 'center', gap: 0.75, overflow: 'hidden', userSelect: 'none',
+            position: 'absolute', left: 0, top: 0, zIndex: 4, width: 'var(--mj-left, 272px)', height: 52,
+            boxSizing: 'border-box', pl: `${macTrafficW}px`, pr: '10px', display: 'flex', alignItems: 'center', gap: 0.75, overflow: 'hidden', userSelect: 'none',
             'html[data-rail] &': { width: `${macTrafficW}px`, pl: 0, pr: 0, pointerEvents: 'none' },
             'html[data-rail] & .full, html[data-rail] & .mark': { display: 'none !important' },
             'html:not([data-rail]) & .mark': { display: 'none !important' },
@@ -427,7 +428,7 @@ export default function App() {
           }}>
           {macGlass && <Box className="lg-topbar-right-bg" />}
           <Box sx={{
-            width: macGlass ? 'calc(var(--mj-left, 248px) + 14px)' : 'calc(var(--mj-left, 180px) + 14px)',
+            width: macGlass ? 'calc(var(--mj-left, 272px) + 14px)' : 'calc(var(--mj-left, 180px) + 14px)',
             flexShrink: 0, pointerEvents: 'none', position: 'relative', zIndex: 1,
             ...(macGlass ? { 'html[data-rail] &': { width: `${macTrafficW}px` } } : {}),
           }} />
@@ -457,8 +458,8 @@ export default function App() {
               title={`当前 v${version} · 点击查看并更新到 v${upd.version}`}
               sx={({ palette }) => ({
                 position: 'relative', zIndex: 1,
-                display: 'flex', alignItems: 'center', gap: 0.55, px: macGlass ? 1.5 : 1, height: macGlass ? 34 : 25, borderRadius: 999,
-                cursor: 'pointer', flexShrink: 0, mr: showWinBtns ? 1.2 : macGlass ? 0 : 0.6, fontSize: 12, fontWeight: 600,
+                display: 'flex', alignItems: 'center', gap: 0.55, px: macGlass ? 1.6 : 1, height: macGlass ? 38 : 25, borderRadius: 999,
+                cursor: 'pointer', flexShrink: 0, mr: showWinBtns ? 1.2 : macGlass ? 0 : 0.6, fontSize: 12.5, fontWeight: 600,
                 color: macGlass ? '#fff' : palette.primary.main,
                 background: macGlass ? 'var(--lg-prominent-bg)' : alpha(palette.primary.main, mode === 'dark' ? 0.18 : 0.1),
                 boxShadow: macGlass ? 'var(--lg-prominent-shadow)' : undefined,
@@ -475,8 +476,8 @@ export default function App() {
               title={upd.text}
               sx={{
                 position: 'relative', zIndex: 1,
-                display: 'flex', alignItems: 'center', gap: 0.6, px: macGlass ? 1.4 : 1, height: macGlass ? 34 : 25, borderRadius: 999,
-                color: 'primary.main', bgcolor: macGlass ? undefined : 'action.hover', fontSize: 12, fontWeight: 600, flexShrink: 0,
+                display: 'flex', alignItems: 'center', gap: 0.6, px: macGlass ? 1.5 : 1, height: macGlass ? 38 : 25, borderRadius: 999,
+                color: 'primary.main', bgcolor: macGlass ? undefined : 'action.hover', fontSize: 12.5, fontWeight: 600, flexShrink: 0,
                 mr: showWinBtns ? 1.2 : macGlass ? 0 : 0.6,
                 ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
               }}
@@ -487,8 +488,8 @@ export default function App() {
           ) : null}
           {fs && (
             <Box className={macGlass ? 'lg-pill-group' : undefined} onMouseDown={(e) => e.stopPropagation()} onClick={() => void toggleFs()} title="退出全屏（F11）"
-              sx={{ position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', width: macGlass ? 34 : 28, height: macGlass ? 34 : 28, borderRadius: macGlass ? 999 : 1.5, cursor: 'pointer', flexShrink: 0, color: 'text.secondary', '&:hover': { bgcolor: macGlass ? 'var(--lg-glass-btn-hover)' : 'action.hover', color: 'text.primary' }, ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}) }}>
-              <FullscreenExitRounded sx={{ fontSize: 18 }} />
+              sx={{ position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', width: macGlass ? 38 : 28, height: macGlass ? 38 : 28, borderRadius: macGlass ? 999 : 1.5, cursor: 'pointer', flexShrink: 0, color: 'text.secondary', '&:hover': { bgcolor: macGlass ? 'var(--lg-glass-btn-hover)' : 'action.hover', color: 'text.primary' }, ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}) }}>
+              <FullscreenExitRounded sx={{ fontSize: macGlass ? 20 : 18 }} />
             </Box>
           )}
           {showWinBtns && !fs && (

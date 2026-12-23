@@ -50,7 +50,7 @@ function WayPicker({ way, disabled, onPick }: { way: 'ssh' | 'device'; disabled:
 export function PickHost({ hosts, live, onPick }: { hosts: Host[]; live: (alias: string) => boolean; onPick: (alias: string) => void }) {
   const shown = hosts.filter((h) => live(h.alias)).slice(0, 6)
   return (
-    <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, p: 3, overflow: 'auto' }}>
+    <Box sx={{ flex: 1, minHeight: 0, zoom: 'var(--mj-zoom, 1)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, p: 3, overflow: 'auto' }}>
       <Typography sx={{ fontSize: 22, fontWeight: 700 }}>{shown.length ? '打开哪台主机' : '没有连得上的主机'}</Typography>
       {shown.length > 0 && (
         <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(${shown.length === 4 ? 2 : Math.min(3, shown.length)}, minmax(0, 168px))`, gap: 1.6 }}>
@@ -75,7 +75,7 @@ export function PickHost({ hosts, live, onPick }: { hosts: Host[]; live: (alias:
 /** 还没有主机时，右边整块就是这两张卡，点了直接打开对应的填写框。 */
 export function FirstHost({ onPick }: { onPick: (w: 'ssh' | 'device') => void }) {
   return (
-    <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, p: 3, overflow: 'auto' }}>
+    <Box sx={{ flex: 1, minHeight: 0, zoom: 'var(--mj-zoom, 1)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, p: 3, overflow: 'auto' }}>
       <Typography sx={{ fontSize: 22, fontWeight: 700 }}>添加第一台主机</Typography>
       <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 240px))', gap: 2 }}>
         {WAYS.map(({ way, icon: Icon, title, sub }) => (

@@ -87,6 +87,40 @@ class PickTest(unittest.TestCase):
         sshenv._store("h", {"id": "C:\\e\\sr", "base": "C:\\mc", "sh": "cmd"})
         self.assertEqual(sshenv.enter_line("h"), '"C:\\mc\\Scripts\\activate.bat" "C:\\e\\sr" && cls')
 
+    def test_run_line(self):
+        line = sshenv._run_line
+        self.assertEqual(line("bash", "/mc/envs/sr/bin/python", "/cloud/sr", "/cloud/sr/tools/train.py"), "cd /cloud/sr && /mc/envs/sr/bin/python tools/train.py")
+        self.assertEqual(line("zsh", "/usr/bin/python3", "/a b", "/a b/it's.py"), "cd '/a b' && /usr/bin/python3 'it'\"'\"'s.py'")
+        self.assertEqual(line("bash", "/p", "/d", "/d/-x.py"), "cd /d && /p ./-x.py")
+        self.assertEqual(line("bash", "/p", "/", "/x.py"), "cd / && /p x.py")
+        self.assertEqual(line("cmd", "C:\\mc\\python.exe", "/D:/my proj", "/D:/my proj/a/b.py"), 'cd /d "D:\\my proj" && "C:\\mc\\python.exe" "a\\b.py"')
+        self.assertEqual(line("cmd", "p", "/D:", "/D:/b.py"), 'cd /d "D:\\" && "p" "b.py"')
+        self.assertEqual(line("powershell", "p", "/D:/o'k", "/D:/o'k/b.py"), "cd 'D:\\o''k'; & 'p' 'b.py'")
+
+    def test_workdir(self):
+        """跑在 git 仓库根目录；不在仓库里就是脚本自己的目录。"""
+        import contextlib
+
+        class Sftp:
+            def stat(self, p):
+                if p not in ("/cloud/sr/.git", "/C:/w/p/.git"):
+                    raise FileNotFoundError(p)
+
+        @contextlib.contextmanager
+        def lease(alias):
+            yield None, Sftp()
+        with mock.patch.object(sshenv, "_lease", lease):
+            for path, want in (("/cloud/sr/tools/a/t.py", "/cloud/sr"), ("/cloud/other/t.py", "/cloud/other"), ("/t.py", "/"), ("/C:/w/p/x/t.py", "/C:/w/p"), ("/C:/t.py", "/C:")):
+                self.assertEqual(sshenv._workdir("h", path), want)
+
+    def test_run_uses_pick(self):
+        with mock.patch.object(sshenv, "_workdir", lambda a, p: "/w"):
+            self.assertEqual(sshenv.run_line("h", "/w/t.py")["line"], "cd /w && /root/miniconda3/bin/python t.py")
+            sshenv.set_env("h", "/root/miniconda3/envs/sr")
+            self.assertEqual(sshenv.run_line("h", "/w/t.py")["line"], "cd /w && /root/miniconda3/envs/sr/bin/python t.py")
+            sshenv.set_env("h", "system")
+            self.assertIn("没有 Python", sshenv.run_line("h", "/w/t.py")["error"])          # OUT 里没给系统 Python 的路径
+
     def test_short_enough(self):
         import base64
         self.assertLess(len(base64.b64encode(sshenv._PS1.encode("utf-16-le"))) + 80, 8191)

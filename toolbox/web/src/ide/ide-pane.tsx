@@ -14,6 +14,7 @@ import type { OpenReq } from './editor-panel'
 import LogPane from './log-pane'
 import { useEvent } from '../hooks'
 import SearchPanel from './search-panel'
+import type { TermReq } from '../pages/ssh/term-pane'
 
 const EditorPanel = lazy(() => import('./editor-panel'))           // Monaco 比较大，用到时才加载
 
@@ -25,7 +26,7 @@ const MIN_EX = 160, MAX_EX = 520, COLLAPSE_PULL = 70      // 文件栏最窄 160
 
 export default function IdePane({ alias, active, dark, info, preview = false, initialFile, renderTerm, onResult }: {
   alias: string; active: boolean; dark: boolean; info?: SysInfo | null; preview?: boolean; initialFile?: string
-  renderTerm: (visible: boolean, collapse: () => void, tabsSlot: HTMLElement | null, req: { dir: string; n: number } | null) => React.ReactNode; onResult?: (alias: string, ok: boolean, conn: boolean, err?: string) => void
+  renderTerm: (visible: boolean, collapse: () => void, tabsSlot: HTMLElement | null, req: TermReq) => React.ReactNode; onResult?: (alias: string, ok: boolean, conn: boolean, err?: string) => void
 }) {
   const [exW, setExW] = useState(preview ? 164 : 250)
   const [exOpen, setExOpen] = useState(true)
@@ -37,7 +38,7 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
   const setDockOpen = (v: boolean | ((o: boolean) => boolean)) => { setDockAnim(true); setDockOpenRaw(v); window.clearTimeout(animT.current); animT.current = window.setTimeout(() => setDockAnim(false), 300) }
   const [req, setReq] = useState<OpenReq>(initialFile ? { path: initialFile, n: 0 } : null)
   const n = useRef(0)
-  const [termReq, setTermReq] = useState<{ dir: string; n: number } | null>(null)       // 文件树里“在此打开终端”：展开终端面板，新开一个会话并 cd 过去
+  const [termReq, setTermReq] = useState<TermReq>(null)       // 文件树里“在此打开终端”（dir）、编辑器里点「运行」（run）：展开终端面板再交给它
   const nt = useRef(0)
   const wrap = useRef<HTMLDivElement>(null)
   const [tabsEl, setTabsEl] = useState<HTMLElement | null>(null)       // 终端会话标签放在面板标题行的右侧
@@ -89,7 +90,7 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         <Box sx={{ flex: 1, minHeight: 80, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
           <ErrorBoundary name="编辑器"><Suspense fallback={<Box sx={{ p: 3, display: 'flex', gap: 1, alignItems: 'center', color: 'text.secondary' }}><CircularProgress size={16} />正在加载编辑器…</Box>}>
-            <EditorPanel alias={alias} compact={preview} req={req} visible={active} dark={dark} info={info} dockOpen={dockOpen} onOpenDock={() => setDockOpen(true)} />
+            <EditorPanel alias={alias} compact={preview} req={req} visible={active} dark={dark} info={info} dockOpen={dockOpen} onOpenDock={() => setDockOpen(true)} onRun={preview ? undefined : (line) => { setDockOpen(true); setTermReq({ run: line, n: ++nt.current }) }} />
           </Suspense></ErrorBoundary>
           {log && <LogPane alias={alias} path={log.path} name={log.name} active={active} onClose={() => setLog(null)} />}
         </Box>

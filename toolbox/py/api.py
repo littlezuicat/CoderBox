@@ -2243,6 +2243,10 @@ class Api:
         """以后新开的终端进哪个环境（只记在本机，不改服务器）。"""
         return sshhosts.set_env(alias, env)
 
+    def ssh_run_line(self, alias, path):
+        """编辑器里点「运行」：用选中的环境跑这个 Python 脚本该敲的命令。只返回命令，由界面送进内置终端。"""
+        return sshhosts.run_line(alias, path)
+
     def ssh_read_file(self, alias, path):
         """编辑器打开远程文本文件：返回 text / encoding（utf-8、utf-8-sig、gb18030…）。
         读的过程中推 ssh:readprogress {alias, path, got, total}，编辑器据此画进度条。"""

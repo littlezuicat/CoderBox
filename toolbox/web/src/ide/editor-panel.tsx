@@ -1,5 +1,6 @@
 // 编辑器：标签页 + Monaco。点开远程文件（经 SFTP 读），Ctrl+S 存回服务器；没保存的标签上有圆点。
 import CloseRounded from '@mui/icons-material/CloseRounded'
+import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded'
 import CodeRounded from '@mui/icons-material/CodeRounded'
 import ErrorOutlineRounded from '@mui/icons-material/ErrorOutlineRounded'
 import TableChartOutlined from '@mui/icons-material/TableChartOutlined'
@@ -12,6 +13,9 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../bridge'
 import { getSetting, putSetting, useEvent } from '../hooks'
 import { EASE } from '../components/motion'
+import { Bubble } from '../components/bubble'
+import { notify } from '../components/notice'
+import { curEnv, EnvList, envLabel, loadEnv, useEnv } from './env'
 import { StatStrip, type SysInfo } from '../components/sysinfo-bar'
 import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
@@ -81,7 +85,7 @@ export type OpenReq = { path: string; n: number; line?: number; col?: number; le
 
 const base = (p: string) => p.split('/').pop() || p
 
-export default function EditorPanel({ alias, req, visible, dark, info, compact = false, onStatus, dockOpen = true, onOpenDock }: { alias: string; req: OpenReq; visible: boolean; dark: boolean; info?: SysInfo | null; compact?: boolean; onStatus?: (s: string) => void; dockOpen?: boolean; onOpenDock?: () => void }) {
+export default function EditorPanel({ alias, req, visible, dark, info, compact = false, onStatus, dockOpen = true, onOpenDock, onRun }: { alias: string; req: OpenReq; visible: boolean; dark: boolean; info?: SysInfo | null; compact?: boolean; onStatus?: (s: string) => void; dockOpen?: boolean; onOpenDock?: () => void; onRun?: (line: string) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const ed = useRef<any>(null)
   const files = useRef<Map<string, F>>(new Map())
@@ -166,6 +170,19 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   // 等用户选怎么处理冲突时，自动保存先停下，不然每敲几个字就又弹一次
   const autoSave = (path: string) => { const f = files.current.get(path); if (!f || f.saveAsk) return; window.clearTimeout(f.timer); const p = getPrefs(); if (!p.autoSave) return; f.timer = window.setTimeout(() => saveFile(path), Math.max(300, p.saveDelay * 1000)) }
   const save = () => saveFile(curRef.current)
+  // 运行 Python：先存盘，再问后端要命令（用哪个解释器、在哪个目录跑），送进下面的终端
+  const [running, setRunning] = useState(false)
+  const [envAnchor, setEnvAnchor] = useState<HTMLElement | null>(null)
+  const run = async (path: string) => {
+    if (running || !onRun) return
+    setRunning(true)
+    try {
+      for (let i = 0; i < 300 && files.current.get(path)?.saving; i++) await new Promise((r) => setTimeout(r, 50))
+      if (!(await saveFile(path))) return                // 没存上：编辑器里已经有报错
+      const r = await api.ssh_run_line(alias, path)
+      if (r.ok) onRun(r.line); else notify(r.error || '运行不了')
+    } catch (e) { notify(String(e)) } finally { setRunning(false) }
+  }
   const saveRef = useRef(save); saveRef.current = save
 
   const close = async (path: string) => {
@@ -331,6 +348,8 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   const csvPreview = csv && !mdSrc.has(cur)
   const richPreview = mdPreview || csvPreview
   const textShown = !!f?.model && !richPreview
+  const py = !!onRun && !!f?.model && langOf(cur) === 'python'
+  const env = useEnv(alias, py && visible)
   const toggleRich = () => { setMdSrc((s) => { const n = new Set(s); n.has(cur) ? n.delete(cur) : n.add(cur); return n }); setTimeout(() => { ed.current?.layout(); ed.current?.focus() }, 30) }
 
   return (
@@ -349,6 +368,13 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
           </Box>
         ))}
         <Box sx={{ flex: 1 }} />
+        {py && (
+          <Box sx={{ position: 'sticky', right: 0, flexShrink: 0, display: 'flex', alignItems: 'center', px: 0.6, bgcolor: 'background.default' }}>
+            <Tooltip title={running ? '' : '运行'}><span><IconButton size="small" aria-label="运行" disabled={running} onClick={() => void run(cur)} sx={{ width: 28, height: 28, color: 'success.main' }}>
+              {running ? <CircularProgress size={15} color="inherit" /> : <PlayArrowRounded sx={{ fontSize: 22 }} />}
+            </IconButton></span></Tooltip>
+          </Box>
+        )}
         {rich && (
           <Box onClick={toggleRich} title={richPreview ? '看源码（可编辑）' : (csv ? '以表格查看' : '看渲染后的效果')}
             sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1.2, cursor: 'pointer', fontSize: 12.5, color: 'text.secondary', flexShrink: 0, '&:hover': { color: 'text.primary', bgcolor: 'action.hover' } }}>
@@ -401,7 +427,8 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       <Box sx={{ flex: '0 0 22px', display: 'flex', alignItems: 'center', pl: 1.2, pr: 0.6, fontSize: 11.5, color: 'text.secondary', borderTop: 1, borderColor: 'divider', whiteSpace: 'nowrap', overflow: 'hidden' }}>
         <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: compact ? 1.1 : 2, overflow: 'hidden', '& > span': { flexShrink: 0 } }}>
         <span title={cur || ''} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flexShrink: 1 }}>{cur}</span>
-        {cur && f?.model && (csvPreview ? <><span>{meta}</span><span>{f.enc}</span></> : <><span>{pos}</span><span>{f.enc}</span><span>{langOf(cur)}</span></>)}
+        {cur && f?.model && (csvPreview ? <><span>{meta}</span><span>{f.enc}</span></> : <><span>{pos}</span><span>{f.enc}</span>{py ? <Box component="span" role="button" tabIndex={0} aria-label="选择解释器" title={curEnv(env)?.exe || env?.error} onClick={(e) => { if (!env?.ok) void loadEnv(alias); setEnvAnchor(e.currentTarget) }} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.click() }}
+          sx={{ cursor: 'pointer', px: 0.6, mx: -0.6, borderRadius: 0.8, '&:hover': { color: 'text.primary', bgcolor: 'action.hover' } }}>{envLabel(curEnv(env)) || 'Python'}</Box> : <span>{langOf(cur)}</span>}</>)}
         {cur && f && !f.model && f.pv && <span>{meta}</span>}
         {compact ? info?.ok && (
           <>
@@ -420,6 +447,12 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
           <Tooltip title="展开终端"><IconButton size="small" tabIndex={dockOpen ? -1 : 0} onClick={onOpenDock} sx={{ p: 0.15 }}><KeyboardArrowUpRounded sx={{ fontSize: 17 }} /></IconButton></Tooltip>
         </Box>
       </Box>
+      <Bubble anchor={visible && py ? envAnchor : null} onClose={() => setEnvAnchor(null)} up width={300} label="解释器">
+        <Box sx={{ py: 1.1 }}>
+          <Box sx={{ px: 1.75, fontSize: 12, color: 'text.secondary' }}>解释器</Box>
+          {env?.ok ? <EnvList alias={alias} info={env} label="解释器" python onPicked={() => setEnvAnchor(null)} /> : <Box sx={{ px: 1.75, py: 0.8, fontSize: 13, color: 'text.secondary' }}>{env ? env.error || '没读到环境信息' : '正在读取…'}</Box>}
+        </Box>
+      </Bubble>
     </Box>
   )
 }

@@ -25,6 +25,7 @@ FAT_MAGIC_64 = 0xCAFEBABF
 FAT_CIGAM_64 = 0xBFBAFECA
 
 LC_BUILD_VERSION = 0x32
+LC_VERSION_MIN_MACOSX = 0x24          # 旧格式：PyInstaller 的 Intel 引导程序用的是这个
 PLATFORM_MACOS = 1
 
 
@@ -84,14 +85,19 @@ def patch_slice(buf: bytearray, slice_off: int, slice_size: int, target_sdk: int
         cmd, cmdsize = struct.unpack_from(f"{endian}II", buf, cmd_off)
         if cmdsize < 8 or cmd_off + cmdsize > cmd_end:
             break
+        sdk_off = 0
         if cmd == LC_BUILD_VERSION and cmdsize >= 24:
-            platform, minos, old_sdk, _ntools = struct.unpack_from(f"{endian}IIII", buf, cmd_off + 8)
-            if platform == PLATFORM_MACOS:
-                if only_upgrade and old_sdk >= target_sdk:
-                    changes.append((fmt_version(old_sdk), fmt_version(old_sdk)))
-                else:
-                    struct.pack_into(f"{endian}I", buf, cmd_off + 16, target_sdk)
-                    changes.append((fmt_version(old_sdk), fmt_version(target_sdk)))
+            if struct.unpack_from(f"{endian}I", buf, cmd_off + 8)[0] == PLATFORM_MACOS:
+                sdk_off = cmd_off + 16
+        elif cmd == LC_VERSION_MIN_MACOSX and cmdsize >= 16:
+            sdk_off = cmd_off + 12
+        if sdk_off:
+            old_sdk = struct.unpack_from(f"{endian}I", buf, sdk_off)[0]
+            if only_upgrade and old_sdk >= target_sdk:
+                changes.append((fmt_version(old_sdk), fmt_version(old_sdk)))
+            else:
+                struct.pack_into(f"{endian}I", buf, sdk_off, target_sdk)
+                changes.append((fmt_version(old_sdk), fmt_version(target_sdk)))
         cmd_off += cmdsize
     return changes
 
@@ -105,7 +111,7 @@ def patch_file(path: str, sdk_str: str = "26.0", only_upgrade: bool = True) -> l
     for s_off, s_size in iter_macho_slices(buf):
         all_changes.extend(patch_slice(buf, s_off, s_size, target_sdk, only_upgrade))
     if not all_changes:
-        raise RuntimeError(f"未在 {path} 中找到 macOS LC_BUILD_VERSION load command")
+        raise RuntimeError(f"{path} 里没有 macOS 的 SDK 标记（LC_BUILD_VERSION / LC_VERSION_MIN_MACOSX）")
     if bytes(buf) != orig:
         assert len(buf) == len(orig), "原地补丁不应改变文件长度"
         with open(path, "r+b") as f:

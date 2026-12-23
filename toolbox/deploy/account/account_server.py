@@ -56,7 +56,7 @@ UNAME_OLD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")                  # �
 RESERVED = {"admin", "administrator", "root", "system", "official", "support", "coderland", "majing", "zuicat"}
 ADJ = "happy lucky sunny sleepy brave gentle clever cozy merry jolly fluffy quiet witty nimble cheery mellow".split()      # 自动建的账号先叫 happypotato27 这样，用户可以改
 NOUN = "potato panda otter mango kitten koala peach penguin pumpkin rabbit hedgehog dumpling walnut squirrel lemon cookie".split()
-SESSION_TTL, UNAME_EVERY, FRESH = 180 * 86400, 30 * 86400, 600
+SESSION_TTL, FRESH = 180 * 86400, 600
 CODE_TTL, CODE_RESEND, CODE_TRIES = 300, 60, 5
 LOCK = threading.RLock()
 PW_GATE = threading.BoundedSemaphore(4)                                     # scrypt 一次 16 MB，别让并发把内存吃光
@@ -293,8 +293,7 @@ def full(acct, s=None):
     with LOCK:
         a = one("SELECT * FROM accounts WHERE id=?", acct)
         links = {r["kind"]: r["label"] for r in db().execute("SELECT kind,label FROM links WHERE acct=?", (acct,))}
-    wait = 0 if a["uname_auto"] else max(0, a["uname_at"] + UNAME_EVERY - int(time.time()))
-    return {**brief(acct), "bio": a["bio"], "has_password": bool(a["pw"]), "need_old": bool(a["pw"]) and not fresh(s), "links": links, "username_wait": wait}
+    return {**brief(acct), "bio": a["bio"], "has_password": bool(a["pw"]), "need_old": bool(a["pw"]) and not fresh(s), "links": links}
 
 
 def fresh(s):
@@ -724,8 +723,6 @@ def op_profile(body, s):
             c.execute("UPDATE accounts SET bio=? WHERE id=?", (text(body["bio"], 240), a["id"]))
         if "username" in body and str(body["username"]).strip() != a["username"]:
             u, now = valid_uname(body["username"]), int(time.time())
-            if not a["uname_auto"] and now - a["uname_at"] < UNAME_EVERY:
-                raise Bad("用户名 30 天只能改一次，%d 天后再来。" % -(-(a["uname_at"] + UNAME_EVERY - now) // 86400), "too_soon", 409)
             if u.lower() != a["uname"] and c.execute("SELECT 1 FROM accounts WHERE uname=?", (u.lower(),)).fetchone():
                 raise Bad("这个用户名已经有人用了。", "taken", 409)
             c.execute("UPDATE accounts SET username=?, uname=?, uname_auto=0, uname_at=? WHERE id=?", (u, u.lower(), now, a["id"]))

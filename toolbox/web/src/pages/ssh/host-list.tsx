@@ -1,12 +1,14 @@
-// 左栏的主机列表：标题行（添加、收起）、多选条、主机卡片。收起后是 host-rail.tsx 的窄边
+// 左栏的主机列表：多选条、主机卡片，分「同账号设备」和「添加的主机」两组；添加、收起按钮挂在顶栏 LOGO 右边。收起后是 host-rail.tsx 的窄边
 import AddRounded from '@mui/icons-material/AddRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import EditOutlined from '@mui/icons-material/EditOutlined'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
+import DnsOutlined from '@mui/icons-material/DnsOutlined'
 import PersonRounded from '@mui/icons-material/PersonRounded'
 import ShareOutlined from '@mui/icons-material/ShareOutlined'
 import { alpha, Box, Checkbox, IconButton, Tooltip, Typography } from '@mui/material'
-import { Fragment, memo, useRef, type RefObject } from 'react'
+import { Fragment, memo, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { useFlip } from '../../components/glide'
 import { Reveal } from '../../components/reveal'
 import { GpuLine, type Sample, type useGpu } from '../../components/gpu-board'
@@ -28,6 +30,8 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
   const act = useRef<Act>(null!)
   act.current = { m, onChoose, onEdit, onOpen: (a) => { onChoose(a); if (!(deskSessions[a] && desk.deskView[a])) desk.openDesktop(a) } }
   const list = useFlip(hosts.map((h) => h.alias).join('\n'))      // 置顶、删除后其余的平滑移过去
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => setSlot(document.getElementById('mj-bar-list')), [])
   const allSelectableAliases = hosts.map((h) => h.alias)
   const allChecked = allSelectableAliases.length > 0 && allSelectableAliases.every((a) => multiSel.includes(a))
   const body = (
@@ -80,12 +84,11 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
               {hosts.map((h, i) => {
                 return (
                   <Fragment key={h.alias}>
-                  {i === 0 && h.same_account && (
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.4, px: 1, pb: 0.5, color: 'text.secondary' }}>
-                      <PersonRounded sx={{ fontSize: 14 }} /><Typography noWrap sx={{ fontSize: 12, lineHeight: '16px' }}>同账号设备</Typography>
+                  {(i === 0 || !!hosts[i - 1].same_account !== !!h.same_account) && (
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1, pt: i ? 0.9 : 0, pb: 0.6, color: 'text.secondary', '& svg': { fontSize: 14 } }}>
+                      {h.same_account ? <PersonRounded /> : <DnsOutlined />}<Typography noWrap sx={{ fontSize: 12, fontWeight: 600, lineHeight: '16px' }}>{h.same_account ? '同账号设备' : hosts[0].same_account ? '添加的主机' : '主机'}</Typography>
                     </Box>
                   )}
-                  {i > 0 && hosts[i - 1].same_account && !h.same_account && <Box role="separator" sx={{ height: '1px', bgcolor: 'divider', mx: 1, mt: 0.4, mb: 1.2 }} />}
                   <HostCard h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={multiMode ? multiSel.includes(h.alias) : sel === h.alias} multi={multiMode} active={active} preview={preview} act={act}
                     live={!!(deskPopWins[h.alias] || deskSessions[h.alias])} again={!!deskReconn[h.alias]?.active} still={!!(deskSessions[sel] && desk.deskView[sel])} />
                   </Fragment>
@@ -95,12 +98,11 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
           </>
   )
   return (
-    <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', pl: 1, pr: 0.6, height: 44, flex: '0 0 auto' }}>
-        <Typography sx={{ fontWeight: 700, fontSize: 14.5, flex: 1 }}>主机</Typography>
+    <Box sx={{ flex: 1, minHeight: 0, pt: 0.9, display: 'flex', flexDirection: 'column' }}>
+      {slot && createPortal(<>
         <Tooltip title="添加主机"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
         <PanelToggleButton open onClick={onCollapse} label="主机列表" />
-      </Box>
+      </>, slot)}
       {body}
     </Box>
   )

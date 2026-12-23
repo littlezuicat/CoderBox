@@ -26,8 +26,8 @@ function Tool({ tip, on, open, disabled, danger, onClick, children }: { tip: str
   return (
     <Tooltip title={open ? '' : tip} placement="bottom" disableFocusListener><span>
       <ButtonBase aria-label={tip} aria-pressed={on} aria-expanded={open} disabled={disabled} onClick={(e) => onClick(e.currentTarget)}
-        sx={(th) => ({ position: 'relative', width: 32, height: 32, borderRadius: 2, flexShrink: 0, color: on ? 'primary.main' : 'text.secondary', bgcolor: on ? alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.24 : 0.12) : open ? 'action.selected' : 'transparent',
-          '& svg': { fontSize: 19 }, '&:hover': { bgcolor: on ? undefined : 'action.hover', color: danger ? 'error.main' : on ? 'primary.main' : 'text.primary' }, '&.Mui-disabled': { opacity: 0.45 } })}>
+        sx={(th) => ({ position: 'relative', width: 32, height: 32, borderRadius: 2, flexShrink: 0, color: on || open ? 'primary.main' : 'text.secondary', bgcolor: on || open ? alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.24 : 0.12) : 'transparent',
+          '& svg': { fontSize: 19 }, '&:hover': { bgcolor: on || open ? undefined : 'action.hover', color: danger ? 'error.main' : on || open ? 'primary.main' : 'text.primary' }, '&.Mui-disabled': { opacity: 0.45 } })}>
         {children}
       </ButtonBase>
     </span></Tooltip>
@@ -74,11 +74,10 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
   const live = !!desk.deskSessions[a] || !!desk.deskPopWins[a], closing = !!desk.deskClosing[a], again = !!desk.deskReconn[a]?.active
   const onDesk = !!desk.deskSessions[a] && !!desk.deskView[a] && !closing
   // 没有图形桌面的服务器（探测过才算数）：不显示「远控」
-  const noDesk = !live && !desk.rdBusy[a] && !!sysInfo?.ok && sysInfo.alias === a && sysInfo.hasDesktop === false
+  const noDesk = !live && !desk.rdBusy[a] && (!!desk.noDesk[a] || !!sysInfo?.ok && sysInfo.alias === a && sysInfo.hasDesktop === false)
   const runs = trainRuns(sample), f = leading(runs)
   const full = sysInfo?.alias === a ? diskAlert(sysInfo) : ''
-  // 小面板点图标开、再点图标收，点别处不收；换主机时留着，内容跟着换。这台没有显卡时「训练」图标不在了，它的面板也收掉
-  const toggle = (k: 'train' | 'env' | 'disk') => (el: HTMLElement) => { if (k === 'disk' && pop?.k !== k) emitLocal('sysinfo:refresh', a); setPop(pop?.k === k ? null : { k, el }) }
+  const toggle = (k: 'train' | 'env' | 'disk') => (el: HTMLElement) => { if (k === 'disk') emitLocal('sysinfo:refresh', a); setPop({ k, el }) }
   const offDesk = () => { if (onDesk) desk.setDeskView((m) => ({ ...m, [a]: false })) }
   const showCurves = (path?: string) => { if (path) setPop(null); offDesk(); emitLocal('ide:curves', { alias: a, path: path || runs.find((r) => r.curve)?.curve, on: path || onDesk ? true : !curves[a] }) }
   return (
@@ -106,11 +105,11 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
           {live && <Tool tip={cur.temp_share || desk.deskSessions[a]?.tempShare ? '断开连接' : '关闭远控'} danger disabled={closing} onClick={() => desk.closeDesktop(a, false)}><PowerSettingsNewRounded /></Tool>}
           <Tool tip="更多" onClick={(el) => { const r = el.getBoundingClientRect(); onMore(r.left - 60, r.bottom + 6) }}><MoreHorizRounded /></Tool>
         </Box>, slots.tools)}
-      <Bubble anchor={pop?.k === 'train' ? pop.el : null} onClose={() => setPop(null)} stay width={290} label="训练">
+      <Bubble anchor={pop?.k === 'train' ? pop.el : null} onClose={() => setPop(null)} width={290} label="训练">
         <TrainingPop alias={a} sample={sample} onCurve={(r) => showCurves(r.curve)} onLog={(r) => { setPop(null); offDesk(); emitLocal('ide:log', { alias: a, path: r.log, name: r.name }) }} />
       </Bubble>
-      <Bubble anchor={pop?.k === 'env' ? pop.el : null} onClose={() => setPop(null)} stay width={310} label="环境"><EnvPop key={a} alias={a} /></Bubble>
-      <Bubble anchor={pop?.k === 'disk' ? pop.el : null} onClose={() => setPop(null)} stay width={270} label="硬盘"><DiskPop info={sysInfo?.alias === a || (sysInfo && !sysInfo.ok) ? sysInfo : null} /></Bubble>
+      <Bubble anchor={pop?.k === 'env' ? pop.el : null} onClose={() => setPop(null)} width={310} label="环境"><EnvPop key={a} alias={a} /></Bubble>
+      <Bubble anchor={pop?.k === 'disk' ? pop.el : null} onClose={() => setPop(null)} width={270} label="硬盘"><DiskPop info={sysInfo?.alias === a || (sysInfo && !sysInfo.ok) ? sysInfo : null} /></Bubble>
     </>
   )
 }

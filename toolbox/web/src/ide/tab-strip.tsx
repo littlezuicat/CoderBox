@@ -40,7 +40,7 @@ export function TabStrip({ tabs, cur, dark, onShow, onClose }: { tabs: Tab[]; cu
         {tabs.map((t) => {
           const on = t.path === cur, name = base(t.path)
           return (
-            <Box key={t.path} className="mj-tab" role="tab" aria-selected={on} data-cur={on || undefined} title={t.path} onClick={() => onShow(t.path)}
+            <Box key={t.path} className="mj-tab lg-tab-item" role="tab" aria-selected={on} data-cur={on || undefined} title={t.path} onClick={() => onShow(t.path)}
               onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }} onAuxClick={(e) => { if (e.button === 1) onClose([t.path]) }}
               onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, path: t.path }) }}
               sx={{ display: 'flex', alignItems: 'center', height: 27, pl: 0.9, pr: 0.5, borderRadius: 2, cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap', fontSize: 13, flexShrink: 0, transition: 'background-color .12s, color .12s',

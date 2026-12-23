@@ -45,6 +45,8 @@ export default function App() {
   const [macRelease, setMacRelease] = useState<{ text: string; url: string } | null>(null)
   const [version, setVersion] = useState('')
   const [platform, setPlatform] = useState('')
+  const [macNativeGlass, setMacNativeGlass] = useState(false)
+  const [macNativePills, setMacNativePills] = useState(false)
   const [appMode, setAppMode] = useState<'app' | 'installer' | 'uninstaller'>('app')
   const [rdeskWinAlias, setRdeskWinAlias] = useState(() => {
     const q = new URLSearchParams(location.search)
@@ -70,9 +72,11 @@ export default function App() {
   useEffect(() => {
     api.app_info().then((i: any) => {
       initSettings(i.settings); setVersion(i.version); setPlatform(i.platform || ''); setAppMode(i.mode || 'app')
+      if (typeof i.system_dark === 'boolean') setSysDark(i.system_dark)
       const q = new URLSearchParams(location.search)
       const t = i.settings?.theme
-      setPref(q.get('dark') || q.get('t') === 'dark' ? 'dark' : q.get('t') === 'light' ? 'light' : t === 'dark' || t === 'system' ? t : 'light')
+      // 真实桌面端 URL 里的 ?t=dark|light 仅用于首帧开屏动画配色，不可覆盖用户保存的 theme='system' 偏好
+      setPref(!isReal() && (q.get('dark') || q.get('t') === 'dark') ? 'dark' : !isReal() && q.get('t') === 'light' ? 'light' : t === 'dark' || t === 'system' ? t : 'light')
       if (!windowsPreview) setPanel(q.get('page') === 'settings' ? 'settings' : queryTool() ? 'tools' : '')
       setReady(true)
     })
@@ -89,7 +93,20 @@ export default function App() {
     const t = setInterval(() => { if (performance.now() - last < 5000) return; stop(); try { new RTCPeerConnection({}).close() } catch { /* */ } }, 1000)
     return stop
   }, [ready, windowsPreview, isRdeskWin])
-  const theme = useMemo(() => buildTheme(mode), [mode])
+  const isMac = platform === 'darwin'
+  const macGlass = isMac && !windowsPreview && !isRdeskWin && appMode === 'app'
+  const theme = useMemo(() => buildTheme(mode, macGlass), [mode, macGlass])
+  useEffect(() => {
+    const d = document.documentElement.dataset
+    d.theme = mode
+    if (macGlass) d.macGlass = '1'
+    else delete d.macGlass
+    if (macGlass && macNativeGlass) d.macNativeGlass = '1'
+    else delete d.macNativeGlass
+    if (macGlass && macNativePills) d.macNativePills = '1'
+    else delete d.macNativePills
+    return () => { delete d.macGlass; delete d.macNativeGlass; delete d.macNativePills }
+  }, [mode, macGlass, macNativeGlass, macNativePills])
   // 启动动画（index.html 里的 #splash）：界面就绪后，至少放满 1.1 秒再淡出；先按真实主题校正深浅色。只在启动时出现，从托盘叫回窗口不会重来
   useEffect(() => {
     if (!ready) return
@@ -127,13 +144,15 @@ export default function App() {
   }, [ready, appMode, mode])
   // 顶栏原生那一块（空白拖动区 + 右上角按钮）跟着换色：等网页这一帧真的画出新主题后再通知后端。
   // 以前是先换原生再切网页，整页换主题要重算样式，网页要晚 30~110ms 才变，原生那块先跳色很扎眼；现在只差一次接口调用（几毫秒）
+  // macOS 选“系统”时传 'system' 解除 NSWindow 显式外观锁定，使其与系统深浅色保持同步。
   useEffect(() => {
     if (!(ready && appMode === 'app') || isRdeskWin) return
+    const barMode = isMac && pref === 'system' ? 'system' : mode
     // 第一帧画新主题，第二帧之后 WebView2 才把它合成上屏（实测只等一帧时原生那块仍会早 20~40ms），所以等两帧
     let t: any, r2 = 0
-    const r = requestAnimationFrame(() => { r2 = requestAnimationFrame(() => { t = setTimeout(() => api.set_titlebar(mode), 0) }) })
+    const r = requestAnimationFrame(() => { r2 = requestAnimationFrame(() => { t = setTimeout(() => api.set_titlebar(barMode), 0) }) })
     return () => { cancelAnimationFrame(r); cancelAnimationFrame(r2); clearTimeout(t) }
-  }, [mode, ready, appMode, isRdeskWin])
+  }, [mode, pref, isMac, ready, appMode, isRdeskWin])
   // 弹窗（MUI 遮罩）打开时，顶栏里原生的那一块也要压暗：监听遮罩出现/消失，告诉后端。（菜单的遮罩是透明的，不算）
   useEffect(() => {
     if (!ready || appMode !== 'app' || !isReal() || isRdeskWin) return
@@ -166,10 +185,15 @@ export default function App() {
     return () => window.removeEventListener('dragover', allow, true)
   }, [])
   useEffect(() => {
+    // macOS 真实窗体中，set_titlebar('light'/'dark') 会显式设置 NSWindow.appearance，
+    // 进而污染 WKWebView 的 matchMedia('(prefers-color-scheme: dark)')；因此 macOS 真机由后端
+    // app_info().system_dark + AppleInterfaceThemeChangedNotification (theme:system) 权威同步。
+    if (isMac && isReal()) return
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)'); if (!mq) return
     const f = (e: MediaQueryListEvent) => setSysDark(e.matches)
     mq.addEventListener('change', f); return () => mq.removeEventListener('change', f)
-  }, [])
+  }, [isMac])
+  useEvent('theme:system', (d: any) => { if (typeof d?.dark === 'boolean') setSysDark(d.dark) })
   useEvent('update:state', (d: any) => {
     setUpd(d)
     if (d?.state === 'busy') { setUpdBusy(true); setUpdErr('') }
@@ -256,7 +280,59 @@ export default function App() {
   const [zoomed, setZoomed] = useState(false)
   // 原生标题栏按钮（最小化/最大化/关闭由 Windows 画在右上角，悬停最大化有贴靠布局浮层）：后端返回按钮区大小（CSS 像素），这里给它留出位置
   const [cap, setCap] = useState<{ w: number; h: number } | null>(null)
-  useEffect(() => { if (ready && appMode === 'app' && !isRdeskWin && platform === 'win32') Promise.resolve(api.win_borderless(true)).then((r: any) => setCap(r && r.w ? r : null)).catch(() => setCap(null)) }, [ready, appMode, platform, isRdeskWin])
+  useEffect(() => {
+    if (!ready || appMode !== 'app' || isRdeskWin) return
+    if (platform === 'win32') {
+      Promise.resolve(api.win_borderless(true)).then((r: any) => setCap(r && r.w ? r : null)).catch(() => setCap(null))
+    } else if (platform === 'darwin') {
+      setCap(null)
+      Promise.resolve(api.win_borderless(macGlass)).then((r: any) => {
+        setMacNativeGlass(Boolean(macGlass && r && r.native_glass))
+        setMacNativePills(Boolean(macGlass && r && r.native_pills))
+      }).catch(() => { setMacNativeGlass(false); setMacNativePills(false) })
+    }
+  }, [ready, appMode, platform, isRdeskWin, macGlass])
+  // macOS 26+ 原生 NSGlassEffectView 胶囊同步：把顶栏内可见的 .lg-pill-group 精确坐标同步给 AppKit
+  useEffect(() => {
+    if (!macGlass || !macNativePills || !isReal()) return
+    let raf = 0, lastKey = ''
+    const collect = () => {
+      raf = 0
+      const nodes = document.querySelectorAll<HTMLElement>('#mj-corner .lg-pill-group, .lg-topbar .lg-pill-group')
+      const rects: { x: number; y: number; w: number; h: number; r: number }[] = []
+      for (const el of nodes) {
+        const cs = getComputedStyle(el)
+        if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.05) continue
+        const r = el.getBoundingClientRect()
+        if (r.width < 10 || r.height < 10) continue
+        rects.push({
+          x: Math.round(r.left * 2) / 2,
+          y: Math.round(r.top * 2) / 2,
+          w: Math.round(r.width * 2) / 2,
+          h: Math.round(r.height * 2) / 2,
+          r: Math.round((r.height / 2) * 2) / 2,
+        })
+      }
+      const key = JSON.stringify(rects)
+      if (key === lastKey) return
+      lastKey = key
+      void Promise.resolve((api as any).win_glass_rects?.(rects)).catch(() => { /* */ })
+    }
+    const sched = () => { if (!raf) raf = requestAnimationFrame(collect) }
+    sched()
+    const ro = new ResizeObserver(sched)
+    const mo = new MutationObserver(sched)
+    const corner = document.getElementById('mj-corner')
+    const topbar = document.querySelector<HTMLElement>('.lg-topbar')
+    if (corner) { ro.observe(corner); mo.observe(corner, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] }) }
+    if (topbar) { ro.observe(topbar); mo.observe(topbar, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] }) }
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-rail', 'data-mac-fs', 'style'] })
+    window.addEventListener('resize', sched)
+    return () => {
+      cancelAnimationFrame(raf); ro.disconnect(); mo.disconnect(); window.removeEventListener('resize', sched)
+      void Promise.resolve((api as any).win_glass_rects?.([])).catch(() => { /* */ })
+    }
+  }, [macGlass, macNativePills])
   // 顶栏空白处：按下 = 交给 Windows 的标题栏拖动（移动 / 最大化时下拖还原 / 拖到屏幕边缘贴边分屏）；系统拖动会吞掉鼠标松开，所以双击自己用时间间隔判断
   const [nativeDrag, setNativeDrag] = useState(false)
   useEffect(() => { if (ready && appMode === 'app' && !isRdeskWin && isReal() && platform === 'win32') Promise.resolve(api.win_native_drag()).then((ok: any) => setNativeDrag(!!ok)).catch(() => { /* */ }) }, [ready, appMode, platform, isRdeskWin])
@@ -277,6 +353,12 @@ export default function App() {
   }, [cap])
   // F11 全屏（整个窗口盖住显示器和任务栏）：再按 F11 或点顶栏右边的按钮退出。远程桌面自己在全屏时（html[data-rd-fs]）F11 不处理，免得两边抢状态
   const [fs, setFs] = useState(false)
+  useEffect(() => {
+    const d = document.documentElement.dataset
+    if (macGlass && fs) d.macFs = '1'
+    else delete d.macFs
+    return () => { delete d.macFs }
+  }, [macGlass, fs])
   const toggleFs = useCallback(async () => {
     if (document.documentElement.dataset.rdFs) return
     const cur = !!(await Promise.resolve(api.win_fs?.()).catch(() => false))
@@ -299,7 +381,7 @@ export default function App() {
     if (now - lastBarDown.current < 450) { lastBarDown.current = 0; api.win_cmd('toggle'); return }
     lastBarDown.current = now
     api.win_drag()
-  }, [])
+  }, [nativeDrag])
   useEffect(() => {
     if (isRdeskWin) return
     let t: any
@@ -317,25 +399,46 @@ export default function App() {
   if (isRdeskWin) return <ThemeProvider theme={theme}><RemoteDesktopWindow alias={rdeskWinAlias} dark={mode === 'dark'} /></ThemeProvider>
   if (appMode !== 'app') return <ThemeProvider theme={theme}>{appMode === 'installer' ? <Installer /> : <Uninstaller />}</ThemeProvider>
   const showWinBtns = windowsPreview || (isReal() && !cap && platform === 'win32')
+  // macOS 26/27 原生 SDK 下红绿灯为 close(19..33) mini(42..56) zoom(65..79) cy=26，右沿 79px + 13px 呼吸安全区 = 92px
+  const macTrafficW = fs ? 14 : 92
   return (
     <ThemeProvider theme={theme}>
       {updateDialog}
       {releaseDialog}
-      <Paper square elevation={0} className="windows layout" sx={({ palette }) => ({ bgcolor: palette.background.paper })}>
-        {/* 左上角：和下面的主机列表是同一栏（同色、同宽、一条竖线到底）。列表收起后只剩图形 */}
-        <Box id="mj-corner" onMouseDown={barDown} sx={{ position: 'absolute', left: 0, top: 0, zIndex: 2, width: 'var(--mj-left, 180px)', height: 47, boxSizing: 'border-box', pl: 1.5, pr: 0.6, display: 'flex', alignItems: 'center', overflow: 'hidden', userSelect: 'none', bgcolor: 'background.default',
-          'html[data-rail] &': { pl: '10px', pr: 0 }, 'html[data-rail] & .full, html:not([data-rail]) & .mark': { display: 'none !important' },
-          ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *': { WebkitAppRegion: 'no-drag' } } : {}) }}>
-          <Logo className="full" dark={mode === 'dark'} height={17} style={{ display: 'block', flexShrink: 0, pointerEvents: 'none' }} />
+      <Paper square elevation={0} className={macGlass ? 'macos mac-glass layout' : 'windows layout'} sx={({ palette }) => ({ bgcolor: macGlass ? 'transparent' : palette.background.paper })}>
+        {/* 左上角：Windows 与主机列表同底贴边；macOS Liquid Glass 通顶通左连续侧栏，预留红绿灯安全区并与 52px 顶栏同轴居中 */}
+        <Box id="mj-corner" className={macGlass ? 'lg-corner' : undefined} onMouseDown={barDown}
+          sx={macGlass ? {
+            position: 'absolute', left: 0, top: 0, zIndex: 4, width: 'var(--mj-left, 272px)', height: 52,
+            boxSizing: 'border-box', pl: `${macTrafficW}px`, pr: '10px', display: 'flex', alignItems: 'center', gap: 0.75, overflow: 'hidden', userSelect: 'none',
+            'html[data-rail] &': { width: `${macTrafficW}px`, pl: 0, pr: 0, pointerEvents: 'none' },
+            'html[data-rail] & .full, html[data-rail] & .mark': { display: 'none !important' },
+            'html:not([data-rail]) & .mark': { display: 'none !important' },
+          } : {
+            position: 'absolute', left: 0, top: 0, zIndex: 2, width: 'var(--mj-left, 180px)', height: 47, boxSizing: 'border-box', pl: 1.5, pr: 0.6, display: 'flex', alignItems: 'center', overflow: 'hidden', userSelect: 'none', bgcolor: 'background.default',
+            'html[data-rail] &': { pl: '10px', pr: 0 }, 'html[data-rail] & .full, html:not([data-rail]) & .mark': { display: 'none !important' },
+            ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *': { WebkitAppRegion: 'no-drag' } } : {}),
+          }}>
+          <Logo className="full" dark={mode === 'dark'} height={macGlass ? 15 : 17} style={{ display: 'block', flexShrink: 0, pointerEvents: 'none' }} />
           <Logo className="mark" mark dark={mode === 'dark'} height={17} style={{ display: 'block', flexShrink: 0, pointerEvents: 'none' }} />
-          <Box id="mj-bar-list" onMouseDown={(e) => e.stopPropagation()} sx={{ ml: 'auto', display: 'flex', flexShrink: 0 }} />
+          <Box id="mj-bar-list" onMouseDown={(e) => e.stopPropagation()} sx={{ ml: 'auto', display: 'flex', alignItems: 'center', flexShrink: 0 }} />
         </Box>
-        <Box onMouseDown={barDown}
-          sx={{ flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 0, pr: fs ? 1.5 : cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
-            ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *:not(.btns)': { WebkitAppRegion: 'no-drag' } } : {}) }}>
-          <Box sx={{ width: 'calc(var(--mj-left, 180px) + 14px)', flexShrink: 0, pointerEvents: 'none' }} />
-          <Box id="mj-bar-host" onMouseDown={(e) => e.stopPropagation()} sx={{ display: 'flex', alignItems: 'center', minWidth: 0, '&:empty': { display: 'none' } }} />
-          <Box ref={blankRef} sx={{ flex: '1 0 24px', alignSelf: 'stretch', ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
+        <Box className={macGlass ? 'lg-topbar' : undefined} onMouseDown={barDown}
+          sx={macGlass ? {
+            flex: '0 0 52px', display: 'flex', alignItems: 'center', gap: 1, pl: 0, pr: '12px', userSelect: 'none', overflow: 'visible',
+          } : {
+            flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 0, pr: fs ? 1.5 : cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
+            ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *:not(.btns)': { WebkitAppRegion: 'no-drag' } } : {}),
+          }}>
+          {macGlass && <Box className="lg-topbar-right-bg" />}
+          <Box sx={{
+            width: macGlass ? 'calc(var(--mj-left, 272px) + 14px)' : 'calc(var(--mj-left, 180px) + 14px)',
+            flexShrink: 0, pointerEvents: 'none', position: 'relative', zIndex: 1,
+            ...(macGlass ? { 'html[data-rail] &': { width: `${macTrafficW}px` } } : {}),
+          }} />
+          {macGlass && <Box id="mj-bar-rail-tools" onMouseDown={(e) => e.stopPropagation()} sx={{ display: 'flex', alignItems: 'center', flexShrink: 0, position: 'relative', zIndex: 1, '&:empty': { display: 'none' } }} />}
+          <Box id="mj-bar-host" onMouseDown={(e) => e.stopPropagation()} sx={{ display: 'flex', alignItems: 'center', minWidth: 0, position: 'relative', zIndex: 1, '&:empty': { display: 'none' } }} />
+          <Box ref={blankRef} sx={{ flex: '1 0 24px', alignSelf: 'stretch', position: 'relative', zIndex: 1, ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
           {/* 当前主机的图标，由主机页挂进来 */}
           <Box
             id="mj-bar-tools"
@@ -344,8 +447,10 @@ export default function App() {
               display: 'flex',
               alignItems: 'center',
               flexShrink: 0,
+              position: 'relative',
+              zIndex: 1,
               '&:empty': { display: 'none' },
-              mr: 1,
+              mr: macGlass ? 0 : 1,
               ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
             }}
           />
@@ -356,11 +461,13 @@ export default function App() {
               onClick={openUpdate}
               title={`当前 v${version} · 点击查看并更新到 v${upd.version}`}
               sx={({ palette }) => ({
-                display: 'flex', alignItems: 'center', gap: 0.55, px: 1, height: 25, borderRadius: 999,
-                cursor: 'pointer', flexShrink: 0, mr: showWinBtns ? 1.2 : 0.6, fontSize: 12, fontWeight: 600,
-                color: palette.primary.main,
-                bgcolor: alpha(palette.primary.main, mode === 'dark' ? 0.18 : 0.1),
-                '&:hover': { bgcolor: alpha(palette.primary.main, mode === 'dark' ? 0.28 : 0.16) },
+                position: 'relative', zIndex: 1,
+                display: 'flex', alignItems: 'center', gap: 0.55, px: macGlass ? 1.6 : 1, height: macGlass ? 38 : 25, borderRadius: 999,
+                cursor: 'pointer', flexShrink: 0, mr: showWinBtns ? 1.2 : macGlass ? 0 : 0.6, fontSize: macGlass ? 12.5 : 12, fontWeight: 600,
+                color: macGlass ? '#fff' : palette.primary.main,
+                background: macGlass ? 'var(--lg-prominent-bg)' : alpha(palette.primary.main, mode === 'dark' ? 0.18 : 0.1),
+                boxShadow: macGlass ? 'var(--lg-prominent-shadow)' : undefined,
+                '&:hover': macGlass ? { background: 'var(--lg-prominent-hover)' } : { bgcolor: alpha(palette.primary.main, mode === 'dark' ? 0.28 : 0.16) },
                 ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
               })}
             >
@@ -368,12 +475,14 @@ export default function App() {
             </Box>
           ) : upd.state === 'busy' ? (
             <Box
+              className={macGlass ? 'lg-pill-group' : undefined}
               onMouseDown={(e) => e.stopPropagation()}
               title={upd.text}
               sx={{
-                display: 'flex', alignItems: 'center', gap: 0.6, px: 1, height: 25, borderRadius: 999,
-                color: 'primary.main', bgcolor: 'action.hover', fontSize: 12, fontWeight: 600, flexShrink: 0,
-                mr: showWinBtns ? 1.2 : 0.6,
+                position: 'relative', zIndex: 1,
+                display: 'flex', alignItems: 'center', gap: 0.6, px: macGlass ? 1.5 : 1, height: macGlass ? 38 : 25, borderRadius: 999,
+                color: 'primary.main', bgcolor: macGlass ? undefined : 'action.hover', fontSize: macGlass ? 12.5 : 12, fontWeight: 600, flexShrink: 0,
+                mr: showWinBtns ? 1.2 : macGlass ? 0 : 0.6,
                 ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
               }}
             >
@@ -382,9 +491,9 @@ export default function App() {
             </Box>
           ) : null}
           {fs && (
-            <Box onMouseDown={(e) => e.stopPropagation()} onClick={() => void toggleFs()} title="退出全屏（F11）"
-              sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 1.5, cursor: 'pointer', flexShrink: 0, color: 'text.secondary', '&:hover': { bgcolor: 'action.hover', color: 'text.primary' }, ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}) }}>
-              <FullscreenExitRounded sx={{ fontSize: 19 }} />
+            <Box className={macGlass ? 'lg-pill-group' : undefined} onMouseDown={(e) => e.stopPropagation()} onClick={() => void toggleFs()} title="退出全屏（F11）"
+              sx={{ position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', width: macGlass ? 38 : 28, height: macGlass ? 38 : 28, borderRadius: macGlass ? 999 : 1.5, cursor: 'pointer', flexShrink: 0, color: 'text.secondary', '&:hover': { bgcolor: macGlass ? 'var(--lg-glass-btn-hover)' : 'action.hover', color: 'text.primary' }, ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}) }}>
+              <FullscreenExitRounded sx={{ fontSize: macGlass ? 20 : 19 }} />
             </Box>
           )}
           {showWinBtns && !fs && (
@@ -403,7 +512,7 @@ export default function App() {
         </Box>
         <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
           <ErrorBoundary name="“主机”页">
-            {windowsPreview ? <SshPage active initialHost={previewExperiment.host} initialFile={previewExperiment.file} /> : <Hosts active />}
+            {windowsPreview ? <SshPage active initialHost={previewExperiment.host} initialFile={previewExperiment.file} /> : <Hosts active macGlass={macGlass} />}
           </ErrorBoundary>
         </Box>
       </Paper>

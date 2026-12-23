@@ -2177,7 +2177,7 @@ class Api:
 
     def _take_share(self, offer):
         """别人分享来的主机：不用确认，收到就领取并加进主机列表，再同步到本账号所有设备（几台设备同时在线时，先领到的那台处理）。"""
-        from majing.core import devdisco
+        from majing.core import devdisco, hostsync
         log = logging.getLogger("majing.ssh")
         oid = str(offer.get("id") or "")
         lost = False                                         # 上一次请求没收到回应：服务器可能已经算领走了
@@ -2195,16 +2195,14 @@ class Api:
             return
         try:
             with self._share_in_lock:
-                res = sshhosts.import_shared_hosts(offer.get("hosts") or [], from_user=str(offer.get("from_user") or ""))
+                res = sshhosts.import_shared_hosts(offer.get("hosts") or [], from_user=str(offer.get("from_user") or ""),
+                                                    on_save=hostsync.mark_host_updated)
         except Exception as e:                               # noqa: BLE001
             log.exception("导入分享来的主机失败")
             res = {"error": str(e)}
         touched = res.get("aliases") or []
         if touched:
             try:
-                from majing.core import hostsync
-                for al in touched:
-                    hostsync.mark_host_updated(al)
                 hostsync.monitor.trigger_now()
             except Exception:                                # noqa: BLE001
                 pass
@@ -2217,7 +2215,7 @@ class Api:
         while not self._ui_visible():                        # 窗口在托盘里就等打开了再提示，不然用户不知道主机是谁发来的
             time.sleep(2)
         self._emit("hostshare:added", {"from": offer.get("from_name") or offer.get("from_user") or "码境用户", "error": res.get("error") or "",
-                                       **{k: len(res.get(k) or []) for k in ("added", "merged", "skipped", "failed")}})
+                                       **{k: res.get(k) or [] for k in ("added", "merged", "skipped", "failed")}})
 
     def ssh_ls(self, alias, path="", deep=False):
         """列目录。deep：顺带把下一层子文件夹也读好，读到后推 fs:sub {alias, dirs}。"""

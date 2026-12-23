@@ -48,10 +48,11 @@ export function Bubble({ anchor, onClose, up = false, align = 'center', width, s
     const inner = n.firstElementChild as HTMLElement | null
     inner?.animate([{ opacity: 0 }, { opacity: 0, offset: 0.3 }, { opacity: 1 }], { duration: 300, easing: 'ease-out' })
   }
+  const macGlass = typeof document !== 'undefined' && document.documentElement.dataset.macGlass === '1'
   const slotProps: PopoverProps['slotProps'] = {
-    paper: { 'aria-label': label, sx: [{ borderRadius: '14px', width, maxWidth: 'calc(100vw - 24px)', mt: up ? -0.8 : '9px', overflow: 'hidden auto', pointerEvents: 'auto',
-      // 顶栏中间是从网页上挖掉的一块（交给系统拖窗口），阴影画不进去，会切出一道直边：往下冒的面板不往上投影，也别压到顶栏
-      ...(!up && { clipPath: 'inset(-2px -48px -48px)' }) }, ...(Array.isArray(sx) ? sx : [sx])] } as any,
+    paper: { 'aria-label': label, sx: [{ borderRadius: macGlass ? '16px' : '14px', width, maxWidth: 'calc(100vw - 24px)', mt: up ? -0.8 : '9px', overflow: 'hidden auto', pointerEvents: 'auto',
+      // 顶栏中间是从网页上挖掉的一块（交给系统拖窗口），阴影画不进去，会切出一道直边：往下冒的面板不往上投影，也别压到顶栏（macOS 无挖洞，保留四周完整柔和玻璃光晕）
+      ...(!up && !macGlass && { clipPath: 'inset(-2px -48px -48px)' }) }, ...(Array.isArray(sx) ? sx : [sx])] } as any,
     transition: { onEnter: grow, onExit: () => quiet(200), timeout: { enter: 200, exit: 150 } } as any,
   }
   return (

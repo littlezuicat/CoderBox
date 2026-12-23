@@ -21,6 +21,14 @@ import type { Desktop } from './use-desktop'
 
 const RELAY = 'code.zuicat.cn'          // 码境公网中转。同账号设备连上的是它才算慢；借内网里的主机转的不算
 
+// 与 macOS 原生 sidebar.left 图标等线宽的简约加号图标
+const MacPlusIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+    <line x1="10" y1="4" x2="10" y2="16" />
+    <line x1="4" y1="10" x2="16" y2="10" />
+  </svg>
+)
+
 export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active, preview, desk, manage: m, onChoose, onEdit, onAdd, onCollapse }: {
   macGlass?: boolean; hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: ReturnType<typeof useGpu>['samples']; active: boolean; preview: boolean; desk: Desktop; manage: HostManage
   onChoose: (alias: string) => void; onEdit: (h: Host) => void; onAdd: () => void; onCollapse: () => void
@@ -101,9 +109,10 @@ export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active
     <Box sx={{ flex: 1, minHeight: 0, pt: macGlass ? 0.4 : 0.9, display: 'flex', flexDirection: 'column' }}>
       {slot && createPortal(
         macGlass ? (
-          <Box className="lg-pill-group lg-pill-group-compact">
-            <Tooltip title="添加主机"><IconButton className="lg-pill-btn" size="small" aria-label="添加主机" onClick={onAdd}><AddRounded sx={{ fontSize: 17 }} /></IconButton></Tooltip>
-            <PanelToggleButton className="lg-pill-btn" open onClick={onCollapse} label="主机列表" />
+          // 与收起态 100% 保持相同尺寸（34px）与相同顺序：左=侧栏切换，右=+ 添加主机
+          <Box className="lg-pill-group">
+            <PanelToggleButton className="lg-pill-btn" macStyle open onClick={onCollapse} label="主机列表" />
+            <Tooltip title="添加主机"><IconButton className="lg-pill-btn" size="small" aria-label="添加主机" onClick={onAdd}><MacPlusIcon /></IconButton></Tooltip>
           </Box>
         ) : <>
           <Tooltip title="添加主机"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
@@ -133,8 +142,8 @@ const HostCard = memo(function HostCard({ macGlass, h, c, sample, on, multi, act
         e.stopPropagation()
         act.current.m.openMenu(h, e.clientX, e.clientY)
       }}
-      sx={{      // Clash Verge 节点卡片：白底圆角、没有描边；选中=淡蓝底 + 左边 3px 蓝条；悬停变灰（macOS Liquid Glass 由 .lg-host-card 接管）
-            position: 'relative', py: 1, pl: macGlass ? 1.1 : 0.9, pr: 0.8, mb: 0.8, ml: macGlass ? 0 : 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: on ? 'primary.main' : 'transparent',
+      sx={{      // Windows Clash Verge 节点卡片：白底圆角、左 3px 蓝条；macOS Liquid Glass 由 .lg-host-card 接管为无卡片原生侧栏列表项
+            position: 'relative', py: macGlass ? 0.78 : 1, pl: macGlass ? 1.1 : 0.9, pr: macGlass ? 0.8 : 0.8, mb: macGlass ? 0.25 : 0.8, ml: macGlass ? 0 : 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: on ? 'primary.main' : 'transparent',
             bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return on ? alpha(th.palette.primary.main, d ? 0.16 : 0.12) : d ? '#242630' : '#ffffff' },
             transition: 'background-color .15s',
             '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return on ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#2e303d' : '#eeeeee' } },

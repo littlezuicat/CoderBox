@@ -7,6 +7,7 @@ import threading
 import time
 
 import paramiko
+from majing.core import linkwatch
 from majing.core.sshconf import _LOCK, _put_status
 from majing.core.sshconn import _login_stop, _params, _run, connect, detect_os
 from majing.core.sshenv import enter_line, switch_line
@@ -109,6 +110,7 @@ def term_open(alias, cols, rows, on_data, on_close):
     import uuid
     try:
         c, via = connect(_params(alias))
+        linkwatch.watch(c.get_transport(), grace=linkwatch.GRACE_TERM)
         enc, force_utf8, win_clean_prompt = _remote_encoding(c)
         chan = c.get_transport().open_session()
         env_ok = True

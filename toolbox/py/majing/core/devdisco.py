@@ -764,6 +764,7 @@ class Monitor:
                 self._wake.wait(30)
                 self._wake.clear()
                 continue
+            j = None
             try:
                 j = self._report(tok, dev, WAIT_SECS if self._share_checked_uid else 0)      # 刚上线那次不等，马上去领离线期间收到的主机
                 backoff = 5
@@ -798,6 +799,7 @@ class Monitor:
                                 self._emit("hostshare:offer", offer)
                     except Exception:                        # noqa: BLE001
                         pass
+                from majing.core import devsame
                 try:
                     from majing.core import hostsync
                     gone = sorted(hostsync.hidden_devices())
@@ -821,6 +823,11 @@ class Monitor:
                     if peers:
                         self._emit("devdisco:peers", self.status())
             except Exception as e:                           # noqa: BLE001
+                if j is not None:                            # 上报成功了，是本机处理时出的错：照常等下一轮，别五秒一次地重报
+                    log.exception("处理同账号设备列表出错")
+                    self._wake.wait(5)
+                    self._wake.clear()
+                    continue
                 with self._lock:
                     self._error = str(e)
                 log.info("设备发现上报失败：%s", e)

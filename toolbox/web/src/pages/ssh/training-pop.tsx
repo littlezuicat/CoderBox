@@ -39,10 +39,12 @@ function left(r: TrainRun, now: number) {
 
 export function TrainingPop({ alias, sample, onLog, onCurve }: { alias: string; sample?: Sample; onLog: (r: TrainRun) => void; onCurve: (r: TrainRun) => void }) {
   useEffect(() => {
-    const go = () => { void api.gpu_training_now(alias) }
+    // 刚打开时每秒读一次；面板可以一直开着，之后每 5 秒读一次，窗口藏起来时不读，免得一直占着服务器
+    let t = 0
+    const from = Date.now()
+    const go = () => { if (!document.hidden) void api.gpu_training_now(alias); t = window.setTimeout(go, Date.now() - from < 20000 ? 1000 : 5000) }
     go()
-    const t = setInterval(go, 1000)
-    return () => clearInterval(t)
+    return () => clearTimeout(t)
   }, [alias])
   const runs = trainRuns(sample), now = Date.now() / 1000
   if (!runs.length) {

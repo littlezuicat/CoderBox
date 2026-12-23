@@ -68,7 +68,7 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
   const [curves, setCurves] = useState<Record<string, boolean>>({})      // 哪几台正开着曲线
   useEvent('ide:curves:state', (d: any) => setCurves((m) => ({ ...m, [d.alias]: d.on })))
   useEffect(() => { const name = document.getElementById('mj-bar-host'), tools = document.getElementById('mj-bar-tools'); if (name && tools) setSlots({ name, tools }) }, [])
-  useEffect(() => setPop(null), [a])
+  useEffect(() => { if (sample?.state === 'nogpu') setPop((p) => (p?.k === 'train' ? null : p)) }, [sample?.state])
   if (!slots) return null
 
   const live = !!desk.deskSessions[a] || !!desk.deskPopWins[a], closing = !!desk.deskClosing[a], again = !!desk.deskReconn[a]?.active
@@ -77,9 +77,10 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
   const noDesk = !live && !desk.rdBusy[a] && !!sysInfo?.ok && sysInfo.alias === a && sysInfo.hasDesktop === false
   const runs = trainRuns(sample), f = leading(runs)
   const full = sysInfo?.alias === a ? diskAlert(sysInfo) : ''
-  const toggle = (k: 'train' | 'env' | 'disk') => (el: HTMLElement) => { if (k === 'disk') emitLocal('sysinfo:refresh', a); setPop({ k, el }) }
+  // 小面板点图标开、再点图标收，点别处不收；换主机时留着，内容跟着换。这台没有显卡时「训练」图标不在了，它的面板也收掉
+  const toggle = (k: 'train' | 'env' | 'disk') => (el: HTMLElement) => { if (k === 'disk' && pop?.k !== k) emitLocal('sysinfo:refresh', a); setPop(pop?.k === k ? null : { k, el }) }
   const offDesk = () => { if (onDesk) desk.setDeskView((m) => ({ ...m, [a]: false })) }
-  const showCurves = (path?: string) => { setPop(null); offDesk(); emitLocal('ide:curves', { alias: a, path: path || runs.find((r) => r.curve)?.curve, on: path || onDesk ? true : !curves[a] }) }
+  const showCurves = (path?: string) => { if (path) setPop(null); offDesk(); emitLocal('ide:curves', { alias: a, path: path || runs.find((r) => r.curve)?.curve, on: path || onDesk ? true : !curves[a] }) }
   return (
     <>
       {createPortal(
@@ -93,7 +94,7 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
         <Box role="toolbar" aria-label={`${cur.remark || a} 的工具`} sx={{ display: 'flex', alignItems: 'center', gap: 0.35 }}>
           {sample?.state !== 'nogpu' && <Tool tip={runs.length ? `训练${f !== null ? ` · ${Math.floor(f * 100)}%` : ''}` : '训练'} open={pop?.k === 'train'} onClick={toggle('train')}><TrainIcon runs={runs} /></Tool>}
           {sample?.state !== 'nogpu' && <Tool tip="曲线" on={!!curves[a] && !onDesk} disabled={checking} onClick={() => showCurves()}><ShowChartRounded sx={{ fontSize: '21px !important' }} /></Tool>}
-          <Tool tip="环境" open={pop?.k === 'env'} disabled={checking} onClick={toggle('env')}><EnvIcon /></Tool>
+          <Tool tip="环境" open={pop?.k === 'env'} disabled={checking && pop?.k !== 'env'} onClick={toggle('env')}><EnvIcon /></Tool>
           <Tool tip="硬盘" open={pop?.k === 'disk'} onClick={toggle('disk')}><DiskIcon />{full && <Dot color={full} />}</Tool>
           <Box sx={{ width: '1px', height: 18, bgcolor: 'divider', mx: 0.6 }} />
           <Tool tip={vscBusy ? '正在准备环境…' : '用 VS Code 打开'} disabled={checking || vscBusy} onClick={onVscode}>{vscBusy ? <CircularProgress size={16} color="inherit" /> : <VsCodeIcon />}</Tool>
@@ -105,11 +106,11 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
           {live && <Tool tip={cur.temp_share || desk.deskSessions[a]?.tempShare ? '断开连接' : '关闭远控'} danger disabled={closing} onClick={() => desk.closeDesktop(a, false)}><PowerSettingsNewRounded /></Tool>}
           <Tool tip="更多" onClick={(el) => { const r = el.getBoundingClientRect(); onMore(r.left - 60, r.bottom + 6) }}><MoreHorizRounded /></Tool>
         </Box>, slots.tools)}
-      <Bubble anchor={pop?.k === 'train' ? pop.el : null} onClose={() => setPop(null)} width={290} label="训练">
+      <Bubble anchor={pop?.k === 'train' ? pop.el : null} onClose={() => setPop(null)} stay width={290} label="训练">
         <TrainingPop alias={a} sample={sample} onCurve={(r) => showCurves(r.curve)} onLog={(r) => { setPop(null); offDesk(); emitLocal('ide:log', { alias: a, path: r.log, name: r.name }) }} />
       </Bubble>
-      <Bubble anchor={pop?.k === 'env' ? pop.el : null} onClose={() => setPop(null)} width={310} label="环境"><EnvPop alias={a} /></Bubble>
-      <Bubble anchor={pop?.k === 'disk' ? pop.el : null} onClose={() => setPop(null)} width={270} label="硬盘"><DiskPop info={sysInfo?.alias === a || (sysInfo && !sysInfo.ok) ? sysInfo : null} /></Bubble>
+      <Bubble anchor={pop?.k === 'env' ? pop.el : null} onClose={() => setPop(null)} stay width={310} label="环境"><EnvPop key={a} alias={a} /></Bubble>
+      <Bubble anchor={pop?.k === 'disk' ? pop.el : null} onClose={() => setPop(null)} stay width={270} label="硬盘"><DiskPop info={sysInfo?.alias === a || (sysInfo && !sysInfo.ok) ? sysInfo : null} /></Bubble>
     </>
   )
 }

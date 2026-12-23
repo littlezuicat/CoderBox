@@ -55,7 +55,7 @@ export function buildTheme(mode: 'light' | 'dark') {
     .MuiBackdrop-root { transition: none !important; }      /* 弹窗遮罩不做淡入淡出：顶栏里原生的那一块是一步压暗的，网页遮罩渐变的话两边会有 0.2 秒对不上（先白后灰） */
     /* 右键菜单、下拉菜单这类弹出层：和底下的面板拉开——更亮的底色 + 细边 + 阴影（上面全局关了 box-shadow，所以用 filter 画阴影） */
     .MuiPopover-paper { background-color: ${mode === 'light' ? '#ffffff' : '#373a50'} !important; border: 1px solid ${mode === 'light' ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.14)'} !important; filter: drop-shadow(0 6px 16px rgba(0,0,0,${mode === 'light' ? '0.2' : '0.5'})); }
-    /* 从很小一团冒出来的面板（motion.tsx 的 Drop、PopOut）：底色、边、阴影都画在 ::before 上，动画只缩放它，文字不跟着缩放。滚动交给里面那层，不然会裁掉阴影 */
+    /* 冒出来的面板（motion.tsx 的 Drop、PopOut）：底色、边、阴影都画在 ::before 上，动画只缩放它，文字不跟着缩放。滚动交给里面那层，不然会裁掉阴影 */
     .MuiPopover-paper.mj-drop { background: none !important; border-color: transparent !important; filter: none; overflow: visible; isolation: isolate; display: flex; flex-direction: column; }
     .mj-drop::before { content: ''; position: absolute; inset: -1px; z-index: -1; box-sizing: border-box; border-radius: inherit; transform-origin: inherit; background-color: ${mode === 'light' ? '#ffffff' : '#373a50'}; border: 1px solid ${mode === 'light' ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.14)'}; filter: drop-shadow(0 6px 16px rgba(0,0,0,${mode === 'light' ? '0.2' : '0.5'})); }
     .mj-drop.mj-mid::before { transform-origin: 50% 50%; }

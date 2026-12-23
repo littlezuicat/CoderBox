@@ -109,6 +109,19 @@ def parse_ts(line):
     return None
 
 
+RE_STOP = re.compile(r"(?<!\S)--?(?:early[_-])?(?:stop|end)[_-](?:at[_-])?(epoch|iter|iteration|step)s?[=\s]+['\"]?(\d+)(?!\S)", re.I)
+
+
+def find_stop(cmd):
+    """命令行里写明的提前停止位置（--num_epoch 2400 --stop_epoch 1920：学习率按 2400 退火，跑到 1920 就结束）。返回 {'epoch': n, 'iter': n}。
+    只看命令行：配置文件里的 stop_epoch 常常是另一个意思（RT-DETR 用它表示几轮后关掉数据增强）。"""
+    out = {}
+    for m in RE_STOP.finditer(cmd or ""):
+        if int(m.group(2)) > 0:                    # 0 一般表示不提前停
+            out["epoch" if m.group(1).lower() == "epoch" else "iter"] = int(m.group(2))
+    return out
+
+
 def find_totals(*texts):
     """从命令行、配置文件、框架产物、环境变量、日志开头里找“总 epoch / 总 iter”。返回 {'epoch': n, 'iter': n}（找不到的键不给）。"""
     found = {}
@@ -605,6 +618,13 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
             it_tot = r.it_tot
             break
     it_declared = totals.get("iter")
+    stop, stopped = find_stop(cmd), False          # 写明了提前停：以停的位置为终点；已经跑过了头说明不是这个意思，不用
+    e_now = max((r.epoch for r in prog if r.epoch is not None), default=0)
+    if epoch_tot and "epoch" in stop and e_now <= stop["epoch"] < epoch_tot:
+        epoch_tot, stopped = stop["epoch"], True
+    i_now = max((r.it for r in prog if r.it is not None), default=0)
+    if (it_tot or it_declared) and "iter" in stop and i_now <= stop["iter"] < (it_tot or it_declared):
+        it_tot, stopped = stop["iter"], True
     has_epoch = any(r.epoch is not None for r in prog)
     per_epoch = _inner_is_per_epoch(prog)
     # 轮内计数器：batch（mmcv 样式）一定是轮内；iter / tqdm 要看归零情况
@@ -763,6 +783,8 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
     src = None
     # a) 日志自带 eta（BasicSR / mmcv / MMagic 都有）
     for r in reversed(prog[-30:]):
+        if stopped:                                # 日志自己的 eta 是按原来的总数算的
+            break
         if r.eta is not None:
             eta = r.eta
             if mtime and r.i >= len(lines) - 12:

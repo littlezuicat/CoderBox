@@ -19,6 +19,8 @@ import zlib
 
 import yaml
 
+from . import logprog
+
 _HEADER = b":W&B\xe1\xbe\x00"
 _BLOCK = 32768
 _RECORD = struct.Struct("<IHB")
@@ -204,6 +206,7 @@ class Run:
         self.name = ""
         self.start = 0
         self.finished = False
+        self.stop = {}                     # 命令行里写明的提前停止位置
         self.yaml_version = None
         self.yaml_config = {}
 
@@ -265,6 +268,9 @@ class Run:
         match = _counter(all_values, all_totals)
         if match and match[3] is not None:
             key, unit, current, total = match
+            stop = self.stop.get("epoch" if unit == "epoch" else "iter")
+            if stop and current <= stop < total:                        # 命令行写明了提前停，以停的位置为终点
+                total = stop
             result["completed"] = {"unit": unit, "value": current}
             result["fraction"] = current / total
             if current == total:
@@ -497,12 +503,13 @@ class Monitor:
                 run = self._consume(path, int(size), int(offset), data, version, config)
                 if run.finished:
                     continue
+                owner = self._owner(path, run)
+                run.stop = logprog.find_stop(next((g["cmd"] for g in self.last_groups if g["pid"] == owner), ""))
                 progress = run.progress(remote_now)
                 if progress["eta"] is not None:
                     progress["eta"] += clock_offset
                 progress["log"] = path + "/files/output.log"
                 progress["curve"] = str(PurePosixPath(path) / ("run-" + _RUN.fullmatch(PurePosixPath(path).name)[1] + ".wandb"))
-                owner = self._owner(path, run)
                 if owner is not None:
                     self.by_pid[owner] = progress
                 for gpu in self.paths[path]:

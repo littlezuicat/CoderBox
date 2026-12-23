@@ -11,10 +11,11 @@
 import logging
 import os
 import socket
+import sys
 import threading
 import time
 
-from majing.core import sshhosts
+from majing.core import sshhosts, sshserver
 
 log = logging.getLogger("majing.ssh")
 
@@ -43,7 +44,8 @@ def _net_changed(now):
         return False
     _NET["t"] = now
     try:
-        ips = tuple(sorted(socket.gethostbyname_ex(socket.gethostname())[2]))
+        # Mac 上按主机名查自己的地址经常卡几十秒，用读网卡的那个
+        ips = tuple(sorted(sshserver.local_ips() if sys.platform == "darwin" else socket.gethostbyname_ex(socket.gethostname())[2]))
     except OSError:
         return False
     old, _NET["ips"] = _NET["ips"], ips

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """共用的长连接：没权限、不存在不能把它关了（环境、曲线、显卡采样都在用）；真断了只关断掉的那条，并且自己重连再试一次。"""
+import threading
 import contextlib
 import errno
 import unittest
@@ -58,6 +59,29 @@ class LinkKeepTest(unittest.TestCase):
             old = sshpool._POOL["h"][0]
             self.assertTrue(self.ls(e)["ok"], repr(e))
             self.assertTrue(old.closed)
+
+    def test_retire_waits_for_work(self):
+        """换下来的旧连接：还有通道在用就不能关，常开的 SFTP 通道（哪怕已经被回收）不能抵掉它。"""
+        from unittest import mock
+        from majing.core import sshpool
+        ch = lambda closed=False: mock.Mock(closed=closed)      # noqa: E731
+        base, busy, free = ch(), ch(), ch()
+        t = mock.Mock(_channels={1: busy, 2: free})              # base 已经被回收，不在表里
+        c = mock.Mock(_tb_agent=None)
+        c.__dict__.update(_tb_free=[mock.Mock(sock=free)])
+        c.get_transport.return_value = t
+        n, shut = [0], threading.Event()
+
+        def sleep(_):
+            n[0] += 1
+            if n[0] == 3:
+                self.assertFalse(shut.is_set(), "还在用就给关了")
+                busy.closed = True
+        with mock.patch.object(sshpool.time, "sleep", sleep), mock.patch.object(sshpool, "_close_quiet", lambda x: shut.set()), \
+                mock.patch("majing.core.sshagent.of", lambda x: None):
+            sshpool._retire(c, mock.Mock(sock=base))
+            self.assertTrue(shut.wait(3))
+        self.assertGreaterEqual(n[0], 3)
 
     def test_drop_only_the_dead_one(self):
         sshpool._drop("h", FakeClient())                          # 别的线程已经换上新连接了

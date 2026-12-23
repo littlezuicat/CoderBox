@@ -641,6 +641,8 @@ def _sync_hosts(peers, merged=None):
                 known.add(dev)
                 changed = True
                 log.info("%s同账号设备 %s（%s）", "更新" if cur else "自动添加", alias, dev)
+                if cur and sshhosts.is_internal(addrs[0]["host"]) is True:
+                    threading.Thread(target=sshhosts.to_lan, args=(alias,), daemon=True).start()      # 刚换网时可能已经落到中转上了
             except Exception as e:                           # noqa: BLE001
                 log.warning("自动添加同账号设备 %s 失败：%s", dev, e)
         gone = devsame.merge(peers, st, lambda: _save_state(st))

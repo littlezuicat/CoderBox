@@ -13,7 +13,7 @@ import paramiko
 from majing.core.sshconf import (
     MARK, _LOCK, _blocks, _load_host_meta, _load_pool, _load_pw, _put_status, _read_lines, _save_host_meta, _store_pool,
     _store_pw, _write_lines, load_status, unmark_temp_share)
-from majing.core.sshconn import _fresh_fail, _params, _run, _run_long, connect, detect_os
+from majing.core.sshconn import _fresh_fail, _params, _run, _run_long, connect, detect_os, is_internal
 
 log = logging.getLogger("majing.ssh")
 
@@ -370,6 +370,74 @@ on_route = None            # 回调 (alias, {addr, internal, via})：长连接�
 on_sftp_progress = None    # 回调 (alias, {pct, text, done})：SFTP 自动配置/重连进度（api 里设置）
 
 
+def _retire(c, sftp=None):
+    """换下来的旧连接：新操作已经不用它了，等手上的（传文件、压缩）干完再关。sftp 是它常开着的那条通道，20 秒没发过请求就不算在用。
+    要按具体通道认，别数个数：没人引用的通道会先被回收，数着数着就把还在用的那条当成闲着的了（踩过，长命令被掐断）。"""
+    def go():
+        from majing.core import sshagent
+        while True:
+            sent = getattr(sftp, "request_number", 0)
+            time.sleep(20)
+            t = c.get_transport()
+            if t is None or not t.is_active():
+                return
+            a = sshagent.of(c)
+            if a is not None:
+                a.close()
+            with _LOCK:
+                idle = {id(s.sock) for s in c.__dict__.get("_tb_free") or []}
+            if sftp is not None and getattr(sftp, "request_number", 0) == sent:
+                idle.add(id(sftp.sock))
+            if all(ch.closed or id(ch) in idle for ch in t._channels.values()):
+                return _close_quiet(c)
+    threading.Thread(target=go, daemon=True).start()
+
+
+def far(alias):
+    """现成的长连接是不是走着公网（经借道的主机走内网的不算）。没有长连接返回 None。"""
+    with _LOCK:
+        ent = _POOL.get(alias)
+        c = ent[0] if ent else _EXEC.get(alias)
+    a = getattr(c, "tb_addr", None) if c is not None else None
+    return None if not a else not (getattr(c, "tb_internal", False) or is_internal(a["host"]) is True)
+
+
+def to_lan(alias):
+    """长连接落在公网上（多半是换网那一下内网没通），现在内网通了：新建一条走内网的给之后的操作用。换成了返回 True。"""
+    with _LOCK:
+        ent, ex, gen = _POOL.get(alias), _EXEC.get(alias), _GEN.get(alias, 0)
+    if not far(alias):
+        return False
+    nc = None
+    try:
+        nc, _ = connect(_params(alias))
+        if is_internal(nc.tb_addr["host"]) is not True:
+            raise ConnectionError("内网还是连不上")
+        sftp = nc.open_sftp() if ent else None
+    except Exception as e:                                   # noqa: BLE001
+        log.info("%s 没换成内网：%s", alias, e)
+        if nc is not None:
+            _close_quiet(nc)
+        return False
+    with _LOCK:
+        same = _POOL.get(alias) is ent and _EXEC.get(alias) is ex and _GEN.get(alias, 0) == gen
+        if same:
+            _EXEC.pop(alias, None)
+            if ent:
+                _POOL[alias] = (nc, sftp)
+            else:
+                _EXEC[alias] = nc
+    if not same:                                             # 期间别的线程重连过，或者主机信息改了
+        _close_quiet(nc)
+        return False
+    if ent:
+        _retire(*ent)
+    if ex is not None and not (ent and ex is ent[0]):
+        _retire(ex)
+    _moved(alias, nc)
+    return True
+
+
 def _upgrade(alias, nc):
     """先用公网连上了，内网随后也连通：把浏览用的长连接换成内网这条。旧的等一会儿再关，让正在进行的操作做完。"""
     for _ in range(40):                                      # 等 _session 把先连上的那条放进池子
@@ -388,9 +456,13 @@ def _upgrade(alias, nc):
             sftp.close()
             raise ConnectionError("连接已经变了")
         _POOL[alias] = (nc, sftp)
-    old = ent[0]
-    threading.Timer(30, lambda: old.close()).start()
-    log.info("已换到优先级更高的地址 %s:%s（%s）", nc.tb_addr["host"], nc.tb_addr["port"], "内网" if nc.tb_internal else "公网")
+    _retire(*ent)
+    _moved(alias, nc)
+
+
+def _moved(alias, nc):
+    """长连接换了地址：记下状态，告诉界面。"""
+    log.info("%s 已换到优先级更高的地址 %s:%s（%s）", alias, nc.tb_addr["host"], nc.tb_addr["port"], "内网" if is_internal(nc.tb_addr["host"]) else "公网")
     info = {"addr": {"host": nc.tb_addr["host"], "port": nc.tb_addr["port"]}, "internal": bool(nc.tb_internal), "via": nc.tb_via}
     _put_status(alias, {**load_status().get(alias, {}), "ok": True, **info})
     cb = on_route

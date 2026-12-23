@@ -32,7 +32,7 @@ from majing.core.sshkeys import (  # noqa: F401
 from majing.core.sshpool import (  # noqa: F401
     NoSftp, _ALOCKS, _AUTOFIX, _CHAN_LIVE, _CHAN_MAX, _EXEC, _FIX_SFTP, _POOL, _PYPATH,
     _alias_lock, _alive, _auto_fix_sftp, _close_quiet, _drop, _emit_sftp, _give_back, _lease, _link_lost, _open_session,
-    _session, _upgrade, delete_host, drop_exec, exec_client, fix_sftp, host_changed, on_route, on_session, on_sftp_progress,
+    _session, _upgrade, delete_host, drop_exec, exec_client, fix_sftp, host_changed, on_route, on_session, on_sftp_progress, to_lan, far,
     err_text, py_paths, steady)
 from majing.core.sshterm import (  # noqa: F401
     _TERMS, _TERM_RINGS, _TermCodec, _remote_encoding, term_close, term_close_alias, term_follow_env, term_input, term_open, term_recent_outputs,

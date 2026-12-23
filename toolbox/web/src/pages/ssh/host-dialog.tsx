@@ -258,14 +258,12 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
   )
 
   return (
-    <HostDialogLayout open={open} paperRef={paperRef} onClose={() => !busy && !dev.busy && onClose()} heading={edit ? '编辑主机' : '添加主机'}
+    <HostDialogLayout open={open} paperRef={paperRef} onClose={() => { if (!busy && !dev.busy) onClose() }} closeDisabled={!!busy || dev.busy} heading={edit ? '编辑主机' : '添加主机'}
       headingAction={<Fade in={!byId && !shareCode} timeout={180}>{advSwitch}</Fade>}
       actions={byId ? <>
-        <Button variant="outlined" color="inherit" onClick={onClose} disabled={dev.busy}>取消</Button>
         <Button variant="contained" onClick={dev.connect} disabled={!dev.canConnect}>连接</Button>
       </> : <>
         {edit && <Button variant="outlined" color="error" onClick={askDel}>删除</Button>}
-        <Button variant="outlined" color="inherit" onClick={onClose} disabled={!!busy}>取消</Button>
         {!edit && !shareCode && res && !res.ok && <Button className="mj-fade" variant="outlined" onClick={save} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
         <Button variant="contained" onClick={edit ? save : connectSave} disabled={!!busy || loginBusy || (!shareCode && filled.length === 0)}>
           {busy ? (busy === 'share' ? (shareStep === 'key' ? '配置密钥中…' : shareStep === 'save' ? '保存备注…' : '等待对方授权…') : busy === 'test' ? '连接中…' : '保存中…')

@@ -210,7 +210,7 @@ export default function App() {
       top={<Box sx={({ palette }) => ({ width: 60, height: 60, borderRadius: '50%', mx: 'auto', mb: 1.6, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(palette.primary.main, 0.12) })}><SystemUpdateAltRounded sx={{ fontSize: 28 }} /></Box>}
       title={`新版本 v${updatePrompt?.version}`}
       text={[updatePrompt?.current && `现在是 v${updatePrompt.current}`, updatePrompt && updatePrompt.size > 0 && `下载 ${fmtUpdSize(updatePrompt.size)}`].filter(Boolean).join(' · ')}
-      cancel={updBusy ? '后台更新' : '暂不更新'} onCancel={() => setUpdatePrompt(null)}
+      closeTip={updBusy ? '转到后台更新' : undefined} onCancel={() => setUpdatePrompt(null)}
       ok={updBusy ? '更新中…' : updErr ? '重试' : '立即更新'} okDisabled={updBusy || !updatePrompt?.can_install} onOk={startUpdate}>
       <Box data-morph-scroll sx={{ maxHeight: 190, overflowY: 'auto', px: 1.8, py: 1.3, borderRadius: 2, bgcolor: 'action.hover', userSelect: 'text' }}>
         {notes.map((t, i) => (
@@ -234,7 +234,7 @@ export default function App() {
   )
   const releaseDialog = <AskDialog open={!!macRelease} onClose={() => setMacRelease(null)} width={380} title={macRelease?.text}
     text={platform.startsWith('linux') ? '在发布页下载最新的 .deb 或 .AppImage 安装。' : '在发布页下载 Apple 芯片或 Intel 的安装包，替换「应用程序」里的工具箱。'}
-    cancel="稍后" ok="打开下载页" onOk={() => { if (macRelease) void api.open_url(macRelease.url); setMacRelease(null) }} />
+    ok="打开下载页" onOk={() => { if (macRelease) void api.open_url(macRelease.url); setMacRelease(null) }} />
 
   // 拖进窗口的文件：小工具开着就给它（按类型换到对应的那一页），否则上传到当前主机
   useEvent('drop:files', (paths: string[]) => {

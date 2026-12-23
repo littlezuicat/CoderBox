@@ -49,7 +49,9 @@ export function Bubble({ anchor, onClose, up = false, align = 'center', width, s
     inner?.animate([{ opacity: 0 }, { opacity: 0, offset: 0.3 }, { opacity: 1 }], { duration: 300, easing: 'ease-out' })
   }
   const slotProps: PopoverProps['slotProps'] = {
-    paper: { 'aria-label': label, sx: [{ borderRadius: '14px', width, maxWidth: 'calc(100vw - 24px)', mt: up ? -0.8 : 0.8, overflow: 'hidden auto', pointerEvents: 'auto' }, ...(Array.isArray(sx) ? sx : [sx])] } as any,
+    paper: { 'aria-label': label, sx: [{ borderRadius: '14px', width, maxWidth: 'calc(100vw - 24px)', mt: up ? -0.8 : '9px', overflow: 'hidden auto', pointerEvents: 'auto',
+      // 顶栏中间是从网页上挖掉的一块（交给系统拖窗口），阴影画不进去，会切出一道直边：往下冒的面板不往上投影，也别压到顶栏
+      ...(!up && { clipPath: 'inset(-2px -48px -48px)' }) }, ...(Array.isArray(sx) ? sx : [sx])] } as any,
     transition: { onEnter: grow, onExit: () => quiet(200), timeout: { enter: 200, exit: 150 } } as any,
   }
   return (

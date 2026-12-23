@@ -5,7 +5,7 @@ import LockOutlined from '@mui/icons-material/LockOutlined'
 import { alpha, Alert, Box, Button, CircularProgress, Dialog, IconButton, InputAdornment, LinearProgress, TextField, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../bridge'
-import { rounded } from '../../components/common'
+import { DialogClose, rounded } from '../../components/common'
 import { useMorph } from '../../components/morph'
 import { notify } from '../../components/notice'
 import { Reveal } from '../../components/reveal'
@@ -254,6 +254,7 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
   const dialog = (
     <Dialog open={waitPhase !== 'idle'} onClose={() => { if (waitPhase === 'waiting') cancelWait() }} aria-labelledby="wait-title"
       PaperProps={{ ref: paperRef, sx: { borderRadius: 3, width: 350, maxWidth: 'calc(100vw - 64px)', boxSizing: 'border-box', px: 2.5, pt: 2.8, pb: 2.4, m: 2 } }}>
+      {waiting && <DialogClose corner onClick={cancelWait} />}
       <Typography id="wait-title" noWrap sx={{ textAlign: 'center', fontSize: 26, fontWeight: 700, lineHeight: 1.3, fontFamily: 'Consolas, Menlo, Monaco, monospace' }}>{/^\d{9}$/.test(who) ? who.replace(/(\d{3})(?=\d)/g, '$1 ') : who}</Typography>
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1, mt: 0.8, minHeight: 24 }}>
         {waiting && (pwBusy || !waitEndedMsg) && <CircularProgress size={14} thickness={5} />}
@@ -286,12 +287,9 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
             }}
           />
           <Reveal show={!!pwErr}><Alert severity="error" sx={{ borderRadius: 2, mt: 1.2, py: 0.25 }}>{pwErr}</Alert></Reveal>
-          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1.2, mt: 2 }}>
-            <Button variant="outlined" color="inherit" onClick={cancelWait} sx={{ ...rounded, py: 0.8 }}>取消</Button>
-            <Button variant="contained" disabled={usePw && (pwBusy || !ctlPw.trim())} onClick={usePw ? submitConnectPassword : retryApproval} sx={{ ...rounded, py: 0.8 }}>
-              {usePw ? (pwBusy ? '验证中…' : '用密码连') : asked.current ? '重新申请' : '请对方允许'}
-            </Button>
-          </Box>
+          <Button fullWidth variant="contained" disabled={usePw && (pwBusy || !ctlPw.trim())} onClick={usePw ? submitConnectPassword : retryApproval} sx={{ ...rounded, py: 0.8, mt: 2.2 }}>
+            {usePw ? (pwBusy ? '验证中…' : '用密码连') : asked.current ? '重新申请' : '请对方允许'}
+          </Button>
         </Box>
       ) : <LinearProgress variant="determinate" value={ctlProg?.pct ?? 20} sx={{ borderRadius: 1, height: 6, mt: 2.4, mb: 0.6 }} />}
     </Dialog>

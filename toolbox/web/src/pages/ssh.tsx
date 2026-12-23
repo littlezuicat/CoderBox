@@ -1,9 +1,9 @@
 // 主机页：左边主机列表和头像菜单，顶栏是当前主机的图标（host-bar.tsx），右边每台主机一个工作区（文件树、编辑器、终端）或远程桌面。各部分在 ./ssh/ 下
 import { Alert, Box, LinearProgress, Typography, useTheme } from '@mui/material'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { api, emitLocal } from '../bridge'
 import { useGpu } from '../components/gpu-board'
-import { EASE } from '../components/motion'
+import { EASE, MOVE, quiet, still } from '../components/motion'
 import RemoteDesktopPane, { publishDeskStats } from '../components/remote-desktop-pane'
 import SysInfoBar, { type SysInfo } from '../components/sysinfo-bar'
 import { CUR_DIR } from '../ide/explorer'
@@ -12,7 +12,7 @@ import { Splitter } from '../ide/splitter'
 import { UserMenu } from '../components/user-menu'
 import { groupSessions } from '../components/share-people'
 import { getSetting, putSetting, useEvent } from '../hooks'
-import { type Host, target } from './ssh/shared'
+import { type Host, type PaneResult, target } from './ssh/shared'
 import { FirstHost, HostDialog, PickHost } from './ssh/host-dialog'
 import { TermPane } from './ssh/term-pane'
 import { ShareDialog } from './ssh/share-dialog'
@@ -26,6 +26,13 @@ import { useDesktop } from './ssh/use-desktop'
 import { useCheckLoop, useHostCheck } from './ssh/use-host-check'
 
 const RAIL_W = 56                      // 主机列表收起后的窄边
+
+// 一台主机的工作区（文件树、编辑器、终端）。单独 memo：别的主机来了显卡数据、主机列表变了，都不用重算它
+const Workspace = memo(function Workspace({ alias, active, dark, info, preview, initialFile, result }: { alias: string; active: boolean; dark: boolean; info: SysInfo | null; preview: boolean; initialFile?: string; result: RefObject<PaneResult> }) {
+  const onResult: PaneResult = (...a) => result.current(...a)
+  return <IdePane alias={alias} active={active} dark={dark} info={info} preview={preview} initialFile={initialFile} onResult={(al, ok, conn, e) => onResult(al, ok, conn, e)}
+    renderTerm={(v, collapse, tabsSlot, req) => <TermPane alias={alias} active={v} onResult={onResult} onEmpty={collapse} tabsSlot={tabsSlot} req={req} />} />
+})
 
 export default function SshPage({ active, initialHost = '', initialFile }: { active?: boolean; initialHost?: string; initialFile?: string }) {
   const dark = useTheme().palette.mode === 'dark'
@@ -43,6 +50,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
   const people = groupSessions(share.sessions || []).length          // 现在连着的人数（不是连接数）
   const hostsRef = useRef(hosts); hostsRef.current = hosts
   const { chk, checkAll, checkOne, forget, seed, paneResult } = useHostCheck()
+  const paneRef = useRef(paneResult); paneRef.current = paneResult
   const desk = useDesktop(hostsRef, sel)
   const { rdBusy, rdProg, deskSessions, setDeskSessions, deskPopWins, deskView, setDeskView, deskClosing, deskReconn, setDeskReconn, deskFs, setDeskFs, activateEmbeddedDesktop, openDesktop, recoverDesktop, closeDesktop } = desk
 
@@ -133,14 +141,30 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
   const addrOf = (h: Host) => target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
   const choose = (alias: string) => { setSel(alias); if (chk[alias]?.st === 'bad') void checkOne(alias) }        // 点了没连上的那台：顺手再试一次
   const listW = hostListOpen ? hostW : RAIL_W
+  // 收起 / 展开时右边整块平移过去，宽度只改一次：收起是先改好再滑到位，展开是滑到位再改。一帧帧改宽度的话编辑器和终端每帧都要重排，会卡
+  const right = useRef<HTMLDivElement>(null), wasOpen = useRef(hostListOpen)
+  useLayoutEffect(() => {
+    const n = right.current
+    if (wasOpen.current === hostListOpen) return
+    wasOpen.current = hostListOpen
+    if (!n || hostDragging || still()) return
+    const dx = hostW - RAIL_W, how = { duration: MOVE.exit, easing: EASE }
+    quiet()
+    if (!hostListOpen) { const a = n.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], how); return () => a.cancel() }
+    n.style.marginLeft = `${-dx}px`
+    const a = n.animate([{ transform: 'none' }, { transform: `translateX(${dx}px)` }], { ...how, fill: 'forwards' })
+    const done = () => { n.style.marginLeft = ''; a.cancel() }
+    a.onfinish = done
+    return done
+  }, [hostListOpen])
   // 顶栏里当前主机的名字和右边内容的左沿对齐；收起列表时不跟着挪
   useLayoutEffect(() => { document.documentElement.style.setProperty('--mj-left', `${Math.min(hostW, 260) + 4}px`) }, [hostW])
 
   return (
-    <Box ref={hostRoot} sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
+    <Box ref={hostRoot} sx={{ display: 'flex', height: '100%', minHeight: 0, overflow: 'hidden', bgcolor: 'background.default' }}>
       {active && cur && <HostBar desk={desk} cur={cur} addr={addrOf(cur)} sysInfo={sysInfo} sample={gpuSamples[cur.alias]} dark={dark} checking={chk[cur.alias]?.st === 'checking'} vscBusy={!!vscBusy[cur.alias]}
         onVscode={() => void openVscode(cur.alias)} onMore={(x, y) => manage.openMenu(cur, x, y)} />}
-      <Box sx={{ width: listW, flexShrink: 0, minHeight: 0, overflow: 'hidden', bgcolor: 'background.default', transition: hostDragging ? 'none' : `width .24s ${EASE}` }}>
+      <Box sx={{ width: listW, flexShrink: 0, minHeight: 0, overflow: 'hidden', bgcolor: 'background.default' }}>
         <Box key={hostListOpen ? 'list' : 'rail'} className="mj-fade" sx={{ width: listW, height: '100%', boxSizing: 'border-box', p: 0.5, pt: 0, display: 'flex', flexDirection: 'column' }}>
           {hostListOpen
             ? <HostList hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} onCollapse={toggleHostList} />
@@ -148,6 +172,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
           <UserMenu compact={!hostListOpen} sharing={!!share.sharing} people={people} onShare={() => setShareOpen(true)} />
         </Box>
       </Box>
+      <Box ref={right} sx={{ flex: 1, minWidth: 0, display: 'flex', position: 'relative', bgcolor: 'background.paper' }}>
       <Splitter dir="v" onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
@@ -179,10 +204,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
             )}
             <Box sx={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
               {ideHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => (
-                <IdePane key={a} alias={a} active={!!active && a === sel && (!deskView[a] || !!deskClosing[a])} dark={dark} info={a === sel ? sysInfo : null}
-                  preview={preview} initialFile={a === initialHost ? initialFile : undefined}
-                  renderTerm={(v, collapse, tabsSlot, req) => <TermPane alias={a} active={v} onResult={paneResult} onEmpty={collapse} tabsSlot={tabsSlot} req={req} />}
-                  onResult={(al, ok, conn, e) => paneResult(al, ok, conn, e)} />
+                <Workspace key={a} alias={a} active={!!active && a === sel && (!deskView[a] || !!deskClosing[a])} dark={dark} info={a === sel ? sysInfo : null} preview={preview} initialFile={a === initialHost ? initialFile : undefined} result={paneRef} />
               ))}
               {Object.entries(deskSessions).filter(([a]) => hosts.some((h) => h.alias === a)).map(([a, sess]) => (
                 <RemoteDesktopPane
@@ -206,6 +228,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
             </Box>
           </>
         )}
+      </Box>
       </Box>
       <HostDialog open={!!dlg} host={dlg?.host || null} startWay={dlg?.way} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
       <ShareDialog open={shareOpen} st={share} onClose={() => setShareOpen(false)} />

@@ -8,6 +8,7 @@ import { useEffect, useState, type ReactElement } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
+import { useSteadyState } from './motion'
 
 export type Gpu = { index: number; uuid: string; name: string; util: number; mem_used: number; mem_total: number; temp: number }
 type Training = {
@@ -65,10 +66,10 @@ export function Bar({ v, h = 6, dim }: { v: number; h?: number; dim?: boolean })
 // 打开时（watch 变成 true）采样一次，之后每 8 秒自动采一次（离开页面就停）；结果到了才更新。
 const AUTO_MS = 8 * 1000
 export function useGpu(watch: boolean) {
-  const [samples, setSamples] = useState<Record<string, Sample>>({})
+  const [samples, setSamples] = useSteadyState<Record<string, Sample>>({})
   useEffect(() => {
     if (!watch) return
-    api.gpu_state().then((s: any) => setSamples(s?.samples || {}))
+    api.gpu_state().then((s: any) => setSamples(() => s?.samples || {}))
     api.gpu_sample_now()
     const timer = setInterval(() => api.gpu_sample_now(), AUTO_MS)
     return () => clearInterval(timer)

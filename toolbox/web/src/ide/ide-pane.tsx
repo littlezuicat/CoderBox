@@ -2,9 +2,9 @@
 import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded'
 import KeyboardArrowUpRounded from '@mui/icons-material/KeyboardArrowUpRounded'
 import { Box, CircularProgress, IconButton, Tooltip } from '@mui/material'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-import { EASE } from '../components/motion'
+import { EASE, MOVE, quiet, still } from '../components/motion'
 import type { SysInfo } from '../components/sysinfo-bar'
 import { ErrorBoundary } from '../components/error-boundary'
 import Explorer from './explorer'
@@ -35,9 +35,25 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
   const exOpenRef = useRef(true)
   const [dockH, setDockH] = useState<number | undefined>(preview ? undefined : 280)
   const [dockOpen, setDockOpenRaw] = useState(true)
-  const [dockAnim, setDockAnim] = useState(false)       // 只在展开/收起的那一小会儿才有高度过渡（拖分隔条改高度时不能有，不然跟手会滞后）
-  const animT = useRef(0)
-  const setDockOpen = (v: boolean | ((o: boolean) => boolean)) => { setDockAnim(true); setDockOpenRaw(v); window.clearTimeout(animT.current); animT.current = window.setTimeout(() => setDockAnim(false), 300) }
+  // 展开/收起的那一小会儿，终端面板浮在编辑器上面整块滑动，编辑器的高度只改一次；一帧帧改高度的话编辑器和终端每帧都要重排，会卡
+  const [dockAnim, setDockAnim] = useState(false)
+  const dockOpenRef = useRef(true)
+  const setDockOpen = (v: boolean | ((o: boolean) => boolean)) => {
+    const next = typeof v === 'function' ? v(dockOpenRef.current) : v
+    if (next === dockOpenRef.current) return
+    dockOpenRef.current = next; setDockAnim(!still()); setDockOpenRaw(next)
+  }
+  const dock = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const n = dock.current
+    if (!dockAnim || !n) return
+    if (!n.offsetHeight) { setDockAnim(false); return }      // 这台主机没显示着
+    quiet()
+    const shut = { transform: 'translateY(100%)' }, open = { transform: 'none' }
+    const a = n.animate(dockOpen ? [shut, open] : [open, shut], { duration: MOVE.exit, easing: EASE, fill: 'forwards' })
+    a.onfinish = () => setDockAnim(false)
+    return () => a.cancel()
+  }, [dockAnim, dockOpen])
   const [req, setReq] = useState<OpenReq>(initialFile ? { path: initialFile, n: 0 } : null)
   const n = useRef(0)
   const [termReq, setTermReq] = useState<TermReq>(null)       // 文件树里“在此打开终端”（dir）、编辑器里点「运行」（run）：展开终端面板再交给它
@@ -77,7 +93,7 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
   }, [active, preview])
 
   const startFolder = initialFile?.slice(0, initialFile.lastIndexOf('/'))
-  const termVisible = active && dockOpen
+  const termVisible = active && (dockOpen || dockAnim)          // 收起途中内容跟着一起滑下去，滑完再藏
 
   return (
     <Box ref={wrap} sx={{ position: 'absolute', inset: 0, display: active ? 'flex' : 'none', minHeight: 0 }}>
@@ -93,7 +109,7 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
         {searching > 0 && <SearchPanel alias={alias} dark={dark} focusKey={searching} onOpen={openAt} onClose={() => setSearching(0)} />}
       </Box>
       <Splitter dir="v" onDragTotal={(_t, _stop, abs) => exDrag(abs)} />
-      <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' }}>
         <Box sx={{ flex: 1, minHeight: 80, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
           <ErrorBoundary name="编辑器"><Suspense fallback={<Box sx={{ p: 3, display: 'flex', gap: 1, alignItems: 'center', color: 'text.secondary' }}><CircularProgress size={16} />正在加载编辑器…</Box>}>
             <EditorPanel alias={alias} compact={preview} req={req} visible={active} dark={dark} info={info} dockOpen={dockOpen} onOpenDock={() => setDockOpen(true)} onRun={preview ? undefined : (line) => { setDockOpen(true); setTermReq({ run: line, n: ++nt.current }) }} />
@@ -101,18 +117,19 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
           {log && <LogPane alias={alias} path={log.path} name={log.name} active={active} onClose={() => setLog(null)} />}
           {curves && <ErrorBoundary name="曲线"><CurvesPane alias={alias} path={curves.path} active={active} onClose={() => setCurves(null)} /></ErrorBoundary>}
         </Box>
-        {dockOpen && <Splitter dir="h" onDrag={(delta) => {
+        {dockOpen && !dockAnim && <Splitter dir="h" onDrag={(delta) => {
           const workspaceHeight = wrap.current?.clientHeight || 700
           setDockH((height) => clamp((height ?? workspaceHeight * initialDockPercentage / 100) - delta, 90, workspaceHeight - 140))
         }} />}
-        <Box sx={{ flexGrow: 0, flexShrink: 0, flexBasis: dockOpen ? (dockH ?? initialDockPercentage + '%') : 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', transition: dockAnim ? `flex-basis .24s ${EASE}` : 'none' }}>
+        <Box ref={dock} sx={{ flexGrow: 0, flexShrink: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column',
+          ...(dockAnim ? { position: 'absolute', left: 0, right: 0, bottom: 0, height: dockH ?? initialDockPercentage + '%', zIndex: 6, bgcolor: 'background.paper', borderTop: 1, borderColor: 'divider' } : { flexBasis: dockOpen ? (dockH ?? initialDockPercentage + '%') : 0 }) }}>
           <Box sx={{ flex: '0 0 30px', display: 'flex', alignItems: 'center', px: 0.5 }}>
             <Box onClick={() => setDockOpen(true)} sx={{ px: 1.4, height: '100%', display: 'flex', alignItems: 'center', cursor: 'pointer', fontSize: 12.5, fontWeight: 700, borderBottom: 2, borderColor: 'primary.main' }}>终端</Box>
             <Box sx={{ flex: 1 }} />
             <Box ref={setTabsEl} sx={{ display: 'flex', alignItems: 'center', minWidth: 0, maxWidth: '70%' }} />
             <Tooltip title={dockOpen ? '收起面板' : '展开面板'}><IconButton size="small" onClick={() => setDockOpen((o) => !o)}>{dockOpen ? <KeyboardArrowDownRounded fontSize="small" /> : <KeyboardArrowUpRounded fontSize="small" />}</IconButton></Tooltip>
           </Box>
-          <Box sx={{ flex: 1, minHeight: 0, position: 'relative', display: dockOpen ? 'block' : 'none' }}>
+          <Box sx={{ flex: 1, minHeight: 0, position: 'relative', display: dockOpen || dockAnim ? 'block' : 'none' }}>
             <Box sx={{ position: 'absolute', inset: 0 }}><ErrorBoundary name="终端">{renderTerm(termVisible, () => setDockOpen(false), tabsEl, termReq)}</ErrorBoundary></Box>
           </Box>
         </Box>

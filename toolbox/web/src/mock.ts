@@ -67,6 +67,8 @@ function mockSamples(): Record<string, Sample> {
     ]),
     workstation: { t, state: 'nogpu', gpus: [] },
     nas: { t, state: 'nogpu', gpus: [] },
+    // 刚添加的主机：空闲的四卡机
+    ...Object.fromEntries(S.hosts.filter((h: any) => h.added).map((h: any) => [h.alias, { t, state: 'ok', os: 'linux', training: {}, gpus: [0, 1, 2, 3].map((index) => ({ index, uuid: `GPU-${h.alias}-${index}`, name: 'NVIDIA H100 80GB HBM3', util: 0, mem_used: 0.5 * GB, mem_total: 80 * GB, temp: 34 })) }])),
   }
 }
 
@@ -308,8 +310,8 @@ export const mock: any = {
   ssh_test: async (h: any) => { await sleep(500); return h.password === 'bad' ? { ok: false, error: '认证失败：密码或密钥不对。' } : { ok: true, via: h.password ? 'password' : 'key', os: 'Linux' } },
   ssh_save: (h: any, old?: string) => {
     const i = S.hosts.findIndex((x: any) => x.alias === (old || h.alias))
-    const n = { alias: h.alias, host: h.host, user: h.user, port: h.port || 22, identity: h.identity || '', has_password: !!h.password || (i >= 0 && S.hosts[i].has_password), managed: true }
-    if (i >= 0) S.hosts[i] = n; else S.hosts.push(n)
+    const n = { alias: h.alias, host: h.addrs?.[0]?.host || h.host, user: h.user, port: h.addrs?.[0]?.port || h.port || 22, identity: h.identity || '', has_password: !!h.password || (i >= 0 && S.hosts[i].has_password), managed: true, ...(i >= 0 ? {} : { added: true, os: { family: 'linux', name: 'Ubuntu 24.04' } }) }
+    if (i >= 0) S.hosts[i] = { ...S.hosts[i], ...n }; else { S.hosts.push(n); void mock.gpu_sample_now() }
     return { ok: true, host: n, note: S.autoKey ? '已自动配置密钥。' : '' }
   },
   ssh_delete: (a: string) => { S.hosts = S.hosts.filter((x: any) => x.alias !== a); return true },
@@ -532,6 +534,7 @@ export const mock: any = {
   share_set_auto: (on: boolean) => ({ ok: true, ...(S.share || {}), enabled_pref: !!on }),
   rdesk_status: () => (S.share?.rdesk) || { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
   rdesk_open: async (alias: string) => {
+    if ((window as any).__mockSetup) return { ok: false, need_setup: true, alias, ...(window as any).__mockSetup }      // 调试时在控制台设成 { platform: 'windows', installed: false }，看安装提示
     emitLocal('rdesk:progress', { alias, pct: 18, text: `正在通过 SSH 连接 ${alias}…`, done: false }); await sleep(260)
     emitLocal('rdesk:progress', { alias, pct: 48, text: `正在 ${alias} 上初始化远程桌面（首次连接需解压组件，请稍候）…`, done: false }); await sleep(360)
     emitLocal('rdesk:progress', { alias, pct: 82, text: '正在探测内网直连 / P2P 通道…', done: false }); await sleep(240)
@@ -540,7 +543,8 @@ export const mock: any = {
     return { ok: true, alias, mode: 'p2p', target: '1262178629', tun_bypassed: true, ...((window as any).__mockDesk ? { embed: true, ws_url: 'ws://127.0.0.1:9/' } : {}) }      // __mockDesk：调试时在控制台打开，看远控视图的布局
   },
   rdesk_setup: async (alias: string) => {
-    emitLocal('rdesk:setup', { alias, pct: 30, text: '正在下载最新版码境工具箱…' }); await sleep(400)
+    emitLocal('rdesk:setup', { alias, pct: 30, text: '正在下载码境工具箱 (31.0 / 89.8 MB)' }); await sleep((window as any).__mockSetup ? 2500 : 400)
+    if ((window as any).__mockSetup?.fail) return { ok: false, error: (window as any).__mockSetup.fail }
     emitLocal('rdesk:setup', { alias, pct: 85, text: '正在启动码境工具箱…' }); await sleep(400)
     return { ok: true, alias, mode: 'p2p', target: '82370191', tun_bypassed: true }
   },

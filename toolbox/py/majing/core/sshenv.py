@@ -255,6 +255,14 @@ def _run_line(sh, exe, cwd, path):
     return "cd %s && %s %s" % (shlex.quote(cwd), shlex.quote(exe), shlex.quote(rel if rel[:1] != "-" else "./" + rel))
 
 
+def run_python(alias):
+    """当前选中的环境里 python 的完整路径；读不到或里面没有 Python 返回空。"""
+    if alias not in _SEEN and not env_info(alias)["ok"]:
+        return ""
+    seen, pick = _SEEN[alias], _pref(alias)
+    return next((e["exe"] for e in seen["envs"] if e["id"] == (pick["id"] if pick else seen["default"])), "") or ""
+
+
 def run_line(alias, path):
     """用当前选中的环境跑这个脚本，返回要送进终端的命令 {ok, line}。这里不执行。"""
     if any(ord(ch) < 32 for ch in path):

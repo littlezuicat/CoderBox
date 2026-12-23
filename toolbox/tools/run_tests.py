@@ -13,6 +13,7 @@ JOBS = [("tests/" + n[:-3], PY + ["-m", "unittest", "-q", n[:-3]], "tests") for 
 JOBS += [("日志进度解析", PY + ["tools/test_logprog.py"], "."), ("W&B 进度", PY + ["tools/test_wandbprogress.py"], ".")]
 if shutil.which("node") and os.path.isdir(os.path.join(ROOT, "web", "node_modules")):         # 前端依赖没装就跳过（CI 里由前端那个任务跑）
     JOBS.append(("Python 代码语义", ["node", "../tools/test_pysem.mjs"], "web"))
+    JOBS.append(("悬浮提示排版", ["node", "../tools/test_pydoc.mjs"], "web"))
     JOBS.append(("前端小工具", ["node", "../tests/web.test.mjs"], "web"))
 
 

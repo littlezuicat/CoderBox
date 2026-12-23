@@ -100,6 +100,27 @@ class UpdateTest(unittest.TestCase):
         t.join()
         self.assertTrue(os.path.exists(os.path.join(dst, "x")))
 
+    def test_flaky_network(self):
+        """下载到一半断两次，第三次成功；404 不重试。"""
+        self.publish()
+        info, n, real = updater.check("1.0.0"), [], updater.requests.get
+
+        def flaky(url, **k):
+            n.append(url)
+            r = real(url, **k)
+            if len(n) < 3:
+                r.iter_content = lambda size: iter([b"half"])
+            return r
+        with mock.patch.object(updater, "RETRY_WAIT", (0, 0)), mock.patch.object(updater.requests, "get", flaky):
+            updater.download_payload(info)
+            self.assertTrue(self.installed())
+            self.assertEqual(len(n), 3)
+            os.remove(os.path.join(self.web, "payload", "payload-9.0.1.zip"))
+            with self.assertRaises(updater.requests.exceptions.HTTPError) as c:
+                updater.download_payload(info)
+        self.assertEqual(len(n), 4)
+        self.assertIn("已经下架", updater.why(c.exception))
+
     def test_unsigned_refused(self):
         self.publish(sig="", exe_sig="")
         info = updater.check("1.0.0")

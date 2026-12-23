@@ -13,6 +13,13 @@ import sftpstub  # noqa: F401  （顺带把 py 目录加进搜索路径）
 from majing.core import sshagent, sshfs
 
 
+def shut(f):
+    try:
+        f.close()
+    except OSError:                                              # 进程已经没了，管道里还有没送出去的
+        pass
+
+
 class Chan:
     """把子进程的标准输入输出当成 SSH 通道用。"""
 
@@ -51,7 +58,7 @@ class AgentTest(unittest.TestCase):
         self.subs = []
         ch = Chan(b"Welcome to Ubuntu\n")                         # 登录脚本先打印的东西不能搅乱应答
         self.a = sshagent.Agent(mock.Mock(open_session=lambda timeout=0: ch), self.subs.append)
-        self.addCleanup(lambda: (ch.p.kill(), ch.p.wait(), ch.p.stdin.close(), ch.p.stdout.close()))
+        self.addCleanup(lambda: (ch.p.kill(), ch.p.wait(), shut(ch.p.stdin), shut(ch.p.stdout)))
         self.ch = ch
         self.assertTrue(self.a.ready.wait(10))
 

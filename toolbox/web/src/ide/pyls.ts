@@ -108,7 +108,7 @@ function calleeAt(model: M, pos: monaco.IPosition): monaco.IPosition | null {
 async function hover(model: M, pos: monaco.IPosition): Promise<monaco.languages.Hover | null> {
   const w = model.getWordAtPosition(pos)
   if (!w) return null
-  const r = await ask(model, 'textDocument/hover', { position: posOf(pos) }, 1500)
+  const r = await ask(model, 'textDocument/hover', { position: posOf(pos) }, 6000)      // 闲置退出后第一次要重新启动，多等几秒
   if (!r?.r || model.isDisposed()) return null
   const { code, doc } = splitHover(r.r), kind = /^\((\w+)\)/.exec(code)?.[1] || ''
   const lines = model.getLinesContent(), at = pos.lineNumber - 1, before = lines[at].slice(0, w.startColumn - 1)

@@ -18,8 +18,12 @@ from majing.core.sshpool import exec_client
 
 log = logging.getLogger("majing.pyls")
 VER = "1.40.2"
-IDLE = 15 * 60                            # 这么久没有任何请求就退出，把内存还给服务器
-MEM_MB = 2048                             # 内存上限；小内存的机器取总内存的四分之一
+IDLE = 5 * 60                             # 这么久没有任何请求就退出，把内存还给服务器
+HEAP = (512, 1024, 2048)                  # 内存上限（MB）：用到七成五时分析器自己会清缓存；项目太大撑爆了就换下一档重启
+# 停手几秒就主动回收一次、把空出来的内存还给系统：node 自己不急着收，同样的活会多占两三百 MB
+_GC = ('let t,b=0;const f=process.env.LS,g=()=>{const r=process.memoryUsage().rss;if(r<b*1.1)return;'
+       'try{gc({type:"major",flavor:"last-resort"})}catch{gc()}b=process.memoryUsage().rss};'
+       'process.stdin.on("data",()=>{clearTimeout(t);t=setTimeout(g,4000)});process.argv.splice(1,0,f);require(f)')
 ASK = {"textDocument/hover", "textDocument/completion", "textDocument/definition", "textDocument/references", "textDocument/semanticTokens/full", "completionItem/resolve"}
 LATEST = {"textDocument/hover", "textDocument/completion", "textDocument/semanticTokens/full"}      # 新的来了，旧的就不用答了
 SYNC = {"textDocument/didOpen", "textDocument/didChange", "textDocument/didClose"}
@@ -52,9 +56,9 @@ P=$HOME/.cache/majing/pyls-%s
 [ -x "$P/node" ] && [ -f "$P/basedpyright/langserver.index.js" ] || { echo MJNO; exit 0; }
 echo "MJOK	$$"
 export LC_ALL=zh_CN.UTF-8
-M=$(awk '/^MemTotal/{print int($2/4096)}' /proc/meminfo 2>/dev/null); [ "${M:-0}" -gt 0 ] && [ "$M" -lt %d ] || M=%d
-exec nice -n 5 "$P/node" --max-old-space-size=$M "$P/basedpyright/langserver.index.js" --stdio
-''' % (VER, MEM_MB, MEM_MB)
+export LS=$P/basedpyright/langserver.index.js MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MALLOC_MMAP_THRESHOLD_=131072
+exec nice -n 5 "$P/node" --expose-gc --max-semi-space-size=4 --max-old-space-size=@HEAP@ -e '%s' -- --stdio
+''' % (VER, _GC)
 
 emit = None                               # 回调 (类型, 数据)，api 里设置
 missing = None                            # 回调 alias：这台没有组件（pylsetup 去装），api 里设置
@@ -63,6 +67,7 @@ _S = {}                                   # alias -> Session
 _OPENING = {}                             # alias -> 锁：同一台只起一个
 _NONE = {}                                # alias -> 没装组件，什么时候再看一次
 _SID = [0]
+_LEVEL = {}                               # alias -> 用 HEAP 的第几档
 
 
 def uri(path):
@@ -89,12 +94,13 @@ class Session:
             self.sid = _SID[0]
         self.alias, self.client = alias, client
         self.dead, self.n, self.wait, self.items = False, 0, {}, []
+        self.docs = set()                                        # 开着的 Python 文件；全关了就不用再占着内存
         self.roots = {}                                          # 项目根 -> 解释器
         self.latest = {}                                         # 方法 -> 最近一次请求的编号
         self.extra, self.sought = [], set()                      # 代码里 sys.path 加进去的目录；找过的模块名
         self.lock, self.last = threading.Lock(), time.time()
         self.ch = client.get_transport().open_session(timeout=15)
-        self.ch.exec_command("sh -c " + shlex.quote(_START))
+        self.ch.exec_command("sh -c " + shlex.quote(_START.replace("@HEAP@", str(HEAP[_LEVEL.get(alias, 0)]))))
         self.f = self.ch.makefile("rb")
         self.ch.settimeout(25)
         for _ in range(500):                                     # 登录脚本可能先打印一堆东西
@@ -200,7 +206,10 @@ class Session:
     def _drain(self):
         try:
             for ln in self.ch.makefile_stderr("rb"):
-                log.info("[%s] %s", self.alias, ln.decode("utf-8", "replace").strip()[:300])
+                ln = ln.decode("utf-8", "replace").strip()
+                log.info("[%s] %s", self.alias, ln[:300])
+                if "heap out of memory" in ln:
+                    _LEVEL[self.alias] = min(_LEVEL.get(self.alias, 0) + 1, len(HEAP) - 1)
         except Exception:                                        # noqa: BLE001
             pass
 
@@ -254,7 +263,7 @@ class Session:
     def watch(self):
         while not self.dead:
             time.sleep(30)
-            if time.time() - self.last > IDLE:
+            if time.time() - self.last > (IDLE if self.docs else 60):
                 log.info("%s 的代码分析闲置太久，先退出", self.alias)
                 self.close()
 
@@ -367,7 +376,9 @@ def sync(alias, sid, msgs):
         for m in msgs or []:
             if m.get("method") in SYNC:
                 d = m["params"]["textDocument"]
-                d["uri"] = uri(d.pop("path"))
+                p = d.pop("path")
+                (s.docs.discard if m["method"].endswith("didClose") else s.docs.add)(p)
+                d["uri"] = uri(p)
                 s.send({"method": m["method"], "params": m["params"]})
         return {"ok": True}
     except Exception as e:                                       # noqa: BLE001

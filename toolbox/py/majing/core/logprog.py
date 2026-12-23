@@ -488,6 +488,43 @@ def _iter_stages(recs):
     return [(t, last[t]) for t in order]
 
 
+def _run_tag(r):
+    """步数前面的组名（"clean_20261214 step 400" 里的 clean_20261214）。没有像样的名字就是 ""。"""
+    if r.it is None:
+        return ""
+    if r.it_tag:
+        tag = r.it_tag
+    else:
+        m = RE_ITER_ONE.search(r.line)
+        t = RE_TAG_BEFORE.search(r.line[:m.start(1)]) if m else None
+        tag = t.group(1) if t else ""
+        if not re.search(r"[_\-\d]", tag):         # 只认 full_2026 / arm-1 这种起过名的，普通单词（at step、global step）不算
+            return ""
+    return "" if RE_TAG_SKIP.search(tag) or RE_TAG_LEVEL.match(tag) else tag
+
+
+def _current_run(head_recs, recs):
+    """一个进程里依次跑几组实验（full → split → clean），每组步数都从头数：返回正在跑的那组的名字，不是这种情况返回 ""。
+    换组名的同时步数变小才算；换下去的名字又回来，说明是交替打印的并行计数器（G / D），不算。"""
+    seq = []                                       # [组名, 这组最后的步数]
+    for r in recs:
+        tag = _run_tag(r)
+        if not tag:
+            continue
+        if seq and seq[-1][0] == tag:
+            seq[-1][1] = r.it
+            continue
+        if any(t == tag for t, _ in seq) or (seq and r.it >= seq[-1][1]):
+            return ""
+        seq.append([tag, r.it])
+    if not seq:
+        return ""
+    if len(seq) > 1:
+        return seq[-1][0]
+    first = next((t for t in map(_run_tag, head_recs) if t), "")      # 日志很长、结尾只看得到最后一组时，和开头那组比
+    return seq[0][0] if first and first != seq[0][0] else ""
+
+
 def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None, code_text="", env_text=""):
     """分析一个实验的日志。head 是日志开头一段，tail 是结尾一大段（可含 \\r 刷新的进度条）。
     总数优先级：日志自带 cur/total > 命令行 > 配置文件/框架产物 > 进程环境变量 > 日志开头参数 > 首次静态读入口代码（code_text 最后兜底）。
@@ -627,6 +664,9 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
             I_total = acc
         else:
             stage_off = {}
+    run = _current_run(head_recs, prog) if mode == "iter" and not has_epoch and not stages else ""
+    if run:
+        prog = [r for r in prog if _run_tag(r) == run]         # 前面几组的步数和这组无关
 
     # ---- 逐行换算进度（带“向前沿用”：epoch 和 batch 分在不同行时也能拼起来）
     def walk(recs_):
@@ -697,6 +737,8 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
             out["label"] = "iter %s / %s（阶段 %d/%d）" % (format(cur, ","), format(I_total, ","), [t for t, _ in stages].index(lastr.it_tag) + 1, len(stages))
         else:
             out["label"] = "iter %s / %s" % (format(cur, ","), format(I_total, ","))
+            if run:
+                out["label"] += "（%s）" % run
         if has_epoch and cur_e is not None:
             out["label"] += "（epoch %s）" % (int(cur_e) if not cur_e_float else cur_e)
     elif mode == "epoch":
@@ -711,6 +753,9 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
             out["label"] = "进度条 %s / %s" % (format(n, ","), format(t, ","))
 
     # ---- 预计结束
+    if run:                                        # 后面还有几组、每组会不会提前停都看不出来，不猜整个任务的结束时间
+        out["eta_src"], out["run"] = "unknown", run
+        return out
     eta = None
     src = None
     # a) 日志自带 eta（BasicSR / mmcv / MMagic 都有）

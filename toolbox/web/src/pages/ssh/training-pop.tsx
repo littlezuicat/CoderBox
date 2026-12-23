@@ -28,6 +28,7 @@ export function TrainIcon({ runs }: { runs: TrainRun[] }) {
 
 function left(r: TrainRun, now: number) {
   if (r.fraction === null) return '认不出进度'
+  if (r.run) return `${r.run} 这一组的进度`                    // 一个任务连跑几组：后面还有多少看不出来，不给结束时间
   if (r.fraction >= 1) return '收尾中'
   if (r.eta === null || r.eta < now) return '正在估算结束时间'
   const end = new Date(r.eta * 1000), days = Math.round((new Date(end).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000)

@@ -384,7 +384,7 @@ def _view(r):
         return r
     u = r.get("user") or {}
     return {"ok": True, **_pub(u), "bio": u.get("bio") or "", "has_password": bool(u.get("has_password")), "need_old": bool(u.get("need_old")),
-            "links": u.get("links") or {}, "username_wait": int(u.get("username_wait") or 0)}
+            "links": u.get("links") or {}}
 
 
 def detail(ua):

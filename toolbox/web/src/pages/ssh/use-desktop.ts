@@ -10,7 +10,7 @@ import type { Host } from './shared'
 // 远程桌面用独立窗口打开（false = 内嵌在主窗口右侧，2026-12-15 用户要求改回内嵌）
 const RD_POPUP_WINDOW = false
 
-export type RdSetup = { alias: string; installed: boolean; installed_ver: string; running: boolean; platform?: string; setup_kind?: string; has_rd_cache?: boolean; has_old_toolbox?: boolean }
+export type RdSetup = { alias: string; installed: boolean; platform?: string }
 
 export function useDesktop(hostsRef: { current: Host[] }, sel: string) {
   const [rdBusy, setRdBusy] = useState<Record<string, boolean>>({})        // 正在拉起内置远程桌面的主机
@@ -124,16 +124,7 @@ export function useDesktop(hostsRef: { current: Host[] }, sel: string) {
       } else if (r?.need_setup) {
         setRdSetupErr('')
         setRdSetupProg({ pct: 0, text: '' })
-        setRdSetup({
-          alias,
-          installed: !!r.installed,
-          installed_ver: r.installed_ver || '',
-          running: !!r.running,
-          platform: r.platform,
-          setup_kind: r.setup_kind || '',
-          has_rd_cache: !!r.has_rd_cache,
-          has_old_toolbox: !!r.has_old_toolbox,
-        })
+        setRdSetup({ alias, installed: !!r.installed, platform: r.platform })
       } else if (r?.no_desktop || String(r?.error || '').includes('未检测到')) {
         setNoDesk((m) => ({ ...m, [alias]: true }))          // 不提示，把「远控」图标收起来就行（用户定的）
       } else {
@@ -201,7 +192,7 @@ export function useDesktop(hostsRef: { current: Host[] }, sel: string) {
         activateEmbeddedDesktop(targetAlias, r)
         setRdSetup(null)
       } else {
-        setRdSetupErr(r?.error || '自动安装或启动失败')
+        setRdSetupErr(r?.error || '安装没有完成')
       }
     } finally {
       setRdSetupBusy(false)

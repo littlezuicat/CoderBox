@@ -235,6 +235,42 @@ for nm, hd, tl in (("看得到换组", arms[:3000], arms), ("结尾只剩一组"
     check("连跑几组：" + nm, r, frac=3400 / 16000, kind="iter", label_has="clean_20261214", eta_src="unknown", tol=0.001)
     if r["eta_s"] is not None:
         FAILS.append("连跑几组不该给结束时间：" + nm)
+
+# 34. 后面还有哪几组：从入口代码和命令行读（只解析不执行）
+from majing.core import runplan as P  # noqa: E402
+CODE = """import argparse
+REF = {"full": None, "split": None, "clean": "clean", "any": load(), "agent": 1}
+SKIP = ("agent",)
+ARMS = tuple(REF)
+SEEDS = (20261214, 20261215)
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--arms", nargs="+", choices=ARMS, default=[a for a in ARMS if a not in SKIP])
+    parser.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
+    args = parser.parse_args()
+    if args.phase != "evaluate":
+        for seed in args.seeds:
+            router = train_router(seed)
+            for arm in args.arms:
+                train_run(args, arm, seed)
+"""
+def plan(name, got, want):
+    print(("通过" if got == want else "失败"), "| 没跑的组：" + name, "|", got)
+    if got != want:
+        FAILS.append("没跑的组：" + name)
+S3 = ["full_20261214", "split_20261214", "clean_20261214"]
+plan("argparse 默认值", P.pending(CODE, "python run.py --data x", S3), ["any_20261214", "full_20261215", "split_20261215", "clean_20261215", "any_20261215"])
+plan("命令行指定", P.pending(CODE, "python run.py --arms full split clean --seeds 20261214 20261216", S3), ["full_20261216", "split_20261216", "clean_20261216"])
+plan("最后一组", P.pending(CODE, "python run.py --arms full split clean --seeds 20261214", S3), [])
+plan("字典 items", P.pending("C = {'a_1': dict(x=f()), 'b_2': {}, 'c_3': {}}\nfor i, (name, cfg) in enumerate(C.items()):\n    run(name, cfg)\n", "", ["a_1", "b_2"]), ["c_3"])
+REPORT = CODE.replace("def main():", "PAIRS = (('split', 'full'), ('clean', 'split'), ('any', 'clean'), ('agent', 'nearest'))\ndef report():\n    for cand, ref in PAIRS:\n        show(cand, ref)\ndef main():")
+plan("不被汇总循环带偏", P.pending(REPORT, "python run.py --seeds 20261214", S3), ["any_20261214"])
+plan("前后缀", P.pending("for m in ['unet', 'dit']:\n  for lr in (0.1, 0.01):\n    for ep in range(1000):\n      go()\n", "", ["exp-unet-lr0.1", "exp-unet-lr0.01"]), ["exp-dit-lr0.1", "exp-dit-lr0.01"])
+plan("对不上", P.pending("for m in ['x', 'y']:\n  go(m)\n", "", ["a_1", "b_2"]), [])
+plan("代码被截断", P.pending(CODE[:-20] + "(", "", S3), [])
+r = L.analyze(arms[:3000], arms, cmd="python run.py --max_steps 16000", code_text=CODE, now=NOW, started=NOW - 2287)
+plan("接到进度里", r.get("pending", [])[:2], ["any_20261214", "full_20261215"])
+
 one = _arm("full_20261214", 3400)
 r = L.analyze(one[:3000], one, cmd="python run.py", code_text=code, now=NOW, started=NOW - 2287)
 check("只有一组照常估时间", r, frac=3400 / 16000, kind="iter", eta_src="elapsed", tol=0.001)

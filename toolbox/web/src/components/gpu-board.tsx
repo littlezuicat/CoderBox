@@ -15,12 +15,13 @@ type Training = {
   fraction: number | null
   eta: number | null
   run?: string        // 一个任务连跑几组实验时，正在跑的那组的名字（进度只算这组，没有结束时间）
+  pending?: string[]  // 同一个任务里还没跑的组
   pid?: number
   log?: string
   curve?: string      // W&B 记录文件，有才能看曲线
 }
 /** 一个训练（用几张卡都只算一条）。log 是它的日志文件，没找到就是空。 */
-export type TrainRun = { key: string; name: string; fraction: number | null; eta: number | null; run: string; gpus: number[]; log: string; curve: string }
+export type TrainRun = { key: string; name: string; fraction: number | null; eta: number | null; run: string; pending: string[]; gpus: number[]; log: string; curve: string }
 export type Sample = {
   t: number; state: 'ok' | 'nogpu' | 'error'; os?: string; error?: string; gpus: Gpu[]
   training?: Record<string, Training[]>;            // 一张卡上有几个训练就有几条
@@ -43,7 +44,7 @@ export function trainRuns(s?: Sample): TrainRun[] {
   for (const g of s.gpus) for (const t of s.training?.[g.uuid] || []) {
     const key = String(t.pid ?? `${t.name}|${t.fraction}|${t.eta}`), had = m.get(key)
     if (had) had.gpus.push(g.index)
-    else m.set(key, { key, name: t.name, fraction: t.fraction, eta: t.eta, run: t.run || '', gpus: [g.index], log: t.log || '', curve: t.curve || '' })
+    else m.set(key, { key, name: t.name, fraction: t.fraction, eta: t.eta, run: t.run || '', pending: t.pending || [], gpus: [g.index], log: t.log || '', curve: t.curve || '' })
   }
   return [...m.values()]
 }

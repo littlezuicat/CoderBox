@@ -305,7 +305,7 @@ const { items } = Astro.props;
           clip = next;
           video.src = next.src;
           // 换主题接着放；系统关了动画时停在曲线那一段，不停在空桌面上
-          seek(time || (paused ? next.chapters[3] - 0.3 : 0));
+          seek(time || (paused ? next.still : 0));
         }
         update();
       };

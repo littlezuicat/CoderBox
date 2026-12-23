@@ -6,7 +6,7 @@
 - GitHub / Google：浏览器最后跳回本机一个临时端口，把一次性的凭据交给工具箱（只有发起授权的这台电脑收得到）。
 凭证单独存放在 %APPDATA%\\MajingToolbox\\account.bin，Windows 上用 DPAPI 加密（只有当前系统用户能解开）。
 2.1 以前存的是码境的凭证，第一次读到时自动换成工具箱的（migrate），账号编号不变，同步接着用。
-没登录也有个随机名字（guest_name），每台电脑固定一个，可以改；自动建账号时拿它当昵称。"""
+没登录也有个随机名字（guest_name），每台电脑固定一个，可以改；登录后显示的就是用户名（没有单独的昵称）。"""
 import base64
 import json
 import os
@@ -160,11 +160,11 @@ def _me():
         did = sharetunnel.device_id(sshserver._host_key())
     except Exception:                                        # noqa: BLE001
         did = ""
-    return {"device": socket.gethostname(), "device_id": did or socket.gethostname(), "name": guest_name()}
+    return {"device": socket.gethostname(), "device_id": did or socket.gethostname()}
 
 
 def _pub(u):
-    return {"bound": True, "name": u.get("display_name") or u.get("username") or "", "username": u.get("username") or "", "avatar": u.get("avatar_url") or ""}
+    return {"bound": True, "name": u.get("username") or "", "username": u.get("username") or "", "avatar": u.get("avatar_url") or ""}
 
 
 def _guest(**kw):
@@ -389,10 +389,6 @@ def _view(r):
 
 def detail(ua):
     return _view(_call("GET", "/me", ua))
-
-
-def set_name(ua, name):
-    return _view(_call("POST", "/profile", ua, {"name": name or ""}))
 
 
 def set_username(ua, name):

@@ -25,7 +25,7 @@ class Client(T.Base):
         p.start()
         self.addCleanup(p.stop)
         for name, val in (("API", self.url), ("_path", lambda: os.path.join(self.box.name, "account.bin")), ("_drop_cl", self.dropped.append),
-                          ("_me", lambda: {"device": "pc", "device_id": "d1", "name": "快乐的土豆"}), ("guest_name", lambda: "快乐的土豆")):
+                          ("_me", lambda: {"device": "pc", "device_id": "d1"}), ("guest_name", lambda: "快乐的土豆")):
             p = mock.patch.object(ac, name, val)
             p.start()
             self.addCleanup(p.stop)
@@ -33,13 +33,13 @@ class Client(T.Base):
     def test_password_flow(self):
         self.assertEqual(ac.status(UA), {"bound": False, "name": "快乐的土豆"})
         self.assertEqual(ac.register(UA, "x", "password1")["code"], "bad_username")
-        self.assertEqual(ac.register(UA, "carol", "password1")["status"], {"bound": True, "name": "快乐的土豆", "username": "carol", "avatar": ""})
-        d = ac.set_name(UA, "卡萝")
-        self.assertEqual((d["name"], d["has_password"], d["links"]), ("卡萝", True, {}))
+        self.assertEqual(ac.register(UA, "carol", "password1")["status"], {"bound": True, "name": "carol", "username": "carol", "avatar": ""})
+        d = ac.set_username(UA, "carol2")
+        self.assertEqual((d["name"], d["has_password"], d["links"]), ("carol2", True, {}))
         self.assertEqual(ac.unbind(UA)["status"]["bound"], False)
         self.assertIsNone(ac.token())
         self.assertEqual(ac.detail(UA)["code"], "unbound")
-        self.assertTrue(ac.login(UA, "carol", "password1")["ok"])
+        self.assertTrue(ac.login(UA, "carol2", "password1")["ok"])
 
     def test_old_token_is_swapped_once(self):
         ac._save(ALICE)
@@ -127,7 +127,7 @@ class ApiGlue(Client):
         self.assertEqual((t, d["state"], d["status"]["username"], d["entered"]), ("account:event", "ok", "carol", True))
         self.assertTrue(self.entered.wait(5))
         self.a.account_set_username("carol2")
-        self.assertEqual(self.events[-1][1]["status"], {"bound": True, "name": "快乐的土豆", "username": "carol2", "avatar": ""})
+        self.assertEqual(self.events[-1][1]["status"], {"bound": True, "name": "carol2", "username": "carol2", "avatar": ""})
         self.a._share.refresh_tunnel.assert_called_once()
         self.assertFalse(self.a.account_signin("carol2", "nope-nope")["ok"])
         self.assertEqual(len(self.events), 2)

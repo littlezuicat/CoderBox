@@ -101,7 +101,7 @@ class Base(unittest.TestCase):
 class Password(Base):
     def test_register_login_logout(self):
         r = self.reg()
-        self.assertEqual((r["user"]["username"], r["user"]["display_name"], r["user"]["has_password"]), ("carol", "快乐的土豆", True))
+        self.assertEqual((r["user"]["username"], r["user"]["display_name"], r["user"]["has_password"]), ("carol", "carol", True))
         self.assertEqual(self.call("/register", {"username": "CAROL", "password": "password1"})[1]["code"], "taken")
         self.assertEqual(self.call("/login", {"username": "carol", "password": "nope-nope"})[1]["code"], "wrong")
         self.assertEqual(self.call("/login", {"username": "ghost", "password": "nope-nope"})[1]["error"], self.call("/login", {"username": "carol", "password": "nope"})[1]["error"])
@@ -129,6 +129,15 @@ class Password(Base):
         self.good("/password", {"old": "password1", "password": "newpassword"}, tok=a)
         self.assertEqual((self.call("/me", tok=a)[0], self.call("/me", tok=b)[0]), (200, 401))
 
+    def test_nickname_is_gone(self):
+        a = self.reg()["token"]
+        self.assertEqual(self.call("/profile", {"name": "小明"}, tok=a)[1]["code"], "gone")
+        self.good("/profile", {"username": "carol2"}, tok=a)
+        self.assertEqual(self.good("/api/auth/me", cookie=a)["user"]["display_name"], "carol2")
+        for w in A.ADJ:                                     # 自动起的名字要过得了自己的规则
+            for n in A.NOUN:
+                A.valid_uname(w + n + "999")
+
     def test_username_rename(self):
         a = self.reg()["token"]
         self.good("/profile", {"username": "carol2"}, tok=a)
@@ -140,8 +149,8 @@ class Codes(Base):
     def test_phone_auto_register_then_login(self):
         s, a = self.by_code("phone", "+86 138-0000-0009")
         self.assertTrue(s == 200 and a["created"])
-        self.assertEqual((a["user"]["display_name"], a["user"]["links"]["phone"]), ("随机名", "138****0009"))
-        self.assertRegex(a["user"]["username"], r"^mj\w{7}$")
+        self.assertEqual((a["user"]["display_name"], a["user"]["links"]["phone"]), (a["user"]["username"], "138****0009"))
+        self.assertRegex(a["user"]["username"], r"^[a-z]{6,20}\d{2,3}$")
         b = self.by_code("phone", "13800000009")[1]
         self.assertEqual((b["created"], b["user"]["id"]), (False, a["user"]["id"]))
 
@@ -185,7 +194,7 @@ class Coderland(Base):
     def test_old_client_keeps_working(self):
         """老版本拿码境令牌来：编号沿用码境的，同步数据接得上；换成新令牌后还是同一个人。"""
         u = self.good("/api/auth/me", cookie=self.ALICE)["user"]
-        self.assertEqual(u, {"id": "u1", "username": "alice", "display_name": "爱丽丝", "avatar_url": "https://code.zuicat.cn/a/1.png"})
+        self.assertEqual(u, {"id": "u1", "username": "alice", "display_name": "alice", "avatar_url": "https://code.zuicat.cn/a/1.png"})
         r = self.good("/coderland", {"token": self.ALICE})
         self.assertEqual((r["user"]["id"], r["created"], r["skipped"]), ("u1", False, []))
         self.assertEqual(r["user"]["links"], {"coderland": "alice", "phone": "138****0001", "email": "al****e@example.com"})
@@ -204,7 +213,7 @@ class Coderland(Base):
     def test_one_to_one(self):
         a, b = self.reg("carol"), self.reg("dave")
         r = self.good("/coderland", {"token": self.ALICE}, tok=a["token"])
-        self.assertEqual((r["user"]["links"]["phone"], r["user"]["display_name"]), ("138****0001", "快乐的土豆"))
+        self.assertEqual((r["user"]["links"]["phone"], r["user"]["display_name"]), ("138****0001", "carol"))
         self.assertEqual(self.call("/coderland", {"token": self.ALICE}, tok=b["token"])[1]["code"], "taken")
         self.assertEqual(self.call("/coderland", {"token": self.BOB}, tok=a["token"])[1]["code"], "bound")
         self.assertEqual(self.good("/coderland", {"token": self.ALICE})["user"]["id"], a["user"]["id"])

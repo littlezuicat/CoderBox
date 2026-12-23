@@ -17,7 +17,6 @@ export interface Api {
   account_providers(): Promise<any>
   account_register(username: any, password: any): Promise<any>
   account_set_bio(bio: any): Promise<any>
-  account_set_name(name: any): Promise<any>
   account_set_password(old: any, new_: any): Promise<any>
   account_set_username(name: any): Promise<any>
   account_signin(username: any, password: any): Promise<any>

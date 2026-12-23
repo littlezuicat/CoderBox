@@ -113,7 +113,7 @@ def route(p, alias, st):
     old = _ROUTE.get(dev)
     if old and old[0] == sig and (old[1] or time.time() < old[2]):
         return old[1]
-    found, lock = {}, threading.Lock()
+    found, lock, broken = {}, threading.Lock(), []
 
     def look(via):
         t0 = time.time()
@@ -126,6 +126,7 @@ def route(p, alias, st):
                         found[via] = (time.time() - t0, {"host": ip, "port": port, "via": via, "key": k})
                     return
         except Exception as e:                               # noqa: BLE001
+            broken.append(via)                               # 借道的主机自己没连上（多半是刚断网），不能算“没有路”
             log.info("选路：借 %s 连设备 %s 没成：%s", via or "直连", dev, e)
 
     look("")
@@ -138,7 +139,7 @@ def route(p, alias, st):
             t.join(max(0, end - time.time()))
     with lock:
         best = min(found.items(), key=lambda x: (x[0] != orig, x[1][0]))[1][1] if found else None
-    _ROUTE[dev] = (sig, best, time.time() + RETRY)
+    _ROUTE[dev] = (sig, best, time.time() + (60 if broken else RETRY))
     if best:
         _trust(best["host"], best["port"], best["key"])
     log.info("到同账号设备 %s 的内网路：%s", dev, "%s:%d%s" % (best["host"], best["port"], "，经 " + best["via"] if best["via"] else "，直连") if best else "没有，走公网中转")
@@ -176,9 +177,10 @@ t=threading.Thread(target=go,args=(a,b));t.start();go(b,a);t.join()
 _NO_BACK = {}                             # (借道的主机, 本机内网地址) -> 什么时候再试：连不回来的别每次都等
 
 
-def dial_back(client, via, host, port):
+def dial_back(client, via, host, port, mark=True):
     """让借道的主机 via 从内网连回本机，并接到 host:port。返回接好的 socket，不成返回 None。
-    直接用它当跳板的话，本机到它那一段常常要绕公网入口（worker：102 ms，连回来只要 4 ms）。里面跑的是 SSH，它看不到内容。"""
+    直接用它当跳板的话，本机到它那一段常常要绕公网入口（worker：102 ms，连回来只要 4 ms）。里面跑的是 SSH，它看不到内容。
+    mark=False：没成也不记下来（远程桌面借道用：多半是对方端口没开，不能连累 SSH 那边也不再借道）。"""
     from majing.core import devdisco
     ips = devdisco._my_lan_ips()
     k = (via, tuple(ips))
@@ -195,7 +197,8 @@ def dial_back(client, via, host, port):
         log.info("经 %s（%s）在内网里转到 %s:%s", via, ip, host, port)
         return s
     except Exception as e:                                   # noqa: BLE001
-        _NO_BACK[k] = time.time() + RETRY
+        if mark:
+            _NO_BACK[k] = time.time() + RETRY
         log.info("%s 没能从内网连回本机，改用普通跳板：%s", via, e)
         return None
     finally:

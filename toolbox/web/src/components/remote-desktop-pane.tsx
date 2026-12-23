@@ -9,6 +9,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
+import { notify } from './notice'
 import { RdeskGlRenderer, type GlRenderMode } from './rdesk-gl'
 
 // 动感极速闪电图标（前倾锐角 + 左侧速度流线，体现内网直连速度感）
@@ -521,6 +522,8 @@ export default function RemoteDesktopPane({
 
   const [status, setStatus] = useState<'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'error'>('connecting')
   const [statusMsg, setStatusMsg] = useState('正在连接远程桌面…')
+  /** 线路状态的一句话（网络卡住、正在传大图片）；空 = 正常 */
+  const [netTip, setNetTip] = useState('')
   const [recoverAttempt, setRecoverAttempt] = useState(0)
   const [recoverRemainSec, setRecoverRemainSec] = useState(300)
   const [recoverLastErr, setRecoverLastErr] = useState('')
@@ -804,6 +807,7 @@ export default function RemoteDesktopPane({
     let disposed = false
     let decoder: any = null
     let curCodecKey = ''
+    setNetTip('')
     let relayBusy = false   // 中转线路被占用：已提示，本条连接的关闭/出错不再触发重试
     let curIs444 = false
     let fellBackI420 = false
@@ -950,17 +954,16 @@ export default function RemoteDesktopPane({
     const checkDecoderStall = () => {
       if (disposed || !isConnected) return
       const now = performance.now()
-      if (!decoder || decoder.state !== 'configured') {
-        // 已连上却迟迟未收到首帧关键帧：主动重请关键帧，避免画面长时间空白/静止
-        if (waitingKey && connectedAtRef.current > 0 && Date.now() - connectedAtRef.current > 2000) {
-          const nowMs = Date.now()
-          if (nowMs - lastKeyframeReq > 2200) {
-            lastKeyframeReq = nowMs
-            sendJson({ type: 'refresh_video' })
-          }
+      // 在等关键帧（刚连上、丢过积压、解码器重建）：一直没等到就再要，不能只靠“又来了一帧”触发——
+      // 对方画面静止时不会再来帧，画面就永远停在旧的那一张。频繁要没关系，核心保证同时只有一个请求在路上
+      if (waitingKey && connectedAtRef.current > 0 && Date.now() - connectedAtRef.current > 2000) {
+        const nowMs = Date.now()
+        if (nowMs - lastKeyframeReq > 2200) {
+          lastKeyframeReq = nowMs
+          sendJson({ type: 'refresh_video' })
         }
-        return
       }
+      if (!decoder || decoder.state !== 'configured') return
       const qSz = typeof decoder.decodeQueueSize === 'number' ? decoder.decodeQueueSize : 0
       const stuckNoFirst = fedSinceDecode >= 1 && decodedSinceConfig === 0 && (now - configuredAt) > 1800
       const stuckMid = fedSinceDecode >= 3 && decodedSinceConfig > 0 && (now - lastDecodedAt) > 2500
@@ -1239,7 +1242,8 @@ export default function RemoteDesktopPane({
         if (isKey) {
           dirtySinceMotion = false
           clearSettleTimer()
-        } else if (payload.byteLength >= 4096) {
+        } else if (payload.byteLength >= 4096 && renderModeRef.current === 'lan') {
+          // 只在内网补：公网上一个完整关键帧要传一两秒，补它反而让人觉得卡
           dirtySinceMotion = true
           clearSettleTimer()
           const trySettle = () => {
@@ -1301,6 +1305,17 @@ export default function RemoteDesktopPane({
           }
           return
         }
+        if (msg.type === 'net') {
+          const pct = Math.max(0, Math.min(100, Number(msg.pct) || 0))
+          setNetTip(msg.state === 'weak' ? '网络卡住了，正在等对方…'
+            : msg.state === 'recv' ? `正在接收对方复制的图片 ${pct}%`
+            : msg.state === 'send' ? `正在把图片传给对方 ${pct}%` : '')
+          return
+        }
+        if (msg.type === 'notice') {
+          if (msg.text) notify(String(msg.text), 'warning')
+          return
+        }
         if (msg.type === 'status') {
           if (msg.text) setStatusMsg(msg.text)
           if (msg.mode) {
@@ -1353,6 +1368,7 @@ export default function RemoteDesktopPane({
               if (!h264) { vp9Asked = true; sendJson({ type: 'codec', prefer: 'vp9' }) }
             })()
           }
+          if (msg.no_clip) notify('对方复制的图片太大，把连接拖断了；这次先不同步剪贴板', 'warning')
           stopRecovery()
           isConnected = true
           if (connectedAtRef.current <= 0) connectedAtRef.current = Date.now()
@@ -1804,6 +1820,15 @@ export default function RemoteDesktopPane({
             style={{ width: '100%', height: '100%', display: 'block', cursor: rdCursorCss }}
           />
         </div>
+        {!closing && status === 'connected' && netTip && (
+          <Box sx={{
+            position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)', zIndex: 3, pointerEvents: 'none',
+            px: 1.5, py: 0.6, borderRadius: 999, bgcolor: 'rgba(15, 23, 42, 0.86)', color: '#f8fafc',
+            fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap', boxShadow: '0 6px 20px rgba(0, 0, 0, 0.32)',
+          }}>
+            {netTip}
+          </Box>
+        )}
         {!closing && status === 'reconnecting' && (
           <Box sx={{
             position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',

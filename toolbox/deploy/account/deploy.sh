@@ -59,7 +59,7 @@ s, mark = open(p, encoding="utf-8").read(), "location ^~ /toolbox/ {"
 assert s.count(mark) == 1
 open(p, "w", encoding="utf-8").write(s.replace(mark, open("toolbox-account-nginx.txt", encoding="utf-8").read().rstrip() + "\n\n" + mark))
 PY
-  if ! nginx -t 2>/tmp/nginx-t.$$; then cat /tmp/nginx-t.$$; cp -p /root/toolbox.conf.bak-$T $N; exit 1; fi
+  if ! nginx -t; then cp -p /root/toolbox.conf.bak-$T $N; exit 1; fi
   systemctl reload nginx
 fi
 

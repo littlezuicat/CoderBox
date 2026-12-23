@@ -42,14 +42,9 @@ def prepare():
 def cold(exe, home, env):
     """连开三次，看界面多久出来。"""
     import socket
-    for name, f in (("getfqdn(127.0.0.1)", lambda: socket.getfqdn("127.0.0.1")), ("getaddrinfo(本机名)", lambda: socket.getaddrinfo(socket.gethostname(), None))):
-        for _ in range(2):
-            t0 = time.time()
-            try:
-                r = f()
-            except OSError as e:
-                r = e
-            print("%s %.1f 秒：%s" % (name, time.time() - t0, str(r)[:90]), flush=True)
+    t0 = time.time()
+    socket.getfqdn("127.0.0.1")
+    print("系统反查 127.0.0.1 用了 %.1f 秒（慢才测得出问题）" % (time.time() - t0), flush=True)
     d = os.path.join(home, ".local", "share", "MajingToolbox", "payload", OLD)
     for n in range(3):
         for m in (".verified", ".launching"):
@@ -111,7 +106,15 @@ def diagnose(home, env, exe):
 
 
 def run(exe):
-    live = json.load(urllib.request.urlopen(urllib.request.Request(FEED, headers={"User-Agent": "MajingToolbox-e2e"}), timeout=20))
+    for n in range(5):                                       # GitHub 的机器偶尔连不上我们服务器
+        try:
+            live = json.load(urllib.request.urlopen(urllib.request.Request(FEED, headers={"User-Agent": "MajingToolbox-e2e"}), timeout=15))
+            break
+        except OSError as e:
+            print("没连上更新服务器：%s" % e, flush=True)
+            if n == 4:
+                raise
+            time.sleep(5)
     want = live["version"]
     mac_ci = sys.platform == "darwin" and os.environ.get("CI")
     home = os.path.expanduser("~") if mac_ci else tempfile.mkdtemp(prefix="mj-e2e-")      # Mac 的网页组件换了 HOME 会不正常；GitHub 的机器用完就销毁，用真的

@@ -4,6 +4,7 @@ import ErrorOutline from '@mui/icons-material/ErrorOutline'
 import FullscreenRounded from '@mui/icons-material/FullscreenRounded'
 import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
+import ShowChartRounded from '@mui/icons-material/ShowChartRounded'
 import { alpha, Box, ButtonBase, CircularProgress, Tooltip, Typography } from '@mui/material'
 import { useEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -12,6 +13,7 @@ import { emitLocal } from '../../bridge'
 import { Bubble } from '../../components/bubble'
 import { modelSummary, trainRuns, type Sample } from '../../components/gpu-board'
 import { FastBoltIcon, LiveStreamStatsTooltip } from '../../components/remote-desktop-pane'
+import { useEvent } from '../../hooks'
 import { SysInfoBadge, type SysInfo } from '../../components/sysinfo-bar'
 import VsCodeIcon from '../../components/vscode-icon'
 import { diskAlert, DiskPop } from './disk-pop'
@@ -63,6 +65,8 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
   const [slots, setSlots] = useState<{ name: HTMLElement; tools: HTMLElement } | null>(null)
   const [pop, setPop] = useState<{ k: 'train' | 'env' | 'disk'; el: HTMLElement } | null>(null)
   const a = cur.alias
+  const [curves, setCurves] = useState<Record<string, boolean>>({})      // 哪几台正开着曲线
+  useEvent('ide:curves:state', (d: any) => setCurves((m) => ({ ...m, [d.alias]: d.on })))
   useEffect(() => { const name = document.getElementById('mj-bar-host'), tools = document.getElementById('mj-bar-tools'); if (name && tools) setSlots({ name, tools }) }, [])
   useEffect(() => setPop(null), [a])
   if (!slots) return null
@@ -74,6 +78,8 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
   const runs = trainRuns(sample), f = leading(runs)
   const full = sysInfo?.alias === a ? diskAlert(sysInfo) : ''
   const toggle = (k: 'train' | 'env' | 'disk') => (el: HTMLElement) => { if (k === 'disk') emitLocal('sysinfo:refresh', a); setPop({ k, el }) }
+  const offDesk = () => { if (onDesk) desk.setDeskView((m) => ({ ...m, [a]: false })) }
+  const showCurves = (path?: string) => { setPop(null); offDesk(); emitLocal('ide:curves', { alias: a, path: path || runs.find((r) => r.curve)?.curve, on: path || onDesk ? true : !curves[a] }) }
   return (
     <>
       {createPortal(
@@ -86,6 +92,7 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
       {createPortal(
         <Box role="toolbar" aria-label={`${cur.remark || a} 的工具`} sx={{ display: 'flex', alignItems: 'center', gap: 0.35 }}>
           {sample?.state !== 'nogpu' && <Tool tip={runs.length ? `训练${f !== null ? ` · ${Math.floor(f * 100)}%` : ''}` : '训练'} open={pop?.k === 'train'} onClick={toggle('train')}><TrainIcon runs={runs} /></Tool>}
+          {sample?.state !== 'nogpu' && <Tool tip="曲线" on={!!curves[a] && !onDesk} disabled={checking} onClick={() => showCurves()}><ShowChartRounded sx={{ fontSize: '21px !important' }} /></Tool>}
           <Tool tip="环境" open={pop?.k === 'env'} disabled={checking} onClick={toggle('env')}><EnvIcon /></Tool>
           <Tool tip="硬盘" open={pop?.k === 'disk'} onClick={toggle('disk')}><DiskIcon />{full && <Dot color={full} />}</Tool>
           <Box sx={{ width: '1px', height: 18, bgcolor: 'divider', mx: 0.6 }} />
@@ -99,7 +106,7 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
           <Tool tip="更多" onClick={(el) => { const r = el.getBoundingClientRect(); onMore(r.left - 60, r.bottom + 6) }}><MoreHorizRounded /></Tool>
         </Box>, slots.tools)}
       <Bubble anchor={pop?.k === 'train' ? pop.el : null} onClose={() => setPop(null)} width={290} label="训练">
-        <TrainingPop alias={a} sample={sample} onLog={(r) => { setPop(null); if (onDesk) desk.setDeskView((m) => ({ ...m, [a]: false })); emitLocal('ide:log', { alias: a, path: r.log, name: r.name }) }} />
+        <TrainingPop alias={a} sample={sample} onCurve={(r) => showCurves(r.curve)} onLog={(r) => { setPop(null); offDesk(); emitLocal('ide:log', { alias: a, path: r.log, name: r.name }) }} />
       </Bubble>
       <Bubble anchor={pop?.k === 'env' ? pop.el : null} onClose={() => setPop(null)} width={310} label="环境"><EnvPop alias={a} /></Bubble>
       <Bubble anchor={pop?.k === 'disk' ? pop.el : null} onClose={() => setPop(null)} width={270} label="硬盘"><DiskPop info={sysInfo?.alias === a || (sysInfo && !sysInfo.ok) ? sysInfo : null} /></Bubble>

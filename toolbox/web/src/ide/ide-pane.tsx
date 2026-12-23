@@ -12,7 +12,9 @@ import PanelToggleButton from './panel-toggle'
 import { Splitter } from './splitter'
 import type { OpenReq } from './editor-panel'
 import LogPane from './log-pane'
+import CurvesPane from './curves-pane'
 import { useEvent } from '../hooks'
+import { emitLocal } from '../bridge'
 import SearchPanel from './search-panel'
 import type { TermReq } from '../pages/ssh/term-pane'
 
@@ -54,10 +56,14 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
     else if (exOpenRef.current) { exOpenRef.current = false; setExOpen(false) }
   }
 
-  const openAt = (path: string, line?: number, col?: number, len?: number) => { setLog(null); setReq({ path, line, col, len, n: ++n.current }) }
+  const openAt = (path: string, line?: number, col?: number, len?: number) => { setLog(null); setCurves(null); setReq({ path, line, col, len, n: ++n.current }) }
   // 顶栏「训练」里点了日志：占用编辑区，关掉或打开别的文件就回到原来的代码
   const [log, setLog] = useState<{ path: string; name: string } | null>(null)
-  useEvent('ide:log', (d: any) => { if (d.alias === alias) setLog({ path: d.path, name: d.name }) })
+  useEvent('ide:log', (d: any) => { if (d.alias === alias) { setCurves(null); setLog({ path: d.path, name: d.name }) } })
+  // 顶栏「曲线」：同样占用编辑区。on 不给就是开关；path = 指定看哪次训练
+  const [curves, setCurves] = useState<{ path?: string } | null>(null)
+  useEvent('ide:curves', (d: any) => { if (d.alias === alias) { setLog(null); setCurves((c) => (d.on === false || (d.on === undefined && c) ? null : { path: d.path })) } })
+  useEffect(() => { emitLocal('ide:curves:state', { alias, on: !!curves }) }, [!!curves])
   const [searching, setSearching] = useState(0)             // 0 = 文件树；大于 0 = 搜索面板（每次按快捷键加一，让输入框重新获得焦点）
   const openSearch = () => { exOpenRef.current = true; setExOpen(true); setSearching((v) => v + 1) }
   useEffect(() => {
@@ -93,6 +99,7 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
             <EditorPanel alias={alias} compact={preview} req={req} visible={active} dark={dark} info={info} dockOpen={dockOpen} onOpenDock={() => setDockOpen(true)} onRun={preview ? undefined : (line) => { setDockOpen(true); setTermReq({ run: line, n: ++nt.current }) }} />
           </Suspense></ErrorBoundary>
           {log && <LogPane alias={alias} path={log.path} name={log.name} active={active} onClose={() => setLog(null)} />}
+          {curves && <ErrorBoundary name="曲线"><CurvesPane alias={alias} path={curves.path} active={active} onClose={() => setCurves(null)} /></ErrorBoundary>}
         </Box>
         {dockOpen && <Splitter dir="h" onDrag={(delta) => {
           const workspaceHeight = wrap.current?.clientHeight || 700

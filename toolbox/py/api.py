@@ -11,7 +11,7 @@ import threading
 import time
 
 from majing import APP_VERSION, history, installer
-from majing.core import account, clashfix, devsec, ffsetup, gpumon, hostcheck, media, ppt_engine, rdesk, sshhosts, sshpool, sshserver, updater, vscserver
+from majing.core import account, clashfix, devsec, ffsetup, gpumon, hostcheck, media, ppt_engine, rdesk, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -2037,6 +2037,14 @@ class Api:
     def gpu_training_now(self, alias):
         """刷新正在查看的主机的 W&B 训练进度。"""
         gpumon.monitor.sample_training_now(alias)
+
+    def ssh_curve_runs(self, alias, root=""):
+        """「曲线」里能选的训练：正在跑的，加上打开的文件夹里找到的 W&B 本地记录。只读。"""
+        return wandbcurves.list_runs(alias, root, gpumon.monitor.wandb_dirs(alias))
+
+    def ssh_curve_read(self, alias, path, rev="", points=500, only=None):
+        """读一次训练记下的全部数值；more=True 表示还没读完，接着再调；rev 没变只回 same。only = 放大看的那个指标。"""
+        return wandbcurves.read_run(alias, path, rev, points, only)
 
     def ssh_save(self, h, old_alias=None):
         def login(alias):

@@ -140,6 +140,11 @@ class Monitor:
             self.emit("gpu:sample", {"alias": alias, "sample": sample})
             self._training_pool.submit(self._sample_training, alias, c, gpus, sysname)
 
+    def wandb_dirs(self, alias):
+        """这台主机上正在跑的训练对应的 W&B 记录目录（最近一次采样认出来的）。"""
+        reader = self._training.get(alias)
+        return list(reader.paths) if reader else []
+
     def sample_training_now(self, alias):
         with self._lock:
             sample = self.samples.get(alias, {})
@@ -191,6 +196,7 @@ class Monitor:
                     item = {**(item or {"fraction": None, "eta": None}), "name": (item or {}).get("name") or logprog.guess_name(g["cmd"], g["cwd"]),
                             "pid": g["pid"],       # 一个训练用几张卡时，界面靠它合成一条
                             "log": (g.get("outs") or [""])[0] or (item or {}).get("log") or ""}
+                    item["curve"] = (wb.get(g["pid"]) or {}).get("curve") or ""
                     rows += [(idx, item) for idx in g["gpus"]]
             elif sysname == "windows":
                 try:

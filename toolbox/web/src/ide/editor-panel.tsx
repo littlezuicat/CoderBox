@@ -29,6 +29,7 @@ import './python-lang'
 import { attachPython, dropTemp } from './pyls'
 import { installPython, setJumpHandler, warmPython } from './pysem-monaco'
 import { CsvView, freePreview, isCsv, isMarkdown, isNotebook, type Loaded, loadPreview, MdView, PreviewView, type PKind, previewKind } from './preview'
+import { useWorkspaceZoom } from './workspace-zoom'
 
 // 文本文件有 Monaco 模型；图片/PDF/表格没有模型，只有 pv；打开过程与打不开的报错也占一个标签，直接在编辑器中间展示
 type F = {
@@ -72,6 +73,8 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
   const [pos, setPos] = useState('')
   const [meta, setMeta] = useState('')
   const [mdSrc, setMdSrc] = useState<Set<string>>(new Set())      // Markdown 默认看渲染结果；进了这个集合的文件显示源码
+  const zoom = compact ? 1 : useWorkspaceZoom()
+  const zoomRef = useRef(zoom); zoomRef.current = zoom
   const tabsRef = useRef(tabs); tabsRef.current = tabs
   curRef.current = cur
   mdSrcRef.current = mdSrc
@@ -214,9 +217,14 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
     for (const p of paths) await close(p)
   }
 
+  const scaledMonaco = (p: ReturnType<typeof getPrefs>, z: number) => {
+    const baseOpts = monacoOptions(p, compact)
+    const fs = Math.max(9, Math.round(baseOpts.fontSize * z))
+    return { ...baseOpts, fontSize: fs, lineHeight: Math.round(fs * 1.6) }
+  }
   useEffect(() => {
     const e = monaco.editor.create(box.current!, {
-      theme: monacoTheme(getPrefs(compact).theme, dark), automaticLayout: true, 'semanticHighlighting.enabled': true, ...monacoOptions(getPrefs(compact), compact),
+      theme: monacoTheme(getPrefs(compact).theme, dark), automaticLayout: true, 'semanticHighlighting.enabled': true, ...scaledMonaco(getPrefs(compact), zoomRef.current),
       scrollBeyondLastLine: false, padding: { top: compact ? 12 : 6 },
     })
     ed.current = e
@@ -236,10 +244,15 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
     e.onDidChangeCursorPosition((ev: any) => setPos(`行 ${ev.position.lineNumber}，列 ${ev.position.column}`))
     return () => { e.dispose(); files.current.forEach((f) => { f.model?.dispose(); freePreview(f.pv) }); files.current.clear() }
   }, [])
-  // 设置里改了编辑器选项（字体、字号、主题…）：已经打开的编辑器立刻刷新
-  const applyPrefs = () => { const p = getPrefs(compact); ed.current?.updateOptions(monacoOptions(p, compact)); monaco.editor.setTheme(monacoTheme(p.theme, dark)) }
+  // 设置里改了编辑器选项（字体、字号、主题…）或按 Cmd+/- 缩放工作区：已经打开的编辑器立刻刷新并重新 layout
+  const applyPrefs = () => {
+    const p = getPrefs(compact)
+    ed.current?.updateOptions(scaledMonaco(p, zoomRef.current))
+    monaco.editor.setTheme(monacoTheme(p.theme, dark))
+    ed.current?.layout()
+  }
   useEvent('editor:prefs', applyPrefs)
-  useEffect(applyPrefs, [dark])
+  useEffect(applyPrefs, [dark, zoom])
 
   const openFile = (path: string, retry = false) => {
     const existing = files.current.get(path)
@@ -358,7 +371,7 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <Box sx={{ display: 'flex', flex: '0 0 36px', minWidth: 0, bgcolor: 'background.default', borderBottom: 1, borderColor: 'divider' }}>
+      <Box className="lg-tab-bar" sx={{ display: 'flex', flex: '0 0 36px', zoom, minWidth: 0, bgcolor: 'background.default', borderBottom: 1, borderColor: 'divider' }}>
         <TabStrip tabs={tabs} cur={cur} dark={dark} onShow={show} onClose={(ps) => void closeAll(ps)} />
         {py && (
           <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', px: 0.6, bgcolor: 'background.default' }}>
@@ -375,13 +388,13 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
       </Box>
       <Box sx={{ flex: 1, minHeight: 0, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
         <div ref={box} style={{ position: 'absolute', inset: 0, visibility: textShown ? 'visible' : 'hidden' }} />
-        {mdPreview && <MdView key={cur} alias={alias} path={cur} text={f!.model.getValue()} dark={dark} />}
-        {csvPreview && <CsvView key={cur} text={f!.model.getValue()} path={cur} dark={dark} onMeta={setMeta} />}
-        {nbPreview && <Suspense fallback={null}><NotebookView key={cur} text={f!.model.getValue()} dark={dark} onMeta={setMeta} /></Suspense>}
-        {f && !f.model && f.pv && <PreviewView key={cur} alias={alias} path={cur} kind={f.kind as PKind} pv={f.pv} dark={dark} onMeta={setMeta} />}
+        {mdPreview && <Box sx={{ position: 'absolute', inset: 0, zoom }}><MdView key={cur} alias={alias} path={cur} text={f!.model.getValue()} dark={dark} /></Box>}
+        {csvPreview && <Box sx={{ position: 'absolute', inset: 0, zoom }}><CsvView key={cur} text={f!.model.getValue()} path={cur} dark={dark} onMeta={setMeta} /></Box>}
+        {nbPreview && <Box sx={{ position: 'absolute', inset: 0, zoom }}><Suspense fallback={null}><NotebookView key={cur} text={f!.model.getValue()} dark={dark} onMeta={setMeta} /></Suspense></Box>}
+        {f && !f.model && f.pv && <Box sx={{ position: 'absolute', inset: 0, zoom }}><PreviewView key={cur} alias={alias} path={cur} kind={f.kind as PKind} pv={f.pv} dark={dark} onMeta={setMeta} /></Box>}
         {cur && f?.kind === 'loading' && (
           <Delayed key={cur}>
-            <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.2, px: 3, userSelect: 'none' }}>
+            <Box sx={{ position: 'absolute', inset: 0, zoom, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.2, px: 3, userSelect: 'none' }}>
               <CircularProgress size={26} />
               <Typography sx={{ fontSize: 14, fontWeight: 600, color: 'text.primary' }}>正在打开 {base(cur)}…</Typography>
               <Typography variant="caption" color="text.secondary" sx={{ maxWidth: 460, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cur}</Typography>
@@ -421,7 +434,7 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
           </Box>
         )}
       </Box>
-      <Box sx={{ flex: '0 0 22px', display: 'flex', alignItems: 'center', pl: 1.2, pr: 0.6, fontSize: 11.5, color: 'text.secondary', borderTop: 1, borderColor: 'divider', whiteSpace: 'nowrap', overflow: 'hidden' }}>
+      <Box sx={{ flex: '0 0 22px', zoom, display: 'flex', alignItems: 'center', pl: 1.2, pr: 0.6, fontSize: 11.5, color: 'text.secondary', borderTop: 1, borderColor: 'divider', whiteSpace: 'nowrap', overflow: 'hidden' }}>
         <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: compact ? 1.1 : 2, overflow: 'hidden', '& > span': { flexShrink: 0 } }}>
         <span title={cur || ''} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flexShrink: 1 }}>{cur}</span>
         {cur && f?.model && (csvPreview || nbPreview ? <><span>{meta}</span><span>{f.enc}</span></> : <><span>{pos}</span><span>{f.enc}</span><span>{langOf(cur)}</span></>)}

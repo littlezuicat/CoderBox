@@ -205,7 +205,11 @@ const mockRev = (t: string) => `${t.length}:${[...t].reduce((h, c) => (h * 31 + 
 export const mock: any = {
   autostart_get: () => ({ enabled: !!S.autostart, supported: true, exe: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox\\ClaudeToolbox.exe' }),
   autostart_set: (on: boolean) => { S.autostart = !!on; return { ok: true, enabled: !!S.autostart, supported: true } },
-  app_info: () => ({ version: '2.0.0', platform: 'win32', settings: S.settings, remote: {}, mode: new URLSearchParams(location.search).get('mode') || 'app', installed: false }),
+  app_info: () => {
+    const q = new URLSearchParams(location.search)
+    const pf = q.get('platform') || (q.get('glass') === '1' ? 'darwin' : 'win32')
+    return { version: '2.0.0', platform: pf, settings: S.settings, remote: {}, mode: q.get('mode') || 'app', installed: false }
+  },
   installer_state: () => ({ mode: new URLSearchParams(location.search).get('mode') || 'installer', version: '2.0.0', default_dir: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox', existing: new URLSearchParams(location.search).get('existing') ? { dir: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox', version: '1.4.2' } : null }),
   installer_pick_dir: () => 'D:\\软件\\ClaudeToolbox',
   installer_run: async () => { ;(async () => { for (let k = 1; k <= 10; k++) { await sleep(250); emitLocal('inst:progress', { pct: k * 10, text: k < 9 ? '正在复制程序文件…' : '创建桌面快捷方式…' }) } emitLocal('inst:done', { ok: true, exe: 'C:\\x\\ClaudeToolbox.exe' }) })(); return true },
@@ -612,6 +616,7 @@ export const mock: any = {
   set_titlebar: () => true,
   win_dim: () => true,
   win_splash: () => true,
+  win_glass_rects: () => false,
   account_status: () => (S.acct ? { bound: true, name: '演示用户', username: 'demo', avatar: '' } : { bound: false }),
   account_login: () => { setTimeout(() => { S.acct = true; emitLocal('account:event', { state: 'ok', status: { bound: true, name: '演示用户', username: 'demo', avatar: '' } }) }, 4000); return { ok: true, user_code: 'K7XM-4P9Q', url: 'https://code.zuicat.cn/toolbox-auth.html?code=K7XM-4P9Q' } },
   account_cancel: () => true,

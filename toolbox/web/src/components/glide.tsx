@@ -8,7 +8,7 @@ const spots = new Map<string, number[]>()        // memo → 上次停的位置
 
 /** 里面选中的那一项加 data-on="1"，它下面会垫一块底色（pill 定颜色和圆角），换选中时底色滑过去。选项自己不要再画选中底色。
  * memo：同一条选项栏在几个页面里各画了一份（文件页的子标签），给同一个名字，换页时从上一份停的位置接着滑。 */
-export function Glide({ children, pill, sx, ms = MOVE.exit, memo, ...rest }: { memo?: string; children: ReactNode; pill: SxProps<Theme>; sx?: SxProps<Theme>; ms?: number; role?: string; 'aria-label'?: string }) {
+export function Glide({ children, pill, sx, ms = MOVE.exit, memo, ...rest }: { memo?: string; children: ReactNode; pill: SxProps<Theme>; sx?: SxProps<Theme>; ms?: number; className?: string; role?: string; 'aria-label'?: string }) {
   const box = useRef<HTMLElement | null>(null), bar = useRef<HTMLElement | null>(null)
   const last = useRef('')
   const place = (move: boolean) => {

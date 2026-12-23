@@ -3,7 +3,7 @@ import { useState } from 'react'
 
 // 可拖的分隔条。
 // onDrag = 每次移动的增量；onDragTotal = 从按下到现在的总位移（做“卡住再拽才收起”用），回调里的 stop() 可以立刻结束这次拖动。
-export function Splitter({ dir, onDrag, onDragStart, onDragEnd, onDragTotal }: { dir: 'v' | 'h'; onDrag?: (d: number) => void; onDragStart?: () => void; onDragEnd?: () => void; onDragTotal?: (total: number, stop: () => void, abs: number) => void }) {
+export function Splitter({ dir, className, onDrag, onDragStart, onDragEnd, onDragTotal }: { dir: 'v' | 'h'; className?: string; onDrag?: (d: number) => void; onDragStart?: () => void; onDragEnd?: () => void; onDragTotal?: (total: number, stop: () => void, abs: number) => void }) {
   const [dragging, setDragging] = useState(false)
   const down = (e: React.MouseEvent) => {
     e.preventDefault()
@@ -21,7 +21,7 @@ export function Splitter({ dir, onDrag, onDragStart, onDragEnd, onDragTotal }: {
   const v = dir === 'v'
   const line = (th: any) => (dragging ? th.palette.primary.main : th.palette.divider)
   return (
-    <Box onMouseDown={down} sx={{
+    <Box className={className} data-dragging={dragging ? '1' : undefined} onMouseDown={down} sx={{
       flex: '0 0 4px', position: 'relative', cursor: v ? 'col-resize' : 'row-resize',
       '&::before': {
         content: '""', position: 'absolute', transition: 'background-color .12s, width .12s, height .12s',

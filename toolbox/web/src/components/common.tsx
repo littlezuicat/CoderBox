@@ -19,7 +19,7 @@ export function CornerNotice({ open, onClose, severity, children }: {
 
 /** 弹窗右上角的叉。所有弹窗都在这里关，底下只放要做的事，不放「取消」（用户定的）。 */
 export const DialogClose = ({ onClick, disabled, tip = '关闭', corner }: { onClick: () => void; disabled?: boolean; tip?: string; corner?: boolean }) => (
-  <IconButton size="small" aria-label={tip} title={tip} disabled={disabled} onClick={onClick} sx={{ color: 'text.secondary', flexShrink: 0, ...(corner ? { position: 'absolute', top: 12, right: 12, zIndex: 1 } : { mr: -0.8 }) }}><CloseRounded fontSize="small" /></IconButton>
+  <IconButton className="lg-dialog-close" size="small" aria-label={tip} title={tip} disabled={disabled} onClick={onClick} sx={{ color: 'text.secondary', flexShrink: 0, ...(corner ? { position: 'absolute', top: 12, right: 12, zIndex: 1 } : { mr: -0.8 }) }}><CloseRounded fontSize="small" /></IconButton>
 )
 
 export function HostDialogLayout({ heading, headingAction, children, actions, paperRef, closeDisabled, onClose, ...props }: Pick<DialogProps, 'open' | 'onClick' | 'onDoubleClick'> & {
@@ -98,12 +98,13 @@ export type StateChip = { label: string; color: 'default' | 'primary' | 'success
 
 /** 几选一：选中的是实心主色，换选项时色块滑过去。 */
 export function Segment({ value, options, onChange, disabled, fullWidth }: { value: number; options: string[]; onChange: (i: number) => void; disabled?: boolean; fullWidth?: boolean }) {
+  const macGlass = typeof document !== 'undefined' && document.documentElement.dataset.macGlass === '1'
   return (
-    <Glide role="radiogroup" pill={{ borderRadius: 1.5, bgcolor: 'primary.main' }}
+    <Glide className="lg-segment" role="radiogroup" pill={macGlass ? { borderRadius: 999, bgcolor: 'primary.main', boxShadow: '0 2px 8px rgba(0, 122, 255, 0.28)' } : { borderRadius: 1.5, bgcolor: 'primary.main' }}
       sx={{ display: fullWidth ? 'flex' : 'inline-flex', p: '2px', borderRadius: 2, border: 1, borderColor: 'divider', opacity: disabled ? 0.5 : 1, flexShrink: 0 }}>
       {options.map((o, i) => (
         <ButtonBase key={o} role="radio" aria-checked={i === value} data-on={i === value ? '1' : '0'} disabled={disabled} onClick={() => onChange(i)}
-          sx={{ flex: fullWidth ? 1 : undefined, height: 27, minWidth: 54, px: 1.6, borderRadius: 1.5, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap',
+          sx={{ flex: fullWidth ? 1 : undefined, height: 27, minWidth: 54, px: 1.6, borderRadius: macGlass ? 999 : 1.5, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap',
             color: i === value ? 'primary.contrastText' : 'text.secondary', '&:hover': i === value ? {} : { color: 'text.primary' } }}>{o}</ButtonBase>
       ))}
     </Glide>

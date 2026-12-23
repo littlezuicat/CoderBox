@@ -22,7 +22,7 @@ function Row({ icon, text, side, sideColor = 'text.secondary', onClick }: { icon
   )
 }
 
-export function UserMenu({ compact, sharing, people, onShare }: { compact: boolean; sharing: boolean; people: number; onShare: () => void }) {
+export function UserMenu({ macGlass = false, compact, sharing, people, onShare }: { macGlass?: boolean; compact: boolean; sharing: boolean; people: number; onShare: () => void }) {
   const [acct, setAcct] = useState<any>(null)
   const [version, setVersion] = useState('')
   const [at, setAt] = useState<HTMLElement | null>(null)
@@ -66,7 +66,7 @@ export function UserMenu({ compact, sharing, people, onShare }: { compact: boole
     <>
       <Tooltip title={at ? '' : tip} placement="right">
         <ButtonBase aria-label="账号和设置" aria-haspopup="dialog" aria-expanded={!!at} onClick={(e) => setAt(e.currentTarget)}
-          sx={{ flexShrink: 0, height: 44, gap: 1.1, px: compact ? 0 : 1, mx: compact ? 0 : 0.25, width: compact ? 44 : 'auto', justifyContent: compact ? 'center' : 'flex-start', borderRadius: 2, fontFamily: 'inherit', bgcolor: at ? 'action.selected' : 'transparent', '&:hover': { bgcolor: at ? 'action.selected' : 'action.hover' } }}>
+          sx={{ flexShrink: 0, height: macGlass ? 42 : 44, gap: 1.1, px: compact ? 0 : 1, mx: macGlass ? (compact ? 'auto' : 0) : compact ? 0 : 0.25, mt: macGlass ? 0.5 : 0, width: compact ? 44 : 'auto', justifyContent: compact ? 'center' : 'flex-start', borderRadius: macGlass ? '9px' : 2, fontFamily: 'inherit', bgcolor: at ? (macGlass ? 'var(--lg-item-hover-bg)' : 'action.selected') : 'transparent', '&:hover': { bgcolor: macGlass ? 'var(--lg-item-hover-bg)' : at ? 'action.selected' : 'action.hover' } }}>
           <Badge overlap="circular" color="success" variant={people ? 'standard' : 'dot'} badgeContent={people} invisible={!sharing && !people} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
             sx={{ '& .MuiBadge-badge': { border: '2px solid', borderColor: 'background.default', boxSizing: 'content-box', ...(people ? { minWidth: 13, height: 13, fontSize: 10, p: 0 } : { width: 7, height: 7 }) } }}>{face(28)}</Badge>
           {!compact && <Typography noWrap sx={{ fontSize: 13, fontWeight: 600, minWidth: 0 }}>{name}</Typography>}

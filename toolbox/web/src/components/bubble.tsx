@@ -32,10 +32,11 @@ export function Bubble({ anchor, onClose, up = false, align = 'center', width, s
     window.addEventListener('pointerdown', down, true); window.addEventListener('click', click, true); window.addEventListener('keydown', key, true)
     return () => { window.removeEventListener('pointerdown', down, true); window.removeEventListener('click', click, true); window.removeEventListener('keydown', key, true) }
   }, [anchor])
+  const macGlass = typeof document !== 'undefined' && document.documentElement.dataset.macGlass === '1'
   const slotProps: PopoverProps['slotProps'] = {
-    paper: { 'aria-label': label, className: 'mj-drop', sx: [{ borderRadius: '14px', width, maxWidth: 'calc(100vw - 24px)', mt: up ? -0.8 : '9px', pointerEvents: 'auto',
+    paper: { 'aria-label': label, className: 'mj-drop', sx: [{ borderRadius: macGlass ? '16px' : '14px', width, maxWidth: 'calc(100vw - 24px)', mt: up ? -0.8 : '9px', pointerEvents: 'auto',
       // 顶栏中间是从网页上挖掉的一块（交给系统拖窗口），阴影画不进去，会切出一道直边：往下冒的面板不往上投影，也别压到顶栏
-      ...(!up && { clipPath: 'inset(-2px -48px -48px)' }) }, ...(Array.isArray(sx) ? sx : [sx])] } as any,
+      ...(!up && !macGlass && { clipPath: 'inset(-2px -48px -48px)' }) }, ...(Array.isArray(sx) ? sx : [sx])] } as any,
   }
   return (
     <Popover open={!!anchor} anchorEl={anchor} onClose={onClose} role="dialog" marginThreshold={8} action={act} slots={{ transition: Drop as any }}

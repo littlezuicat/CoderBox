@@ -47,6 +47,7 @@ class PrefsTest(unittest.TestCase):
             with open(os.path.join(d, "peers", "127.0.0.1_5000.toml" if lan else "123456789.toml"), encoding="utf-8") as f:
                 t = f.read()
             self.assertIn("custom-fps = " + want, t)
+            self.assertIn("platform = 'Linux'", t)                            # 缺了会被客户端当成无效记录删掉
             self.assertIn("alias = '实验室'", t)                              # 引号去掉，不会把文件写坏
         with open(os.path.join(d, "RustDesk_local.toml"), encoding="utf-8") as f:
             self.assertIn("enable-confirm-closing-tabs = 'N'", f.read())

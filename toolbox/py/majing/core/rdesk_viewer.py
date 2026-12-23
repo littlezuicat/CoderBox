@@ -4,6 +4,7 @@
 所以按窗口跟踪：只认内置那份 rustdesk.exe 的窗口，用标题里的主机名对上号。
 ViewerSession 的 poll / terminate / wait / kill 和 Popen 一样，rdesk 里可以当进程用。
 """
+import base64
 import os
 import re
 import subprocess
@@ -67,6 +68,13 @@ def _q(s):
     return "'%s'" % re.sub(r"['\r\n\t]", "", str(s))
 
 
+def peer_files(target):
+    """客户端给这个目标用的设置文件名：带特殊字符的整个用 base64 编；中转的 <ID>/r，画质按 <ID> 读，标题按整个读，两份都要写。"""
+    t = str(target)
+    out = [t.split("/")[0]] + ([t] if "/" in t else [])
+    return [("base64_" + base64.b64encode(x.encode()).decode() if re.search(r'[<>:/\\|?*]', x) else x) + ".toml" for x in out]
+
+
 def write_prefs(cfg_dir, target, label, lan):
     """打开前写好设置：不问要不要关、不提示新版本、每台一个窗口、标题显示主机名。"""
     _edit(os.path.join(cfg_dir, "RustDesk_local.toml"), [
@@ -77,8 +85,11 @@ def write_prefs(cfg_dir, target, label, lan):
     ])
     peers = os.path.join(cfg_dir, "peers")
     os.makedirs(peers, exist_ok=True)
-    stem = str(target).split("/")[0].replace(":", "_")
-    path = os.path.join(peers, stem + ".toml")
+    for name in peer_files(target):
+        _write_peer(os.path.join(peers, name), label, lan)
+
+
+def _write_peer(path, label, lan):
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             seen = re.search(r"^platform = ['\"]\w", f.read(), re.M)

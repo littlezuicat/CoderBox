@@ -42,9 +42,10 @@ class PrefsTest(unittest.TestCase):
     def test_prefs(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
-        for lan, want in ((True, "'60'"), (False, "'30'")):
-            V.write_prefs(d, "127.0.0.1:5000" if lan else "123456789/r", "实验'室", lan)
-            with open(os.path.join(d, "peers", "127.0.0.1_5000.toml" if lan else "123456789.toml"), encoding="utf-8") as f:
+        for name, target, lan, want in (("base64_MTI3LjAuMC4xOjUwMDA=", "127.0.0.1:5000", True, "'60'"), ("127.0.10.2", "127.0.10.2", True, "'60'"),
+                                        ("123456789", "123456789/r", False, "'30'"), ("base64_MTIzNDU2Nzg5L3I=", "123456789/r", False, "'30'")):
+            V.write_prefs(d, target, "实验'室", lan)
+            with open(os.path.join(d, "peers", name + ".toml"), encoding="utf-8") as f:
                 t = f.read()
             self.assertIn("custom-fps = " + want, t)
             self.assertIn("platform = 'Linux'", t)                            # 缺了会被客户端当成无效记录删掉

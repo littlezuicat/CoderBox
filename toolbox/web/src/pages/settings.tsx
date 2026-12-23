@@ -1,28 +1,33 @@
+import AddRounded from '@mui/icons-material/AddRounded'
 import BugReportOutlined from '@mui/icons-material/BugReportOutlined'
 import CheckRounded from '@mui/icons-material/CheckRounded'
-import ChevronRightRounded from '@mui/icons-material/ChevronRightRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
-import CodeOutlined from '@mui/icons-material/CodeOutlined'
+import ContrastRounded from '@mui/icons-material/ContrastRounded'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import FolderOutlined from '@mui/icons-material/FolderOutlined'
 import PaletteOutlined from '@mui/icons-material/PaletteOutlined'
 import PersonOutline from '@mui/icons-material/PersonOutline'
 import PhotoCameraOutlined from '@mui/icons-material/PhotoCameraOutlined'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
-import { alpha, Avatar, Box, Button, ButtonBase, CircularProgress, Dialog, IconButton, InputAdornment, TextField, Tooltip, Typography } from '@mui/material'
+import RemoveRounded from '@mui/icons-material/RemoveRounded'
+import SaveOutlined from '@mui/icons-material/SaveOutlined'
+import TextFieldsRounded from '@mui/icons-material/TextFieldsRounded'
+import { alpha, Avatar, Box, Button, ButtonBase, CircularProgress, Dialog, IconButton, InputAdornment, MenuItem, Select, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useState, type ReactNode } from 'react'
 
 import { api, emitLocal } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { Switch } from '../components/base-switch'
 import { AskDialog, rounded, Segment } from '../components/common'
-import { EditorSettingsDialog } from '../components/editor-settings'
 import { useMorph } from '../components/morph'
 import { useEvent } from '../hooks'
-import { getPrefs } from '../ide/editor-prefs'
+import { codeFonts, type EditorPrefs, getPrefs, setPref } from '../ide/editor-prefs'
 
 const MONO = 'Consolas, Menlo, Monaco, monospace'
 const card = { borderRadius: 3, bgcolor: (th: any) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff') }
+const soft = { ...rounded, px: 1.6, minWidth: 0, whiteSpace: 'nowrap', bgcolor: 'action.hover', '&:hover': { bgcolor: 'action.selected' } }
+// 一组选项：一张卡，行之间细线隔开
+const group = { ...card, px: 1.2, py: 0.4, '& > * + *': { borderTop: '1px solid', borderColor: 'divider' } }
 
 // 编辑码境账号：头像 / 用户名 / 个性签名 / 邮箱（邮箱要发验证码确认）。改过的那一项右边才出现按钮
 function AccountEdit({ open, onClose, onChanged }: { open: boolean; onClose: () => void; onChanged: () => void }) {
@@ -88,7 +93,7 @@ function AccountEdit({ open, onClose, onChanged }: { open: boolean; onClose: () 
   )
 }
 
-// 页面最上面的大卡：头像和名字、设备 ID、登录
+// 左边一栏：头像和名字、设备 ID、登录
 function Account() {
   const [st, setSt] = useState<any>(null)
   const [wait, setWait] = useState<null | { code: string }>(null)
@@ -120,27 +125,27 @@ function Account() {
   const unbind = async () => { setAskOut(false); await api.account_unbind(); emitLocal('account:event', { state: 'ok', status: { bound: false } }) }
 
   const view = !st ? 'load' : st.bound ? 'in' : wait ? 'wait' : 'out'
-  const line = view === 'in' ? [st.username && st.username !== st.name && `@${st.username}`, email?.has && `${email.masked}${email.ok ? '' : '（未验证）'}`].filter(Boolean).join(' · ')
-    : view === 'wait' ? '在网页上核对授权码' : view === 'out' ? (st.expired ? '登录已过期' : '登录后会同步主机和密码') : ''
+  const lines: string[] = view === 'in' ? [st.username && st.username !== st.name && `@${st.username}`, email?.has && `${email.masked}${email.ok ? '' : '（未验证）'}`].filter(Boolean)
+    : view === 'wait' ? ['在网页上核对授权码'] : view === 'out' ? [st.expired ? '登录已过期' : '登录后会同步主机和密码'] : []
   return (
-    <Box sx={{ ...card, px: 2.6, py: 2.4 }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, minHeight: 64 }}>
-        {view === 'in' ? <Avatar src={st.avatar || undefined} sx={{ width: 64, height: 64, bgcolor: 'primary.main', fontWeight: 700, fontSize: 26 }}>{(st.name || '码')[0]}</Avatar>
-          : <Box sx={(th) => ({ width: 64, height: 64, borderRadius: '50%', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(th.palette.primary.main, 0.12) })}>{view === 'wait' ? <CircularProgress size={26} /> : <PersonOutline sx={{ fontSize: 32 }} />}</Box>}
-        <Box key={view} className="mj-fade" sx={{ flex: 1, minWidth: 0 }}>
-          <Typography noWrap sx={view === 'wait' ? { fontFamily: MONO, fontWeight: 700, fontSize: 28, letterSpacing: 2, lineHeight: 1.25, userSelect: 'text' } : { fontSize: 22, fontWeight: 700, lineHeight: 1.35 }}>
-            {view === 'in' ? (st.offline ? '账号暂离线' : st.name) : view === 'wait' ? wait!.code : view === 'out' ? '还没登录' : ''}
-          </Typography>
-          <Typography noWrap sx={{ fontSize: 13, color: err ? 'error.main' : st?.expired ? 'warning.main' : 'text.secondary', userSelect: 'text' }}>{err || line}</Typography>
-        </Box>
-        {view === 'in' && <>
-          {!st.offline && <Button variant="outlined" sx={{ ...rounded, px: 2.2, py: 0.8 }} onClick={() => setEdit(true)}>编辑</Button>}
-          <Button variant="outlined" color="inherit" sx={{ ...rounded, px: 2.2, py: 0.8, color: 'text.secondary', borderColor: 'divider' }} onClick={() => setAskOut(true)}>退出登录</Button>
-        </>}
-        {view === 'wait' && <Button variant="outlined" color="inherit" sx={{ ...rounded, px: 2.6, py: 0.9 }} onClick={cancel}>取消</Button>}
-        {view === 'out' && <Button variant="contained" disabled={busy} sx={{ ...rounded, px: 2.8, py: 0.9 }} onClick={login}>登录码境账号</Button>}
+    <Box sx={{ ...card, display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', px: 2, pt: 3.2, pb: 2, minWidth: 0 }}>
+      {view === 'in' ? <Avatar src={st.avatar || undefined} sx={{ width: 84, height: 84, bgcolor: 'primary.main', fontWeight: 700, fontSize: 32 }}>{(st.name || '码')[0]}</Avatar>
+        : <Box sx={(th) => ({ width: 84, height: 84, borderRadius: '50%', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(th.palette.primary.main, 0.12) })}>{view === 'wait' ? <CircularProgress size={28} /> : <PersonOutline sx={{ fontSize: 40 }} />}</Box>}
+      <Box key={view} className="mj-fade" sx={{ mt: 1.4, width: '100%', minWidth: 0 }}>
+        <Typography noWrap sx={view === 'wait' ? { fontFamily: MONO, fontWeight: 700, fontSize: 23, letterSpacing: 1, lineHeight: 1.4, userSelect: 'text' } : { fontSize: 20, fontWeight: 700, lineHeight: 1.4 }}>
+          {view === 'in' ? (st.offline ? '账号暂离线' : st.name) : view === 'wait' ? wait!.code : view === 'out' ? '还没登录' : ''}
+        </Typography>
+        {err ? <Typography sx={{ fontSize: 12.5, color: 'error.main', userSelect: 'text' }}>{err}</Typography>
+          : lines.map((t) => <Typography key={t} noWrap title={t} sx={{ fontSize: 12.5, color: st?.expired ? 'warning.main' : 'text.secondary', userSelect: 'text' }}>{t}</Typography>)}
       </Box>
       <DeviceId />
+      <Box sx={{ flex: 1, minHeight: 16 }} />
+      <Box sx={{ display: 'flex', gap: 1, width: '100%', '& > *': { flex: 1 } }}>
+        {view === 'in' && !st.offline && <Button color="inherit" sx={soft} onClick={() => setEdit(true)}>编辑</Button>}
+        {view === 'in' && <Button color="inherit" sx={{ ...soft, color: 'text.secondary' }} onClick={() => setAskOut(true)}>退出登录</Button>}
+        {view === 'wait' && <Button color="inherit" sx={soft} onClick={cancel}>取消</Button>}
+        {view === 'out' && <Button variant="contained" disableElevation disabled={busy} sx={{ ...rounded, py: 0.8 }} onClick={login}>登录码境账号</Button>}
+      </Box>
       <AccountEdit open={edit} onClose={() => setEdit(false)} onChanged={() => { api.account_status().then((status: any) => emitLocal('account:event', { state: 'ok', status })); loadEmail() }} />
       <AskDialog open={askOut} onClose={() => setAskOut(false)} title="退出码境账号？" text="这台电脑不再同步主机和密码，已有的主机会留着。" ok="退出登录" okColor="error" onOk={unbind} />
     </Box>
@@ -156,25 +161,60 @@ function DeviceId() {
   const copy = () => { navigator.clipboard?.writeText(id); setCopied(true); setTimeout(() => setCopied(false), 1500) }
   const groups = /^\d{9}$/.test(id) ? id.match(/\d{3}/g)! : [id || '—']
   return (
-    <Box sx={(th) => ({ display: 'flex', alignItems: 'center', gap: 1.6, mt: 2.2, pl: 2, pr: 1.2, height: 54, borderRadius: 2.5, bgcolor: alpha(th.palette.text.primary, th.palette.mode === 'dark' ? 0.06 : 0.04) })}>
-      <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.secondary' }}>码境设备 ID</Typography>
-      <Typography sx={{ flex: 1, whiteSpace: 'nowrap', fontFamily: MONO, fontWeight: 700, fontSize: 23, userSelect: 'all' }}>{groups.map((g, i) => <Box key={i} component="span" sx={{ ml: i ? '.38em' : 0 }}>{g}</Box>)}</Typography>
-      <Tooltip title={copied ? '已复制' : '复制码境设备 ID'}><span><IconButton disabled={!id} onClick={copy} sx={{ color: copied ? 'success.main' : 'text.secondary' }}>{copied ? <CheckRounded className="mj-fade" sx={{ fontSize: 20 }} /> : <ContentCopyOutlined sx={{ fontSize: 19 }} />}</IconButton></span></Tooltip>
-    </Box>
+    <Tooltip title={copied ? '已复制' : '复制'}>
+      <ButtonBase disabled={!id} onClick={copy} aria-label="复制码境设备 ID"
+        sx={(th) => ({ display: 'block', width: '100%', mt: 2.2, py: 1.1, borderRadius: 2.5, fontFamily: 'inherit', bgcolor: alpha(th.palette.text.primary, th.palette.mode === 'dark' ? 0.06 : 0.04), '&:hover': { bgcolor: alpha(th.palette.text.primary, th.palette.mode === 'dark' ? 0.1 : 0.07) } })}>
+        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.6, fontSize: 12, fontWeight: 600, color: copied ? 'success.main' : 'text.secondary' }}>
+          码境设备 ID{copied ? <CheckRounded sx={{ fontSize: 14 }} /> : <ContentCopyOutlined sx={{ fontSize: 13 }} />}
+        </Box>
+        <Typography sx={{ mt: 0.2, whiteSpace: 'nowrap', fontFamily: MONO, fontWeight: 700, fontSize: 20 }}>{groups.map((g, i) => <Box key={i} component="span" sx={{ ml: i ? '.38em' : 0 }}>{g}</Box>)}</Typography>
+      </ButtonBase>
+    </Tooltip>
   )
 }
 
 /** 一行一项：图标、名称（下面可以有一行当前值或报错）、右边是控件。 */
-function Item({ icon, label, sub, bad, children, onClick }: { icon: ReactNode; label: string; sub?: ReactNode; bad?: boolean; children?: ReactNode; onClick?: () => void }) {
+function Item({ icon, label, sub, bad, children }: { icon: ReactNode; label: string; sub?: ReactNode; bad?: boolean; children?: ReactNode }) {
   return (
-    <Box {...(onClick ? { role: 'button', tabIndex: 0, onClick, onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick() } } } : {})}
-      sx={{ display: 'flex', alignItems: 'center', gap: 1.6, px: 1.4, py: 1, minHeight: 60, boxSizing: 'border-box', borderRadius: 2, cursor: onClick ? 'pointer' : 'default', ...(onClick ? { '&:hover, &:focus-visible': { bgcolor: 'action.hover' } } : {}) }}>
-      <Box sx={{ display: 'flex', color: 'text.secondary', '& svg': { fontSize: 22 } }}>{icon}</Box>
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.4, px: 1, minHeight: 50, boxSizing: 'border-box' }}>
+      <Box sx={{ display: 'flex', color: 'text.secondary', '& svg': { fontSize: 20 } }}>{icon}</Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography sx={{ fontSize: 14.5, fontWeight: 600 }}>{label}</Typography>
-        {sub && <Typography noWrap title={typeof sub === 'string' ? sub : undefined} sx={{ fontSize: 12.5, color: bad ? 'error.main' : 'text.secondary', userSelect: 'text' }}>{sub}</Typography>}
+        <Typography noWrap sx={{ fontSize: 14, fontWeight: 600 }}>{label}</Typography>
+        {sub && <Typography noWrap title={typeof sub === 'string' ? sub : undefined} sx={{ fontSize: 12, lineHeight: 1.35, color: bad ? 'error.main' : 'text.secondary', userSelect: 'text' }}>{sub}</Typography>}
       </Box>
       {children}
+    </Box>
+  )
+}
+
+function Stepper({ value, min, max, onChange }: { value: number; min: number; max: number; onChange: (v: number) => void }) {
+  return (
+    <Box sx={{ display: 'inline-flex', alignItems: 'center', border: 1, borderColor: 'divider', borderRadius: 2 }}>
+      <IconButton size="small" aria-label="减小" disabled={value <= min} onClick={() => onChange(value - 1)}><RemoveRounded fontSize="small" /></IconButton>
+      <Typography sx={{ minWidth: 34, textAlign: 'center', fontWeight: 600, fontSize: 13.5, fontVariantNumeric: 'tabular-nums' }}>{value}</Typography>
+      <IconButton size="small" aria-label="增大" disabled={value >= max} onClick={() => onChange(value + 1)}><AddRounded fontSize="small" /></IconButton>
+    </Box>
+  )
+}
+
+/** 编辑器：改一项，开着的文件马上跟着变 */
+function EditorItems() {
+  const [p, setP] = useState<EditorPrefs>(getPrefs())
+  const [fonts] = useState(codeFonts)
+  useEvent('editor:prefs', () => setP(getPrefs()))
+  const list = p.fontFamily && !fonts.includes(p.fontFamily) ? [p.fontFamily, ...fonts] : fonts
+  return (
+    <Box sx={group}>
+      <Item icon={<PaletteOutlined />} label="代码配色"><Segment value={['light', 'dark', 'auto'].indexOf(p.theme)} options={['浅色', '深色', '跟随']} onChange={(i) => setPref('theme', (['light', 'dark', 'auto'] as const)[i])} /></Item>
+      <Item icon={<TextFieldsRounded />} label="字体">
+        <Select size="small" value={p.fontFamily} displayEmpty onChange={(e) => setPref('fontFamily', e.target.value)} inputProps={{ 'aria-label': '字体' }}
+          sx={{ width: 150, height: 33, borderRadius: 2, fontSize: 13, textAlign: 'left', '& fieldset': { borderColor: 'divider' } }}>
+          <MenuItem value="" dense>默认</MenuItem>
+          {list.map((f) => <MenuItem key={f} value={f} dense sx={{ fontFamily: `"${f}"` }}>{f}</MenuItem>)}
+        </Select>
+        <Stepper value={p.fontSize} min={10} max={30} onChange={(v) => setPref('fontSize', v)} />
+      </Item>
+      <Item icon={<SaveOutlined />} label="自动保存"><Switch checked={p.autoSave} slotProps={{ input: { 'aria-label': '自动保存' } }} onChange={(e) => setPref('autoSave', e.target.checked)} /></Item>
     </Box>
   )
 }
@@ -184,9 +224,9 @@ function DownloadItem() {
   useEffect(() => { api.download_dir_info().then(setD) }, [])
   return (
     <Item icon={<FolderOutlined />} label="文件保存位置" sub={d?.path}>
-      {d?.custom && <Button size="small" color="inherit" sx={{ ...rounded, color: 'text.secondary' }} onClick={async () => setD(await api.download_dir_reset())}>恢复默认</Button>}
-      <Button size="small" variant="outlined" sx={rounded} onClick={() => d && api.open_path(d.path)}>打开</Button>
-      <Button size="small" variant="outlined" sx={rounded} onClick={async () => setD(await api.download_dir_pick())}>更改</Button>
+      {d?.custom && <Button size="small" color="inherit" sx={{ ...soft, color: 'text.secondary' }} onClick={async () => setD(await api.download_dir_reset())}>恢复默认</Button>}
+      <Button size="small" color="inherit" sx={soft} onClick={() => d && api.open_path(d.path)}>打开</Button>
+      <Button size="small" color="inherit" sx={soft} onClick={async () => setD(await api.download_dir_pick())}>更改</Button>
     </Item>
   )
 }
@@ -215,8 +255,8 @@ function LogItem() {
   }
   return (
     <Item icon={<BugReportOutlined />} label="日志" sub={msg?.t} bad={msg ? !msg.ok : false}>
-      <Button size="small" variant="outlined" sx={rounded} onClick={() => api.log_open()}>打开位置</Button>
-      <Button size="small" variant="outlined" sx={rounded} disabled={uploading || !d?.size} onClick={upload}>{uploading ? '上传中…' : '上传'}</Button>
+      <Button size="small" color="inherit" sx={soft} onClick={() => api.log_open()}>打开位置</Button>
+      <Button size="small" color="inherit" sx={soft} disabled={uploading || !d?.size} onClick={upload}>{uploading ? '上传中…' : '上传'}</Button>
       <Switch checked={!!d && d.level !== 'off'} disabled={!d || changing} slotProps={{ input: { 'aria-label': '开启调试日志' } }} onChange={(_, enabled) => setEnabled(enabled)} />
     </Item>
   )
@@ -226,7 +266,6 @@ export default function SettingsPage({ pref, setPref }: { pref: 'light' | 'dark'
   const [autoSt, setAutoSt] = useState<{ enabled: boolean; supported: boolean }>({ enabled: false, supported: true })
   const [autoBusy, setAutoBusy] = useState(false)
   const [autoErr, setAutoErr] = useState('')
-  const [edOpen, setEdOpen] = useState(false)             // 编辑器设置（二级窗口）
   useEffect(() => {
     api.autostart_get().then((r: any) => { if (r) setAutoSt({ enabled: !!r.enabled, supported: !!r.supported }) }).catch(() => { /* */ })
   }, [])
@@ -237,23 +276,24 @@ export default function SettingsPage({ pref, setPref }: { pref: 'light' | 'dark'
     if (r?.ok) setAutoSt({ enabled: !!r.enabled, supported: !!r.supported })
     else setAutoErr(r?.error || '设置开机自启失败')
   }
-  const p = getPrefs()
   return (
     <BasePage title="设置">
-      <Account />
-      <Box sx={{ ...card, mt: 1.5, px: 1.2, py: 0.6, '& > * + *': { position: 'relative', '&::before': { content: '""', position: 'absolute', left: 14, right: 14, top: 0, borderTop: '1px solid', borderColor: 'divider' } } }}>
-        <Item icon={<PaletteOutlined />} label="主题"><Segment value={pref === 'dark' ? 1 : pref === 'system' ? 2 : 0} options={['浅色', '深色', '系统']} onChange={(i) => setPref(i === 1 ? 'dark' : i === 2 ? 'system' : 'light')} /></Item>
-        <Item icon={<PowerSettingsNewRounded />} label="开机自启" sub={autoErr} bad>
-          <Switch checked={autoSt.enabled} disabled={autoBusy || !autoSt.supported} slotProps={{ input: { 'aria-label': '开机自启' } }} onChange={toggleAutostart} />
-        </Item>
-        <Item icon={<CodeOutlined />} label="编辑器" onClick={() => setEdOpen(true)}>
-          <Typography sx={{ fontSize: 13.5, color: 'text.secondary' }}>{p.fontSize}px · {p.autoSave ? '自动保存' : '手动保存'}</Typography>
-          <ChevronRightRounded sx={{ fontSize: 22, color: 'text.secondary' }} />
-        </Item>
-        <DownloadItem />
-        <LogItem />
+      <Box sx={{ display: 'grid', gridTemplateColumns: '208px minmax(0, 1fr)', gap: 1.5 }}>
+        <Account />
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, minWidth: 0 }}>
+          <Box sx={group}>
+            <Item icon={<ContrastRounded />} label="界面主题"><Segment value={pref === 'dark' ? 1 : pref === 'system' ? 2 : 0} options={['浅色', '深色', '系统']} onChange={(i) => setPref(i === 1 ? 'dark' : i === 2 ? 'system' : 'light')} /></Item>
+            <Item icon={<PowerSettingsNewRounded />} label="开机自启" sub={autoErr} bad>
+              <Switch checked={autoSt.enabled} disabled={autoBusy || !autoSt.supported} slotProps={{ input: { 'aria-label': '开机自启' } }} onChange={toggleAutostart} />
+            </Item>
+          </Box>
+          <EditorItems />
+          <Box sx={group}>
+            <DownloadItem />
+            <LogItem />
+          </Box>
+        </Box>
       </Box>
-      <EditorSettingsDialog open={edOpen} onClose={() => setEdOpen(false)} />
     </BasePage>
   )
 }

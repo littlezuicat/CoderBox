@@ -408,7 +408,7 @@ export default function App() {
       </Paper>
       {!windowsPreview && <>
         <ToolsDialog open={panel === 'tools'} onClose={closePanel} />
-        <PanelDialog open={panel === 'settings'} onClose={closePanel} label="设置" width={680} height={620} head={<Typography sx={{ fontSize: 17, fontWeight: 700 }}>设置</Typography>}>
+        <PanelDialog open={panel === 'settings'} onClose={closePanel} label="设置" width={720} height={478} head={<Typography sx={{ fontSize: 17, fontWeight: 700 }}>设置</Typography>}>
           <ErrorBoundary name="设置"><Settings pref={pref} setPref={changePref} version={version} /></ErrorBoundary>
         </PanelDialog>
       </>}

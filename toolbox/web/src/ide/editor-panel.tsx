@@ -19,7 +19,7 @@ import { curEnv, EnvList, envLabel, loadEnv, useEnv } from './env'
 import { StatStrip, type SysInfo } from '../components/sysinfo-bar'
 import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
-import { getPrefs, monacoOptions, monacoTheme } from './editor-prefs'
+import { getPrefs, monacoOptions, monacoTheme, SAVE_DELAY } from './editor-prefs'
 import { getCached, isCacheable, isFresh, putCached, readRemote } from './file-cache'
 import { installPython, setJumpHandler, warmPython } from './pysem-monaco'
 import { CsvView, freePreview, isCsv, isMarkdown, type Loaded, loadPreview, MdView, PreviewView, type PKind, previewKind } from './preview'
@@ -168,7 +168,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   }
   const toUtf8 = (path: string) => { const f = files.current.get(path); if (f) { f.enc = 'utf-8'; saveFile(path) } }
   // 等用户选怎么处理冲突时，自动保存先停下，不然每敲几个字就又弹一次
-  const autoSave = (path: string) => { const f = files.current.get(path); if (!f || f.saveAsk) return; window.clearTimeout(f.timer); const p = getPrefs(); if (!p.autoSave) return; f.timer = window.setTimeout(() => saveFile(path), Math.max(300, p.saveDelay * 1000)) }
+  const autoSave = (path: string) => { const f = files.current.get(path); if (!f || f.saveAsk) return; window.clearTimeout(f.timer); const p = getPrefs(); if (!p.autoSave) return; f.timer = window.setTimeout(() => saveFile(path), SAVE_DELAY * 1000) }
   const save = () => saveFile(curRef.current)
   // 运行 Python：先存盘，再问后端要命令（用哪个解释器、在哪个目录跑），送进下面的终端
   const [running, setRunning] = useState(false)
@@ -224,7 +224,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
     return () => { e.dispose(); files.current.forEach((f) => { f.model?.dispose(); freePreview(f.pv) }); files.current.clear() }
   }, [])
   // 设置里改了编辑器选项（字体、字号、主题…）：已经打开的编辑器立刻刷新
-  const applyPrefs = () => { const p = getPrefs(compact); box.current?.style.setProperty('--mj-grip', String(p.minimapGrip)); ed.current?.updateOptions(monacoOptions(p, compact)); monaco.editor.setTheme(monacoTheme(p.theme, dark)); files.current.forEach((f) => f.model?.updateOptions({ tabSize: p.tabSize })) }
+  const applyPrefs = () => { const p = getPrefs(compact); ed.current?.updateOptions(monacoOptions(p, compact)); monaco.editor.setTheme(monacoTheme(p.theme, dark)) }
   useEvent('editor:prefs', applyPrefs)
   useEffect(applyPrefs, [dark])
 
@@ -259,7 +259,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
     }
     const build = (text: string, encoding: string, rev?: string) => {
       const model = monaco.editor.createModel(text, langOf(path), monaco.Uri.parse(`remote://${alias}${path}`))
-      model.updateOptions({ tabSize: getPrefs().tabSize })
+      model.updateOptions({ tabSize: 4 })
       const f: F = { model, kind: 'text', enc: encoding, saved: model.getAlternativeVersionId(), loadId: lid, rev }
       model.onDidChangeContent(() => { if (files.current.get(path)?.applying) return; syncTabs(); autoSave(path) })
       files.current.set(path, f)

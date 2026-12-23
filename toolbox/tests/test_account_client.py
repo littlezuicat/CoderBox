@@ -21,6 +21,9 @@ class Client(T.Base):
         super().setUp()
         self.box, self.dropped = tempfile.TemporaryDirectory(), []
         self.addCleanup(self.box.cleanup)
+        p = mock.patch("majing.core.sshhosts.unbind_relay_key")      # 退出登录会通知中转：不拦住就会真的连线上，把本机公钥解绑（2026-12-23 出过）
+        p.start()
+        self.addCleanup(p.stop)
         for name, val in (("API", self.url), ("_path", lambda: os.path.join(self.box.name, "account.bin")), ("_drop_cl", self.dropped.append),
                           ("_me", lambda: {"device": "pc", "device_id": "d1", "name": "快乐的土豆"}), ("guest_name", lambda: "快乐的土豆")):
             p = mock.patch.object(ac, name, val)

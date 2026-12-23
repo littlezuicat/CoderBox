@@ -213,10 +213,10 @@ def fetch(url, data=None, headers=None, timeout=15, limit_bytes=1_500_000):
 
 
 # ---------------------------------------------------------------- 账号
-def free_uname(c, want=""):
-    """给自动建的账号找一个没人用的用户名：想要的那个能用就用它，不行加数字，再不行随机。"""
+def free_uname(c, want="", known=False):
+    """给自动建的账号找一个没人用的用户名：想要的那个能用就用它，不行加数字，再不行随机。known：码境上已经在用的名字，保留名单不拦（zuicat 本人就叫这个）。"""
     want = str(want or "")
-    if UNAME_OLD.fullmatch(want) and want.lower() not in RESERVED:
+    if UNAME_OLD.fullmatch(want) and (known or want.lower() not in RESERVED):
         for u in [want] + ["%s%d" % (want[:29], i) for i in range(2, 30)]:
             if not c.execute("SELECT 1 FROM accounts WHERE uname=?", (u.lower(),)).fetchone():
                 return u, u != want
@@ -226,14 +226,14 @@ def free_uname(c, want=""):
             return u, True
 
 
-def create(c, uname="", name="", aid="", avatar="", pw="", exact=False):
+def create(c, uname="", name="", aid="", avatar="", pw="", exact=False, known=False):
     now = int(time.time())
     if exact:
         if c.execute("SELECT 1 FROM accounts WHERE uname=?", (uname.lower(),)).fetchone():
             raise Bad("这个用户名已经有人用了。", "taken", 409)
         auto = False
     else:
-        uname, auto = free_uname(c, uname)
+        uname, auto = free_uname(c, uname, known)
     if not aid or c.execute("SELECT 1 FROM accounts WHERE id=?", (aid,)).fetchone():
         aid = "tb" + secrets.token_hex(8)
     c.execute("INSERT INTO accounts(id,username,uname,uname_auto,uname_at,name,avatar,pw,created) VALUES(?,?,?,?,0,?,?,?,?)",
@@ -335,7 +335,7 @@ def cl_account(c, u):
     acct = owner(c, "coderland", u["id"])
     if acct:
         return acct, False
-    acct = create(c, u["username"], u["name"], aid=u["id"], avatar=u["avatar"])
+    acct = create(c, u["username"], u["name"], aid=u["id"], avatar=u["avatar"], known=True)
     link(c, acct, "coderland", u["id"], u["username"] or u["name"])
     log("码境用户转成工具箱账号", acct)
     return acct, True

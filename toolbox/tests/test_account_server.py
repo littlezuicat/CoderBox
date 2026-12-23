@@ -193,6 +193,10 @@ class Coderland(Base):
         self.assertEqual(self.call("/api/auth/me", cookie="legacy-token-nobody-9")[0], 401)
         self.assertEqual(self.call("/me", tok=self.ALICE)[0], 401)
 
+    def test_reserved_name_kept_for_coderland_user(self):
+        with mock.patch.dict(CL[self.BOB], username="zuicat"):
+            self.assertEqual(self.good("/api/auth/me", cookie=self.BOB)["user"]["username"], "zuicat")
+
     def test_contact_conflict_is_skipped(self):
         self.good("/coderland", {"token": self.ALICE})
         self.assertEqual(self.good("/coderland", {"token": self.BOB})["skipped"], ["phone"])

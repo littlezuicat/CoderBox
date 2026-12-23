@@ -3774,6 +3774,8 @@ class Api:
         self._update_pending = info
         return True
 
+    QUIT_WAIT = 12
+
     def _update_restart(self):
         while True:                                   # 本机有任务在跑就等做完；别人连着（被控）不等，重启后对方会自动重连
             busy = self.busy_text(share=False)
@@ -3788,7 +3790,11 @@ class Api:
             ulog.exception("更新后重启失败")
             self._inst("err", "新版已就位，下次启动生效")
             return
-        self._shutdown()
+        t = threading.Thread(target=self._shutdown, daemon=True)
+        t.start()
+        t.join(self.QUIT_WAIT)                        # 收尾有一步卡住也要退：新程序最多等旧的 20 秒，两个一起开着会互相抢共享和远控
+        if t.is_alive():
+            ulog.warning("更新后重启：收尾超过 %d 秒，直接退出", self.QUIT_WAIT)
         from majing import tray
         tray.remove()                                 # os._exit 不走清理，托盘图标要先摘掉，不然会残留到鼠标扫过
         os._exit(0)

@@ -57,6 +57,9 @@ def diagnose(home, env, exe):
             continue
         print("---- 崩溃报告 " + f)
         print(open(f, errors="replace").read()[:5000])
+    subprocess.run(["screencapture", "-x", os.path.join(ROOT, "stage", "e2e-1.png")])
+    r = subprocess.run(["log", "show", "--last", "2m", "--style", "compact", "--predicate", '(process == "MajingToolbox" OR process CONTAINS "WebKit") AND (messageType == error OR messageType == fault)'], capture_output=True, text=True)
+    print("---- 系统日志\n" + "\n".join(x[:260] for x in r.stdout.splitlines()[-60:]))
     for p, _ in now:
         os.kill(p, signal.SIGKILL)
     for extra in ([], ["--after-update=999999"]):
@@ -70,13 +73,15 @@ def diagnose(home, env, exe):
         time.sleep(12)
         print("直接启动 %s：退出码 %s，加载成功 %s\n%s" % (extra, c.poll(), glob.glob(home + "/.local/share/MajingToolbox/payload/*/.verified"),
                                                 open(log, errors="replace").read()[-3000:]), flush=True)
+        subprocess.run(["screencapture", "-x", os.path.join(ROOT, "stage", "e2e-%d.png" % (2 + len(extra)))])
         c.kill()
 
 
 def run(exe):
     live = json.load(urllib.request.urlopen(urllib.request.Request(FEED, headers={"User-Agent": "MajingToolbox-e2e"}), timeout=20))
     want = live["version"]
-    home = tempfile.mkdtemp(prefix="mj-e2e-")
+    mac_ci = sys.platform == "darwin" and os.environ.get("CI")
+    home = os.path.expanduser("~") if mac_ci else tempfile.mkdtemp(prefix="mj-e2e-")      # Mac 的网页组件换了 HOME 会不正常；GitHub 的机器用完就销毁，用真的
     store = os.path.join(home, ".local", "share", "MajingToolbox", "payload")
     env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
     env["HOME"] = home
@@ -107,7 +112,7 @@ def run(exe):
         except OSError:
             pass
     if not ok:
-        for p in [out.name] + glob.glob(home + "/**/*.log", recursive=True):
+        for p in [out.name] + glob.glob(home + "/.config/MajingToolbox/*.log") + glob.glob(home + "/MajingToolbox/*.log"):
             print("---- " + p)
             print(open(p, encoding="utf-8", errors="replace").read()[-6000:])
     print("自动更新实测：" + ("通过" if ok else "没通过"))

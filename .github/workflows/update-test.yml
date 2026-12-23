@@ -37,6 +37,12 @@ jobs:
           bash toolbox/tools/build_mac.sh > build.log 2>&1 || { tail -60 build.log; exit 1; }
       - name: 自动更新
         run: python3 toolbox/tools/e2e_update.py run toolbox/dist/MajingToolbox.app/Contents/MacOS/MajingToolbox
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens-${{ matrix.runner }}
+          path: toolbox/stage/e2e-*.png
+          if-no-files-found: ignore
 
   linux:
     name: Linux (x86_64)

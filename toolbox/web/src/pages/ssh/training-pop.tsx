@@ -4,7 +4,7 @@ import { Box, Button, LinearProgress, Typography } from '@mui/material'
 import { useEffect } from 'react'
 
 import { api } from '../../bridge'
-import { fmtDur, stale, trainRuns, type Sample, type TrainRun } from '../../components/gpu-board'
+import { endClock, fmtDur, stale, trainRuns, type Sample, type TrainRun } from '../../components/gpu-board'
 
 const pct = (f: number) => `${Math.floor(f * 1000) / 10}%`
 
@@ -32,9 +32,7 @@ function left(r: TrainRun, now: number) {
   if (r.fraction === null) return '认不出进度'
   if (r.fraction >= 1) return '收尾中'
   if (r.eta === null || r.eta < now) return '正在估算结束时间'
-  const end = new Date(r.eta * 1000), days = Math.round((new Date(end).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000)
-  const hm = end.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
-  return `剩 ${r.eta - now < 60 ? '不到 1 分' : fmtDur(r.eta - now)} · ${days === 0 ? '今天' : days === 1 ? '明天' : `${end.getMonth() + 1} 月 ${end.getDate()} 日`} ${hm} 结束`
+  return `剩 ${r.eta - now < 60 ? '不到 1 分' : fmtDur(r.eta - now)} · ${endClock(r.eta)} 结束`
 }
 
 export function TrainingPop({ alias, sample, onLog, onCurve }: { alias: string; sample?: Sample; onLog: (r: TrainRun) => void; onCurve: (r: TrainRun) => void }) {
@@ -63,13 +61,14 @@ export function TrainingPop({ alias, sample, onLog, onCurve }: { alias: string; 
         )
         const percent = <Box sx={{ minWidth: 34, textAlign: 'right', fontSize: 13, fontWeight: 600 }}>{r.fraction === null ? '—' : pct(r.fraction)}</Box>
         const bar = <LinearProgress aria-label={`${r.run || r.name} 的进度`} variant="determinate" value={(r.fraction ?? 0) * 100} sx={{ mt: '5px', height: 4, borderRadius: 2, '& .MuiLinearProgress-bar': { borderRadius: 2 } }} />
-        // 一个任务连跑几组：正在跑的那组有进度，没跑的只列名字、进度条留空，都不估时间
+        // 一个任务连跑几组：正在跑的那组有进度，没跑的只列名字、进度条留空。结束时间说的是当前这组，没跑的不估
         if (r.run) return (
           <Box key={r.key} sx={{ fontVariantNumeric: 'tabular-nums' }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, height: 20 }}>{head}<Box sx={{ display: 'flex', flexShrink: 0 }}>{links}</Box></Box>
             <Box sx={{ mt: '5px' }}>
               <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}><Box title={r.run} sx={{ flex: 1, minWidth: 0, fontSize: 12, ...cut }}>{r.run}</Box>{percent}</Box>
               {bar}
+              <Box sx={{ mt: '4px', fontSize: 12, color: 'text.secondary', ...cut }}>{left(r, now).replace(/^剩/, '本组剩')}</Box>
             </Box>
             {r.pending.length > 0 && (
               <Box role="list" aria-label="还没跑的" sx={{ mt: 1, mr: '-12px', pr: '2px', scrollbarGutter: 'stable', display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 250, overflowY: 'auto' }}>

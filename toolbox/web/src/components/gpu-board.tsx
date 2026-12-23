@@ -15,7 +15,7 @@ type Training = {
   name: string
   fraction: number | null
   eta: number | null
-  run?: string        // 一个任务连跑几组实验时，正在跑的那组的名字（进度只算这组，没有结束时间）
+  run?: string        // 一个任务连跑几组实验时，正在跑的那组的名字（进度和结束时间都只算这组）
   pending?: string[]  // 同一个任务里还没跑的组
   pid?: number
   log?: string
@@ -80,11 +80,17 @@ export function useGpu(watch: boolean) {
 
 function trainingEta(eta: number, now: number) {
   const remaining = eta - now
-  if (remaining < 60) return '预计 1m 内结束'
+  if (remaining < 60) return '不到 1m · 马上结束'
   const duration = remaining < 3600
     ? Math.floor(remaining / 60) + 'm'
     : Math.round(remaining / 360) / 10 + 'h'
-  return '预计 ' + duration + ' 后结束'
+  return '剩 ' + duration + ' · ' + endClock(eta) + ' 结束'
+}
+/** 几点结束：今天只写时间，明天、更晚的带上日子 */
+export function endClock(eta: number) {
+  const end = new Date(eta * 1000), days = Math.round((new Date(end).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000)
+  const hm = end.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  return days === 0 ? hm : `${days === 1 ? '明天' : `${end.getMonth() + 1}月${end.getDate()}日`} ${hm}`
 }
 
 const flameTip = keyframes({
@@ -128,10 +134,10 @@ function TrainingLine({ gpu, training, now, isStale }: { gpu: Gpu; training?: Tr
   const hasTotal = fraction !== null
   const finishing = fraction === 1
   const estimated = eta !== null && eta >= now
-  const estimating = hasTotal && !finishing && !estimated && !training?.run
+  const estimating = hasTotal && !finishing && !estimated
   let label = isStale ? '状态未更新' : training ? '暂无进度' : '空闲'
   if (hasTotal) {
-    label = finishing ? '收尾中' : estimated ? trainingEta(eta, now) : training?.run || '正在估算结束时间'
+    label = finishing ? '收尾中' : estimated ? (training?.run ? '本组' : '') + trainingEta(eta, now) : '正在估算结束时间'
   }
 
   return (

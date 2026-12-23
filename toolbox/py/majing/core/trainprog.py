@@ -413,6 +413,9 @@ class Monitor:
         eta_ts = None
         completed = None
         if a and frac is not None:
+            if ent.get("obs_run", "") != (a.get("run") or ""):          # 换到下一组了：前一组看到的速度作废
+                ent["obs_run"] = a.get("run") or ""
+                ent.get("observed", deque()).clear()
             if a.get("eta_s") is not None:
                 eta_ts = int(remote_now + a["eta_s"] + clock_offset)
                 if a.get("eta_src") == "elapsed":
@@ -422,7 +425,7 @@ class Monitor:
                     obs = ent["observed"]
                     if seen and len(obs) >= 5 and obs[-1][0] - obs[0][0] >= 300 and not 0.7 < (seen - now) / max(1, eta_ts - now) < 1.4:
                         eta_ts = seen
-            elif a.get("eta_src") != "unknown":     # unknown：一个进程连跑几组，现场速度也只够算当前这组
+            else:                                    # 一个进程连跑几组时 frac 是当前这组的，换组会清空重来，估的也是这组
                 eta_ts = self._estimate_observed_eta(ent, int(time.time()), frac)
             completed = {"unit": a.get("kind") or "epoch", "value": a.get("label") or ""}
             return {"name": name, "fraction": frac, "eta": eta_ts, "completed": completed, "source": "log", "run": a.get("run") or "", "pending": a.get("pending") or []}

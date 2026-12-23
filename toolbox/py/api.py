@@ -11,7 +11,7 @@ import threading
 import time
 
 from majing import APP_VERSION, history, installer
-from majing.core import account, clashfix, devsec, ffsetup, gpumon, hostcheck, media, ppt_engine, pyls, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
+from majing.core import account, clashfix, devsec, ffsetup, gpumon, hostcheck, media, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -96,6 +96,8 @@ class Api:
         self._ssh_stop = False
         self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i), on_ask=self._on_share_ask)
         pyls.emit = self._emit
+        pyls.missing = lambda alias: self._thread(self._auto_pyls, alias, True)
+        pylsetup.on_ready = pyls.ready
         sshagent.on_sub = lambda alias, dirs: self._emit("fs:sub", {"alias": alias, "dirs": dirs})
         sshpool.on_route = lambda alias, info: self._emit("ssh:route", {"alias": alias, **info})       # 长连接自动换到优先级更高的地址
         sshpool.on_sftp_progress = lambda alias, info: self._emit("sftp:progress", {"alias": alias, **info})  # SFTP 自动配置/重连进度
@@ -1940,11 +1942,19 @@ class Api:
         r = hostcheck.check(alias, bool(auto))
         if r and r.get("ok") and not r.get("cached"):
             self._maybe_auto_key(alias, r.get("via"))
+            self._thread(self._auto_pyls, alias)
         return r
 
     def _on_ssh_session(self, alias):
         self._thread(self._auto_vsc, alias)
         self._thread(self._auto_setup_key, alias)
+        self._thread(self._auto_pyls, alias)
+
+    def _auto_pyls(self, alias, again=False):
+        """连得上的 Linux 主机都在后台装好代码分析组件；别人临时共享的电脑不装。"""
+        h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
+        if h and not h.get("temp_share"):
+            pylsetup.auto(alias, again)
 
     def _maybe_auto_key(self, alias, via=None):
         if not alias:
@@ -2066,6 +2076,7 @@ class Api:
         if before is not None and login(saved.get("alias") or "") != before:
             for a in {old_alias, saved.get("alias")} - {None, ""}:
                 sshhosts.host_changed(a)
+                pylsetup.forget(a)
         note = ""
         self._key_auto.pop(saved.get("alias") or "", None)
         if old_alias and old_alias != saved.get("alias"):

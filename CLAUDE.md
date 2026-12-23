@@ -28,7 +28,7 @@ exe 本身就是安装包；**开发自测一律加 `--portable`**，否则进�
 toolbox\
   py\main.py  py\api.py      入口；暴露给前端的接口（公开方法 = window.pywebview.api.*，_ 开头是内部，self._emit(type,data) 推事件）
   py\boot.py                 打包后的引导程序，不能 import majing/api/main
-  py\majing\core\            后端。SSH 部分按职责分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshenv / sshshare / sshdesk / sshagent（服务器端只读小助手，看文件夹和开文件用），pyls 是 Python 代码分析，
+  py\majing\core\            后端。SSH 部分按职责分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshenv / sshshare / sshdesk / sshagent（服务器端只读小助手，看文件夹和开文件用），pyls 是 Python 代码分析（pylsetup 负责自动装到主机上），
                              对外统一从 sshhosts 引用；hostcheck 管检测节奏，updatesig 管更新签名
   py\majing\cli\             coderland 命令行
   rdesk_core\                远程桌面核心（Rust），编译结果放 py\majing\bin\

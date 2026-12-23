@@ -198,7 +198,7 @@ export function installPyls() {
     h.downs = [...h.downs.filter((t) => Date.now() - t < 60_000), Date.now()]
     if (h.downs.length >= 3) h.offUntil = Date.now() + 300_000   // 一分钟里倒了三次（多半内存不够），先歇着
   })
-  on('env:changed', (e: any) => { const h = hosts.get(e.alias), d = h && [...h.docs.values()][0]; if (h && d) { h.offUntil = 0; window.setTimeout(() => void ensure(h, d.path), 300) } })
+  for (const ev of ['env:changed', 'py:ready']) on(ev, (e: any) => { const h = hosts.get(e.alias), d = h && [...h.docs.values()][0]; if (h && d) { h.offUntil = 0; window.setTimeout(() => void ensure(h, d.path), 300) } })
 
   monaco.languages.registerCompletionItemProvider('python', {
     triggerCharacters: ['.'],

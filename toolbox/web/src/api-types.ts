@@ -126,6 +126,8 @@ export interface Api {
   rdesk_open_window(alias: any, session_info?: any): Promise<any>
   /** 在远程 Windows 主机上自动安装或更新最新版码境工具箱、在桌面会话静默启动并打开远程桌面。 */
   rdesk_setup(alias: any): Promise<any>
+  /** 把这台主机的原版远控窗口拿到最前面。 */
+  rdesk_show(alias: any): Promise<any>
   rdesk_update_win_session(alias: any, patch?: any): Promise<any>
   /** 切换独立远程桌面窗口的全屏状态。 */
   rdesk_win_fullscreen(alias: any, on: any): Promise<any>

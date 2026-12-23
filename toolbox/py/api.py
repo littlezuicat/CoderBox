@@ -218,6 +218,10 @@ class Api:
             sshhosts.cleanup_temp_shares(remote=True)
         except Exception:                                    # noqa: BLE001
             pass
+        try:
+            self._mac_clear_theme_observer()
+        except Exception:                                    # noqa: BLE001
+            pass
         self._share.stop("工具箱已退出")
         rdesk.stop_local_rpc()
         rdesk.stop_host()
@@ -295,8 +299,11 @@ class Api:
         return installer.autostart_set(bool(enable))
 
     def app_info(self):
-        return {"version": APP_VERSION, "platform": sys.platform, "settings": {k: v for k, v in settings.data.items() if k != "lit_key"}, "mode": self.mode,
+        info = {"version": APP_VERSION, "platform": sys.platform, "settings": {k: v for k, v in settings.data.items() if k != "lit_key"}, "mode": self.mode,
                 "installed": installer.is_installed_run(), "remote": {}}
+        if sys.platform == "darwin":
+            info["system_dark"] = self._mac_system_dark()
+        return info
 
     # ------------------------------------------------------------------ 安装 / 卸载面板
     def installer_state(self):
@@ -1156,6 +1163,46 @@ class Api:
 
         return self._mac_run_on_ui(_apply)
 
+    def _mac_system_dark(self):
+        """macOS：直接从 NSGlobalDomain 读取系统真实深浅色外观，不受 NSWindow 显式 setAppearance 锁定影响。"""
+        if sys.platform != "darwin":
+            return False
+        try:
+            foundation = __import__("Foundation")
+            dom = foundation.NSUserDefaults.standardUserDefaults().persistentDomainForName_("NSGlobalDomain")
+            style = dom.get("AppleInterfaceStyle") if dom else None
+            return bool(style and "dark" in str(style).lower())
+        except Exception:                                    # noqa: BLE001
+            return False
+
+    def _mac_ensure_theme_observer(self):
+        """macOS：监听系统深浅色切换通知，实时推送 theme:system 给前端（解决选择“系统”时同步响应系统外观切换）。"""
+        if sys.platform != "darwin" or getattr(self, "_mac_theme_obs", None) is not None:
+            return
+        try:
+            foundation = __import__("Foundation")
+            dnc = foundation.NSDistributedNotificationCenter.defaultCenter()
+
+            def _on_change(_note):
+                self._emit("theme:system", {"dark": self._mac_system_dark()})
+
+            self._mac_theme_obs = dnc.addObserverForName_object_queue_usingBlock_(
+                "AppleInterfaceThemeChangedNotification", None, None, _on_change
+            )
+        except Exception:                                    # noqa: BLE001
+            pass
+
+    def _mac_clear_theme_observer(self):
+        obs = getattr(self, "_mac_theme_obs", None)
+        if obs is None:
+            return
+        self._mac_theme_obs = None
+        try:
+            foundation = __import__("Foundation")
+            foundation.NSDistributedNotificationCenter.defaultCenter().removeObserver_(obs)
+        except Exception:                                    # noqa: BLE001
+            pass
+
     def _mac_clear_glass_views(self):
         """移除已创建的原生 NSGlassEffectView 胶囊视图。"""
         views = getattr(self, "_mac_glass_views", None) or []
@@ -1207,8 +1254,7 @@ class Api:
                     gv = glass_cls.alloc().initWithFrame_(appkit.NSMakeRect(0, 0, 0, 0))
                     if hasattr(gv, "setStyle_"):
                         gv.setStyle_(0)                      # NSGlassEffectViewStyleRegular
-                    if app is not None:
-                        gv.setAppearance_(app)
+                    gv.setAppearance_(app)
                     host.addSubview_positioned_relativeTo_(gv, appkit.NSWindowBelow, wv)
                     pool.append(gv)
                 for idx, (x, y, w, h, r) in enumerate(items):
@@ -1216,8 +1262,7 @@ class Api:
                     gv.setFrame_(appkit.NSMakeRect(x, host_h - y - h, w, h))
                     if hasattr(gv, "setCornerRadius_"):
                         gv.setCornerRadius_(min(r, h / 2.0))
-                    if app is not None:
-                        gv.setAppearance_(app)
+                    gv.setAppearance_(app)
                     gv.setHidden_(False)
                 for idx in range(len(items), len(pool)):
                     pool[idx].setHidden_(True)
@@ -1837,25 +1882,31 @@ class Api:
         return True
 
     def set_titlebar(self, mode):
-        """Win11：把系统标题栏染成和页面同色；macOS：切换原生 NSWindow 深浅色外观。"""
+        """Win11：把系统标题栏染成和页面同色；macOS：切换原生 NSWindow 深浅色外观（'system' 清除显式锁定以真正跟随系统）。"""
         if sys.platform == "darwin":
             try:
                 appkit = __import__("AppKit")
+                self._mac_ensure_theme_observer()
                 n = getattr(self._window, "native", None)
                 if n is not None:
                     def _apply():
-                        name = "NSAppearanceNameDarkAqua" if mode == "dark" else "NSAppearanceNameAqua"
-                        app = appkit.NSAppearance.appearanceNamed_(name)
-                        if app is not None:
-                            n.setAppearance_(app)
-                            vfx = getattr(self, "_mac_vfx", None)
-                            if vfx is not None:
-                                vfx.setAppearance_(app)
-                            for gv in getattr(self, "_mac_glass_views", None) or []:
-                                gv.setAppearance_(app)
+                        if mode == "system":
+                            app = None
+                        else:
+                            name = "NSAppearanceNameDarkAqua" if mode == "dark" else "NSAppearanceNameAqua"
+                            app = appkit.NSAppearance.appearanceNamed_(name)
+                        n.setAppearance_(app)
+                        vfx = getattr(self, "_mac_vfx", None)
+                        if vfx is not None:
+                            vfx.setAppearance_(app)
+                        for gv in getattr(self, "_mac_glass_views", None) or []:
+                            gv.setAppearance_(app)
                         return True
 
-                    return bool(self._mac_run_on_ui(_apply))
+                    ok = bool(self._mac_run_on_ui(_apply))
+                    if mode == "system":
+                        self._emit("theme:system", {"dark": self._mac_system_dark()})
+                    return ok
                 return True
             except Exception:                                # noqa: BLE001
                 return False

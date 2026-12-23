@@ -1,4 +1,4 @@
-// 侧栏收起/展开按钮（现在只有主机列表在用）：一个小箭头，朝左 = 收起，朝右 = 展开，和终端面板右上角的箭头同一种风格。
+// 侧栏收起/展开按钮（文件栏拖没了以后用它展开）：一个小箭头，朝左 = 收起，朝右 = 展开，和终端面板右上角的箭头同一种风格。
 import KeyboardArrowLeftRounded from '@mui/icons-material/KeyboardArrowLeftRounded'
 import KeyboardArrowRightRounded from '@mui/icons-material/KeyboardArrowRightRounded'
 import { IconButton, Tooltip } from '@mui/material'

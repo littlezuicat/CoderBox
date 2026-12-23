@@ -576,6 +576,44 @@ def fs_read_text(alias, path, progress=None):
     return r
 
 
+def fs_tail(alias, path, offset=None, limit=262144):
+    """看日志：offset 不给就读末尾 limit 字节，给了就从那里接着读新增的（文件变小了 = 重新写过，从末尾重来）。只读，不限文件大小。
+    返回 text、offset（下次从这里接着读）、fresh（这次是从头给的，界面要整个换掉）、cut（前面还有更早的没显示）。"""
+    def go(sftp, c):
+        size = sftp.stat(path).st_size or 0
+        fresh = offset is None or offset > size or size - offset > limit
+        start = max(0, size - limit) if fresh else offset
+        data = b""
+        if size > start:
+            with sftp.open(path, "rb") as f:
+                data = b"".join(f.readv([(o, min(32768, size - o)) for o in range(start, size, 32768)]))
+        end = start + len(data)
+        if fresh and start:
+            data = data[data.find(b"\n") + 1:]                # 从中间开始读的，第一行多半是半截
+        half = _half_char(data)
+        if half:                                             # 正写到一个字中间：留到下次一起读
+            data, end = data[:-half], end - half
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            text = data.decode("gb18030", "replace")
+        return {"text": text, "offset": end, "size": size, "fresh": fresh, "cut": bool(fresh and start)}
+    r = _fs_op(alias, go)
+    if not r["ok"] and r["error"].startswith("操作失败："):
+        r["error"] = r["error"][len("操作失败："):]
+    return r
+
+
+def _half_char(data):
+    """末尾有几个字节属于一个还没写完的 UTF-8 字；没有就是 0。"""
+    for n in range(1, min(3, len(data)) + 1):
+        b = data[-n]
+        if b & 0xC0 != 0x80:
+            need = 4 if b >= 0xF0 else 3 if b >= 0xE0 else 2 if b >= 0xC0 else 1
+            return n if need > n else 0
+    return 0
+
+
 class SaveConflict(Exception):
     """要保存的文件在服务器上已经不是打开时的那一份了。"""
 

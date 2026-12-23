@@ -1,0 +1,44 @@
+// 主机列表收起后的窄边：每台一个系统图标，下面两条小条是负载和显存，悬停看名字
+import AddRounded from '@mui/icons-material/AddRounded'
+import DnsOutlined from '@mui/icons-material/DnsOutlined'
+import { alpha, Box, ButtonBase, IconButton, Tooltip } from '@mui/material'
+import { Fragment } from 'react'
+
+import { barColor, gpuLoad, modelSummary, type Sample } from '../../components/gpu-board'
+import { OsIcon, type Host } from './shared'
+import type { Desktop } from './use-desktop'
+import type { HostManage } from './host-manage'
+import type { Chk } from './use-host-check'
+
+export function HostRail({ hosts, sel, chk, gpuSamples, desk, manage, onChoose, onAdd }: { hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: Record<string, Sample>; desk: Desktop; manage: HostManage; onChoose: (alias: string) => void; onAdd: () => void }) {
+  const bar = (v: number) => (
+    <Box sx={{ width: 26, height: 3, borderRadius: 2, bgcolor: 'action.selected', overflow: 'hidden' }}><Box sx={{ width: `${v}%`, height: '100%', bgcolor: barColor(v), transition: 'width .5s ease' }} /></Box>
+  )
+  return (
+    <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+      <Box sx={{ flex: '0 0 44px', display: 'flex', alignItems: 'center' }}><Tooltip title="添加主机" placement="right"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip></Box>
+      <Box sx={{ flex: 1, minHeight: 0, width: '100%', overflow: 'hidden auto', '&::-webkit-scrollbar': { width: 0 } }}>
+        {hosts.map((h, i) => {
+          const c = chk[h.alias], on = sel === h.alias, load = c?.st === 'bad' ? null : gpuLoad(gpuSamples[h.alias]), g = gpuSamples[h.alias]?.gpus
+          return (
+            <Fragment key={h.alias}>
+              {i > 0 && hosts[i - 1].same_account && !h.same_account && <Box role="separator" sx={{ height: '1px', bgcolor: 'divider', mx: 1.4, mt: 0.2, mb: 0.9 }} />}
+              <Tooltip placement="right" title={<Box sx={{ lineHeight: 1.6 }}><b>{h.remark || h.alias}</b>{c?.st === 'bad' ? <div>没连上</div> : load && <><div>{modelSummary(g!)}</div><div>负载 {load.util}% · 显存 {load.mem}%</div></>}</Box>}>
+                <ButtonBase aria-label={h.remark || h.alias} aria-current={on || undefined} onClick={() => onChoose(h.alias)} onDoubleClick={() => { onChoose(h.alias); if (!(desk.deskSessions[h.alias] && desk.deskView[h.alias])) void desk.openDesktop(h.alias) }}
+                  onContextMenu={(e) => { e.preventDefault(); manage.openMenu(h, e.clientX, e.clientY) }}
+                  sx={(th) => ({ display: 'flex', flexDirection: 'column', gap: '4px', width: 44, minHeight: 44, py: '7px', mx: 'auto', mb: 0.6, borderRadius: 2, color: on ? 'primary.main' : 'text.secondary',
+                    bgcolor: on ? alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.2 : 0.14) : 'transparent', '&:hover': { bgcolor: on ? alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.26 : 0.2) : 'action.hover' } })}>
+                  <Box sx={{ position: 'relative', mb: load ? '1px' : 0, opacity: c?.st === 'bad' ? 0.5 : 1 }}>
+                    {h.os ? <OsIcon os={h.os} size={20} /> : <DnsOutlined sx={{ fontSize: 20, display: 'block' }} />}
+                    <Box sx={{ position: 'absolute', right: -4, bottom: -3, width: 8, height: 8, borderRadius: '50%', border: '1.5px solid', borderColor: 'background.default', boxSizing: 'content-box', bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled' }} />
+                  </Box>
+                  {load && <>{bar(load.util)}{bar(load.mem)}</>}
+                </ButtonBase>
+              </Tooltip>
+            </Fragment>
+          )
+        })}
+      </Box>
+    </Box>
+  )
+}

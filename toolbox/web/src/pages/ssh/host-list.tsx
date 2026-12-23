@@ -1,8 +1,7 @@
-// 左栏的主机列表：标题行（共享、添加、刷新、收起）、多选条、主机卡片
+// 左栏的主机列表：标题行（添加）、多选条、主机卡片。收起后是 host-rail.tsx 的窄边
 import AddRounded from '@mui/icons-material/AddRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import EditOutlined from '@mui/icons-material/EditOutlined'
-import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
 import ShareOutlined from '@mui/icons-material/ShareOutlined'
 import { alpha, Box, Checkbox, IconButton, Tooltip, Typography } from '@mui/material'
@@ -11,23 +10,20 @@ import { useFlip } from '../../components/glide'
 import { Reveal } from '../../components/reveal'
 import { GpuLine, type useGpu } from '../../components/gpu-board'
 import { ActiveRdeskIcon } from '../../components/remote-desktop-pane'
-import PanelToggleButton from '../../ide/panel-toggle'
-import { OsIcon, RemoteControlIcon, soft, type Host } from './shared'
-import { PeopleBadge } from './share-dialog'
+import { OsIcon, soft, type Host } from './shared'
 import type { HostManage } from './host-manage'
 import type { Chk } from './use-host-check'
 import type { Desktop } from './use-desktop'
 
 const RELAY = 'code.zuicat.cn'          // 码境公网中转。同账号设备连上的是它才算慢；借内网里的主机转的不算
 
-export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people, sharing, refreshing, desk, manage: m, onChoose, onEdit, onAdd, onShare, onRefresh, onCollapse }: {
-  hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: ReturnType<typeof useGpu>['samples']; active: boolean; preview: boolean; people: number; sharing: boolean; refreshing: boolean; desk: Desktop; manage: HostManage
-  onChoose: (alias: string) => void; onEdit: (h: Host) => void; onAdd: () => void; onShare: () => void; onRefresh: () => void; onCollapse: () => void
+export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, manage: m, onChoose, onEdit, onAdd }: {
+  hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: ReturnType<typeof useGpu>['samples']; active: boolean; preview: boolean; desk: Desktop; manage: HostManage
+  onChoose: (alias: string) => void; onEdit: (h: Host) => void; onAdd: () => void
 }) {
   const { deskPopWins, deskSessions, deskReconn } = desk
   const { multiMode, multiSel } = m
   const list = useFlip(hosts.map((h) => h.alias).join('\n'))      // 置顶、删除后其余的平滑移过去
-  const actions = <Box sx={{ display: 'flex' }}><Tooltip title={sharing ? '正在共享这台电脑' : '让别人连这台电脑'}><IconButton size="small" color={sharing ? 'success' : 'default'} onClick={() => onShare()}><PeopleBadge n={people}><RemoteControlIcon size={19} /></PeopleBadge></IconButton></Tooltip><Tooltip title="添加主机"><IconButton size="small" onClick={() => onAdd()}><AddRounded fontSize="small" /></IconButton></Tooltip><Tooltip title="同步并测试连接"><span><IconButton size="small" disabled={refreshing} onClick={onRefresh}><RefreshRounded fontSize="small" sx={refreshing ? { animation: 'mj-spin 0.9s linear infinite', '@keyframes mj-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } } : undefined} /></IconButton></span></Tooltip></Box>
   const allSelectableAliases = hosts.map((h) => h.alias)
   const allChecked = allSelectableAliases.length > 0 && allSelectableAliases.every((a) => multiSel.includes(a))
   const body = (
@@ -116,7 +112,7 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
                         </Box>
                       </Tooltip>
                     ) : (
-                      <Tooltip title={`${h.os ? h.os.name + ' · ' : ''}${!c ? '还没测试，点右上角刷新' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? (slow ? '公网中转，限速 1 Mbps' : '公网中转') : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}`}>
+                      <Tooltip title={`${h.os ? h.os.name + ' · ' : ''}${!c ? '还没测试' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? (slow ? '公网中转，限速 1 Mbps' : '公网中转') : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}`}>
                         <Box aria-label={h.os?.name} sx={{ position: 'relative', flexShrink: 0, mr: 0.7, color: 'text.secondary', opacity: c?.st === 'bad' ? 0.55 : 1 }}>
                           {h.os && <OsIcon os={h.os} />}
                           <Box sx={{ width: 9, height: 9, borderRadius: '50%', bgcolor: slow ? 'warning.main' : c?.st === 'ok' ? 'success.main' : 'text.disabled', animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } },
@@ -141,10 +137,9 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, people,
   )
   return (
     <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', px: 1, height: 50, flex: '0 0 auto' }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', pl: 1, pr: 0.6, height: 44, flex: '0 0 auto' }}>
         <Typography sx={{ fontWeight: 700, fontSize: 14.5, flex: 1 }}>主机</Typography>
-        {actions}
-        <PanelToggleButton open onClick={onCollapse} label="主机列表" />
+        <Tooltip title="添加主机"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
       </Box>
       {body}
     </Box>

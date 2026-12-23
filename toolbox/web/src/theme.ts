@@ -57,6 +57,8 @@ export function buildTheme(mode: 'light' | 'dark') {
     .mj-fade { animation: mj-fade-in .2s ease-out both; }
     @keyframes mj-tick-pop { from { opacity: 0; transform: scale(.4); } 60% { opacity: 1; transform: scale(1.12); } to { transform: none; } }
     @keyframes mj-tick-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+    @keyframes mj-spin { to { transform: rotate(360deg); } }
+    .mj-spin { animation: mj-spin .9s linear infinite; }
     .mj-pop, .mj-tick { animation: mj-tick-pop .32s cubic-bezier(.2,.8,.2,1) both; }          /* 出结果的图标：弹一下 */
     .mj-tick { transform-origin: 50% 50%; }
     .mj-tick path { stroke-dasharray: 1; animation: mj-tick-draw .26s .16s ease-out both; }      /* 完成的勾：画出来 */

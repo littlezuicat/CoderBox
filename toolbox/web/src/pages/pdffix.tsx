@@ -43,7 +43,7 @@ function chipOf(x: Q): StateChip | undefined {
   return { label: '等待', color: 'default' }
 }
 
-export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: React.ReactNode; onBusyChange?: (busy: boolean) => void } = {}) {
+export default function PdfFixPage({ onBusyChange }: { onBusyChange?: (busy: boolean) => void } = {}) {
   const [items, setItems] = useState<Q[]>([])
   const [busy, setBusy] = useState(false)
   const [batch, setBatch] = useState({ n: 0, done: 0 })
@@ -173,7 +173,7 @@ export default function PdfFixPage({ titleSlot, onBusyChange }: { titleSlot?: Re
   return (
     <BasePage
       contentStyle={{ height: '100%' }}
-      title={titleSlot || 'PDF 划词修复'}
+      title="PDF 修复"
       info="修复 WPS 里选 PDF 文字会跳行的问题，外观不变。"
     >
       <FileFlow title="拖入或点击选择 PDF" startLabel="开始修复" busy={busy} text={text} percent={percent} pending={pending.length}

@@ -177,6 +177,8 @@ export interface Api {
   ssh_share_send(aliases: any, target: any): Promise<any>
   /** 主机的系统、CPU、内存、系统盘（型号和占用）。界面点开主机或点刷新时调用一次，不定时。 */
   ssh_sysinfo(alias: any): Promise<any>
+  /** 看训练日志：第一次读末尾一段，之后带上 offset 只取新增的。只读。 */
+  ssh_tail(alias: any, path: any, offset?: any): Promise<any>
   /** 测试一组参数（可以是还没保存的）。已保存的主机编辑时不改密码，就用保存的那个。 */
   ssh_test(h: any): Promise<any>
   ssh_trash(alias: any, parent: any, names: any): Promise<any>

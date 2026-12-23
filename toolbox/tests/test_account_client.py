@@ -103,6 +103,45 @@ class Client(T.Base):
             self.assertEqual(ac.login(UA, "a", "b")["code"], "network")
 
 
+class ApiGlue(Client):
+    """接口层：登录后要通知界面、让同步和中转换上新账号；浏览器授权的结果走事件。"""
+    def setUp(self):
+        super().setUp()
+        import api
+        self.a = object.__new__(api.Api)
+        self.events, self.entered = [], threading.Event()
+        self.got = threading.Event()
+        self.a._emit = lambda t, d=None: (self.events.append((t, d)), self.got.set())
+        self.a._thread = lambda fn, *x: threading.Thread(target=fn, args=x, daemon=True).start()
+        self.a._share = mock.Mock(on=True, sessions=[])
+        self.a._acct_entered = self.entered.set
+        self.pages = []
+        self.a.open_url = lambda u: threading.Thread(target=lambda: self.pages.append(self.browser(u)), daemon=True).start()
+
+    def test_signin_and_rename(self):
+        self.a.account_register("carol", "password1")
+        t, d = self.events[-1]
+        self.assertEqual((t, d["state"], d["status"]["username"], d["entered"]), ("account:event", "ok", "carol", True))
+        self.assertTrue(self.entered.wait(5))
+        self.a.account_set_username("carol2")
+        self.assertEqual(self.events[-1][1]["status"], {"bound": True, "name": "快乐的土豆", "username": "carol2", "avatar": ""})
+        self.a._share.refresh_tunnel.assert_called_once()
+        self.assertFalse(self.a.account_signin("carol2", "nope-nope")["ok"])
+        self.assertEqual(len(self.events), 2)
+
+    def test_web_login(self):
+        self.assertTrue(self.a.account_web("github")["ok"])
+        self.assertTrue(self.got.wait(10))
+        self.assertEqual(self.events[0][1]["status"]["username"], "octo")
+
+    def test_web_bind(self):
+        self.a.account_register("carol", "password1")
+        self.got.clear()
+        self.assertTrue(self.a.account_web("github", True)["ok"])
+        self.assertTrue(self.got.wait(10))
+        self.assertEqual((self.events[-1][1]["entered"], self.a.account_detail()["links"]), (False, {"github": "octo"}))
+
+
 class GuestName(unittest.TestCase):
     def test_fixed_until_changed(self):
         from majing.settings import Settings

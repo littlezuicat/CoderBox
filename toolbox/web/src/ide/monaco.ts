@@ -1,10 +1,26 @@
 // Monaco 编辑器（只用编辑器本体 + 常见语言的语法高亮；没有 VS Code 工作台那一整套）。第一次用到编辑器时才加载（见 ide-pane 里的 lazy）。
 import 'monaco-editor/esm/vs/editor/editor.all'
+import 'monaco-editor/esm/vs/editor/standalone/browser/referenceSearch/standaloneReferenceSearch'          // 找引用的面板
 import 'monaco-editor/esm/vs/basic-languages/monaco.contribution'
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api'
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker'
 
 ;(self as any).MonacoEnvironment = { getWorker: () => new EditorWorker() }
+
+// 悬浮框的样子照 VSCode：圆角、细边、系统字体、段落间距；底色跟主题走。“没有可用的快速修复”那一行用不上，去掉
+const css = document.createElement('style')
+css.textContent = `
+.monaco-editor .monaco-hover { border-radius: 8px; border-color: rgba(128,128,128,.35); box-shadow: 0 0 12px rgba(0,0,0,.14); }
+.monaco-editor .monaco-hover, .monaco-editor .monaco-hover .hover-contents:not(.marker) { font-family: "Segoe WPC", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif; }
+.monaco-editor .monaco-hover p, .monaco-editor .monaco-hover ul, .monaco-editor .monaco-hover h2 { margin: 8px 0; }
+.monaco-editor .monaco-hover ul { padding-left: 20px; }
+.monaco-editor .monaco-hover ul p:first-child { margin-top: 0; }
+.monaco-editor .monaco-hover hr { border-top-color: rgba(128,128,128,.25); }
+.monaco-editor .monaco-hover [data-code] { margin: 0 0 8px; }
+.monaco-editor .monaco-hover [data-code]:last-child { margin-bottom: 0; }
+.monaco-editor .monaco-hover .hover-row.status-bar { display: none; }
+`
+document.head.appendChild(css)
 
 export { monaco }
 

@@ -1,8 +1,9 @@
-// 把 pysem 的分析结果接到 Monaco：Ctrl+点击 / F12 跳到定义（用户要求去掉悬停提示和语义着色，只留跳转）。
+// Ctrl+点击 / F12 跳到定义（用户要求去掉悬停提示和语义着色）：先问服务器上的分析（pyls.ts），没有或者没找到再用本机的 pysem。
 // 文件按需通过 SFTP 读（已经打开的标签优先用编辑器里的内容，包括没保存的改动）。
 import { api } from '../bridge'
 import { getCached, isFresh, readRemote } from './file-cache'
 import { monaco } from './monaco'
+import { definition, installPyls } from './pyls'
 import { type IO, type Loc, PyEngine } from './pysem'
 
 const engines = new Map<string, PyEngine>()
@@ -60,12 +61,15 @@ let installed = false
 export function installPython() {
   if (installed) return
   installed = true
+  installPyls()
   const parse = (model: monaco.editor.ITextModel) => ({ alias: model.uri.authority, path: model.uri.path })
 
   monaco.languages.registerDefinitionProvider('python', {
     async provideDefinition(model, pos) {
       if (model.uri.scheme !== 'remote') return null
       const { alias, path } = parse(model)
+      const s = await definition(model, pos)
+      if (s) return [{ uri: uriOf(alias, s.path), range: new monaco.Range(s.r[0] + 1, s.r[1] + 1, s.r[2] + 1, s.r[3] + 1) }]
       const r = await engineOf(alias).analyze(path, model.getValue(), pos.lineNumber, pos.column).catch(() => null)
       const d: Loc | null | undefined = r?.def
       if (!d) return null

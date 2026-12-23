@@ -329,6 +329,9 @@ export const mock: any = {
   },
   ssh_find_module: async () => ({ ok: false, error: '' }),
   ssh_py_paths: async () => ({ ok: true, paths: [] }),
+  ssh_py_open: async () => ({ ok: false }),
+  ssh_py_sync: async () => ({ ok: false }),
+  ssh_py_ask: async () => ({ ok: false }),
   ssh_mkdir: (_a: string, dir: string, name: string) => { VFS.set(vfsNorm(dir + '/' + name), { dir: true }); return { ok: true } },
   ssh_rename: (_a: string, dir: string, from: string, to: string) => {
     const a = vfsNorm(dir + '/' + from), b = vfsNorm(dir + '/' + to)

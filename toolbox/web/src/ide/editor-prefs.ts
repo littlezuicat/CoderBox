@@ -35,9 +35,9 @@ export function codeFonts(): string[] {
     .filter((f) => w(`"${f}", serif`) === w(`"${f}", sans-serif`))
 }
 
-/** Monaco 的主题名：跟随界面时，深色用调亮过的 majing-dark，浅色用 vs */
+/** Monaco 的主题名：跟随界面时，深色 majing-dark，浅色 majing-light（见 code-theme.ts） */
 export const monacoTheme = (t: EditorTheme, appDark: boolean) =>
-  t === 'dark' || (t === 'auto' && appDark) ? 'majing-dark' : 'vs'
+  t === 'dark' || (t === 'auto' && appDark) ? 'majing-dark' : 'majing-light'
 
 /** 一组 Monaco 编辑器选项 */
 export function monacoOptions(p: EditorPrefs, compact: boolean) {

@@ -165,8 +165,14 @@ export interface Api {
   ssh_mv_paths(alias: any, pairs: any): Promise<any>
   /** 编辑主机时显示已保存的密码（明文保存，用户要求能反复看到）。 */
   ssh_password(alias: any): Promise<any>
+  /** 编辑器代码分析：补全、跳转、找引用。 */
+  ssh_py_ask(alias: any, sid: any, method: any, params: any): Promise<any>
+  /** 编辑器代码分析：确保服务器上的分析在跑（没装组件返回 ok=False）。 */
+  ssh_py_open(alias: any, path: any, folder?: string): Promise<any>
   /** 编辑器代码跳转用：远端 python 的 sys.path。 */
   ssh_py_paths(alias: any): Promise<any>
+  /** 编辑器代码分析：按顺序送去打开 / 改动 / 关闭文件。 */
+  ssh_py_sync(alias: any, sid: any, msgs: any): Promise<any>
   ssh_read_bytes(alias: any, path: any, limit?: any): Promise<any>
   /** 编辑器打开远程文本文件：返回 text / encoding（utf-8、utf-8-sig、gb18030…）。 */
   ssh_read_file(alias: any, path: any): Promise<any>

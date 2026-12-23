@@ -5,8 +5,7 @@ const REPO = 'https://github.com/littlezuicat/CoderBox';
 export const headerData = {
   position: 'left',
   links: [
-    { text: 'SSH 演示', href: getPermalink('/#demo') },
-    { text: '功能', href: getPermalink('/#features') },
+    { text: '功能演示', href: getPermalink('/#demo') },
     { text: '常见问题', href: getPermalink('/#faq') },
     { text: '下载', href: getPermalink('/download') },
   ],
@@ -18,8 +17,7 @@ export const footerData = {
     {
       title: '产品',
       links: [
-        { text: 'SSH 演示', href: getPermalink('/#demo') },
-        { text: '功能一览', href: getPermalink('/#features') },
+        { text: '功能演示', href: getPermalink('/#demo') },
         { text: '下载', href: getPermalink('/download') },
       ],
     },

@@ -75,7 +75,9 @@ class ParseTests(unittest.TestCase):
         self.assertEqual((c.name, c.start, c.finished, c.broken), ("实验甲", 1766448600, True, ""))
         self.assertEqual(list(c.series), ["train/loss"])                    # 下划线开头的、文字、真假都不画
         v = c.view()[0]
-        self.assertEqual((v["n"], v["x"][:3], v["t"][:3], v["y"][0]), (50, [0, 10, 20], [0, 2.5, 5], 1))
+        self.assertEqual((v["n"], v["axis"], v["x"][:3], v["y"][0]), (50, "step", [0, 10, 20], 1))
+        self.assertEqual(c.view("time")[0]["x"][:3], [0, 2.5, 5])
+        self.assertEqual(c.view("wall")[0]["x"][1], 1e9 + 1)
 
     def test_key_forms(self):
         rows = [history({"val/psnr": 30}, nested=True, step=7), history({"m": {"a": 1, "b": {"c": 2.5}}}), history({"img": {"_type": "image-file", "size": 9}})]
@@ -103,7 +105,7 @@ class ParseTests(unittest.TestCase):
             before = part.offset
             n = rng.randrange(4000, 60000)
             part.feed(raw[before:before + n], before)
-        self.assertEqual(part.view(5000), whole.view(5000))
+        self.assertEqual(part.view(points=5000), whole.view(points=5000))
         self.assertTrue(part.finished)
         self.assertGreater(len(raw), wb._BLOCK * 3)
 
@@ -114,12 +116,35 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(c.series["loss"].val[-1], 19)
         self.assertTrue(c.broken)
 
-    def test_thin_keeps_spikes(self):
+    def test_buckets_keep_spikes(self):
         c = self.read([history({"loss": 99 if i == 1234 else -5 if i == 777 else 1 + i % 7 * 0.01, "_step": i}) for i in range(3000)])
-        v = c.view(200)[0]
-        self.assertLessEqual(len(v["y"]), 202)
-        self.assertEqual((max(v["y"]), min(v["y"]), v["x"][0], v["x"][-1], v["n"]), (99, -5, 0, 2999, 3000))
-        self.assertEqual(v["x"], sorted(v["x"]))
+        v = c.view(points=200)[0]
+        self.assertEqual((len(v["y"]), max(v["hi"]), min(v["lo"]), v["x"][-1], v["n"]), (200, 99, -5, 2999, 3000))
+        self.assertLess(max(v["y"]), 2)                                     # 线走的是每段最后一个值
+        self.assertEqual(v["y"][-1], round(1 + 2999 % 7 * 0.01, 6))
+        z = c.view(points=200, lo=1200, hi=1300)[0]                         # 放大：这一段里每个点都给，两头各多一个
+        self.assertEqual((z["x"][0], z["x"][-1], max(z["y"]), "lo" in z), (1199, 1301, 99, False))
+        self.assertEqual(len(self.read([history({"loss": i, "_step": i}) for i in range(1000)]).view()[0]["y"]), 1000)
+
+    def test_define_metric(self):
+        def metric(name=b"", glob=b"", step=b"", index=0):
+            return ld(12, ld(1, name) + ld(2, glob) + ld(4, step) + (varint(5 << 3) + varint(index) if index else b""))
+        rows = [history({"train/loss": i, "epoch": i // 2, "_step": i, **({"val/psnr": i} if i % 4 == 3 else {}), "lr": 1}) for i in range(12)]
+        c = self.read([metric(b"epoch"), metric(glob=b"train/*", step=b"epoch"), metric(b"val/psnr", index=1)] + rows)
+        v = {x["key"]: (x["axis"], x["x"][-1]) for x in c.view()}
+        self.assertEqual(v, {"train/loss": ("epoch", 5), "val/psnr": ("epoch", 5), "epoch": ("step", 11), "lr": ("step", 11)})
+        self.assertEqual((c.axes(), {x["axis"] for x in c.view("step")}), (["epoch"], {"step"}))
+
+    def test_axis_metric_missing_on_some_rows(self):
+        c = self.read([history({"loss": 9, "_step": 0}), history({"epoch": 1, "_step": 1}), history({"loss": 8, "_step": 2}), history({"epoch": 2, "loss": 7, "_step": 3})])
+        self.assertEqual({v["key"]: v["x"] for v in c.view("epoch")}["loss"], [1, 2])
+
+    def test_step_going_back_is_sorted(self):
+        c = self.read([history({"loss": i, "_step": s}) for i, s in enumerate([0, 1, 2, 3, 2, 3, 4])])
+        self.assertEqual(c.view()[0]["x"], [0, 1, 2, 2, 3, 3, 4])
+
+    def test_exit_code(self):
+        self.assertEqual([wc._state(self.read(r)) for r in ([RUN], [EXIT], [ld(18, varint(1 << 3) + varint(1))])], ["", "finished", "failed"])
 
 
 class ReadTests(unittest.TestCase):
@@ -137,7 +162,15 @@ class ReadTests(unittest.TestCase):
         self.raw = datastore([RUN] + [history({"loss": i, "_step": i}) for i in range(150)] + [EXIT])
         b = wc.read_run("h", PATH, a["rev"])
         self.assertEqual((b["finished"], b["step"], b["series"][0]["n"]), (True, 149, 150))
-        self.assertEqual([s["key"] for s in wc.read_run("h", PATH, b["rev"], 3000, "loss")["series"]], ["loss"])
+        self.assertEqual([s["key"] for s in wc.read_run("h", PATH, b["rev"], {"only": "loss"})["series"]], ["loss"])
+
+    def test_cached_view_does_not_touch_host(self):
+        a = wc.read_run("h", PATH)
+        self.fetch.reset_mock()
+        z = wc.read_run("h", PATH, "", {"cached": True, "only": "loss", "lo": 10, "hi": 20})
+        self.assertEqual((z["series"][0]["x"][0], z["series"][0]["x"][-1]), (9, 21))
+        self.assertFalse(wc.read_run("h", PATH, a["rev"], {"cached": True, "axis": "time"}).get("same"))
+        self.fetch.assert_not_called()
 
     def test_rewritten_smaller_file_starts_over(self):
         wc.read_run("h", PATH)

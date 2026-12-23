@@ -17,6 +17,7 @@ import { useEvent } from '../hooks'
 import { emitLocal } from '../bridge'
 import SearchPanel from './search-panel'
 import type { TermReq } from '../pages/ssh/term-pane'
+import { useWorkspaceZoom } from './workspace-zoom'
 
 const EditorPanel = lazy(() => import('./editor-panel'))           // Monaco 比较大，用到时才加载
 
@@ -60,13 +61,15 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
   const nt = useRef(0)
   const wrap = useRef<HTMLDivElement>(null)
   const [tabsEl, setTabsEl] = useState<HTMLElement | null>(null)       // 终端会话标签放在面板标题行的右侧
+  const zoom = preview ? 1 : useWorkspaceZoom()
+  const zoomRef = useRef(zoom); zoomRef.current = zoom
 
   exOpenRef.current = exOpen
   // 拖分隔条改文件栏宽度：鼠标位置（减去面板左边）就是想要的宽度。
   // 宽度 ≥ 160 跟着鼠标走；比 160 窄但没超过 70 像素的“卡住”区保持 160；再往左就收起。
   // 收起后按住分隔条往右拽，拽出一点就弹出来，接着往外拽还能一路拉宽（不用松手）。
   const exDrag = (abs: number) => {
-    const w = abs - (wrap.current?.getBoundingClientRect().left ?? 0)
+    const w = (abs - (wrap.current?.getBoundingClientRect().left ?? 0)) / (zoomRef.current || 1)
     if (w >= MIN_EX) { if (!exOpenRef.current) { exOpenRef.current = true; setExOpen(true) } setExW(Math.min(w, MAX_EX)) }
     else if (w > MIN_EX - COLLAPSE_PULL) { if (!exOpenRef.current) { exOpenRef.current = true; setExOpen(true) } setExW(MIN_EX) }
     else if (exOpenRef.current) { exOpenRef.current = false; setExOpen(false) }
@@ -98,15 +101,15 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
   return (
     <Box ref={wrap} sx={{ position: 'absolute', inset: 0, display: active ? 'flex' : 'none', minHeight: 0 }}>
       {!exOpen && (
-        <Box sx={{ flex: '0 0 40px', minWidth: 0, borderRight: 1, borderColor: 'divider', bgcolor: 'background.paper', display: 'flex', flexDirection: 'column', alignItems: 'center', pt: 0.6 }}>
+        <Box sx={{ flex: '0 0 40px', zoom, minWidth: 0, borderRight: 1, borderColor: 'divider', bgcolor: 'background.paper', display: 'flex', flexDirection: 'column', alignItems: 'center', pt: 0.6 }}>
           <PanelToggleButton open={false} onClick={() => setExOpen(true)} label="文件栏" placement="right" />
         </Box>
       )}
-      <Box sx={{ flex: `0 0 ${exW}px`, minWidth: 0, borderRight: 0, bgcolor: 'background.paper', display: exOpen ? 'block' : 'none' }}>
-        <Box sx={{ height: '100%', display: searching ? 'none' : 'block' }}>
+      <Box sx={{ flex: `0 0 ${Math.round(exW * zoom)}px`, minWidth: 0, borderRight: 0, bgcolor: 'background.paper', display: exOpen ? 'block' : 'none', overflow: 'hidden' }}>
+        <Box sx={{ height: '100%', zoom, display: searching ? 'none' : 'block' }}>
           <Explorer alias={alias} compact={preview} startFolder={startFolder} cloudPath={info?.cloudPath} active={active && exOpen} onOpen={openAt} onSearch={preview ? undefined : openSearch} onTerm={(d) => { setDockOpen(true); setTermReq({ dir: d, n: ++nt.current }) }} onResult={(ok, conn, err) => onResult?.(alias, ok, conn, err)} />
         </Box>
-        {searching > 0 && <SearchPanel alias={alias} dark={dark} focusKey={searching} onOpen={openAt} onClose={() => setSearching(0)} />}
+        {searching > 0 && <Box sx={{ height: '100%', zoom }}><SearchPanel alias={alias} dark={dark} focusKey={searching} onOpen={openAt} onClose={() => setSearching(0)} /></Box>}
       </Box>
       <Splitter dir="v" onDragTotal={(_t, _stop, abs) => exDrag(abs)} />
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' }}>
@@ -114,8 +117,8 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
           <ErrorBoundary name="编辑器"><Suspense fallback={<Box sx={{ p: 3, display: 'flex', gap: 1, alignItems: 'center', color: 'text.secondary' }}><CircularProgress size={16} />正在加载编辑器…</Box>}>
             <EditorPanel alias={alias} compact={preview} req={req} visible={active} connected={connected} dark={dark} dockOpen={dockOpen} onOpenDock={() => setDockOpen(true)} onRun={preview ? undefined : (line) => { setDockOpen(true); setTermReq({ run: line, n: ++nt.current }) }} />
           </Suspense></ErrorBoundary>
-          {log && <LogPane alias={alias} path={log.path} name={log.name} active={active} onClose={() => setLog(null)} />}
-          {curves && <ErrorBoundary name="曲线"><CurvesPane alias={alias} path={curves.path} active={active} onClose={() => setCurves(null)} /></ErrorBoundary>}
+          {log && <Box sx={{ position: 'absolute', inset: 0, zoom }}><LogPane alias={alias} path={log.path} name={log.name} active={active} onClose={() => setLog(null)} /></Box>}
+          {curves && <Box sx={{ position: 'absolute', inset: 0, zoom }}><ErrorBoundary name="曲线"><CurvesPane alias={alias} path={curves.path} active={active} onClose={() => setCurves(null)} /></ErrorBoundary></Box>}
         </Box>
         {dockOpen && !dockAnim && <Splitter dir="h" onDrag={(delta) => {
           const workspaceHeight = wrap.current?.clientHeight || 700
@@ -123,7 +126,7 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
         }} />}
         <Box ref={dock} sx={{ flexGrow: 0, flexShrink: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column',
           ...(dockAnim ? { position: 'absolute', left: 0, right: 0, bottom: 0, height: dockH ?? initialDockPercentage + '%', zIndex: 6, bgcolor: 'background.paper', borderTop: 1, borderColor: 'divider' } : { flexBasis: dockOpen ? (dockH ?? initialDockPercentage + '%') : 0 }) }}>
-          <Box sx={{ flex: '0 0 30px', display: 'flex', alignItems: 'center', px: 0.5 }}>
+          <Box sx={{ flex: '0 0 30px', zoom, display: 'flex', alignItems: 'center', px: 0.5 }}>
             <Box onClick={() => setDockOpen(true)} sx={{ px: 1.4, height: '100%', display: 'flex', alignItems: 'center', cursor: 'pointer', fontSize: 12.5, fontWeight: 700, borderBottom: 2, borderColor: 'primary.main' }}>终端</Box>
             <Box sx={{ flex: 1 }} />
             <Box ref={setTabsEl} sx={{ display: 'flex', alignItems: 'center', minWidth: 0, maxWidth: '70%' }} />

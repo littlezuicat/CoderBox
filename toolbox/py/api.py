@@ -218,6 +218,10 @@ class Api:
             sshhosts.cleanup_temp_shares(remote=True)
         except Exception:                                    # noqa: BLE001
             pass
+        try:
+            self._mac_clear_theme_observer()
+        except Exception:                                    # noqa: BLE001
+            pass
         self._share.stop("工具箱已退出")
         rdesk.stop_local_rpc()
         rdesk.stop_host()
@@ -295,8 +299,11 @@ class Api:
         return installer.autostart_set(bool(enable))
 
     def app_info(self):
-        return {"version": APP_VERSION, "platform": sys.platform, "settings": {k: v for k, v in settings.data.items() if k != "lit_key"}, "mode": self.mode,
+        info = {"version": APP_VERSION, "platform": sys.platform, "settings": {k: v for k, v in settings.data.items() if k != "lit_key"}, "mode": self.mode,
                 "installed": installer.is_installed_run(), "remote": {}}
+        if sys.platform == "darwin":
+            info["system_dark"] = self._mac_system_dark()
+        return info
 
     # ------------------------------------------------------------------ 安装 / 卸载面板
     def installer_state(self):
@@ -1022,10 +1029,261 @@ class Api:
         except Exception:                                    # noqa: BLE001
             return 4
 
+    def _mac_run_on_ui(self, fn):
+        """macOS：把 AppKit / NSWindow 操作安全切到主线程执行（所有 macOS 框架动态导入以保护 Windows runtime.txt）。"""
+        if sys.platform != "darwin":
+            return fn()
+        if __import__("Foundation").NSThread.isMainThread():
+            return fn()
+        try:
+            app_helper = __import__("PyObjCTools.AppHelper", fromlist=["callAfter"])
+            done = threading.Event()
+            box = {"res": None, "err": None}
+
+            def _run():
+                try:
+                    box["res"] = fn()
+                except Exception as exc:                     # noqa: BLE001
+                    box["err"] = exc
+                finally:
+                    done.set()
+
+            app_helper.callAfter(_run)
+            done.wait(2.5)
+        except Exception:                                    # noqa: BLE001
+            return None                                      # 别退回当前线程直接跑：在后台线程动 AppKit 会让整个程序崩掉
+        if box["err"] is not None:
+            raise box["err"]
+        return box["res"]
+
+    def _mac_apply_glass(self, on):
+        """macOS 26/27 Liquid Glass 窗口壳层：Full-Size Content View + 透明统一标题栏 + 底层 NSVisualEffectView 实时透底材质。
+        所有 AppKit / WebKit 操作动态导入，失败时优雅降级为纯 CSS 液态玻璃。"""
+        appkit = __import__("AppKit")
+        nswin = getattr(self._window, "native", None)
+        if nswin is None:
+            return False
+
+        def _apply():
+            NSFullSize = getattr(appkit, "NSWindowStyleMaskFullSizeContentView", 1 << 15)
+            mask = int(nswin.styleMask())
+            # 查找 pywebview 管理的 WKWebView 实例
+            wv = getattr(self, "_mac_wk", None)
+            if wv is None:
+                try:
+                    cocoa = __import__("webview.platforms.cocoa", fromlist=["BrowserView"])
+                    inst = cocoa.BrowserView.instances.get(self._window.uid)
+                    if inst is not None:
+                        wv = inst.webview
+                        self._mac_wk = wv
+                except Exception:                            # noqa: BLE001
+                    wv = None
+            if wv is None:
+                cv = nswin.contentView()
+                if cv is not None and cv.__class__.__name__ in ("WebKitHost", "WKWebView"):
+                    wv = cv
+                    self._mac_wk = wv
+
+            native_glass = False
+            if on:
+                nswin.setStyleMask_(mask | NSFullSize)
+                nswin.setTitlebarAppearsTransparent_(True)
+                nswin.setTitleVisibility_(getattr(appkit, "NSWindowTitleHidden", 1))
+                # 挂透明统一 NSToolbar，使原生红绿灯垂直居中于顶部 52px 工具栏安全区
+                try:
+                    if nswin.toolbar() is None:
+                        tb = appkit.NSToolbar.alloc().initWithIdentifier_("MajingLiquidGlassToolbar")
+                        tb.setShowsBaselineSeparator_(False)
+                        nswin.setToolbar_(tb)
+                    if hasattr(nswin, "setToolbarStyle_"):
+                        nswin.setToolbarStyle_(getattr(appkit, "NSWindowToolbarStyleUnified", 3))
+                except Exception:                            # noqa: BLE001
+                    pass
+                # 清除 pywebview 默认给标题栏父视图染上的不透明底色（防止顶部出现不透明灰/黑条）
+                try:
+                    cv = nswin.contentView()
+                    sv = cv.superview() if cv is not None else None
+                    if sv is not None:
+                        for sub in list(sv.subviews()):
+                            if sub is not cv and hasattr(sub, "setBackgroundColor_"):
+                                try:
+                                    sub.setBackgroundColor_(appkit.NSColor.clearColor())
+                                except Exception:            # noqa: BLE001
+                                    pass
+                except Exception:                            # noqa: BLE001
+                    pass
+                # 底层原生实时透底材质（NSVisualEffectMaterialSidebar）+ WKWebView 透明绘制
+                if wv is not None:
+                    try:
+                        host = getattr(self, "_mac_vfx", None)
+                        if host is None:
+                            bounds = nswin.contentView().bounds()
+                            host = appkit.NSVisualEffectView.alloc().initWithFrame_(bounds)
+                            host.setAutoresizingMask_(appkit.NSViewWidthSizable | appkit.NSViewHeightSizable)
+                            host.setBlendingMode_(getattr(appkit, "NSVisualEffectBlendingModeBehindWindow", 0))
+                            mat = getattr(appkit, "NSVisualEffectMaterialSidebar", 7)
+                            host.setMaterial_(mat)
+                            host.setState_(getattr(appkit, "NSVisualEffectStateFollowsWindowActiveState", 0))
+                            wv.removeFromSuperview()
+                            wv.setFrame_(host.bounds())
+                            wv.setAutoresizingMask_(appkit.NSViewWidthSizable | appkit.NSViewHeightSizable)
+                            host.addSubview_(wv)
+                            nswin.setContentView_(host)
+                            self._mac_vfx = host
+                        else:
+                            host.setHidden_(False)
+                        wv.setValue_forKey_(False, "drawsBackground")
+                        nswin.setOpaque_(False)
+                        nswin.setBackgroundColor_(appkit.NSColor.clearColor())
+                        nswin.setHasShadow_(True)
+                        native_glass = True
+                    except Exception:                        # noqa: BLE001
+                        native_glass = False
+                has_glass_view = bool(native_glass and hasattr(appkit, "NSGlassEffectView"))
+                return {"ok": True, "native_glass": native_glass, "native_pills": has_glass_view}
+            else:
+                self._mac_clear_glass_views()
+                nswin.setStyleMask_(mask & ~NSFullSize)
+                nswin.setTitlebarAppearsTransparent_(False)
+                nswin.setTitleVisibility_(getattr(appkit, "NSWindowTitleVisible", 0))
+                try:
+                    nswin.setToolbar_(None)
+                except Exception:                            # noqa: BLE001
+                    pass
+                if wv is not None:
+                    try:
+                        wv.setValue_forKey_(True, "drawsBackground")
+                    except Exception:                        # noqa: BLE001
+                        pass
+                nswin.setOpaque_(True)
+                nswin.setBackgroundColor_(appkit.NSColor.windowBackgroundColor())
+                nswin.setHasShadow_(True)
+                return {"ok": True, "native_glass": False, "native_pills": False}
+
+        return self._mac_run_on_ui(_apply)
+
+    def _mac_system_dark(self):
+        """macOS：直接从 NSGlobalDomain 读取系统真实深浅色外观，不受 NSWindow 显式 setAppearance 锁定影响。"""
+        if sys.platform != "darwin":
+            return False
+        try:
+            foundation = __import__("Foundation")
+            dom = foundation.NSUserDefaults.standardUserDefaults().persistentDomainForName_("NSGlobalDomain")
+            style = dom.get("AppleInterfaceStyle") if dom else None
+            return bool(style and "dark" in str(style).lower())
+        except Exception:                                    # noqa: BLE001
+            return False
+
+    def _mac_ensure_theme_observer(self):
+        """macOS：监听系统深浅色切换通知，实时推送 theme:system 给前端（解决选择“系统”时同步响应系统外观切换）。"""
+        if sys.platform != "darwin" or getattr(self, "_mac_theme_obs", None) is not None:
+            return
+        try:
+            foundation = __import__("Foundation")
+            dnc = foundation.NSDistributedNotificationCenter.defaultCenter()
+
+            def _on_change(_note):
+                # 通知在主线程来，evaluate_js 要等主线程，直接推会互相等死
+                self._thread(self._emit, "theme:system", {"dark": self._mac_system_dark()})
+
+            self._mac_theme_obs = dnc.addObserverForName_object_queue_usingBlock_(
+                "AppleInterfaceThemeChangedNotification", None, None, _on_change
+            )
+        except Exception:                                    # noqa: BLE001
+            pass
+
+    def _mac_clear_theme_observer(self):
+        obs = getattr(self, "_mac_theme_obs", None)
+        if obs is None:
+            return
+        self._mac_theme_obs = None
+        try:
+            foundation = __import__("Foundation")
+            foundation.NSDistributedNotificationCenter.defaultCenter().removeObserver_(obs)
+        except Exception:                                    # noqa: BLE001
+            pass
+
+    def _mac_clear_glass_views(self):
+        """移除已创建的原生 NSGlassEffectView 胶囊视图。"""
+        views = getattr(self, "_mac_glass_views", None) or []
+        for gv in views:
+            try:
+                gv.removeFromSuperview()
+            except Exception:                                # noqa: BLE001
+                pass
+        self._mac_glass_views = []
+
+    def win_glass_rects(self, rects):
+        """macOS 26+：在 WKWebView 正下方、NSVisualEffectView 正上方精准定位原生 AppKit.NSGlassEffectView 液态玻璃胶囊。
+        rects：[{x, y, w, h, r?}, ...]（窗口 CSS 逻辑像素坐标，原点在左上角）。非 macOS 26+ 返回 False 并由前端优雅降级。"""
+        if sys.platform != "darwin":
+            return False
+        try:
+            appkit = __import__("AppKit")
+            glass_cls = getattr(appkit, "NSGlassEffectView", None)
+            host = getattr(self, "_mac_vfx", None)
+            wv = getattr(self, "_mac_wk", None)
+            nswin = getattr(self._window, "native", None)
+            if glass_cls is None or host is None or wv is None or nswin is None:
+                return False
+            items = []
+            if isinstance(rects, (list, tuple)):
+                for it in rects[:16]:
+                    if not isinstance(it, dict):
+                        continue
+                    w = float(it.get("w", 0) or 0)
+                    h = float(it.get("h", 0) or 0)
+                    if w < 10 or h < 10:
+                        continue
+                    items.append((
+                        float(it.get("x", 0) or 0),
+                        float(it.get("y", 0) or 0),
+                        w,
+                        h,
+                        float(it.get("r", 0) or (h / 2.0)),
+                    ))
+
+            def _sync():
+                pool = getattr(self, "_mac_glass_views", None)
+                if pool is None:
+                    pool = []
+                    self._mac_glass_views = pool
+                host_h = float(host.bounds().size.height)
+                app = nswin.appearance()
+                while len(pool) < len(items):
+                    gv = glass_cls.alloc().initWithFrame_(appkit.NSMakeRect(0, 0, 0, 0))
+                    if hasattr(gv, "setStyle_"):
+                        gv.setStyle_(0)                      # NSGlassEffectViewStyleRegular
+                    gv.setAppearance_(app)
+                    host.addSubview_positioned_relativeTo_(gv, appkit.NSWindowBelow, wv)
+                    pool.append(gv)
+                for idx, (x, y, w, h, r) in enumerate(items):
+                    gv = pool[idx]
+                    gv.setFrame_(appkit.NSMakeRect(x, host_h - y - h, w, h))
+                    if hasattr(gv, "setCornerRadius_"):
+                        gv.setCornerRadius_(min(r, h / 2.0))
+                    gv.setAppearance_(app)
+                    gv.setHidden_(False)
+                for idx in range(len(items), len(pool)):
+                    pool[idx].setHidden_(True)
+                return True
+
+            return bool(self._mac_run_on_ui(_sync))
+        except Exception:                                    # noqa: BLE001
+            return False
+
     def win_borderless(self, on):
         """新布局：客户区铺满窗口、顶部功能栏当标题栏。Win11 保留系统标题栏样式以支持贴靠布局浮层；
-        Win10 去掉 WS_CAPTION 并将 WM_NCCALCSIZE 顶部归零，彻底杜绝双层标题栏与系统按钮重影。
-        返回 {w, h}（按钮区的宽高，CSS 像素，前端据此给右上角留位置）；关闭新布局返回 False。"""
+        Win10 去掉 WS_CAPTION 并将 WM_NCCALCSIZE 顶部归零，彻底杜绝双层标题栏与系统按钮重影；
+        macOS 启用 Full-Size Content View + 透明统一标题栏 + 底层原生玻璃材质（Liquid Glass）。
+        返回 {w, h}（Windows 按钮区）或 {ok, native_glass}（macOS）；关闭返回 False。"""
+        if sys.platform == "darwin":
+            try:
+                return self._mac_apply_glass(bool(on))
+            except Exception as e:                           # noqa: BLE001
+                import logging
+                logging.getLogger("majing.api").warning("macOS Liquid Glass 窗口设置失败: %r", e)
+                return {"ok": False, "native_glass": False}
         if sys.platform != "win32":
             return False
         try:
@@ -1107,6 +1365,24 @@ class Api:
     def win_cmd(self, cmd):
         """min / max / restore / toggle / close。用系统自带的最大化/还原（有 Windows 的放大动画），范围由钩子里的 WM_GETMINMAXINFO 限制在工作区。
         close 发 WM_CLOSE，会照常走“有任务在跑要确认”的关闭流程。返回是否处于最大化。"""
+        if sys.platform == "darwin":
+            try:
+                nswin = getattr(self._window, "native", None)
+                if nswin is None:
+                    return False
+
+                def _do():
+                    if cmd == "min":
+                        nswin.miniaturize_(None)
+                    elif cmd == "close":
+                        nswin.performClose_(None)
+                    elif cmd in ("toggle", "max", "restore"):
+                        nswin.performZoom_(None)
+                    return bool(nswin.isZoomed())
+
+                return bool(self._mac_run_on_ui(_do))
+            except Exception:                                # noqa: BLE001
+                return False
         if sys.platform != "win32":
             return False
         import ctypes
@@ -1463,6 +1739,12 @@ class Api:
         return True
 
     def win_zoomed(self):
+        if sys.platform == "darwin":
+            try:
+                nswin = getattr(self._window, "native", None)
+                return bool(nswin and self._mac_run_on_ui(lambda: bool(nswin.isZoomed())))
+            except Exception:                                # noqa: BLE001
+                return False
         if sys.platform != "win32":
             return False
         hwnd = self._hwnd()
@@ -1472,6 +1754,23 @@ class Api:
         """按住顶部栏空白处拖动窗口：后端直接读鼠标的物理坐标，不受 150% 这类缩放影响，也不用网页一直发消息。松开左键就结束。
         还原：最大化或贴边状态下，鼠标动了几个像素就还原成原来的大小，并让鼠标留在窗口里按比例对应的位置，接着往下拖（和系统标题栏一样）。
         贴边（Win11 Snap）：鼠标顶到屏幕左/右边缘停一会儿出半透明预览，松开就贴成半屏；顶到上边缘预览全屏，松开就最大化。"""
+        if sys.platform == "darwin":
+            try:
+                appkit = __import__("AppKit")
+                nswin = getattr(self._window, "native", None)
+                if nswin is None:
+                    return False
+
+                def _drag():
+                    ev = appkit.NSApp().currentEvent()
+                    if ev is not None:
+                        nswin.performWindowDragWithEvent_(ev)
+                        return True
+                    return False
+
+                return bool(self._mac_run_on_ui(_drag))
+            except Exception:                                # noqa: BLE001
+                return False
         if sys.platform != "win32":
             return False
         import ctypes
@@ -1583,16 +1882,31 @@ class Api:
         return True
 
     def set_titlebar(self, mode):
-        """Win11：把系统标题栏染成和页面同色；macOS：切换原生 NSWindow 深浅色外观。"""
+        """Win11：把系统标题栏染成和页面同色；macOS：切换原生 NSWindow 深浅色外观（'system' 清除显式锁定以真正跟随系统）。"""
         if sys.platform == "darwin":
             try:
                 appkit = __import__("AppKit")
+                self._mac_ensure_theme_observer()
                 n = getattr(self._window, "native", None)
                 if n is not None:
-                    name = "NSAppearanceNameDarkAqua" if mode == "dark" else "NSAppearanceNameAqua"
-                    app = appkit.NSAppearance.appearanceNamed_(name)
-                    if app is not None:
+                    def _apply():
+                        if mode == "system":
+                            app = None
+                        else:
+                            name = "NSAppearanceNameDarkAqua" if mode == "dark" else "NSAppearanceNameAqua"
+                            app = appkit.NSAppearance.appearanceNamed_(name)
                         n.setAppearance_(app)
+                        vfx = getattr(self, "_mac_vfx", None)
+                        if vfx is not None:
+                            vfx.setAppearance_(app)
+                        for gv in getattr(self, "_mac_glass_views", None) or []:
+                            gv.setAppearance_(app)
+                        return True
+
+                    ok = bool(self._mac_run_on_ui(_apply))
+                    if mode == "system":
+                        self._emit("theme:system", {"dark": self._mac_system_dark()})
+                    return ok
                 return True
             except Exception:                                # noqa: BLE001
                 return False

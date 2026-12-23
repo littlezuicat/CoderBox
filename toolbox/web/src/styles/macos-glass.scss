@@ -1,0 +1,556 @@
+// Apple macOS 26 (Tahoe) / macOS 27 Liquid Glass 原生规范样式层（v2 对标原生 Safari / Mail）
+// 严格限定在 html[data-mac-glass="1"] 作用域下生效，零侵入 Windows / Linux 原版界面。
+//
+// 核心对齐点：
+// 1. 原生 Split View 无“盒中盒”外框：左侧栏紧贴左/上/下边缘，全高连续通透（底层 NSVisualEffectMaterialSidebar
+//    真实透出桌面壁纸色温），与右侧高对比度主视窗之间以 1px 细腻原生分隔线隔开。
+// 2. 原生 Sidebar 列表（无“一块一块”卡片框）：未选中项 0 背景、0 边框、0 阴影；悬停柔和圆角微亮；
+//    选中项为纯净圆角半透明高亮条，无生硬外描边。
+// 3. 顶栏全排胶囊 100% 统一尺寸（高 34px、垂直居中对齐红绿灯 y=26px）与顺序（左：侧栏切换，右：+ 添加）。
+// 4. 对标 macOS 27 Safari 放大图的真实 Liquid Glass 胶囊：半透明折射渐变本体 + ::before 145° 方向性
+//    镜面折射高光环（mask-composite: exclude）+ 柔和环境浮起投影。
+
+html[data-mac-glass='1'] {
+  --lg-r-item: 9px;
+  --lg-r-popover: 16px;
+  --lg-r-dialog: 20px;
+  --lg-r-pill: 999px;
+  --lg-pill-h: 38px;
+  --lg-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', 'Helvetica Neue', sans-serif;
+  --lg-mono: 'SF Mono', Menlo, Monaco, ui-monospace, Consolas, monospace;
+
+  // Light Mode（浏览器预览氛围底；真机原生透明窗体自动透明，露出 NSVisualEffectMaterialSidebar 实时壁纸模糊）
+  --lg-sidebar-bg-fallback:
+    radial-gradient(480px 560px at 18% 8%, rgba(164, 196, 245, 0.28) 0%, transparent 66%),
+    linear-gradient(180deg, rgba(239, 242, 247, 0.96) 0%, rgba(235, 238, 245, 0.98) 100%);
+  --lg-sidebar-bg-native: rgba(255, 255, 255, 0.06);
+
+  --lg-pane-divider: rgba(0, 0, 0, 0.1);
+  --lg-topbar-bg: linear-gradient(180deg, rgba(242, 244, 248, 0.86) 0%, rgba(247, 248, 251, 0.78) 100%);
+  --lg-topbar-border: rgba(0, 0, 0, 0.075);
+  --lg-content-bg: #ffffff;
+  --lg-content-surface: #f7f8fa;
+
+  // 原生侧栏列表项（零卡片框，仅靠纯净圆角半透明选中态区分）
+  --lg-item-hover-bg: rgba(0, 0, 0, 0.05);
+  --lg-item-active-bg: rgba(0, 122, 255, 0.14);
+  --lg-item-active-hover-bg: rgba(0, 122, 255, 0.19);
+
+  // macOS 27 Liquid Glass 胶囊本体与方向性镜面高光环（Light Mode）
+  --lg-glass-bg: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(255, 255, 255, 0.28) 52%,
+    rgba(255, 255, 255, 0.44) 100%
+  );
+  --lg-glass-backdrop: blur(24px) saturate(190%) brightness(1.04);
+  --lg-glass-rim: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(255, 255, 255, 0.62) 26%,
+    rgba(15, 23, 42, 0.09) 50%,
+    rgba(255, 255, 255, 0.52) 74%,
+    rgba(255, 255, 255, 0.92) 100%
+  );
+  --lg-glass-shadow:
+    0 2.5px 9px rgba(15, 23, 42, 0.09),
+    0 0.5px 1.5px rgba(15, 23, 42, 0.08),
+    0 0 0 0.5px rgba(15, 23, 42, 0.085),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.72),
+    inset 0 -0.5px 0.5px rgba(15, 23, 42, 0.05);
+  --lg-glass-btn-hover: rgba(15, 23, 42, 0.07);
+  --lg-glass-btn-active: rgba(0, 122, 255, 0.16);
+
+  --lg-prominent-bg: linear-gradient(180deg, rgba(28, 142, 255, 0.94) 0%, rgba(0, 114, 245, 0.96) 100%);
+  --lg-prominent-hover: linear-gradient(180deg, rgba(44, 152, 255, 0.98) 0%, rgba(10, 124, 255, 0.98) 100%);
+  --lg-prominent-shadow: 0 3px 10px rgba(0, 122, 255, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.42);
+
+  --lg-meta-pill-bg: rgba(15, 23, 42, 0.055);
+  --lg-meta-pill-border: rgba(15, 23, 42, 0.07);
+
+  --lg-popover-bg: rgba(250, 251, 254, 0.78);
+  --lg-popover-backdrop: blur(40px) saturate(200%);
+  --lg-popover-border: rgba(15, 23, 42, 0.11);
+  --lg-popover-shadow:
+    0 20px 48px rgba(15, 23, 42, 0.16),
+    0 3px 10px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+
+  --lg-dialog-bg: rgba(246, 248, 252, 0.9);
+  --lg-dialog-backdrop: blur(36px) saturate(185%);
+  --lg-dialog-border: rgba(15, 23, 42, 0.11);
+  --lg-dialog-shadow:
+    0 28px 68px rgba(15, 23, 42, 0.22),
+    0 4px 14px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+
+  --lg-divider: rgba(15, 23, 42, 0.08);
+  --lg-seg-track: rgba(15, 23, 42, 0.065);
+  --lg-scroll-thumb: rgba(15, 23, 42, 0.2);
+  --lg-scroll-thumb-hover: rgba(15, 23, 42, 0.36);
+}
+
+// Dark Mode（严格对标图 1 Safari / 图 2 Mail / 图 7 放大图）
+html[data-mac-glass='1'][data-theme='dark'] {
+  --lg-sidebar-bg-fallback:
+    radial-gradient(460px 560px at 14% 8%, rgba(120, 82, 54, 0.26) 0%, transparent 66%),
+    linear-gradient(180deg, rgba(35, 34, 38, 0.96) 0%, rgba(28, 28, 32, 0.98) 100%);
+  --lg-sidebar-bg-native: rgba(24, 24, 28, 0.12);
+
+  --lg-pane-divider: rgba(255, 255, 255, 0.11);
+  --lg-topbar-bg: linear-gradient(180deg, rgba(38, 40, 48, 0.92) 0%, rgba(33, 35, 43, 0.88) 100%);
+  --lg-topbar-border: rgba(255, 255, 255, 0.08);
+  --lg-content-bg: #1f212b;
+  --lg-content-surface: #262834;
+
+  // 对标图 4 / 图 5 / 图 7：纯净半透明圆角选中条，未选中全透明零卡片框
+  --lg-item-hover-bg: rgba(255, 255, 255, 0.065);
+  --lg-item-active-bg: rgba(255, 255, 255, 0.13);
+  --lg-item-active-hover-bg: rgba(255, 255, 255, 0.17);
+
+  // macOS 27 Liquid Glass 胶囊本体与方向性镜面高光环（Dark Mode，对标图 7 放大图）
+  --lg-glass-bg: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.145) 0%,
+    rgba(255, 255, 255, 0.068) 48%,
+    rgba(255, 255, 255, 0.11) 100%
+  );
+  --lg-glass-backdrop: blur(24px) saturate(185%) brightness(1.12);
+  --lg-glass-rim: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(255, 255, 255, 0.2) 26%,
+    rgba(255, 255, 255, 0.05) 50%,
+    rgba(255, 255, 255, 0.2) 74%,
+    rgba(255, 255, 255, 0.46) 100%
+  );
+  --lg-glass-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.38),
+    0 1px 2px rgba(0, 0, 0, 0.28),
+    0 0 0 0.5px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.16),
+    inset 0 -0.5px 0.5px rgba(0, 0, 0, 0.22);
+  --lg-glass-btn-hover: rgba(255, 255, 255, 0.11);
+  --lg-glass-btn-active: rgba(10, 132, 255, 0.3);
+
+  --lg-prominent-bg: linear-gradient(180deg, rgba(39, 148, 255, 0.95) 0%, rgba(10, 132, 255, 0.96) 100%);
+  --lg-prominent-hover: linear-gradient(180deg, rgba(59, 160, 255, 0.98) 0%, rgba(27, 142, 255, 0.98) 100%);
+  --lg-prominent-shadow: 0 4px 14px rgba(10, 132, 255, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+
+  --lg-meta-pill-bg: rgba(255, 255, 255, 0.08);
+  --lg-meta-pill-border: rgba(255, 255, 255, 0.1);
+
+  --lg-popover-bg: rgba(38, 40, 50, 0.8);
+  --lg-popover-backdrop: blur(42px) saturate(190%);
+  --lg-popover-border: rgba(255, 255, 255, 0.14);
+  --lg-popover-shadow:
+    0 24px 56px rgba(0, 0, 0, 0.56),
+    0 4px 12px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+
+  --lg-dialog-bg: rgba(31, 33, 43, 0.9);
+  --lg-dialog-backdrop: blur(38px) saturate(180%);
+  --lg-dialog-border: rgba(255, 255, 255, 0.12);
+  --lg-dialog-shadow:
+    0 32px 76px rgba(0, 0, 0, 0.64),
+    0 6px 16px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+
+  --lg-divider: rgba(255, 255, 255, 0.085);
+  --lg-seg-track: rgba(255, 255, 255, 0.085);
+  --lg-scroll-thumb: rgba(255, 255, 255, 0.2);
+  --lg-scroll-thumb-hover: rgba(255, 255, 255, 0.38);
+}
+
+// 无障碍：降低透明度时自动提高可读性
+@media (prefers-reduced-transparency: reduce) {
+  html[data-mac-glass='1'] {
+    --lg-sidebar-bg-native: #eef0f4;
+    --lg-glass-bg: #ffffff;
+    --lg-popover-bg: #ffffff;
+    --lg-dialog-bg: #f5f6f9;
+    --lg-glass-backdrop: none;
+    --lg-popover-backdrop: none;
+    --lg-dialog-backdrop: none;
+  }
+
+  html[data-mac-glass='1'][data-theme='dark'] {
+    --lg-sidebar-bg-native: #262832;
+    --lg-glass-bg: #383b4a;
+    --lg-popover-bg: #2a2d3a;
+    --lg-dialog-bg: #222430;
+  }
+}
+
+// ---- 全局画布：真机原生窗口保持真正透明以透出 NSVisualEffectMaterialSidebar ----
+html[data-mac-glass='1'],
+html[data-mac-glass='1'] body {
+  background: transparent !important;
+  font-family: var(--lg-font);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+// 没有原生玻璃垫底时网页自己铺底色，不然半透明的分隔线会透出白底
+html[data-mac-glass='1']:not([data-mac-native-glass='1']) {
+  background: var(--background-color) !important;
+}
+
+html[data-mac-glass='1'] .layout.mac-glass {
+  background: transparent !important;
+  position: relative;
+}
+
+// ---- 左侧连续通透毛玻璃侧栏（彻底无外边距、无圆角白框包裹，对标图 4 Safari / 图 5 Mail）----
+html[data-mac-glass='1'] .lg-sidebar-shell {
+  position: relative;
+  padding: 0;
+  box-sizing: border-box;
+  background: var(--lg-sidebar-bg-fallback);
+}
+
+html[data-mac-glass='1'][data-mac-native-glass='1'] .lg-sidebar-shell {
+  background: var(--lg-sidebar-bg-native);
+}
+
+html[data-mac-glass='1'] .lg-sidebar-glass {
+  height: 100%;
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none !important;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+// 侧栏顶部栏（与红绿灯同轴对齐，透明底板）
+html[data-mac-glass='1'] .lg-corner {
+  border-radius: 0;
+  background: transparent !important;
+}
+
+// 侧栏列表滚动边缘轻微羽化
+html[data-mac-glass='1'] .lg-sidebar-scroll {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0px, #000 8px, #000 calc(100% - 10px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0px, #000 8px, #000 calc(100% - 10px), transparent 100%);
+  padding-top: 2px;
+  padding-bottom: 6px;
+}
+
+// ---- 原生 macOS Sidebar 列表项（彻底去掉“一块一块”的矩形白卡片，对标图 4 / 图 5 / 图 7）----
+html[data-mac-glass='1'] .lg-host-card {
+  border-radius: var(--lg-r-item) !important;
+  border: none !important;
+  border-left-width: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  margin-bottom: 2px !important;
+  transition: background-color 0.14s ease !important;
+
+  &:hover {
+    background: var(--lg-item-hover-bg) !important;
+  }
+
+  &[data-selected='1'] {
+    background: var(--lg-item-active-bg) !important;
+
+    &:hover {
+      background: var(--lg-item-active-hover-bg) !important;
+    }
+  }
+}
+
+// ---- 右侧统一顶栏（直接与右侧主内容无缝衔接，无盒中盒灰沟）----
+html[data-mac-glass='1'] .lg-topbar {
+  position: relative;
+  border-bottom: none !important;
+  background: transparent !important;
+}
+
+// 右半边顶栏背景条（从侧栏分隔线延伸到窗口最右沿，与右侧主内容宽度一致）
+html[data-mac-glass='1'] .lg-topbar-right-bg {
+  position: absolute;
+  left: var(--mj-left, 272px);
+  top: 0;
+  right: 0;
+  bottom: 0;
+  background: var(--lg-topbar-bg);
+  border-bottom: 0.5px solid var(--lg-topbar-border);
+  border-left: 1px solid var(--lg-pane-divider);
+  pointer-events: none;
+  z-index: 0;
+}
+
+// 真机原生透明窗体 + 原生 NSGlassEffectView 胶囊时：顶栏底板保持通透无不透明色块，让 AppKit 原生 GPU 折射完全展现
+html[data-mac-glass='1'][data-mac-native-pills='1'] .lg-topbar-right-bg {
+  background: transparent;
+}
+
+// 收起态：顶栏左侧也直接连成一条通透顶栏（对标图 1 Safari 收起态），仅下方窄轨有细竖线
+html[data-mac-glass='1'][data-rail='1'] .lg-topbar-right-bg {
+  left: 0;
+  border-left: none;
+  background: var(--lg-topbar-bg);
+}
+
+html[data-mac-glass='1'][data-mac-native-pills='1'][data-rail='1'] .lg-topbar-right-bg {
+  background: transparent;
+}
+
+// ---- 核心灵魂：macOS 27 原生 Liquid Glass 胶囊组（全顶栏 100% 统一高 38px，像素级对标原生 Mail / Safari）----
+html[data-mac-glass='1'] .lg-pill-group {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: var(--lg-pill-h);
+  padding: 0 5px;
+  border-radius: var(--lg-r-pill);
+  background: var(--lg-glass-bg);
+  -webkit-backdrop-filter: var(--lg-glass-backdrop);
+  backdrop-filter: var(--lg-glass-backdrop);
+  box-shadow: var(--lg-glass-shadow) !important;
+  box-sizing: border-box;
+  isolation: isolate;
+  transition: background 0.16s ease, box-shadow 0.16s ease;
+
+  // 145° 方向性液态玻璃镜面折射高光环（左上与右下明亮折光丝）
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: var(--lg-glass-rim);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+    z-index: 2;
+  }
+}
+
+// 当 macOS 26+ 原生 AppKit.NSGlassEffectView 在 WKWebView 正下方接管顶栏胶囊时，
+// 顶栏 DOM 胶囊壳彻底透明、关闭假 CSS 玻璃与描边（严格遵循 Apple HIG 禁止 Glass-on-Glass），仅呈现锐利图标与交互态
+html[data-mac-glass='1'][data-mac-native-pills='1'] #mj-corner .lg-pill-group,
+html[data-mac-glass='1'][data-mac-native-pills='1'] .lg-topbar .lg-pill-group {
+  background: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+
+  &::before {
+    display: none !important;
+  }
+}
+
+// 胶囊组内按钮：全顶栏统一尺寸 36×32（对标原生 macOS 27 Mail / Safari 胶囊体量）
+html[data-mac-glass='1'] .lg-pill-btn {
+  position: relative;
+  z-index: 1;
+  width: 36px !important;
+  height: 32px !important;
+  border-radius: var(--lg-r-pill) !important;
+  transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease, box-shadow 0.15s ease !important;
+
+  &:hover:not(.Mui-disabled) {
+    background: var(--lg-glass-btn-hover) !important;
+  }
+
+  &[data-active='1'] {
+    background: var(--lg-glass-btn-active) !important;
+  }
+
+  &[data-prominent='1'] {
+    background: var(--lg-prominent-bg) !important;
+    color: #ffffff !important;
+    box-shadow: var(--lg-prominent-shadow) !important;
+
+    &:hover:not(.Mui-disabled) {
+      background: var(--lg-prominent-hover) !important;
+      color: #ffffff !important;
+    }
+  }
+}
+
+// 顶栏信息元胶囊（显卡型号）
+html[data-mac-glass='1'] .lg-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--lg-r-pill);
+  background: var(--lg-meta-pill-bg);
+  border: 0.5px solid var(--lg-meta-pill-border);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+// ---- 右侧高对比度主工作区（通右通底、零外框零灰沟、锐利清晰）----
+html[data-mac-glass='1'] .lg-content-frame {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  border-radius: 0;
+  background: var(--lg-content-bg);
+  border: none;
+  box-shadow: none !important;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+// 左右板块之间的 macOS 原生 1px 细腻纵向分隔线（带隐形可拖拽热区）
+html[data-mac-glass='1'] .lg-splitter-pane {
+  flex: 0 0 1px !important;
+  width: 1px !important;
+  overflow: visible !important;
+  z-index: 3;
+
+  // 扩大隐形拖拽抓手热区至左右各 3px，视觉仍保持 1px 原生细线
+  &::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -3px;
+    right: -3px;
+    cursor: col-resize;
+  }
+
+  &::before {
+    width: 1px !important;
+    left: 0 !important;
+    transform: none !important;
+    background-color: var(--lg-pane-divider) !important;
+  }
+
+  &:hover::before,
+  &[data-dragging='1']::before {
+    width: 2px !important;
+    background-color: var(--primary-main) !important;
+  }
+}
+
+// ---- 浮动弹出层（Liquid Glass Popovers / Bubbles / Menus / Dialogs）----
+// 带 mj-drop 的面板把底色画在 ::before 上（动画只缩放它），玻璃也跟着画在那层
+html[data-mac-glass='1'] .MuiPopover-paper.mj-drop {
+  border-radius: var(--lg-r-popover) !important;
+}
+
+html[data-mac-glass='1'] .MuiPopover-paper:not(.mj-drop),
+html[data-mac-glass='1'] .mj-drop::before {
+  background: var(--lg-popover-bg) !important;
+  -webkit-backdrop-filter: var(--lg-popover-backdrop);
+  backdrop-filter: var(--lg-popover-backdrop);
+  border: 0.5px solid var(--lg-popover-border) !important;
+  border-radius: var(--lg-r-popover) !important;
+  box-shadow: var(--lg-popover-shadow) !important;
+  filter: none !important;
+}
+
+html[data-mac-glass='1'] .MuiDialog-paper {
+  background: var(--lg-dialog-bg) !important;
+  -webkit-backdrop-filter: var(--lg-dialog-backdrop);
+  backdrop-filter: var(--lg-dialog-backdrop);
+  border: 0.5px solid var(--lg-dialog-border) !important;
+  border-radius: var(--lg-r-dialog) !important;
+  box-shadow: var(--lg-dialog-shadow) !important;
+}
+
+html[data-mac-glass='1'] .lg-panel-dialog .base-container,
+html[data-mac-glass='1'] .lg-panel-dialog .base-container > section {
+  background-color: transparent !important;
+}
+
+// 分段控制器：Apple 全圆角胶囊
+html[data-mac-glass='1'] .lg-segment {
+  border-radius: var(--lg-r-pill) !important;
+  background: var(--lg-seg-track) !important;
+  border: 0.5px solid var(--lg-divider) !important;
+  padding: 2.5px !important;
+
+  [role='radio'] {
+    border-radius: var(--lg-r-pill) !important;
+    font-weight: 600 !important;
+  }
+}
+
+// 小工具弹窗顶部分段液态玻璃胶囊条
+html[data-mac-glass='1'] .lg-tools-tabs {
+  position: relative;
+  padding: 3px;
+  border-radius: var(--lg-r-pill);
+  background: var(--lg-glass-bg);
+  -webkit-backdrop-filter: var(--lg-glass-backdrop);
+  backdrop-filter: var(--lg-glass-backdrop);
+  box-shadow: var(--lg-glass-shadow) !important;
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: var(--lg-glass-rim);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  [role='tab'] {
+    border-radius: var(--lg-r-pill) !important;
+    height: 30px !important;
+  }
+}
+
+// 弹窗右上角圆形玻璃关闭按钮
+html[data-mac-glass='1'] .lg-dialog-close {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--lg-r-pill) !important;
+  background: var(--lg-meta-pill-bg) !important;
+  border: 0.5px solid var(--lg-meta-pill-border);
+
+  &:hover {
+    background: var(--lg-glass-btn-hover) !important;
+  }
+}
+
+// 编辑器标签条
+html[data-mac-glass='1'] .lg-tab-bar {
+  background: var(--lg-content-surface) !important;
+  border-bottom: 0.5px solid var(--lg-divider) !important;
+}
+
+html[data-mac-glass='1'] .lg-tab-item {
+  border-radius: 8px !important;
+
+  &[data-cur='true'] {
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+  }
+}
+
+// 滚动条：macOS 纤细胶囊风
+html[data-mac-glass='1'] ::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+html[data-mac-glass='1'] ::-webkit-scrollbar-thumb {
+  background-color: var(--lg-scroll-thumb);
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+}
+
+html[data-mac-glass='1'] ::-webkit-scrollbar-thumb:hover {
+  background-color: var(--lg-scroll-thumb-hover);
+}

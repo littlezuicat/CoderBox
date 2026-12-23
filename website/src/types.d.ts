@@ -258,6 +258,8 @@ export interface Faqs extends Omit<Headline, 'classes'>, Widget {
   defaultOpen?: number;
   /** Emit FAQPage structured data (JSON-LD) built from the items. */
   schema?: boolean;
+  /** Heading on the left (sticky), questions on the right. */
+  split?: boolean;
 }
 
 export interface Steps extends Omit<Headline, 'classes'>, Widget {
@@ -326,6 +328,8 @@ export interface BentoItem extends Item {
   /** Columns the card spans (1–3). */
   span?: 1 | 2 | 3;
   rowSpan?: 1 | 2;
+  /** Thumbnail beside the title instead of a full-width visual. */
+  compact?: boolean;
 }
 
 export interface Bento extends Omit<Headline, 'classes'>, Widget {

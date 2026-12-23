@@ -1,6 +1,7 @@
 ---
 import Layout from '~/layouts/PageLayout.astro';
 import { Icon } from 'astro-icon/components';
+import BrandSlants from '~/components/common/BrandSlants.astro';
 import Headline from '~/components/ui/Headline.astro';
 import WidgetWrapper from '~/components/ui/WidgetWrapper.astro';
 
@@ -19,30 +20,34 @@ const FALLBACK_LINUX_APPIMAGE_URL = `${REPO}/releases/download/v${FALLBACK_VER}/
 ---
 
 <Layout metadata={metadata}>
-  <WidgetWrapper containerClass="max-w-5xl mx-auto">
+  <WidgetWrapper containerClass="max-w-6xl mx-auto">
+    <div slot="bg" class="absolute inset-x-0 -top-[72px] h-[560px] overflow-hidden bg-gradient-to-b from-band to-transparent">
+      <BrandSlants
+        class="h-full w-full text-[#5db7fd]/[.13] [mask-image:linear-gradient(to_bottom,#000_30%,transparent)] dark:text-[#5db7fd]/[.07]"
+      />
+    </div>
     <Headline
-      tagline="下载"
       title="选择你的系统"
       subtitle="免费、开源，没有广告。"
-      classes={{ container: 'mb-10 md:mb-12 text-center max-w-3xl mx-auto', title: 'text-4xl md:text-5xl font-bold font-heading' }}
+      classes={{ container: 'mb-5 md:mb-5 text-center max-w-3xl mx-auto', title: 'text-4xl md:text-5xl font-bold font-heading' }}
     />
 
-    <p class="mb-8 text-center text-sm text-muted">
+    <p class="mb-10 text-center text-sm text-muted md:mb-12">
       最新版本 <span id="dl-ver" class="font-semibold text-heading">加载中…</span>
       <span id="dl-size" class="ml-1"></span>
     </p>
 
-    <div class="grid gap-5 md:grid-cols-3">
+    <div class="grid gap-5 md:grid-cols-3 md:gap-6">
       <!-- 1. Windows -->
       <div
         id="card-win"
-        class="relative flex flex-col rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition-shadow dark:border-slate-700 dark:bg-slate-900/60"
+        class="relative flex flex-col rounded-3xl border border-border bg-card p-7"
       >
         <div class="mb-4 flex items-center justify-between">
           <Icon name="os-windows" class="h-10 w-10" aria-hidden="true" />
           <span
             id="badge-win"
-            class="hidden rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary"
+            class="hidden rounded-full bg-accent/10 px-2.5 py-0.5 text-xs font-semibold text-accent"
           >
             当前系统
           </span>
@@ -54,7 +59,7 @@ const FALLBACK_LINUX_APPIMAGE_URL = `${REPO}/releases/download/v${FALLBACK_VER}/
           id="dl-win"
           href="/toolbox/MajingToolbox.exe"
           download="CoderBox-Setup.exe"
-          class="btn-primary mt-6 inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 font-semibold"
+          class="btn-primary mt-6 inline-flex items-center justify-center gap-2 px-5 py-3 font-semibold"
         >
           <Icon name="tabler:download" class="h-5 w-5" />
           <span>下载安装包 (.exe)</span>
@@ -65,13 +70,13 @@ const FALLBACK_LINUX_APPIMAGE_URL = `${REPO}/releases/download/v${FALLBACK_VER}/
       <!-- 2. macOS（自动识别 Apple 芯片 / Intel） -->
       <div
         id="card-mac"
-        class="relative flex flex-col rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition-shadow dark:border-slate-700 dark:bg-slate-900/60"
+        class="relative flex flex-col rounded-3xl border border-border bg-card p-7"
       >
         <div class="mb-4 flex items-center justify-between">
           <Icon name="os-apple" class="h-10 w-10 text-slate-900 dark:text-white" aria-hidden="true" />
           <span
             id="badge-mac"
-            class="hidden rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary"
+            class="hidden rounded-full bg-accent/10 px-2.5 py-0.5 text-xs font-semibold text-accent"
           >
             当前系统
           </span>
@@ -82,7 +87,7 @@ const FALLBACK_LINUX_APPIMAGE_URL = `${REPO}/releases/download/v${FALLBACK_VER}/
         <a
           id="dl-mac"
           href={FALLBACK_ARM_URL}
-          class="btn-primary mt-6 inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 font-semibold"
+          class="btn-primary mt-6 inline-flex items-center justify-center gap-2 px-5 py-3 font-semibold"
         >
           <Icon name="tabler:download" class="h-5 w-5" />
           <span id="dl-mac-label">下载 Apple 芯片版 (.dmg)</span>
@@ -97,13 +102,13 @@ const FALLBACK_LINUX_APPIMAGE_URL = `${REPO}/releases/download/v${FALLBACK_VER}/
       <!-- 3. Linux -->
       <div
         id="card-linux"
-        class="relative flex flex-col rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition-shadow dark:border-slate-700 dark:bg-slate-900/60"
+        class="relative flex flex-col rounded-3xl border border-border bg-card p-7"
       >
         <div class="mb-4 flex items-center justify-between">
           <Icon name="os-linux" class="h-10 w-9" aria-hidden="true" />
           <span
             id="badge-linux"
-            class="hidden rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary"
+            class="hidden rounded-full bg-accent/10 px-2.5 py-0.5 text-xs font-semibold text-accent"
           >
             当前系统
           </span>
@@ -114,7 +119,7 @@ const FALLBACK_LINUX_APPIMAGE_URL = `${REPO}/releases/download/v${FALLBACK_VER}/
         <a
           id="dl-linux"
           href={FALLBACK_LINUX_DEB_URL}
-          class="btn-primary mt-6 inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 font-semibold"
+          class="btn-primary mt-6 inline-flex items-center justify-center gap-2 px-5 py-3 font-semibold"
         >
           <Icon name="tabler:download" class="h-5 w-5" />
           <span id="dl-linux-label">下载安装包 (.deb)</span>
@@ -131,8 +136,8 @@ const FALLBACK_LINUX_APPIMAGE_URL = `${REPO}/releases/download/v${FALLBACK_VER}/
       </div>
     </div>
 
-    <div class="mt-12 grid gap-5 md:grid-cols-2">
-      <div class="rounded-2xl border border-slate-200 p-6 dark:border-slate-700">
+    <div class="mt-5 grid gap-5 md:mt-6 md:grid-cols-2 md:gap-6">
+      <div class="rounded-3xl border border-border bg-card p-7">
         <h3 class="mb-2 flex items-center gap-2 text-lg font-bold text-heading">
           <Icon name="tabler:alert-triangle" class="h-5 w-5 text-amber-500" /> 第一次运行的提示
         </h3>
@@ -140,24 +145,24 @@ const FALLBACK_LINUX_APPIMAGE_URL = `${REPO}/releases/download/v${FALLBACK_VER}/
           程序暂未做数字签名，系统还不认识它。<br />
           <strong>Windows：</strong>出现“已保护你的电脑”时，点“更多信息”→“仍要运行”。<br />
           <strong>macOS：</strong>右键点击应用，选择“打开”，再确认一次。<br />
-          <strong>Linux：</strong>Ubuntu / Debian 可执行 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs dark:bg-slate-800">sudo apt install ./CoderBox-*.deb</code>；其他发行版赋予 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs dark:bg-slate-800">.AppImage</code> 执行权限后直接运行。
+          <strong>Linux：</strong>Ubuntu / Debian 可执行 <code class="rounded bg-band px-1 py-0.5 text-xs">sudo apt install ./CoderBox-*.deb</code>；其他发行版赋予 <code class="rounded bg-band px-1 py-0.5 text-xs">.AppImage</code> 执行权限后直接运行。
         </p>
       </div>
-      <div class="rounded-2xl border border-slate-200 p-6 dark:border-slate-700">
+      <div class="rounded-3xl border border-border bg-card p-7">
         <h3 class="mb-2 flex items-center gap-2 text-lg font-bold text-heading">
           <Icon name="tabler:fingerprint" class="h-5 w-5 text-primary" /> 校验下载文件
         </h3>
         <p class="text-sm leading-6 text-muted">
           Windows 安装包的 SHA-256：
         </p>
-        <code id="dl-sha" class="mt-1 block break-all rounded bg-slate-100 p-2 text-xs dark:bg-slate-800">加载中…</code>
+        <code id="dl-sha" class="mt-1 block break-all rounded bg-band p-2 text-xs">加载中…</code>
         <p class="mt-3 text-sm text-muted">
           源码与历史版本都在 <a class="underline" href={`${REPO}/releases`} target="_blank" rel="noopener">GitHub Releases</a>。
         </p>
       </div>
     </div>
 
-    <div class="mt-12 rounded-2xl border border-slate-200 p-6 dark:border-slate-700">
+    <div class="mt-5 rounded-3xl md:mt-6 border border-border bg-card p-7">
       <h3 class="mb-2 flex items-center gap-2 text-lg font-bold text-heading">
         <Icon name="tabler:notes" class="h-5 w-5 text-primary" /> 本次更新
       </h3>
@@ -222,8 +227,12 @@ const FALLBACK_LINUX_APPIMAGE_URL = `${REPO}/releases/download/v${FALLBACK_VER}/
     if (!pair) return;
     const card = $(pair[0]);
     const badge = $(pair[1]);
-    if (card) card.classList.add('ring-2', 'ring-primary/40', 'border-primary/40');
+    if (card) card.classList.add('ring-2', 'ring-accent/60', 'border-transparent');
     if (badge) badge.classList.remove('hidden');
+    // 只让当前系统的下载按钮保持实心，另外两个改成描边
+    for (const key of Object.keys(map)) {
+      if (key !== os) $('dl-' + key)?.classList.replace('btn-primary', 'btn-secondary');
+    }
   }
 
   function applyMacSelection() {

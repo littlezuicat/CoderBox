@@ -3,6 +3,7 @@ import { Icon } from 'astro-icon/components';
 import Layout from '~/layouts/PageLayout.astro';
 
 import Logo from '~/components/Logo.astro';
+import BrandSlants from '~/components/common/BrandSlants.astro';
 import Button from '~/components/ui/Button.astro';
 import Bento from '~/components/widgets/Bento.astro';
 import SshDemo from '~/components/widgets/SshDemo.astro';
@@ -62,6 +63,7 @@ const faqs = [
 
 <Layout metadata={metadata}>
   <section id="research-hero" class="research-hero">
+    <BrandSlants class="hero-slants" />
     <div class="research-hero-layout mx-auto grid">
       <div class="research-hero-copy min-w-0">
         <div>
@@ -131,16 +133,19 @@ const faqs = [
       },
       {
         title: 'PPT 定图',
+        compact: true,
         description: '通过本机的 PowerPoint 或 WPS 将幻灯片渲染为 4K 图片并装回 PPT，保留演讲者备注。',
         image: { src: '~/assets/images/features/slides.webp', alt: '' },
       },
       {
         title: 'PDF 划词修复',
+        compact: true,
         description: '修复 PDF 中选不中或复制乱序的文字层，另存为新文件。',
         image: { src: '~/assets/images/features/pdf.webp', alt: '' },
       },
       {
         title: '格式转换',
+        compact: true,
         description: '用本机 FFmpeg 转换图片、音频和视频。编码兼容时，可直接换封装。',
         image: { src: '~/assets/images/features/convert.webp', alt: '' },
       },
@@ -149,8 +154,8 @@ const faqs = [
 
   <Steps2
     id="steps"
-    tagline="开始使用"
     title="三步，不到一分钟"
+    bg='<div class="absolute inset-0 bg-band"></div>'
     items={[
       { title: '下载安装包', description: '从下载页拿到 Windows 或 macOS 版本，一个文件。', icon: 'tabler:download' },
       {
@@ -166,10 +171,11 @@ const faqs = [
     ]}
   />
 
-  <FAQs id="faq" tagline="常见问题" title="你可能想问" items={faqs} columns={1} schema />
+  <FAQs id="faq" title="常见问题" items={faqs} split schema />
 
   <CallToAction
-    tagline="免费 · 开源"
+    layout="banner"
+    classes={{ container: 'pt-0 md:pt-0 lg:pt-0' }}
     title="现在就装一个试试"
     subtitle="Windows 10 / 11 与 macOS 12+，下载后双击安装。"
     actions={[
@@ -181,13 +187,27 @@ const faqs = [
 
 <style>
   .research-hero {
-    background:
-      radial-gradient(ellipse at 83% 42%, rgb(13 110 214 / 0.09), transparent 52%),
-      linear-gradient(to bottom, rgb(13 110 214 / 0.025), transparent);
+    position: relative;
+    isolation: isolate;
+    margin-top: -72px;
+    padding-top: 72px;
+    background: linear-gradient(to bottom, var(--aw-color-band), var(--aw-color-bg-page));
   }
 
-  :global(.dark) .research-hero {
-    background: radial-gradient(ellipse at 83% 42%, rgb(93 183 253 / 0.11), transparent 54%);
+  .research-hero :global(.hero-slants) {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    width: 100%;
+    height: 100%;
+    color: rgb(93 183 253 / 0.13);
+    mask-image:
+      linear-gradient(to bottom, #000 45%, transparent 96%), linear-gradient(to right, transparent 12%, #000 62%);
+    mask-composite: intersect;
+  }
+
+  :global(.dark) .research-hero :global(.hero-slants) {
+    color: rgb(93 183 253 / 0.07);
   }
 
   .research-hero-layout {
@@ -285,7 +305,6 @@ const faqs = [
     .hero-download :global(.btn-primary),
     .hero-download :global(.btn-secondary) {
       min-width: clamp(128px, 10.9vw, 280px);
-      border-radius: 0.65em;
       font-size: clamp(16px, 1.1vw, 28px);
     }
   }

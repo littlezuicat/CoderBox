@@ -1,0 +1,26 @@
+---
+// 装饰：取自 Logo 的斜杠（斜率 76 : 151），铺在首屏和页尾横幅后面。颜色跟随 currentColor。
+const { class: className = '' } = Astro.props;
+
+const HEIGHT = 604;
+const SLANT = (HEIGHT * 76) / 151;
+const bars = [
+  { x: 0, width: 92, opacity: 0.35 },
+  { x: 128, width: 168, opacity: 0.8 },
+  { x: 332, width: 60, opacity: 0.45 },
+  { x: 428, width: 236, opacity: 1 },
+  { x: 700, width: 104, opacity: 0.55 },
+];
+---
+
+<svg class={className} viewBox={`0 0 ${804 + SLANT} ${HEIGHT}`} preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+  {
+    bars.map(({ x, width, opacity }) => (
+      <path
+        d={`M${x} ${HEIGHT}L${x + SLANT} 0h${width}L${x + width} ${HEIGHT}z`}
+        fill="currentColor"
+        opacity={opacity}
+      />
+    ))
+  }
+</svg>

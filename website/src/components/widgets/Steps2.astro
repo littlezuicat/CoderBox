@@ -11,7 +11,6 @@ const {
   tagline,
   callToAction = await Astro.slots.render('callToAction'),
   items = [],
-  isReversed = false,
 
   id,
   isDark = false,
@@ -21,52 +20,40 @@ const {
 ---
 
 <WidgetWrapper id={id} isDark={isDark} containerClass={`max-w-6xl mx-auto ${classes?.container ?? ''}`} bg={bg}>
-  <div class={`flex flex-col gap-8 md:gap-12 md:flex-row ${isReversed ? 'md:flex-row-reverse' : ''}`}>
-    <div class={`w-full lg:w-1/2 gap-8 md:gap-12 ${isReversed ? 'lg:ml-16 md:ml-8 ml-0' : 'lg:mr-16 md:mr-8 mr-0'}`}>
-      <Headline
-        title={title}
-        subtitle={subtitle}
-        tagline={tagline}
-        classes={{
-          container: 'text-center md:text-left rtl:md:text-right mb-4 md:mb-8',
-          title: 'mb-4 text-3xl lg:text-4xl font-bold font-heading',
-          subtitle: 'mb-8 text-xl text-muted dark:text-slate-400',
-          ...((classes?.headline as Record<string, string>) ?? {}),
-        }}
-      />
+  <Headline title={title} subtitle={subtitle} tagline={tagline} classes={classes?.headline as Record<string, string>} />
 
-      <div class="w-full text-center md:text-left rtl:md:text-right">
-        {
-          typeof callToAction === 'string' ? (
-            <Fragment set:html={callToAction} />
-          ) : (
-            callToAction &&
-            callToAction.text &&
-            callToAction.href && <Button variant="primary" {...callToAction} class="mb-12 w-auto" />
-          )
-        }
-      </div>
-    </div>
-    <div class="w-full lg:w-1/2 px-0">
-      <ul class="space-y-10">
-        {
-          items && items.length
-            ? items.map(({ title: title2, description, icon }, index) => (
-                <li class="flex md:-mx-4">
-                  <div class="pr-4 sm:pl-4 rtl:pr-0 rtl:pl-4 rtl:sm:pl-0 rtl:sm:pr-4">
-                    <span class="flex w-16 h-16 mx-auto items-center justify-center text-2xl font-bold rounded-full bg-blue-100 text-primary">
-                      {icon ? <Icon name={icon} class="w-6 h-6 icon-bold" /> : index + 1}
-                    </span>
-                  </div>
-                  <div class="pl-4 rtl:pl-0 rtl:pr-4">
-                    <h3 class="mb-4 text-xl font-semibold font-heading" set:html={title2} />
-                    <p class="text-muted dark:text-gray-400" set:html={description} />
-                  </div>
-                </li>
-              ))
-            : ''
-        }
-      </ul>
-    </div>
-  </div>
+  <ol class="grid gap-9 md:grid-cols-3 md:gap-8">
+    {
+      items.map(({ title: title2, description, icon }, index) => (
+        <li class="relative flex gap-5 md:flex-col md:items-center md:gap-6 md:text-center">
+          {index < items.length - 1 && (
+            <span
+              class="absolute top-16 bottom-[-2.25rem] left-7 w-px bg-border md:top-7 md:bottom-auto md:left-[calc(50%+2.75rem)] md:h-px md:w-[calc(100%-3.5rem)]"
+              aria-hidden="true"
+            />
+          )}
+          <span class="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-primary text-xl font-bold text-white dark:text-[#0b1426]">
+            {icon ? <Icon name={icon} class="h-6 w-6" /> : index + 1}
+          </span>
+          <div class="md:max-w-[17rem]">
+            <h3 class="mb-2 text-xl font-bold text-heading" set:html={title2} />
+            <p class="leading-relaxed text-balance text-muted" set:html={description} />
+          </div>
+        </li>
+      ))
+    }
+  </ol>
+
+  {
+    typeof callToAction === 'string' ? (
+      <Fragment set:html={callToAction} />
+    ) : (
+      callToAction?.text &&
+      callToAction?.href && (
+        <div class="mt-12 text-center">
+          <Button variant="primary" {...callToAction} />
+        </div>
+      )
+    )
+  }
 </WidgetWrapper>

@@ -4,7 +4,6 @@ import CropSquareRounded from '@mui/icons-material/CropSquareRounded'
 import FilterNoneRounded from '@mui/icons-material/FilterNoneRounded'
 import FullscreenExitRounded from '@mui/icons-material/FullscreenExitRounded'
 import HorizontalRuleRounded from '@mui/icons-material/HorizontalRuleRounded'
-import ErrorOutline from '@mui/icons-material/ErrorOutline'
 import SyncRounded from '@mui/icons-material/SyncRounded'
 import SystemUpdateAltRounded from '@mui/icons-material/SystemUpdateAltRounded'
 import { Alert, alpha, Box, LinearProgress, Paper, ThemeProvider, Typography } from '@mui/material'
@@ -12,51 +11,36 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import Logo from './components/logo'
 import { api, emitLocal, isReal } from './bridge'
-import { Glide } from './components/glide'
-import { NavIcon } from './components/nav-icons'
 import { initSettings, useEvent } from './hooks'
 import { previewExperiment } from './mock'
 import { HostShareNotice, ShareApprovalDialog, ShareToast } from './components/share-people'
 import RemoteDesktopWindow from './components/remote-desktop-window'
-import FilesPage from './pages/files'
 import { Reveal } from './components/reveal'
 import { ErrorBoundary } from './components/error-boundary'
 import { NoticeHost } from './components/notice'
 import { AskDialog } from './components/common'
 import { useMorph } from './components/morph'
-import LibraryPage from './pages/library'
-import OnlinePage from './pages/online'
 import { Installer, Uninstaller } from './pages/installer'
-import SecurityPage from './pages/security'
+import { PanelDialog } from './components/panel-dialog'
 import SettingsPage from './pages/settings'
 import SshPage from './pages/ssh'
+import { queryTool, ToolsDialog } from './pages/tools'
 import { buildTheme } from './theme'
 
-// 图书馆页（检索 + 服务器取 PDF）先关闭：页面还在，要恢复把它改成 true
-const SHOW_LIBRARY = false
-
-const NAV = [
-  { key: 'ssh', label: '主机', icon: <NavIcon k="ssh" />, Page: memo(SshPage), files: 'files:ssh' },
-  { key: 'files', label: '文件', icon: <NavIcon k="files" />, Page: memo(FilesPage), files: '' },
-  { key: 'security', label: '安全', icon: <NavIcon k="security" />, Page: memo(SecurityPage), files: '' },
-  ...(SHOW_LIBRARY ? [{ key: 'library', label: '图书馆', icon: <NavIcon k="library" />, Page: memo(LibraryPage), files: '' }] : []),
-  { key: 'online', label: '工具', icon: <NavIcon k="online" />, Page: memo(OnlinePage), files: '' },
-  { key: 'settings', label: '设置', icon: <NavIcon k="settings" />, Page: memo(SettingsPage), files: '' },
-]
+// 整个窗口就是主机页；小工具和设置是从左下角头像打开的大弹窗。窗口最上面一条归当前主机，由主机页（ssh/host-bar.tsx）挂进来
+const Hosts = memo(SshPage)
+const Settings = memo(SettingsPage)
 
 export default function App() {
   const [ready, setReady] = useState(false)
   const [pref, setPref] = useState<'light' | 'dark' | 'system'>('light')
   const [sysDark, setSysDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
   const mode: 'light' | 'dark' = pref === 'system' ? (sysDark ? 'dark' : 'light') : pref
-  const [page, setPage] = useState(0)
+  const [panel, setPanel] = useState<'' | 'tools' | 'settings'>('')
   const [upd, setUpd] = useState<{ state: string; text: string; pct?: number; version?: string; current?: string; notes?: string; mode?: string; size?: number; can_install?: boolean; url?: string }>({ state: 'ok', text: '最新' })
   const [updatePrompt, setUpdatePrompt] = useState<{ version: string; current: string; notes: string; mode: string; size: number; can_install: boolean } | null>(null)
   const [updBusy, setUpdBusy] = useState(false)
   const [updErr, setUpdErr] = useState('')
-  const [updCheckMsg, setUpdCheckMsg] = useState('')
-  const manualUpdCheckRef = useRef(false)
-  const updMsgTimerRef = useRef<number | null>(null)
   const [macRelease, setMacRelease] = useState<{ text: string; url: string } | null>(null)
   const [version, setVersion] = useState('')
   const [platform, setPlatform] = useState('')
@@ -80,7 +64,7 @@ export default function App() {
   }, [])
   const isRdeskWin = Boolean(rdeskWinAlias)
   const windowsPreview = !isReal() && new URLSearchParams(location.search).get('preview') === 'windows'
-  const pageRef = useRef(0); pageRef.current = page
+  const panelRef = useRef(panel); panelRef.current = panel
 
   useEffect(() => {
     api.app_info().then((i: any) => {
@@ -88,9 +72,7 @@ export default function App() {
       const q = new URLSearchParams(location.search)
       const t = i.settings?.theme
       setPref(q.get('dark') || q.get('t') === 'dark' ? 'dark' : q.get('t') === 'light' ? 'light' : t === 'dark' || t === 'system' ? t : 'light')
-      const pq = windowsPreview ? 'ssh' : q.get('page')
-      const pk = pq === 'ppt' || pq === 'convert' || pq === 'pdf' ? 'files' : pq
-      const k = NAV.findIndex((n) => n.key === pk); if (k >= 0) setPage(k)
+      if (!windowsPreview) setPanel(q.get('page') === 'settings' ? 'settings' : queryTool() ? 'tools' : '')
       setReady(true)
     })
   }, [windowsPreview])
@@ -189,34 +171,7 @@ export default function App() {
     else if (d?.state === 'ok') { setUpdBusy(false); setUpdErr('') }
     // 确认窗开着时又出了更新的版本：换成新的，装的就是它
     else if (d?.state === 'available') setUpdatePrompt((p) => (p && p.version !== d.version ? { ...p, version: String(d.version), notes: String(d.notes || ''), mode: String(d.mode || 'payload'), size: Number(d.size || 0) } : p))
-    if (manualUpdCheckRef.current && d?.state !== 'busy') {
-      manualUpdCheckRef.current = false
-      if (updMsgTimerRef.current !== null) window.clearTimeout(updMsgTimerRef.current)
-      if (d?.state === 'ok') {
-        setUpdCheckMsg('已是最新')
-        updMsgTimerRef.current = window.setTimeout(() => setUpdCheckMsg(''), 3000)
-      } else if (d?.state === 'err') {
-        setUpdCheckMsg('检查失败')
-        updMsgTimerRef.current = window.setTimeout(() => setUpdCheckMsg(''), 3500)
-      } else {
-        setUpdCheckMsg('')
-      }
-    }
   })
-  const triggerManualCheck = () => {
-    if (updBusy) return
-    if (updMsgTimerRef.current !== null) {
-      window.clearTimeout(updMsgTimerRef.current)
-      updMsgTimerRef.current = null
-    }
-    manualUpdCheckRef.current = true
-    setUpdCheckMsg('检查中…')
-    api.update_check().catch(() => {
-      manualUpdCheckRef.current = false
-      setUpdCheckMsg('检查失败')
-      updMsgTimerRef.current = window.setTimeout(() => setUpdCheckMsg(''), 3500)
-    })
-  }
   useEvent('update:prompt', (d: any) => {
     if (!d?.version) return
     setUpdErr('')
@@ -276,29 +231,20 @@ export default function App() {
     text={platform.startsWith('linux') ? '在发布页下载最新的 .deb 或 .AppImage 安装。' : '在发布页下载 Apple 芯片或 Intel 的安装包，替换「应用程序」里的工具箱。'}
     cancel="稍后" ok="打开下载页" onOk={() => { if (macRelease) void api.open_url(macRelease.url); setMacRelease(null) }} />
 
-  // 拖进窗口的文件：SSH 页直接上传；其余页面按文件类型自动切到「文件处理」里对应的子功能（PDF / 演示文稿 / 音视频图片）
-  useEvent('drop:files', async (paths: string[]) => {
-    const cur = NAV[pageRef.current]
-    const at = (k: string) => NAV.findIndex((n) => n.key === k)
-    if (cur.key === 'ssh') {
-      emitLocal('files:ssh', paths)
-      return
-    }
-    const fIdx = at('files')
-    if (fIdx < 0) return
-    if ((await api.file_info(paths, 'pdf')).length) {
-      setPage(fIdx)
-      setTimeout(() => emitLocal('files:pdf', paths), 0)
-    } else if ((await api.file_info(paths, 'ppt')).length) {
-      setPage(fIdx)
-      setTimeout(() => emitLocal('files:ppt', paths), 0)
-    } else if ((await api.file_info(paths, 'media')).length) {
-      setPage(fIdx)
-      setTimeout(() => emitLocal('files:convert', paths), 0)
-    } else if (cur.key === 'files') {
-      emitLocal('files:active', paths)
-    }
+  // 拖进窗口的文件：小工具开着就给它（按类型换到对应的那一页），否则上传到当前主机
+  useEvent('drop:files', (paths: string[]) => {
+    if (panelRef.current === 'tools') emitLocal('files:tools', paths)
+    else if (!panelRef.current) emitLocal('files:ssh', paths)
   })
+  const openUpdate = () => {
+    if (upd.state === 'download') setMacRelease({ text: String(upd.text || ''), url: String(upd.url || '') })
+    else if (upd.version) setUpdatePrompt({
+      version: String(upd.version), current: String(upd.current || version || ''), notes: String(upd.notes || ''),
+      mode: String(upd.mode || 'payload'), size: Number(upd.size || 0), can_install: upd.can_install !== false,
+    })
+  }
+  useEvent('ui:open', (k: string) => { if (k === 'update') openUpdate(); else if (k === 'tools' || k === 'settings') setPanel(k) })
+  const closePanel = useCallback(() => setPanel(''), [])
 
   // 用顶部栏当标题栏：去掉系统标题栏；最大化状态要跟着窗口变化，好换最大化/还原图标
   const [zoomed, setZoomed] = useState(false)
@@ -308,7 +254,7 @@ export default function App() {
   // 顶栏空白处：按下 = 交给 Windows 的标题栏拖动（移动 / 最大化时下拖还原 / 拖到屏幕边缘贴边分屏）；系统拖动会吞掉鼠标松开，所以双击自己用时间间隔判断
   const [nativeDrag, setNativeDrag] = useState(false)
   useEffect(() => { if (ready && appMode === 'app' && !isRdeskWin && isReal() && platform === 'win32') Promise.resolve(api.win_native_drag()).then((ok: any) => setNativeDrag(!!ok)).catch(() => { /* */ }) }, [ready, appMode, platform, isRdeskWin])
-  // 顶栏空白处（导航和版本号之间）：把它的位置告诉后端，后端把这块从网页控件上挖掉，让 Windows 当真正的标题栏处理（拖动、贴边、顶端布局条、双击最大化）
+  // 顶栏空白处（主机名和右边图标之间）：把它的位置告诉后端，后端把这块从网页控件上挖掉，让 Windows 当真正的标题栏处理（拖动、贴边、顶端布局条、双击最大化）
   const blankRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!cap) return
@@ -319,7 +265,7 @@ export default function App() {
     }
     send()
     const ro = new ResizeObserver(send)
-    if (blankRef.current) ro.observe(blankRef.current)
+    for (const el of blankRef.current?.parentElement?.children || []) ro.observe(el)          // 左右两边一个变宽一个变窄时，空白处大小不变、位置会变
     window.addEventListener('resize', send)
     return () => { ro.disconnect(); window.removeEventListener('resize', send) }
   }, [cap])
@@ -373,20 +319,12 @@ export default function App() {
         <Box onMouseDown={barDown}
           sx={{ flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 1.5, pr: fs ? 1.5 : cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
             ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *:not(.btns)': { WebkitAppRegion: 'no-drag' } } : {}) }}>
-          <Logo dark={mode === 'dark'} height={17} style={{ display: 'block', marginRight: 12, flexShrink: 0 }} />
-          <Glide pill={({ palette: { mode: m, primary } }) => ({ borderRadius: 1.5, bgcolor: alpha(primary.main, m === 'light' ? 0.1 : 0.25) })} sx={{ display: 'flex', alignItems: 'center', gap: 0.3, flexShrink: 0 }}>
-          {NAV.map((n, i) => (
-            <Box key={n.key} data-on={i === page ? '1' : '0'} onClick={() => setPage(i)}
-              sx={{ display: 'flex', alignItems: 'center', gap: 0.6, px: 1.1, height: 28, borderRadius: 1.5, cursor: 'pointer', flexShrink: 0, whiteSpace: 'nowrap', fontSize: 13, fontWeight: 600, color: 'text.primary',
-                '& svg': { fontSize: 15 }, '&:hover': { bgcolor: i === page ? undefined : 'action.hover' } }}>
-              {n.icon}{n.label}
-            </Box>
-          ))}
-          </Glide>
-          <Box ref={blankRef} sx={{ flex: 1, alignSelf: 'stretch', ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
-          {/* 远程桌面进行中时由主机页通过 Portal 挂入顶栏右侧，省去下方 50px 二级工具栏 */}
+          <Box sx={{ width: 'calc(var(--mj-left, 184px) - 12px)', flexShrink: 0, pointerEvents: 'none' }}><Logo dark={mode === 'dark'} height={17} style={{ display: 'block' }} /></Box>
+          <Box id="mj-bar-host" onMouseDown={(e) => e.stopPropagation()} sx={{ display: 'flex', alignItems: 'center', minWidth: 0, '&:empty': { display: 'none' } }} />
+          <Box ref={blankRef} sx={{ flex: '1 0 24px', alignSelf: 'stretch', ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
+          {/* 当前主机的图标，由主机页挂进来 */}
           <Box
-            id="mj-titlebar-rdesk-slot"
+            id="mj-bar-tools"
             onMouseDown={(e) => e.stopPropagation()}
             sx={{
               display: 'flex',
@@ -397,18 +335,11 @@ export default function App() {
               ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
             }}
           />
-          {/* 顶栏右上角：常驻当前版本号 + 检查更新入口；有新版时高亮提示，点击弹出更新窗口 */}
+          {/* 有新版本或正在更新时才出现；平时版本号和检查更新在头像菜单里 */}
           {(upd.state === 'available' || upd.state === 'download') && upd.version ? (
             <Box
               onMouseDown={(e) => e.stopPropagation()}
-              onClick={() => upd.state === 'download' ? setMacRelease({ text: String(upd.text || ''), url: String(upd.url || '') }) : setUpdatePrompt({
-                version: String(upd.version),
-                current: String(upd.current || version || ''),
-                notes: String(upd.notes || ''),
-                mode: String(upd.mode || 'payload'),
-                size: Number(upd.size || 0),
-                can_install: upd.can_install !== false,
-              })}
+              onClick={openUpdate}
               title={`当前 v${version} · 点击查看并更新到 v${upd.version}`}
               sx={({ palette }) => ({
                 display: 'flex', alignItems: 'center', gap: 0.55, px: 1, height: 25, borderRadius: 999,
@@ -419,7 +350,7 @@ export default function App() {
                 ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
               })}
             >
-              <span>{version ? `v${version} · ` : ''}有新版 v{upd.version}</span>
+              <span>新版 v{upd.version}</span>
             </Box>
           ) : upd.state === 'busy' ? (
             <Box
@@ -435,29 +366,7 @@ export default function App() {
               <SyncRounded sx={{ fontSize: 14, animation: 'mj-upd-spin 0.9s linear infinite', '@keyframes mj-upd-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } }} />
               <span>{upd.text || '正在更新…'}</span>
             </Box>
-          ) : (
-            <Box
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={triggerManualCheck}
-              title={`当前版本 v${version}，点击检查更新`}
-              sx={{
-                display: 'flex', alignItems: 'center', gap: 0.55, px: 1, height: 25, borderRadius: 999,
-                cursor: 'pointer', flexShrink: 0, mr: showWinBtns ? 1.2 : 0.6, fontSize: 12, fontWeight: 600,
-                color: upd.state === 'err' ? 'error.main' : 'text.secondary',
-                bgcolor: 'transparent',
-                '&:hover': { bgcolor: 'action.hover', color: upd.state === 'err' ? 'error.main' : 'text.primary' },
-                ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
-              }}
-            >
-              {updCheckMsg === '检查中…'
-                ? <SyncRounded sx={{ fontSize: 13.5, animation: 'mj-upd-spin 0.9s linear infinite', '@keyframes mj-upd-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } }} />
-                : upd.state === 'err'
-                  ? <ErrorOutline sx={{ fontSize: 13.5 }} />
-                  : null}
-              <span style={{ fontFamily: 'Consolas, monospace' }}>{version ? `v${version}` : ''}</span>
-              <span style={{ opacity: 0.72 }}>{updCheckMsg || (upd.state === 'err' ? '检查失败' : '检查更新')}</span>
-            </Box>
-          )}
+          ) : null}
           {fs && (
             <Box onMouseDown={(e) => e.stopPropagation()} onClick={() => void toggleFs()} title="退出全屏（F11）"
               sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 1.5, cursor: 'pointer', flexShrink: 0, color: 'text.secondary', '&:hover': { bgcolor: 'action.hover', color: 'text.primary' }, ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}) }}>
@@ -479,17 +388,17 @@ export default function App() {
           )}
         </Box>
         <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
-          {NAV.map((n, i) => (
-            <div key={n.key} style={{ display: i === page ? 'block' : 'none', height: '100%' }}>
-              <ErrorBoundary name={`“${n.label}”页`}>
-                {windowsPreview && n.key === 'ssh'
-                  ? <SshPage active={i === page} initialHost={previewExperiment.host} initialFile={previewExperiment.file} />
-                  : <n.Page pref={pref} setPref={changePref} version={version} active={i === page} />}
-              </ErrorBoundary>
-            </div>
-          ))}
+          <ErrorBoundary name="“主机”页">
+            {windowsPreview ? <SshPage active initialHost={previewExperiment.host} initialFile={previewExperiment.file} /> : <Hosts active />}
+          </ErrorBoundary>
         </Box>
       </Paper>
+      {!windowsPreview && <>
+        <ToolsDialog open={panel === 'tools'} onClose={closePanel} />
+        <PanelDialog open={panel === 'settings'} onClose={closePanel} label="设置" width={680} height={620} head={<Typography sx={{ fontSize: 17, fontWeight: 700 }}>设置</Typography>}>
+          <ErrorBoundary name="设置"><Settings pref={pref} setPref={changePref} version={version} /></ErrorBoundary>
+        </PanelDialog>
+      </>}
       <NoticeHost />
       <ShareToast />
       <ShareApprovalDialog />

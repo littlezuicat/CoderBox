@@ -10,32 +10,24 @@ const toChk = (r: any, t = Date.now() / 1000): Chk => (r.ok ? { st: 'ok', via: r
 
 export function useHostCheck() {
   const [chk, setChk] = useState<Record<string, Chk>>({})
-  const [refreshing, setRefreshing] = useState(false)
   const running = useRef(false)
-  const runId = useRef(0)
-  const frozen = useRef<string[] | null>(null)                // 手动刷新期间冻住的列表顺序
-  const order = useRef<string[]>([])                          // 列表当前显示的顺序（渲染时由页面写进来）
   const chkRef = useRef(chk); chkRef.current = chk
 
-  // 全量测一遍连通性（并发 4 个）；进入页面、增删改主机、点刷新时都会跑
-  const checkAll = async (list: Host[], silent = false) => {
-    if (silent && running.current) return           // 后台复测不重叠；手动点刷新则直接接管（旧的那一轮发现被顶替就自己退出）
-    const id = ++runId.current
+  // 静默测一遍连通性（并发 4 个），保留上次结果直到新结果回来；进入页面、同步到新主机、每 45 秒都会跑，不重叠
+  const checkAll = async (list: Host[]) => {
+    if (running.current) return
     running.current = true
-    if (!silent) { setRefreshing(true); frozen.current = [...order.current] }      // 手动刷新：全部转圈，但列表顺序先冻住，别乱跳
-    setChk((cur) => Object.fromEntries(list.map((h) => [h.alias, silent && cur[h.alias] && cur[h.alias].st !== 'checking' ? cur[h.alias] : ({ st: 'checking' } as Chk)])))      // 静默复测保留上次结果，只有手动刷新才全部转圈
+    setChk((cur) => Object.fromEntries(list.map((h) => [h.alias, cur[h.alias] && cur[h.alias].st !== 'checking' ? cur[h.alias] : ({ st: 'checking' } as Chk)])))
     const queue = [...list]
     const worker = async () => {
-      for (let h = queue.shift(); h && id === runId.current; h = queue.shift()) {
+      for (let h = queue.shift(); h; h = queue.shift()) {
         const alias = h.alias
-        const r = await api.ssh_check(alias, silent)
+        const r = await api.ssh_check(alias, true)
         if (r.skipped) continue                      // 窗口缩到托盘/最小化时后端不测，保留上次结果
         setChk((c) => ({ ...c, [alias]: toChk(r) }))
       }
     }
-    try { await Promise.all([worker(), worker(), worker(), worker()]) } finally {
-      if (id === runId.current) { running.current = false; setRefreshing(false); frozen.current = null }      // 被新的一轮顶替了，收尾交给新的那轮
-    }
+    try { await Promise.all([worker(), worker(), worker(), worker()]) } finally { running.current = false }
   }
   // 单台主机配置变了（新增/修改）：马上自动测一次
   const checkOne = async (alias: string) => {
@@ -60,15 +52,15 @@ export function useHostCheck() {
   // 先走公网连上了、内网随后也通了：自动换成内网，状态点和地址跟着刷新
   useEvent('ssh:route', (d: any) => setChk((c) => (c[d.alias]?.st === 'ok' ? { ...c, [d.alias]: { ...c[d.alias], internal: !!d.internal, addr: d.addr, via: d.via ?? c[d.alias].via } } : c)))
 
-  return { chk, refreshing, setRefreshing, frozen, order, checkAll, checkOne, forget, seed, paneResult }
+  return { chk, checkAll, checkOne, forget, seed, paneResult }
 }
 
 /** 进入页面就测一遍；停留期间每 45 秒静默复测一次，从托盘叫回来时马上补测。 */
-export function useCheckLoop(active: boolean | undefined, load: () => Promise<Host[] | undefined>, hosts: { current: Host[] }, checkAll: (l: Host[], silent?: boolean) => void) {
+export function useCheckLoop(active: boolean | undefined, load: () => Promise<Host[] | undefined>, hosts: { current: Host[] }, checkAll: (l: Host[]) => void) {
   useEffect(() => {
     if (!active) return
-    load().then((l) => { if (l) checkAll(l, true) })
-    const again = () => { if (hosts.current.length && !document.hidden) checkAll(hosts.current, true) }
+    load().then((l) => { if (l) checkAll(l) })
+    const again = () => { if (hosts.current.length && !document.hidden) checkAll(hosts.current) }
     const t = setInterval(again, 45000)
     document.addEventListener('visibilitychange', again)
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', again) }

@@ -639,6 +639,7 @@ class Monitor:
                 g.get("start"), remote_now, clock_offset, ent["code"], ent["env"], ent["cfg"],
             )
             if item:
+                item["log"] = ent.get("log_path") or best_path
                 by_pid[g["pid"]] = (cards, item)
                 for gpu_idx in cards:
                     old = result.get(gpu_idx)
@@ -684,6 +685,7 @@ class Monitor:
                         g.get("start"), remote_now, clock_offset, ent["code"], ent["env"], ent["cfg"],
                     )
                     if item:
+                        item["log"] = ent.get("log_path") or next((f["path"] for f in d.get("files") or []), "")
                         by_pid[g["pid"]] = (cards, item)
                         for gpu_idx in cards:
                             old = result.get(gpu_idx)
@@ -814,7 +816,7 @@ class Monitor:
             eff_cwd = cwd or (os.path.dirname(sp.replace("/", "\\")) if sp else "")
             started = int(pr.get("start") or 0) or None
 
-            best_a = None
+            best_a, best_path = None, ""
             for lf in logs:
                 lp = str(lf.get("path") or "")
                 if lf.get("head"):
@@ -825,13 +827,14 @@ class Monitor:
                     code_text=ent["code"],
                 )
                 if best_a is None or (a["frac"] is not None and best_a["frac"] is None):
-                    best_a = a
+                    best_a, best_path = a, lp
 
             item = self._build_entry_result(
                 ent, cmd, eff_cwd, best_a, ckpts, started, remote_now, clock_offset,
                 ent["code"], "", ent["cfg"],
             )
             if item:
+                item["log"] = best_path
                 # venv 的 python.exe 会再拉起一个真正的 python.exe，命令一样，只算一个
                 if not any(c == [gpu_idx] and (x["name"], x["fraction"]) == (item["name"], item["fraction"]) for c, x in by_pid.values()):
                     by_pid[int(pr.get("pid") or 0)] = ([gpu_idx], item)

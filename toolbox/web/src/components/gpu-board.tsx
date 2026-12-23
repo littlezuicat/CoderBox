@@ -14,7 +14,11 @@ type Training = {
   name: string
   fraction: number | null
   eta: number | null
+  pid?: number
+  log?: string
 }
+/** 一个训练（用几张卡都只算一条）。log 是它的日志文件，没找到就是空。 */
+export type TrainRun = { key: string; name: string; fraction: number | null; eta: number | null; gpus: number[]; log: string }
 export type Sample = {
   t: number; state: 'ok' | 'nogpu' | 'error'; os?: string; error?: string; gpus: Gpu[]
   training?: Record<string, Training[]>;            // 一张卡上有几个训练就有几条
@@ -25,8 +29,24 @@ const STALE = 180                                     // 超过这么多秒没�
 export const barColor = (v: number) => (v < 50 ? 'success.main' : v < 85 ? 'warning.main' : 'error.main')
 export const gb = (mb: number) => { const x = mb / 1024; return x >= 100 ? String(Math.round(x)) : x >= 10 ? x.toFixed(0) : x.toFixed(1) }
 export const fmtDur = (s: number) => { s = Math.max(0, Math.floor(s)); const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d ? `${d}天${h}小时` : h ? `${h}小时${m}分` : m ? `${m}分钟` : `${s}秒` }
+/** 平均负载和显存占用（百分比）；没有显卡或还没采样是 null。 */
+export function gpuLoad(s?: Sample) {
+  if (s?.state !== 'ok' || !s.gpus.length) return null
+  const g = s.gpus
+  return { util: Math.round(g.reduce((a, x) => a + x.util, 0) / g.length), mem: Math.round((g.reduce((a, x) => a + x.mem_used, 0) / (g.reduce((a, x) => a + x.mem_total, 0) || 1)) * 100) }
+}
+export function trainRuns(s?: Sample): TrainRun[] {
+  if (s?.state !== 'ok' || stale(s)) return []
+  const m = new Map<string, TrainRun>()
+  for (const g of s.gpus) for (const t of s.training?.[g.uuid] || []) {
+    const key = String(t.pid ?? `${t.name}|${t.fraction}|${t.eta}`), had = m.get(key)
+    if (had) had.gpus.push(g.index)
+    else m.set(key, { key, name: t.name, fraction: t.fraction, eta: t.eta, gpus: [g.index], log: t.log || '' })
+  }
+  return [...m.values()]
+}
 const isIdle = (g: Gpu) => g.util < 10 && g.mem_used < g.mem_total * 0.1
-const stale = (s?: Sample) => !!s && Date.now() / 1000 - s.t > STALE
+export const stale = (s?: Sample) => !!s && Date.now() / 1000 - s.t > STALE
 const needsTrainingSetup = (sample: Sample, gpu: Gpu) =>
   sample.training_untracked?.includes(gpu.uuid) || (!sample.training?.[gpu.uuid]?.length && gpu.util > 10)
 
@@ -212,9 +232,7 @@ export function GpuLine({ sample, plain, watchAlias }: { sample?: Sample; plain:
   if (!sample || sample.state !== 'ok' || !sample.gpus.length) {
     return <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary', lineHeight: 1.4 }}>{sample?.state === 'error' ? '采样失败' : plain || (sample ? '没有 NVIDIA 显卡' : '等待采样…')}</Typography>
   }
-  const g = sample.gpus
-  const util = Math.round(g.reduce((a, x) => a + x.util, 0) / g.length)
-  const mem = Math.round((g.reduce((a, x) => a + x.mem_used, 0) / (g.reduce((a, x) => a + x.mem_total, 0) || 1)) * 100)
+  const g = sample.gpus, { util, mem } = gpuLoad(sample)!
   const bar = (label: string, v: number) => (
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, height: 18 }}>
       <Typography component="span" sx={{ fontSize: 12, color: 'text.secondary', flexShrink: 0 }}>{label}</Typography>

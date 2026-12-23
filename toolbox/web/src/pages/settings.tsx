@@ -12,7 +12,7 @@ import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded
 import { alpha, Avatar, Box, Button, ButtonBase, CircularProgress, Dialog, IconButton, InputAdornment, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useState, type ReactNode } from 'react'
 
-import { api } from '../bridge'
+import { api, emitLocal } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { Switch } from '../components/base-switch'
 import { AskDialog, rounded, Segment } from '../components/common'
@@ -117,7 +117,7 @@ function Account() {
     setWait({ code: r.user_code })
   }
   const cancel = () => { api.account_cancel(); setWait(null); setBusy(false) }
-  const unbind = async () => { setAskOut(false); await api.account_unbind(); setSt({ bound: false }); setErr('') }
+  const unbind = async () => { setAskOut(false); await api.account_unbind(); emitLocal('account:event', { state: 'ok', status: { bound: false } }) }
 
   const view = !st ? 'load' : st.bound ? 'in' : wait ? 'wait' : 'out'
   const line = view === 'in' ? [st.username && st.username !== st.name && `@${st.username}`, email?.has && `${email.masked}${email.ok ? '' : '（未验证）'}`].filter(Boolean).join(' · ')
@@ -141,7 +141,7 @@ function Account() {
         {view === 'out' && <Button variant="contained" disabled={busy} sx={{ ...rounded, px: 2.8, py: 0.9 }} onClick={login}>登录码境账号</Button>}
       </Box>
       <DeviceId />
-      <AccountEdit open={edit} onClose={() => setEdit(false)} onChanged={() => { refresh(); loadEmail() }} />
+      <AccountEdit open={edit} onClose={() => setEdit(false)} onChanged={() => { api.account_status().then((status: any) => emitLocal('account:event', { state: 'ok', status })); loadEmail() }} />
       <AskDialog open={askOut} onClose={() => setAskOut(false)} title="退出码境账号？" text="这台电脑不再同步主机和密码，已有的主机会留着。" ok="退出登录" okColor="error" onOk={unbind} />
     </Box>
   )

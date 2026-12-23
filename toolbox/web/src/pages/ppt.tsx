@@ -17,7 +17,7 @@ const chipOf = (s: Q['state'], p: number | null): StateChip =>
   s === 'run' ? { label: p != null ? `转换中 ${Math.round(p)}%` : '转换中', color: 'primary' } : s === 'err' ? { label: '失败', color: 'error' } : s === 'cancel' ? { label: '已取消', color: 'default' } : { label: '等待', color: 'default' }
 const base = (p: string) => p.split(/[\\/]/).pop() || p
 
-export default function PptPage({ titleSlot, onBusyChange }: { titleSlot?: React.ReactNode; onBusyChange?: (busy: boolean) => void } = {}) {
+export default function PptPage({ onBusyChange }: { onBusyChange?: (busy: boolean) => void } = {}) {
   const [items, setItems] = useState<Q[]>([])
   const [busy, setBusy] = useState(false)
   const [batch, setBatch] = useState({ n: 0, done: 0 })
@@ -81,7 +81,7 @@ export default function PptPage({ titleSlot, onBusyChange }: { titleSlot?: React
   const text = busy ? stopping ? '正在停止…' : (cur ? `正在转换 ${Math.min(batch.done + 1, batch.n)} / ${batch.n}` : '准备中…') : status
 
   return (
-    <BasePage contentStyle={{ height: '100%' }} title={titleSlot || 'PPT定图'} info="把每页变成高清图片装回 PPT，换电脑也不会乱版。" header={engine === undefined || engine ? null : <Chip color="warning" variant="outlined" label="没找到能打开 PPT 的软件" sx={{ fontWeight: 700 }} />}>
+    <BasePage contentStyle={{ height: '100%' }} title="PPT 定图" info="把每页变成高清图片装回 PPT，换电脑也不会乱版。" header={engine === undefined || engine ? null : <Chip color="warning" variant="outlined" label="没找到能打开 PPT 的软件" sx={{ fontWeight: 700 }} />}>
       <FileFlow title="拖入或点击选择 PPT" startLabel="开始转换" busy={busy} text={text} percent={percent} pending={todo.length}
         files={items.map((x) => ({ key: x.path, chip: 'PPT', color: 'warning', name: x.out ? base(x.out) : x.name, meta: x.meta || x.info, state: x.state === 'idle' ? undefined : chipOf(x.state, x.progress), progress: x.state === 'run' ? x.progress : null, done: x.state === 'done', out: x.out }))}
         onPick={async () => { const f = await api.pick_files('ppt'); if (f?.length) add(f) }} onClear={() => { setItems([]); setStatus('') }} onRemove={(i) => { setItems((a) => a.filter((_, k) => k !== i)); setStatus('') }}

@@ -24,4 +24,7 @@ assert.equal(score('abc', 'acb'), -1)
 const many = Array.from({ length: 30000 }, (_, i) => `dir${i % 97}/sub${i % 13}/file_${i}.py`)
 const t = performance.now(); matchFiles(many, 'file299', 60); const ms = performance.now() - t
 assert.ok(ms < 300, `3 万个文件过滤用了 ${ms.toFixed(0)} 毫秒`)
+// 看日志：颜色码去掉，进度条只留最后一次刷新
+const { cleanLog } = await load('src/ide/log-text.ts')
+assert.equal(cleanLog('\x1b[32mepoch 1\x1b[0m\n 10%|#  \r 20%|## \r 30%|###\r\nloss 0.1\r\n'), 'epoch 1\n 30%|###\nloss 0.1\n')
 console.log('全部通过')

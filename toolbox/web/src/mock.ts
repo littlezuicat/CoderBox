@@ -51,7 +51,7 @@ function mockSamples(): Record<string, Sample> {
     })),
     training: Object.fromEntries(jobs.map((job, index) => [
       gpuPrefix + index,
-      [{ name: job.name, fraction: job.progress / 100, eta: t + job.secondsLeft }, ...(job.also ? [{ name: job.also.name, fraction: job.also.progress / 100, eta: t + job.also.secondsLeft }] : [])],
+      [{ name: job.name, fraction: job.progress / 100, eta: t + job.secondsLeft, pid: 4100 + index, log: '/home/demo/projects/train.log' }, ...(job.also ? [{ name: job.also.name, fraction: job.also.progress / 100, eta: t + job.also.secondsLeft, pid: 4200 + index, log: '' }] : [])],
     ])),
   })
 
@@ -348,6 +348,11 @@ export const mock: any = {
   paperdl_open_file: async (p: string) => ({ ok: true, path: p }),
   // 实验记录的示例数据（浏览器里调界面用）
   ssh_sysinfo: async (alias: string) => ({ ok: true, hasDesktop: alias !== 'nas', family: 'linux', name: 'Ubuntu 22.04.4 LTS', arch: 'x86_64', container: true, gpus: 2, cloudPath: windowsPreview && alias === previewExperiment.host ? previewExperiment.folder : '/home/demo/projects', cpu: { model: 'AMD EPYC 7763 64-Core Processor', cores: 128, usage: 23 }, mem: { total: 268435456000, used: 98000000000 }, disks: [{ kind: 'system', mount: '/', total: 214748364800, used: 70000000000, nominal: true }, { kind: 'mount', mount: '/data0', total: 210000000000, used: 200000000 }, { kind: 'cloud', mount: '/cloud', total: 1073741824000, used: 457000000000 }] }),
+  ssh_tail: async (_a: string, path: string, offset?: number | null) => {
+    const line = (k: number) => `[epoch ${Math.floor(k / 20) + 1}/100][${(k % 20) * 50}/1000] loss ${(0.9 / Math.sqrt(k + 1) + 0.01).toFixed(4)}  psnr ${(31.6 - 9 / Math.sqrt(k + 1)).toFixed(2)} dB`
+    const from = offset ?? 0, to = offset == null ? 400 : offset + 1
+    return { ok: true, fresh: offset == null, cut: offset == null, offset: to, size: to, text: Array.from({ length: to - from }, (_, i) => line(from + i) + '\n').join(''), path }
+  },
   ssh_read_file: async (_a: string, path: string) => {
     await sleep(150)
     const f = VFS.get(vfsNorm(path))
@@ -553,10 +558,10 @@ export const mock: any = {
   set_titlebar: () => true,
   win_dim: () => true,
   win_splash: () => true,
-  account_status: () => (S.acct ? { bound: true, name: '任义', username: 'demo', avatar: '' } : { bound: false }),
-  account_login: () => { setTimeout(() => { S.acct = true; emitLocal('account:event', { state: 'ok', status: { bound: true, name: '任义', username: 'demo', avatar: '' } }) }, 4000); return { ok: true, user_code: 'K7XM-4P9Q', url: 'https://code.zuicat.cn/toolbox-auth.html?code=K7XM-4P9Q' } },
+  account_status: () => (S.acct ? { bound: true, name: '演示用户', username: 'demo', avatar: '' } : { bound: false }),
+  account_login: () => { setTimeout(() => { S.acct = true; emitLocal('account:event', { state: 'ok', status: { bound: true, name: '演示用户', username: 'demo', avatar: '' } }) }, 4000); return { ok: true, user_code: 'K7XM-4P9Q', url: 'https://code.zuicat.cn/toolbox-auth.html?code=K7XM-4P9Q' } },
   account_cancel: () => true,
-  account_detail: () => ({ ok: true, username: 'demo', name: '任义', avatar: '', bio: '', email: S.mail ? 're****yi@qq.com' : '', has_email: !!S.mail, email_verified: !!S.mailOk }),
+  account_detail: () => ({ ok: true, username: 'demo', name: '演示用户', avatar: '', bio: '', email: S.mail ? 'de****mo@example.com' : '', has_email: !!S.mail, email_verified: !!S.mailOk }),
   account_set_username: async (n: string) => ({ ok: true, username: n }),
   account_set_bio: async (b: string) => ({ ok: true, bio: b }),
   account_avatar_pick: async () => ({ ok: true }),

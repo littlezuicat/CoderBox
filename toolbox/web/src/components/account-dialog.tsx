@@ -78,16 +78,15 @@ export function AccountDialog({ open, onClose }: { open: boolean; onClose: () =>
     const r = await run('pw', () => api.account_set_password(pw.old, pw.now))
     if (r?.ok) { setRow(''); setPw({ old: '', now: '' }); notify(had ? '密码改好了，别的设备要重新登录。' : '密码设好了。', 'success') }
   }
-  const field = (k: 'username' | 'bio', label: string, save: (v: string) => Promise<any>, max: number, lock?: string) => {
+  const field = (k: 'username' | 'bio', label: string, save: (v: string) => Promise<any>, max: number) => {
     const v = f[k], dirty = !!d && v.trim() !== d[k] && (k === 'bio' || !!v.trim())
     const go = () => { if (dirty && !busy) void run(k, () => save(v)) }
     return (
-      <TextField fullWidth size="small" label={label} value={v} disabled={!!lock} error={bad?.k === k} helperText={bad?.k === k ? bad.t : lock} onChange={(e) => { setF({ ...f, [k]: e.target.value }); if (bad?.k === k) setBad(null) }}
+      <TextField fullWidth size="small" label={label} value={v} error={bad?.k === k} helperText={bad?.k === k ? bad.t : undefined} onChange={(e) => { setF({ ...f, [k]: e.target.value }); if (bad?.k === k) setBad(null) }}
         onKeyDown={(e) => { if (e.key === 'Enter') go() }} inputProps={{ maxLength: max, spellCheck: false }} sx={{ mt: 1.6, '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
         InputProps={{ endAdornment: dirty ? <InputAdornment position="end"><Button className="mj-fade" size="small" variant="contained" disableElevation disabled={!!busy} sx={rounded} onClick={go}>{busy === k ? '稍等…' : '保存'}</Button></InputAdornment> : undefined }} />
     )
   }
-  const days = Math.ceil((d?.username_wait || 0) / 86400)
   const way = (k: Kind, icon: ReactNode) => {
     const has = d.links[k], waiting = wait?.p === k, code = k === 'phone' || k === 'email'
     if (!has && !can[k]) return null
@@ -124,7 +123,7 @@ export function AccountDialog({ open, onClose }: { open: boolean; onClose: () =>
               </ButtonBase>
             </Tooltip>
             <Box sx={{ flex: 1, minWidth: 0 }}>
-              {field('username', '用户名', (v) => api.account_set_username(v), 32, days ? `${days} 天后才能再改` : undefined)}
+              {field('username', '用户名', (v) => api.account_set_username(v), 32)}
               {field('bio', '个性签名', (v) => api.account_set_bio(v), 240)}
             </Box>
           </Box>

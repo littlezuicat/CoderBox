@@ -64,6 +64,9 @@ _TUN_ALIAS_RE = re.compile(r"Mihomo|Clash|Wintun|TUN|TAP|Meta", re.I)
 _HOST_PROC = None
 _HOST_PW = ""
 _HOST_ID = ""
+_HOST_ID_ENC = ""     # 读到上面那个 ID 时配置文件里的 enc_id；RustDesk 会自己换 ID，这个变了就要重读
+_LAST_RATE = {}        # (session_key, 连接方式) -> 上次稳定下来的码率 kbps：下次从这里开始，不用再堵一回
+_CORE_OFFLINE = {}     # session_key -> 时间：中控说对方的 ID 不在线
 _BYPASSED_IPS = set()
 _AUTO_BYPASS_TRIED = False
 _LOCAL_RPC_SOCK = None
@@ -71,6 +74,7 @@ _LOCAL_RPC_STOP = False
 _LOCAL_RPC_TOKEN = ""
 _REV_BRIDGES = []
 _REV_SLOT = 2
+_NO_CLIP = {}      # session_key -> 时间：上次断在接收对方的大图片上，短时间内重连先不同步剪贴板
 _EMBED_PROCS = {}  # session_key -> subprocess.Popen (自编译无头 RustDesk 协议核心)
 _LAST_CALLER = {"name": "", "avatar": "", "avatar_rgb": None, "avatar_size": 0}
 _CM_WATCHER_ON = False
@@ -190,6 +194,27 @@ def available():
     if sys.platform not in ("win32", "darwin") and not sys.platform.startswith("linux"):
         return False
     return bool(embedded_core_exe() or bundled_installer() or os.path.isfile(_unpacked_exe()))
+
+
+def _watch_core(skey, proc, mode=""):
+    """把核心的日志接进工具箱日志，会话结束时留下原因；不读的话管道写满会把核心卡住。"""
+    def _run():
+        try:
+            for raw in proc.stderr:
+                line = raw.decode("utf-8", "replace").strip()
+                if line == "BULK_IN_DEAD":
+                    _NO_CLIP[skey] = time.time()
+                    line = "断在对方复制的大图片上，接下来 10 分钟内重连不同步剪贴板"
+                if line.startswith("rate -> "):
+                    _LAST_RATE[(skey, mode)] = int(line.split()[2])
+                if line.startswith("connect failed:") and "未在线" in line:
+                    _CORE_OFFLINE[skey] = time.time()
+                if line:
+                    log.info("[核心 %s] %s", skey, line[:400])
+        except (OSError, ValueError):
+            pass
+        log.info("[核心 %s] 已退出 code=%s", skey, proc.wait())
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def close_embedded_client(session_key):
@@ -1329,19 +1354,26 @@ def ensure_binary():
 
 def get_rd_id():
     """获取隔离便携版 RustDesk 的 ID（不碰用户自己的 RustDesk；优先直接读 RustDesk.toml 避免拉起子进程）。"""
-    global _HOST_ID
-    if _HOST_ID:
+    global _HOST_ID, _HOST_ID_ENC
+
+    def _read():
+        try:
+            with open(os.path.join(_cfg_dir(), "RustDesk.toml"), encoding="utf-8", errors="replace") as f:
+                txt = f.read()
+        except OSError:
+            return "", ""
+        m = re.search(r"^\s*id\s*=\s*['\"]?(\d{6,})['\"]?", txt, re.M)
+        e = re.search(r"^\s*enc_id\s*=\s*['\"]([^'\"]+)", txt, re.M)
+        return (m.group(1) if m else ""), (e.group(1) if e else "")
+
+    # 不能一直用内存里那个：两份配置算出同一个 ID 时，中控会让其中一份换新 ID（UUID_MISMATCH），
+    # 继续报旧的，别人走公网就永远是“未在线”（622 就这样坏了两天）
+    plain, enc = _read()
+    if plain:
+        _HOST_ID = plain
+        return plain
+    if _HOST_ID and enc == _HOST_ID_ENC:
         return _HOST_ID
-    try:
-        cfg1 = os.path.join(_cfg_dir(), "RustDesk.toml")
-        if os.path.isfile(cfg1):
-            txt = open(cfg1, encoding="utf-8", errors="replace").read()
-            m = re.search(r"^\s*id\s*=\s*['\"]?(\d{6,})['\"]?", txt, re.M)
-            if m:
-                _HOST_ID = m.group(1)
-                return _HOST_ID
-    except OSError:
-        pass
     exe = ensure_binary()
     r = subprocess.run(
         [exe, "--get-id"],
@@ -1350,9 +1382,11 @@ def get_rd_id():
     for line in (r.stdout or "").splitlines():
         s = line.strip()
         if s.isdigit() and len(s) >= 6:
-            _HOST_ID = s
+            if _HOST_ID and s != _HOST_ID:
+                log.warning("本机远程桌面 ID 变了：%s -> %s", _HOST_ID, s)
+            _HOST_ID, _HOST_ID_ENC = s, _read()[1]
             return s
-    return ""
+    return _HOST_ID
 
 
 def _real_local_ip():
@@ -1550,6 +1584,7 @@ class RevBridge:
         self.ready_ev = threading.Event()
         self.peer_ip = ""
         self._standby = queue.Queue()
+        self._ready = queue.Queue()      # 借别的主机接好的整条连接：拿来就能用，不用再发 0x01
         self._lock = threading.Lock()
         self._active = 0
         self._ever_used = False
@@ -1644,11 +1679,22 @@ class RevBridge:
                 break
             threading.Thread(target=self._pair_loc, args=(lsock,), daemon=True).start()
 
+    def put_ready(self, sock, ip):
+        """借道的主机已经把连接一直接到对方的桌面端口了。"""
+        _set_tcp_fast(sock)
+        self.peer_ip = self.peer_ip or ip
+        self._ready.put(sock)
+        self.ready_ev.set()
+
     def _pair_loc(self, lsock):
         _set_tcp_fast(lsock)
         rsock = None
+        try:
+            rsock = self._ready.get_nowait()
+        except queue.Empty:
+            pass
         deadline = time.time() + 5.0
-        while not self.closed and time.time() < deadline:
+        while rsock is None and not self.closed and time.time() < deadline:
             try:
                 cand = self._standby.get(timeout=0.5)
             except queue.Empty:
@@ -1703,14 +1749,14 @@ class RevBridge:
                 s.close()
             except OSError:
                 pass
-        while True:
-            try:
-                c = self._standby.get_nowait()
-                c.close()
-            except queue.Empty:
-                break
-            except OSError:
-                pass
+        for q in (self._standby, self._ready):
+            while True:
+                try:
+                    q.get_nowait().close()
+                except queue.Empty:
+                    break
+                except OSError:
+                    pass
 
 
 def start_rev_bridge():
@@ -2679,6 +2725,8 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
             argv.append("--force-relay")
         kbps, fps, tier = link_tier(mode, peer_ip)
         argv += ["--max-kbps", str(kbps), "--fps", str(fps)]
+        if (skey, mode) in _LAST_RATE:
+            argv += ["--start-kbps", str(_LAST_RATE[(skey, mode)])]
         try:   # 中控按这个标识“每人一条公网中转”
             from . import sshserver as _ss
             who = str(_ss.get_device_id() or "")
@@ -2688,6 +2736,8 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
             pass
         env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI") and k != "_MEIPASS2"}
         env["MAJING_RD_PW"] = rd_pw
+        if time.time() - _NO_CLIP.get(skey, 0) < 600:
+            argv.append("--no-clip")
         pop_kw = dict(
             env=env,
             stdin=subprocess.DEVNULL,
@@ -2724,6 +2774,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
             except Exception:                                # noqa: BLE001
                 pass
             return {"ok": False, "error": "启动内置远程桌面核心失败：%s" % (err_detail or line or "未知错误")}
+        _watch_core(skey, proc, mode)
         with _LOCK:
             _EMBED_PROCS[skey] = proc
         meta_rec = dict(target_meta) if isinstance(target_meta, dict) else {}

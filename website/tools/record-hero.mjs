@@ -92,12 +92,8 @@ async function record(theme) {
       init: CLOCK,
     });
     await sleep(6000);
-    const wins = `[window, main.contentWindow, document.getElementById('ppt-frame').contentWindow]`;
-    // 小工具弹窗在页面里的位置：只露出弹窗本身
-    const clip = await p.js(
-      `(() => { const r = document.getElementById('ppt-frame').contentDocument.querySelector('[role=dialog]').getBoundingClientRect(); return [r.x, r.y, r.width, r.height] })()`
-    );
-    const s = { cam: [0, 0, 1], win: 0, tool: 0, clip, cur: [640, 400], down: false, ring: 1, drag: null, icon: '' };
+    const wins = `[window, main.contentWindow]`;
+    const s = { cam: [0, 0, 1], win: 0, cur: [640, 400], down: false, ring: 1, drag: null, icon: '' };
     const tweens = new Set();
     let n = 0;
     let moved = true;
@@ -171,6 +167,14 @@ async function record(theme) {
     const label = (t) => `document.querySelector('[aria-label="${t}"]')`;
     const text = (t) =>
       `[...document.querySelectorAll('body *')].filter((e) => e.textContent.trim() === ${JSON.stringify(t)} && e.getBoundingClientRect().width).at(-1)`;
+    const button = (t) =>
+      `[...document.querySelectorAll('[role=dialog] button')].find((e) => e.textContent.trim() === ${JSON.stringify(t)} && !e.disabled)`;
+    const type = async (t, ms) => {
+      for (const c of t) {
+        await p.send('Input.insertText', { text: c });
+        await wait(ms);
+      }
+    };
     const emit = (where, type, file) =>
       p.js(
         `document.getElementById('${where}').contentWindow.__emit('${type}', ${JSON.stringify([`C:\\Users\\demo\\Desktop\\${file}`])})`
@@ -180,7 +184,7 @@ async function record(theme) {
 
     await p.js(`(() => { for (const w of ${wins}) w.__freeze() })()`);
 
-    // 一、打开工具箱，换一台主机看代码
+    // 一、打开工具箱，添加一台主机
     chapter();
     await wait(250);
     await move([52, 50], 420);
@@ -190,15 +194,32 @@ async function record(theme) {
     tween(420, (k) => (s.win = k), out);
     await wait(420);
     s.icon = '';
-    camera(60, 0, 1.42);
-    await click(await find('main', text('4090-box')), 480);
+    camera(108, 0, 1.3, 600);
+    await click(await find('main', label('添加主机')), 480);
+    await wait(260);
+    await click(await find('main', text('用 SSH 连')), 380);
+    camera(108, 72, 1.3, 420); // 这一页弹窗更高，要露出「连接」
+    await wait(460);
+    await p.send('Input.insertText', { text: 'ssh demo@h100-node' }); // 粘贴
+    await wait(520);
+    await click(await find('main', `document.querySelector('[role=dialog] input[type=password]')`), 340);
+    await type('demo-pass', 24);
+    await wait(120);
+    await click(await find('main', button('连接')), 340);
+    await find('main', text('h100-node'));
+    camera(60, 0, 1.42, 560);
+    await wait(1000);
+
+    // 二、换一台主机看代码
+    chapter();
+    await click(await find('main', text('4090-box')), 420);
     await wait(260);
     await click(await find('main', text('llm-train')), 320);
     await wait(220);
     await click(await find('main', text('model.py')), 280);
     await wait(650);
 
-    // 二、把桌面上的数据集拖进远程文件夹
+    // 三、把桌面上的数据集拖进远程文件夹
     chapter();
     camera(0, 0, 1, 460);
     await move([52, 138], 440);
@@ -218,7 +239,7 @@ async function record(theme) {
     rush = 1;
     await wait(550);
 
-    // 三、看训练进度和曲线
+    // 四、看训练进度和曲线
     chapter();
     camera(310, 0, 1.36, 650);
     await click(await find('main', `document.querySelector('[aria-label^="训练"]')`), 480);
@@ -231,35 +252,10 @@ async function record(theme) {
     await move([1050, 270], 700);
     await wait(200);
 
-    // 四、小工具：PPT 定图
-    chapter();
-    camera(0, 0, 1, 600);
-    await click(await find('main', label('账号和设置')), 520);
-    await wait(180);
-    await click(await find('main', text('小工具')), 260);
-    tween(260, (k) => (s.tool = k), out);
-    await wait(160);
-    await move([52, 228], 420);
-    s.icon = 'ppt';
-    s.down = true;
-    await wait(70);
-    s.drag = ['ppt', '期末答辩.pptx'];
-    camera(110, 40, 1.2, 600);
-    await move([600, 300], 480);
-    s.down = false;
-    s.drag = null;
-    s.icon = '';
-    await emit('ppt-frame', 'files:tools', '期末答辩.pptx');
-    await wait(420);
-    await click(await find('ppt-frame', text('开始转换')), 380);
-    rush = 2;
-    await find('ppt-frame', text('1 个都转好了'));
-    rush = 1;
-    await wait(650);
+    const still = +(n / FPS).toFixed(3); // 系统关了动画时停在这一帧
 
     // 收尾：窗口收回任务栏，回到开头那一帧
     camera(0, 0, 1, 520);
-    tween(220, (k) => (s.tool = 1 - k), out);
     await move([640, 400], 420);
     tween(380, (k) => (s.win = 1 - k), ease);
     await wait(420);
@@ -272,7 +268,7 @@ async function record(theme) {
       ...['-v', 'error', '-y', '-i', `${base}.mp4`, '-frames:v', '1'],
       ...['-vf', 'scale=1440:-2', '-quality', '84', `${base}.webp`],
     ]);
-    writeFileSync(`${base}.json`, JSON.stringify({ duration, chapters }) + '\n');
+    writeFileSync(`${base}.json`, JSON.stringify({ duration, chapters, still }) + '\n');
     console.log(theme, `${duration} 秒，${n} 帧，分段 ${chapters.join(' / ')}`);
   } finally {
     ff.stdin.destroy();

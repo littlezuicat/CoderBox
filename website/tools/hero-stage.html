@@ -18,9 +18,7 @@
         sans-serif;
     }
     #cam,
-    #wall,
-    #dim,
-    #tool {
+    #wall {
       position: absolute;
     }
     #cam {
@@ -54,8 +52,7 @@
     .icon.on {
       background: rgb(255 255 255 / 0.2);
     }
-    #win,
-    #tool {
+    #win {
       left: 108px;
       top: 24px;
       width: 984px;
@@ -74,15 +71,6 @@
       width: 100%;
       height: 100%;
       border: 0;
-    }
-    #dim {
-      left: 108px;
-      top: 24px;
-      width: 984px;
-      height: 580px;
-      border-radius: 10px;
-      background: rgb(0 0 0 / 0.42);
-      pointer-events: none;
     }
     #bar {
       position: absolute;
@@ -189,13 +177,6 @@
         <path d="M15 5h3v3h-3zM18 8h3v3h-3zM15 11h3v3h-3zM18 14h3v3h-3zM15 17h6v7h-6z" fill="#e2a21c" />
         <rect x="7" y="28" width="27" height="8" fill="#e2a21c" />
       </symbol>
-      <symbol id="ppt" viewBox="0 0 42 42">
-        <path d="M9 3h17l8 8v26a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="#fff" />
-        <path d="M26 3l8 8h-6a2 2 0 0 1-2-2z" fill="#f3cdbf" />
-        <circle cx="20.5" cy="19" r="7" fill="#f0a487" />
-        <path d="M20.5 12a7 7 0 0 1 7 7h-7z" fill="#d2492a" />
-        <rect x="7" y="29" width="27" height="7" fill="#d2492a" />
-      </symbol>
     </svg>
     <div id="cam">
       <svg id="wall" viewBox="0 0 1200 668" preserveAspectRatio="none"></svg>
@@ -203,12 +184,7 @@
       <div class="icon" id="i-tar" style="top: 112px">
         <svg><use href="#tar" /></svg>val-set.tar
       </div>
-      <div class="icon" id="i-ppt" style="top: 202px">
-        <svg><use href="#ppt" /></svg>期末答辩.pptx
-      </div>
       <div id="win"><iframe id="main"></iframe></div>
-      <div id="dim"></div>
-      <div id="tool"><iframe id="ppt-frame"></iframe></div>
       <div id="bar">
         <div id="task"><img src="/app.ico" alt="" /><i></i></div>
         <span id="time">14:20</span>
@@ -253,7 +229,6 @@
           .join('');
       const q = `nosplash=1${dark ? '&dark=1' : ''}`;
       $('main').src = `/index.html?preview=windows&${q}`;
-      $('ppt-frame').src = `/index.html?page=ppt&${q}`;
 
       window.render = (s) => {
         $('cam').style.transform = `scale(${s.cam[2]}) translate(${-s.cam[0]}px,${-s.cam[1]}px)`;
@@ -263,16 +238,6 @@
         $('win').style.opacity = Math.min(1, w * 1.6);
         $('win').style.visibility = w > 0.01 ? '' : 'hidden';
         $('task').lastElementChild.style.width = `${6 + 10 * w}px`;
-        $('dim').style.opacity = s.tool;
-        const t = $('tool').style,
-          c = s.clip;
-        t.visibility = s.tool > 0.01 ? '' : 'hidden';
-        t.opacity = s.tool;
-        if (c) {
-          t.clipPath = `inset(${c[1]}px ${984 - c[0] - c[2]}px ${580 - c[1] - c[3]}px ${c[0]}px round 14px)`;
-          t.transformOrigin = `${c[0] + c[2] / 2}px ${c[1] + c[3] / 2}px`;
-          t.transform = `scale(${0.92 + 0.08 * s.tool})`;
-        }
         $('cur').style.transform = `translate(${s.cur[0]}px,${s.cur[1]}px)`;
         $('cur').lastElementChild.style.transform = `scale(${s.down ? 0.84 : 1})`;
         $('ring').style.opacity = s.ring < 1 ? 0.55 * (1 - s.ring) : 0;
@@ -284,7 +249,7 @@
             .setAttribute('href', '#' + s.drag[0]);
           $('drag').querySelector('b').textContent = s.drag[1];
         }
-        for (const id of ['app', 'tar', 'ppt']) $('i-' + id).classList.toggle('on', s.icon === id);
+        for (const id of ['app', 'tar']) $('i-' + id).classList.toggle('on', s.icon === id);
       };
     </script>
   </body>

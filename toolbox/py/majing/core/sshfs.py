@@ -17,8 +17,8 @@ import time
 
 import paramiko
 from majing.core.sshconf import _LOCK, _data_dir, _put_status
-from majing.core.sshconn import _fresh_fail, _login_stop, _params, _run, _run_long, connect, detect_os
-from majing.core.sshpool import NoSftp, _drop, _lease, exec_client
+from majing.core.sshconn import _login_stop, _params, _run, _run_long, connect, detect_os
+from majing.core.sshpool import NoSftp, _drop, _lease, _link_lost, exec_client
 
 log = logging.getLogger("majing.ssh")
 
@@ -40,7 +40,7 @@ def _link_targets(sftp, cwd, items):
 
 
 def fs_list(alias, path=""):
-    links = {}
+    links, cli = {}, None
     try:
         try:
             with _lease(alias) as (cli, sftp):
@@ -48,9 +48,9 @@ def fs_list(alias, path=""):
                 items = sftp.listdir_attr(cwd)
                 links = _link_targets(sftp, cwd, items)
         except (OSError, EOFError, paramiko.SSHException) as e:
-            if _fresh_fail(e):                                   # 刚去连就没连上：再连一遍只会多等一倍时间、多一次失败登录
+            if not _link_lost(e):                                # 没权限、不存在：连接是好的；刚去连就没连上：再连一遍只会多一次失败登录
                 raise
-            _drop(alias)
+            _drop(alias, cli)
             with _lease(alias) as (cli, sftp):
                 cwd = sftp.normalize(path or ".")
                 items = sftp.listdir_attr(cwd)
@@ -95,15 +95,16 @@ def fs_mkdir(alias, parent, name):
 def _fs_op(alias, fn):
     """跑一个文件操作；连不上就把主机状态点同步成失败。fn(sftp, client) 返回要带回前端的字段。每次借用独立的 SFTP 通道（可并发）。"""
     try:
+        c = None
         for attempt in (0, 1):
             try:
                 with _lease(alias) as (c, sftp):
                     extra = fn(sftp, c)
                 break
             except (EOFError, paramiko.SSHException, OSError) as e:            # 长连接断了：重连再试一次
-                if attempt or (isinstance(e, OSError) and not isinstance(e, EOFError) and str(e) != "Socket is closed"):
+                if attempt or isinstance(e, TimeoutError) or not _link_lost(e):
                     raise
-                _drop(alias)
+                _drop(alias, c)
         return {"ok": True, **(extra or {})}
     except NoSftp as e:
         return {"ok": False, "error": str(e), "nosftp": True}

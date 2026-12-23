@@ -18,7 +18,7 @@ class SaveTest(unittest.TestCase):
         self.r = Remote(self.dir.name)
         home = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(home.cleanup)
-        for name, val in (("_lease", self.r.lease), ("_drop", lambda a: None), ("_put_status", lambda *a: None), ("_data_dir", lambda: home.name)):
+        for name, val in (("_lease", self.r.lease), ("_drop", lambda *a: None), ("_put_status", lambda *a: None), ("_data_dir", lambda: home.name)):
             p = mock.patch.object(sshhosts, name, val)
             p.start()
             self.addCleanup(p.stop)

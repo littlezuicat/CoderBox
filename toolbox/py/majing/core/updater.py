@@ -116,7 +116,7 @@ def plan(info, current=APP_VERSION):
     if info.payload and rt and info.payload["runtime"] == rt:
         return "payload"
     if sys.platform != "win32":
-        return None                 # macOS 不下载 Windows .exe 整包（整包走 DMG）
+        return None                 # macOS / Linux 的整包是 DMG、deb、AppImage，要自己下载
     if parse_version(info.exe_version) > parse_version(current):
         return "exe"                # 整包里的版本比现在新，换整包才有意义（否则会反复下载同一个整包）
     return None
@@ -128,10 +128,11 @@ MAC_RELEASES = "https://github.com/" + MAC_REPO + "/releases"
 
 
 def mac_release(current="0", arch=None, require_digest=False):
-    """Find the newest published DMG for a specific architecture."""
+    """找这个架构最新的 DMG：先看我们服务器上的清单（tools/mac_manifest.py 更新），没有更新的再问 GitHub。"""
     arch = arch or platform.machine()
     if arch not in ("arm64", "x86_64"):
         raise ValueError("未识别的 macOS 架构")
+    listed = False
     try:
         response = requests.get(BASE_URL + "macos.json", timeout=6, headers={"Cache-Control": "no-cache"})
         response.raise_for_status()
@@ -145,18 +146,23 @@ def mac_release(current="0", arch=None, require_digest=False):
     except (requests.RequestException, KeyError, TypeError, ValueError):
         pass
     else:
-        if parse_version(version) <= parse_version(current):
-            return None
-        tag = "v" + version
-        name = "CoderBox-%s-macos-%s.dmg" % (version, arch)
-        return {"version": version, "size": size, "sha256": digest,
-                "url": MAC_RELEASES + "/download/" + tag + "/" + name,
-                "release_url": MAC_RELEASES + "/tag/" + tag}
+        if parse_version(version) > parse_version(current):
+            tag = "v" + version
+            name = "CoderBox-%s-macos-%s.dmg" % (version, arch)
+            return {"version": version, "size": size, "sha256": digest,
+                    "url": MAC_RELEASES + "/download/" + tag + "/" + name,
+                    "release_url": MAC_RELEASES + "/tag/" + tag}
+        listed = True       # 清单说没有新版也要再问一次 GitHub：清单忘了更新过，旧版因此一直以为自己是最新
 
-    response = requests.get("https://api.github.com/repos/" + MAC_REPO + "/releases",
-                            params={"per_page": 30}, timeout=12,
-                            headers={"Accept": "application/vnd.github+json", "User-Agent": "CoderBox-Updater"})
-    response.raise_for_status()
+    try:
+        response = requests.get("https://api.github.com/repos/" + MAC_REPO + "/releases",
+                                params={"per_page": 30}, timeout=12,
+                                headers={"Accept": "application/vnd.github+json", "User-Agent": "CoderBox-Updater"})
+        response.raise_for_status()
+    except requests.RequestException:
+        if listed:
+            return None                 # 连不上 GitHub 就以清单为准，不算查失败
+        raise
     candidates = []
     for release in response.json():
         tag = release.get("tag_name", "")

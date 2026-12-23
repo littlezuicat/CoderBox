@@ -62,12 +62,8 @@ def sha(b):
     return hashlib.sha256(b).hexdigest()
 
 
-def main():
-    if not os.path.isdir(WEB):
-        sys.exit("先构建界面：cd web; npm run build")
-    os.makedirs(OUT, exist_ok=True)
-    ver = app_version()
-    mods = scan_imports()
+def runtime_id(mods):
+    """第三方依赖 + 打包配置 + 引导程序 + 用到的模块清单 + Python 版本 的哈希。"""
     h = hashlib.sha256()
     for name in ("requirements.lock", "requirements.txt", "MajingToolbox.spec"):
         p = os.path.join(ROOT, name)
@@ -75,8 +71,19 @@ def main():
             h.update(open(p, "rb").read().replace(b"\r\n", b"\n"))
     h.update(open(os.path.join(PY, "boot.py"), "rb").read().replace(b"\r\n", b"\n"))
     h.update("\n".join(mods).encode("utf-8"))
-    h.update(("py%d.%d" % sys.version_info[:2]).encode())
-    runtime = h.hexdigest()[:16]
+    # Linux 用系统自带的 Python（要配系统的 GTK 绑定，常常不是 3.11）。负载包是纯源码，哪个版本都能跑，
+    # 编号就按 3.11 算：和 Windows、Mac 一样，才能装同一个更新包。
+    h.update(("py%d.%d" % ((3, 11) if sys.platform.startswith("linux") else sys.version_info[:2])).encode())
+    return h.hexdigest()[:16]
+
+
+def main():
+    if not os.path.isdir(WEB):
+        sys.exit("先构建界面：cd web; npm run build")
+    os.makedirs(OUT, exist_ok=True)
+    ver = app_version()
+    mods = scan_imports()
+    runtime = runtime_id(mods)
     with open(os.path.join(OUT, "runtime.txt"), "w", encoding="ascii") as f:
         f.write(runtime)
     with open(os.path.join(OUT, "hiddenimports.json"), "w", encoding="utf-8") as f:

@@ -7,11 +7,11 @@
 - 通用密钥：~/.ssh/claude_toolbox_ed25519 和 .pub 两个文件，所有主机共用。
 - 主机指纹单独记在应用自己的 known_hosts，首次连接信任并记录，之后指纹变了就拒绝。
 
-实现分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshshare / sshdesk 几个文件里（各自开头有说明），这里只是统一入口。
+实现分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshenv / sshshare / sshdesk 几个文件里（各自开头有说明），这里只是统一入口。
 给这里的名字重新赋值（设置回调、测试打桩）会同步到实际用到它的模块，和没拆分时一样有效。"""
 import sys
 
-from majing.core import sshconf, sshconn, sshdesk, sshfs, sshkeys, sshpool, sshshare, sshsys, sshterm
+from majing.core import sshconf, sshconn, sshdesk, sshenv, sshfs, sshkeys, sshpool, sshshare, sshsys, sshterm
 from majing.core.sshconf import (  # noqa: F401
     KEY_NAME, MARK, _ALIAS, _HOST_RE, _KV_RE, _LOCK, _MATCH_RE, _RAW, _addrs_for,
     _at, _blocks, _check, _collect_host_keys, _config_path, _data_dir, _expand, _fields, _find_key,
@@ -52,10 +52,11 @@ from majing.core.sshfs import (  # noqa: F401
     fs_stat, fs_trash, fs_write_bytes, fs_write_text, upload)
 from majing.core.sshsys import (  # noqa: F401
     CONTAINER_DISK_BYTES, CONTAINER_GPU_DISK_BYTES, _SYS_DARWIN, _SYS_LINUX, _SYS_WIN, _fnum, _num_or, os_brief, sysinfo)
+from majing.core.sshenv import enter_line, env_info, set_env  # noqa: F401
 from majing.core.sshshare import (  # noqa: F401
     _SHARE_FINISH_LOCK, _SHARE_WAITS, _SHARE_WAIT_LOCK, _query_share_mode, _remove_pub_fallback, cancel_share_connect, cleanup_temp_shares, connect_share, disconnect_temp_share)
 
-_PARTS = (sshconf, sshconn, sshkeys, sshpool, sshterm, sshdesk, sshfs, sshsys, sshshare)
+_PARTS = (sshconf, sshconn, sshkeys, sshpool, sshterm, sshdesk, sshfs, sshsys, sshenv, sshshare)
 
 
 class _Entry(type(sys)):

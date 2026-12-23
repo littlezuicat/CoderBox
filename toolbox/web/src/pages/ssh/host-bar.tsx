@@ -15,6 +15,7 @@ import { FastBoltIcon, LiveStreamStatsTooltip } from '../../components/remote-de
 import { SysInfoBadge, type SysInfo } from '../../components/sysinfo-bar'
 import VsCodeIcon from '../../components/vscode-icon'
 import { diskAlert, DiskPop } from './disk-pop'
+import { EnvIcon, EnvPop } from './env-pop'
 import type { Host } from './shared'
 import { leading, TrainIcon, TrainingPop } from './training-pop'
 import type { Desktop } from './use-desktop'
@@ -60,7 +61,7 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
   desk: Desktop; cur: Host; addr: string; sysInfo: SysInfo | null; sample?: Sample; dark: boolean; checking: boolean; vscBusy: boolean; onVscode: () => void; onMore: (x: number, y: number) => void
 }) {
   const [slots, setSlots] = useState<{ name: HTMLElement; tools: HTMLElement } | null>(null)
-  const [pop, setPop] = useState<{ k: 'train' | 'disk'; el: HTMLElement } | null>(null)
+  const [pop, setPop] = useState<{ k: 'train' | 'env' | 'disk'; el: HTMLElement } | null>(null)
   const a = cur.alias
   useEffect(() => { const name = document.getElementById('mj-bar-host'), tools = document.getElementById('mj-bar-tools'); if (name && tools) setSlots({ name, tools }) }, [])
   useEffect(() => setPop(null), [a])
@@ -72,7 +73,7 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
   const noDesk = !live && !desk.rdBusy[a] && !!sysInfo?.ok && sysInfo.alias === a && sysInfo.hasDesktop === false
   const runs = trainRuns(sample), f = leading(runs)
   const full = sysInfo?.alias === a ? diskAlert(sysInfo) : ''
-  const toggle = (k: 'train' | 'disk') => (el: HTMLElement) => { if (k === 'disk') emitLocal('sysinfo:refresh', a); setPop({ k, el }) }
+  const toggle = (k: 'train' | 'env' | 'disk') => (el: HTMLElement) => { if (k === 'disk') emitLocal('sysinfo:refresh', a); setPop({ k, el }) }
   return (
     <>
       {createPortal(
@@ -85,6 +86,7 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
       {createPortal(
         <Box role="toolbar" aria-label={`${cur.remark || a} 的工具`} sx={{ display: 'flex', alignItems: 'center', gap: 0.35 }}>
           {sample?.state !== 'nogpu' && <Tool tip={runs.length ? `训练${f !== null ? ` · ${Math.floor(f * 100)}%` : ''}` : '训练'} open={pop?.k === 'train'} onClick={toggle('train')}><TrainIcon runs={runs} /></Tool>}
+          <Tool tip="环境" open={pop?.k === 'env'} disabled={checking} onClick={toggle('env')}><EnvIcon /></Tool>
           <Tool tip="硬盘" open={pop?.k === 'disk'} onClick={toggle('disk')}><DiskIcon />{full && <Dot color={full} />}</Tool>
           <Box sx={{ width: '1px', height: 18, bgcolor: 'divider', mx: 0.6 }} />
           <Tool tip={vscBusy ? '正在准备环境…' : '用 VS Code 打开'} disabled={checking || vscBusy} onClick={onVscode}>{vscBusy ? <CircularProgress size={16} color="inherit" /> : <VsCodeIcon />}</Tool>
@@ -99,6 +101,7 @@ export function HostBar({ desk, cur, addr, sysInfo, sample, dark, checking, vscB
       <Bubble anchor={pop?.k === 'train' ? pop.el : null} onClose={() => setPop(null)} width={290} label="训练">
         <TrainingPop alias={a} sample={sample} onLog={(r) => { setPop(null); if (onDesk) desk.setDeskView((m) => ({ ...m, [a]: false })); emitLocal('ide:log', { alias: a, path: r.log, name: r.name }) }} />
       </Bubble>
+      <Bubble anchor={pop?.k === 'env' ? pop.el : null} onClose={() => setPop(null)} width={310} label="环境"><EnvPop alias={a} /></Bubble>
       <Bubble anchor={pop?.k === 'disk' ? pop.el : null} onClose={() => setPop(null)} width={270} label="硬盘"><DiskPop info={sysInfo?.alias === a || (sysInfo && !sysInfo.ok) ? sysInfo : null} /></Bubble>
     </>
   )

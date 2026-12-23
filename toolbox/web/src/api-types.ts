@@ -145,6 +145,8 @@ export interface Api {
   ssh_download(alias: any, items: any): Promise<any>
   /** 把服务器上选中的文件从窗口里拖出去（拖到资源管理器/桌面）：虚拟文件，拖的时候不下载，放下的那一刻系统才来读，资源管理器自己出进度框。 */
   ssh_drag(alias: any, items: any): Promise<any>
+  /** 主机的环境：工具装没装、有哪些 conda 环境、新终端会进哪个。点开「环境」时读一次，只读。 */
+  ssh_env(alias: any): Promise<any>
   ssh_exe(): Promise<any>
   /** 右键“解压”：在服务器上解 zip/tar/7z/rar 等（默认解到同名新文件夹，不覆盖）。 */
   ssh_extract(alias: any, parent: any, names: any, here?: boolean): Promise<any>
@@ -169,6 +171,8 @@ export interface Api {
   ssh_save(h: any, old_alias?: any): Promise<any>
   ssh_search_files(alias: any, root: any): Promise<any>
   ssh_search_text(alias: any, root: any, pattern: any, regex?: boolean, case_?: boolean, word?: boolean, includes?: any, excludes?: any): Promise<any>
+  /** 以后新开的终端进哪个环境（只记在本机，不改服务器）。 */
+  ssh_set_env(alias: any, env: any): Promise<any>
   /** 置顶或取消置顶主机，并同步到同账号其他设备。 */
   ssh_set_pinned(alias: any, pinned?: boolean): Promise<any>
   /** 设置或清空主机的显示备注，并同步到同账号其他设备。 */

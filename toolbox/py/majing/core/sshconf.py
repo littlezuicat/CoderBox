@@ -280,17 +280,18 @@ def _load_host_meta():
             return {
                 "remarks": d.get("remarks") if isinstance(d.get("remarks"), dict) else {},
                 "pinned": d.get("pinned") if isinstance(d.get("pinned"), dict) else {},
+                "envs": d.get("envs") if isinstance(d.get("envs"), dict) else {},
             }
     except Exception:                                        # noqa: BLE001
         pass
-    return {"remarks": {}, "pinned": {}}
+    return {"remarks": {}, "pinned": {}, "envs": {}}
 
 
 def _save_host_meta(d):
     p = _host_meta_path()
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"remarks": d.get("remarks") or {}, "pinned": d.get("pinned") or {}}, f, ensure_ascii=False)
+        json.dump({"remarks": d.get("remarks") or {}, "pinned": d.get("pinned") or {}, "envs": d.get("envs") or {}}, f, ensure_ascii=False)
     os.replace(tmp, p)
 
 
@@ -483,6 +484,9 @@ def save_host(h, old_alias=None):
                 hm_changed = True
             if old in hm["pinned"]:
                 hm["pinned"][alias] = hm["pinned"].pop(old)
+                hm_changed = True
+            if old in hm["envs"]:
+                hm["envs"][alias] = hm["envs"].pop(old)
                 hm_changed = True
         if "remark" in h:
             rv = str(h.get("remark") or "").strip()[:80]

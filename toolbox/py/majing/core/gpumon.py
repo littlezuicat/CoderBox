@@ -188,12 +188,14 @@ class Monitor:
                     elif not wandbprogress._TRAIN_COMMAND.search(g["cmd"]):
                         continue                   # 认不出进度、命令也不像训练的，不占一行
                     # W&B 的名字是用户起的；没有就从命令里猜
-                    item = {**(item or {"fraction": None, "eta": None}), "name": (item or {}).get("name") or logprog.guess_name(g["cmd"], g["cwd"])}
+                    item = {**(item or {"fraction": None, "eta": None}), "name": (item or {}).get("name") or logprog.guess_name(g["cmd"], g["cwd"]),
+                            "pid": g["pid"],       # 一个训练用几张卡时，界面靠它合成一条
+                            "log": (g.get("outs") or [""])[0] or (item or {}).get("log") or ""}
                     rows += [(idx, item) for idx in g["gpus"]]
             elif sysname == "windows":
                 try:
                     local.sample_windows(client, gpus, sshhosts._run, live=live)
-                    rows = [(idx, item) for _pid, (cards, item) in sorted(local.by_pid.items()) for idx in cards]
+                    rows = [(idx, {**item, "pid": pid}) for pid, (cards, item) in sorted(local.by_pid.items()) for idx in cards]
                 except Exception:
                     log.debug("Windows 训练进度采样 %s 失败", alias, exc_info=True)
 

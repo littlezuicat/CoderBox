@@ -1,4 +1,4 @@
-// 显示器图标点开的对话框：让别人连这台电脑。先是一个小确认窗，点「开始共享」后变形展开成面板，这时才有临时密码，一小时后密码作废、别人全部断开。去连别人在「添加主机」里（connect-device.tsx）
+// 头像菜单「让别人连这台电脑」的对话框：让别人连这台电脑。先是一个小确认窗，点「开始共享」后变形展开成面板，这时才有临时密码，一小时后密码作废、别人全部断开。去连别人在「添加主机」里（connect-device.tsx）
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
@@ -14,11 +14,6 @@ import { useMorph } from '../../components/morph'
 import { Reveal } from '../../components/reveal'
 import { notify } from '../../components/notice'
 import { groupSessions } from '../../components/share-people'
-
-// 共享图标右下角的人数角标：有人连着才显示
-export function PeopleBadge({ n, children }: { n: number; children: React.ReactNode }) {
-  return <Badge badgeContent={n} color="success" invisible={!n} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} sx={{ '& .MuiBadge-badge': { minWidth: 15, height: 15, fontSize: 10, padding: '0 3px', right: -3, bottom: -3 } }}>{children}</Badge>
-}
 
 // 正连着的和已经允许过的人；「断开」= 断掉他所有连接并取消授权，再连要重新点允许或用新密码
 function ShareUsers({ st }: { st: any }) {

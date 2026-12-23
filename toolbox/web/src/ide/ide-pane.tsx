@@ -10,6 +10,8 @@ import Explorer from './explorer'
 import PanelToggleButton from './panel-toggle'
 import { Splitter } from './splitter'
 import type { OpenReq } from './editor-panel'
+import LogPane from './log-pane'
+import { useEvent } from '../hooks'
 import SearchPanel from './search-panel'
 
 const EditorPanel = lazy(() => import('./editor-panel'))           // Monaco 比较大，用到时才加载
@@ -50,7 +52,10 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
     else if (exOpenRef.current) { exOpenRef.current = false; setExOpen(false) }
   }
 
-  const openAt = (path: string, line?: number, col?: number, len?: number) => setReq({ path, line, col, len, n: ++n.current })
+  const openAt = (path: string, line?: number, col?: number, len?: number) => { setLog(null); setReq({ path, line, col, len, n: ++n.current }) }
+  // 顶栏「训练」里点了日志：占用编辑区，关掉或打开别的文件就回到原来的代码
+  const [log, setLog] = useState<{ path: string; name: string } | null>(null)
+  useEvent('ide:log', (d: any) => { if (d.alias === alias) setLog({ path: d.path, name: d.name }) })
   const [searching, setSearching] = useState(0)             // 0 = 文件树；大于 0 = 搜索面板（每次按快捷键加一，让输入框重新获得焦点）
   const openSearch = () => { exOpenRef.current = true; setExOpen(true); setSearching((v) => v + 1) }
   useEffect(() => {
@@ -81,10 +86,11 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
       </Box>
       <Splitter dir="v" onDragTotal={(_t, _stop, abs) => exDrag(abs)} />
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-        <Box sx={{ flex: 1, minHeight: 80, bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
+        <Box sx={{ flex: 1, minHeight: 80, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
           <ErrorBoundary name="编辑器"><Suspense fallback={<Box sx={{ p: 3, display: 'flex', gap: 1, alignItems: 'center', color: 'text.secondary' }}><CircularProgress size={16} />正在加载编辑器…</Box>}>
             <EditorPanel alias={alias} compact={preview} req={req} visible={active} dark={dark} info={info} dockOpen={dockOpen} onOpenDock={() => setDockOpen(true)} />
           </Suspense></ErrorBoundary>
+          {log && <LogPane alias={alias} path={log.path} name={log.name} active={active} onClose={() => setLog(null)} />}
         </Box>
         {dockOpen && <Splitter dir="h" onDrag={(delta) => {
           const workspaceHeight = wrap.current?.clientHeight || 700

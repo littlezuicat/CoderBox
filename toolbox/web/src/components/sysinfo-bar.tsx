@@ -9,6 +9,7 @@ import { Box, Tooltip } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
+import { useEvent } from '../hooks'
 
 export type SysInfo = {
   ok: boolean; error?: string; alias?: string; family?: 'linux' | 'windows' | 'macos'; name?: string; arch?: string; at?: number
@@ -142,6 +143,8 @@ export default function SysInfoBar({ alias, connected, setInfo }: { alias: strin
       .catch((e: any) => { if (aliasRef.current === cur && !readCache(cur)?.ok) setInfo({ ok: false, error: String(e) }) })
       .finally(() => { if (aliasRef.current === cur) setBusy(false) })
   }
+
+  useEvent('sysinfo:refresh', (a: string) => { if (a === alias) load() })          // 点开「硬盘」时读一次最新的
 
   // 换主机：先用缓存顶上；缓存没有或超过 5 分钟，才在后台读一次
   useEffect(() => {

@@ -21,7 +21,7 @@ const base = (p: string) => p.split(/[\\/]/).pop() || p
 
 const sel = { size: 'small' as const, select: true, sx: { minWidth: 132, maxWidth: 210, '& .MuiOutlinedInput-root': { borderRadius: 2 } } }
 
-export default function ConvertPage({ titleSlot, onBusyChange }: { titleSlot?: React.ReactNode; onBusyChange?: (busy: boolean) => void } = {}) {
+export default function ConvertPage({ onBusyChange }: { onBusyChange?: (busy: boolean) => void } = {}) {
   const [items, setItems] = useState<Item[]>([])
   const [busy, setBusy] = useState(false)
   const [batch, setBatch] = useState({ n: 0, done: 0 })
@@ -97,7 +97,7 @@ export default function ConvertPage({ titleSlot, onBusyChange }: { titleSlot?: R
   const text = busy ? (cur ? `正在转换 ${Math.min(batch.done + 1, batch.n)} / ${batch.n}` : '准备中…') : status
 
   return (
-    <BasePage contentStyle={{ height: '100%' }} title={titleSlot || '格式转换'} header={ff === null || ff ? null
+    <BasePage contentStyle={{ height: '100%' }} title="格式转换" header={ff === null || ff ? null
       : <Chip color="warning" variant="outlined" icon={<DownloadOutlined />} clickable={ffPct == null} onClick={ffPct == null ? installFf : undefined}
           label={ffPct != null ? `正在安装转换组件… ${ffPct}%` : '转换组件没装好，点击重试（约 45 MB）'} sx={{ fontWeight: 700, cursor: ffPct == null ? 'pointer' : 'default' }} />}>
       <FileFlow title="拖入或点击选择视频、音频、图片" startLabel="开始转换" busy={busy} text={text} percent={percent} pending={todo.length}

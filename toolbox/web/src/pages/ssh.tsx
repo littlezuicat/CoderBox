@@ -1,17 +1,14 @@
-// 主机页：左边主机列表，右边每台主机一个工作区（文件树、编辑器、终端）或远程桌面。各部分在 ./ssh/ 下
-import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
-import { Alert, Box, Button, CircularProgress, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+// 主机页：左边主机列表和头像菜单，顶栏是当前主机的图标（host-bar.tsx），右边每台主机一个工作区（文件树、编辑器、终端）或远程桌面。各部分在 ./ssh/ 下
+import { Alert, Box, LinearProgress, Typography, useTheme } from '@mui/material'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, emitLocal } from '../bridge'
-import { rounded } from '../components/common'
 import { useGpu } from '../components/gpu-board'
 import RemoteDesktopPane, { publishDeskStats } from '../components/remote-desktop-pane'
-import SysInfoBar, { SysInfoBadge, type SysInfo } from '../components/sysinfo-bar'
+import SysInfoBar, { type SysInfo } from '../components/sysinfo-bar'
 import { CUR_DIR } from '../ide/explorer'
 import IdePane from '../ide/ide-pane'
-import PanelToggleButton from '../ide/panel-toggle'
 import { Splitter } from '../ide/splitter'
-import VsCodeIcon from '../components/vscode-icon'
+import { UserMenu } from '../components/user-menu'
 import { groupSessions } from '../components/share-people'
 import { getSetting, putSetting, useEvent } from '../hooks'
 import { type Host, target } from './ssh/shared'
@@ -19,13 +16,15 @@ import { FirstHost, HostDialog, PickHost } from './ssh/host-dialog'
 import { TermPane } from './ssh/term-pane'
 import { ShareDialog } from './ssh/share-dialog'
 import { notify } from '../components/notice'
-import { DeskTitlebar } from './ssh/desk-titlebar'
+import { HostBar } from './ssh/host-bar'
 import { DesktopSetupDialog } from './ssh/desktop-setup-dialog'
 import { HostList } from './ssh/host-list'
+import { HostRail } from './ssh/host-rail'
 import { HostManageDialogs, useHostManage } from './ssh/host-manage'
 import { useDesktop } from './ssh/use-desktop'
-import { ViewSwitch } from './ssh/view-switch'
 import { useCheckLoop, useHostCheck } from './ssh/use-host-check'
+
+const RAIL_W = 56                      // 主机列表收起后的窄边
 
 export default function SshPage({ active, initialHost = '', initialFile }: { active?: boolean; initialHost?: string; initialFile?: string }) {
   const dark = useTheme().palette.mode === 'dark'
@@ -42,7 +41,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
   const [shareOpen, setShareOpen] = useState(false)
   const people = groupSessions(share.sessions || []).length          // 现在连着的人数（不是连接数）
   const hostsRef = useRef(hosts); hostsRef.current = hosts
-  const { chk, refreshing, setRefreshing, frozen, order, checkAll, checkOne, forget, seed, paneResult } = useHostCheck()
+  const { chk, checkAll, checkOne, forget, seed, paneResult } = useHostCheck()
   const desk = useDesktop(hostsRef, sel)
   const { rdBusy, rdProg, deskSessions, setDeskSessions, deskPopWins, deskView, setDeskView, deskClosing, deskReconn, setDeskReconn, deskFs, setDeskFs, activateEmbeddedDesktop, openDesktop, recoverDesktop, closeDesktop } = desk
 
@@ -58,20 +57,12 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
     setSel((cur) => { const c = keep ?? (cur || (r.status?.[last]?.ok ? last : '')); return r.hosts.some((h: Host) => h.alias === c && !h.self_host) ? c : '' })
     return r.hosts as Host[]
   }
-  const refresh = async () => {          // 点刷新按钮：主动触发一次云同步，再全量测试连通性
-    if (refreshing) return
-    setRefreshing(true)
-    try { await api.host_sync_now() } catch { /* 未登录或离线时照常刷新本地列表 */ }
-    const l = await load()
-    if (l) checkAll(l)
-    else setRefreshing(false)
-  }
   useCheckLoop(active, load, hostsRef, checkAll)
   useEvent('share:state', (d: any) => setShare(d))
   // 多端云同步拉到远端变更后自动无感刷新主机列表
   useEvent('hosts:merged', (d: any) => setSel((c) => (c === d?.from ? d.to : c)))
   useEvent('hosts:os', (d: any) => setHosts((l) => l.map((h) => (h.alias === d.alias ? { ...h, os: d.os } : h))))      // 采样时认出了操作系统
-  useEvent('hosts:synced', () => { load().then((l) => { if (l && active) checkAll(l, true) }) })
+  useEvent('hosts:synced', () => { load().then((l) => { if (l && active) checkAll(l) }) })
   // 后台自动配好通用密钥后静默刷新主机与密钥徽标
   useEvent('ssh:keyauto', (e: any) => { if (e?.ok && e?.alias) { load().then(() => checkOne(e.alias)) } })
   useEffect(() => { api.share_info().then(setShare) }, [])
@@ -130,62 +121,39 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
   })
   // 同账号设备永远在最上面（列表里用一条线和其余主机隔开），然后是置顶的（按置顶时间倒序）、测通的，再按总显存与字母
   const vram = (al: string) => { const s = gpuSamples[al]; return s?.state === 'ok' ? s.gpus.reduce((t, g) => t + g.mem_total, 0) : 0 }
-  const sorted = [...hosts].sort((a, b) => ((b.same_account ? 1 : 0) - (a.same_account ? 1 : 0)) || (frozen.current
-    ? frozen.current.indexOf(a.alias) - frozen.current.indexOf(b.alias)
-    : ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0))
+  const sorted = [...hosts].sort((a, b) => ((b.same_account ? 1 : 0) - (a.same_account ? 1 : 0))
+      || ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0))
       || ((b.pinned_at || 0) - (a.pinned_at || 0))
       || ((chk[a.alias]?.st === 'ok' ? 0 : 1) - (chk[b.alias]?.st === 'ok' ? 0 : 1))
       || (vram(b.alias) - vram(a.alias))
-      || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' })))
-  order.current = sorted.map((h) => h.alias)
+      || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' }))
   const cur = hosts.find((h) => h.alias === sel)
 
-  const previewToolbar = preview ? {
-    '@media (max-width: 880px)': {
-      minWidth: 32,
-      px: 0.6,
-      '& .MuiButton-startIcon': { m: 0 },
-      '& .host-action-label': { display: 'none' },
-    },
-  } : {}
   const addrOf = (h: Host) => target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
-  // 正在看桌面：下方 50px 二级工具栏收掉，信息和按钮移到顶栏右侧，给画面多留高度；左侧主机列表照常显示（用户要求），想更大可以收起或全屏
-  const onDesk = Boolean(cur && deskView[cur.alias] && deskSessions[cur.alias] && !deskClosing[cur.alias])
-
-  const hostList = (
-    <HostList hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} people={people} sharing={!!share.sharing} refreshing={refreshing} desk={desk} manage={manage}
-      onChoose={setSel} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} onShare={() => setShareOpen(true)} onRefresh={refresh} onCollapse={toggleHostList} />
-  )
+  const choose = (alias: string) => { setSel(alias); if (chk[alias]?.st === 'bad') void checkOne(alias) }        // 点了没连上的那台：顺手再试一次
+  const listW = hostListOpen ? hostW : RAIL_W
+  // 顶栏里当前主机的名字和右边内容的左沿对齐；收起列表时不跟着挪
+  useLayoutEffect(() => { document.documentElement.style.setProperty('--mj-left', `${Math.min(hostW, 260) + 4}px`) }, [hostW])
 
   return (
     <Box ref={hostRoot} sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
-      {active && onDesk && cur && <DeskTitlebar desk={desk} cur={cur} addr={addrOf(cur)} sysInfo={sysInfo} dark={dark} toolbarSx={previewToolbar} />}
-      <Box sx={{ width: hostListOpen ? hostW : 44, boxSizing: 'border-box', flexShrink: 0, minHeight: 0, p: hostListOpen ? 0.5 : 0, pt: hostListOpen ? 0.5 : 1, display: 'flex', flexDirection: 'column', alignItems: hostListOpen ? 'stretch' : 'center', bgcolor: 'background.default', transition: hostDragging ? 'none' : 'width .16s ease' }}>
-        {hostListOpen ? hostList : <PanelToggleButton open={false} onClick={toggleHostList} label="主机列表" placement="right" />}
+      {active && cur && <HostBar desk={desk} cur={cur} addr={addrOf(cur)} sysInfo={sysInfo} sample={gpuSamples[cur.alias]} dark={dark} checking={chk[cur.alias]?.st === 'checking'} vscBusy={!!vscBusy[cur.alias]}
+        onVscode={() => void openVscode(cur.alias)} onMore={(x, y) => manage.openMenu(cur, x, y)} />}
+      <Box sx={{ width: listW, flexShrink: 0, minHeight: 0, overflow: 'hidden', bgcolor: 'background.default', transition: hostDragging ? 'none' : 'width .24s cubic-bezier(.35,.1,.15,1)' }}>
+        <Box key={hostListOpen ? 'list' : 'rail'} className="mj-fade" sx={{ width: listW, height: '100%', boxSizing: 'border-box', p: 0.5, pt: 0, display: 'flex', flexDirection: 'column' }}>
+          {hostListOpen
+            ? <HostList hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} />
+            : <HostRail hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} desk={desk} manage={manage} onChoose={choose} onAdd={() => setDlg({ host: null })} />}
+          <UserMenu compact={!hostListOpen} sharing={!!share.sharing} people={people} onShare={() => setShareOpen(true)} />
+        </Box>
       </Box>
-      <Splitter dir="v" onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
+      <Splitter dir="v" grip={{ open: hostListOpen, label: '主机列表', onToggle: toggleHostList }} onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
         {!cur ? (loaded && !hosts.length && !preview ? <FirstHost onPick={(way) => setDlg({ host: null, way })} />
           : loaded && !preview && sorted.every((h) => chk[h.alias] && chk[h.alias].st !== 'checking') ? <PickHost hosts={sorted} live={(a) => chk[a]?.st === 'ok'} onPick={setSel} /> : null) : (
           <>
             <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
-            {!onDesk && (
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, height: 50, flex: '0 0 auto', borderBottom: 1, borderColor: 'divider' }}>
-                <Typography sx={{ fontWeight: 700, fontSize: 14.5 }}>{cur.remark || cur.alias}</Typography>
-                <SysInfoBadge info={sysInfo} addr={addrOf(cur)} />
-                <Box sx={{ flex: 1, minWidth: 8 }} />
-                <ViewSwitch desk={desk} cur={cur} sysInfo={sysInfo} disabled={chk[cur.alias]?.st === 'checking'} />
-                {deskPopWins[cur.alias] && (
-                  <Tooltip title="关闭该主机的远程桌面窗口"><span>
-                    <Button size="small" color="error" disabled={!!deskClosing[cur.alias]} startIcon={<PowerSettingsNewRounded sx={{ fontSize: 16 }} />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} onClick={() => closeDesktop(cur.alias, false)}><span className="host-action-label">关闭远控</span></Button>
-                  </span></Tooltip>
-                )}
-                <Tooltip title="用本机的 VS Code（Remote-SSH）打开这台主机"><span>
-                  <Button size="small" color="inherit" aria-label="在 VSCode 打开" startIcon={<VsCodeIcon />} sx={{ ...rounded, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content', fontWeight: 600, px: 1.2, textTransform: 'none', ...previewToolbar }} disabled={chk[cur.alias]?.st === 'checking' || !!vscBusy[cur.alias]} onClick={() => openVscode(cur.alias)}><span className="host-action-label">{vscBusy[cur.alias] ? '正在准备环境…' : '在 VSCode 打开'}</span></Button>
-                </span></Tooltip>
-              </Box>
-            )}
             {vscBusy[cur.alias] && (
               <Box sx={{ px: 1.5, py: 0.75, borderBottom: 1, borderColor: 'divider', bgcolor: 'action.hover', flex: '0 0 auto' }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.45 }}>

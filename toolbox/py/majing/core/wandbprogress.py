@@ -500,6 +500,7 @@ class Monitor:
                 progress = run.progress(remote_now)
                 if progress["eta"] is not None:
                     progress["eta"] += clock_offset
+                progress["log"] = path + "/files/output.log"
                 owner = self._owner(path, run)
                 if owner is not None:
                     self.by_pid[owner] = progress

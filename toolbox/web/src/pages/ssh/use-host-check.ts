@@ -1,7 +1,8 @@
 // 主机连通性：状态点的数据和检测节奏。真去连还是用上次结果由后端决定（py/majing/core/hostcheck.py）。
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { api } from '../../bridge'
+import { useSteadyState } from '../../components/motion'
 import { useEvent } from '../../hooks'
 import type { Host, PaneResult } from './shared'
 
@@ -9,7 +10,7 @@ export type Chk = { st: 'checking' | 'ok' | 'bad'; via?: string; ms?: number; er
 const toChk = (r: any, t = Date.now() / 1000): Chk => (r.ok ? { st: 'ok', via: r.via, ms: r.ms, internal: r.internal, addr: r.addr, t } : { st: 'bad', error: r.error, t })
 
 export function useHostCheck() {
-  const [chk, setChk] = useState<Record<string, Chk>>({})
+  const [chk, setChk] = useSteadyState<Record<string, Chk>>({})
   const running = useRef(false)
   const chkRef = useRef(chk); chkRef.current = chk
 

@@ -77,11 +77,16 @@ export default function App() {
     })
   }, [windowsPreview])
   // 浏览器里第一次 new RTCPeerConnection 要初始化 WebRTC，实测约 700ms 会卡住主线程；设备安全页要用它测 WebRTC 泄露。
-  // 启动后趁空闲先热身一次，避免用户第一次点“设备安全”时卡住切页。
+  // 启动后等用户停手几秒再热身一次，避免第一次点“设备安全”时卡住切页，也别正好卡在用户刚打开软件点来点去的时候。
   useEffect(() => {
     if (!ready || windowsPreview || isRdeskWin) return
-    const t = setTimeout(() => { try { new RTCPeerConnection({}).close() } catch { /* */ } }, 2500)
-    return () => clearTimeout(t)
+    let last = performance.now()
+    const touch = () => { last = performance.now() }
+    const names = ['pointermove', 'pointerdown', 'keydown', 'wheel']
+    names.forEach((n) => window.addEventListener(n, touch, { capture: true, passive: true }))
+    const stop = () => { clearInterval(t); names.forEach((n) => window.removeEventListener(n, touch, true)) }
+    const t = setInterval(() => { if (performance.now() - last < 5000) return; stop(); try { new RTCPeerConnection({}).close() } catch { /* */ } }, 1000)
+    return stop
   }, [ready, windowsPreview, isRdeskWin])
   const theme = useMemo(() => buildTheme(mode), [mode])
   // 启动动画（index.html 里的 #splash）：界面就绪后，至少放满 1.1 秒再淡出；先按真实主题校正深浅色。只在启动时出现，从托盘叫回窗口不会重来

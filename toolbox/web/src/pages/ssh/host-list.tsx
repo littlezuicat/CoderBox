@@ -6,10 +6,10 @@ import DeleteOutline from '@mui/icons-material/DeleteOutline'
 import PersonRounded from '@mui/icons-material/PersonRounded'
 import ShareOutlined from '@mui/icons-material/ShareOutlined'
 import { alpha, Box, Checkbox, IconButton, Tooltip, Typography } from '@mui/material'
-import { Fragment } from 'react'
+import { Fragment, memo, useRef, type RefObject } from 'react'
 import { useFlip } from '../../components/glide'
 import { Reveal } from '../../components/reveal'
-import { GpuLine, type useGpu } from '../../components/gpu-board'
+import { GpuLine, type Sample, type useGpu } from '../../components/gpu-board'
 import { ActiveRdeskIcon } from '../../components/remote-desktop-pane'
 import PanelToggleButton from '../../ide/panel-toggle'
 import { OsIcon, soft, type Host } from './shared'
@@ -25,6 +25,8 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
 }) {
   const { deskPopWins, deskSessions, deskReconn } = desk
   const { multiMode, multiSel } = m
+  const act = useRef<Act>(null!)
+  act.current = { m, onChoose, onEdit, onOpen: (a) => { onChoose(a); if (!(deskSessions[a] && desk.deskView[a])) desk.openDesktop(a) } }
   const list = useFlip(hosts.map((h) => h.alias).join('\n'))      // 置顶、删除后其余的平滑移过去
   const allSelectableAliases = hosts.map((h) => h.alias)
   const allChecked = allSelectableAliases.length > 0 && allSelectableAliases.every((a) => multiSel.includes(a))
@@ -76,10 +78,6 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
             <Box ref={list} sx={{ flex: 1, minHeight: 60, overflow: 'hidden auto', ml: -0.25, mr: -0.5, scrollbarGutter: 'stable',      // 细滚动条一直占着右边那条空白：主机多了出滚动条时，卡片不变窄
               '&::-webkit-scrollbar': { width: 6 }, '&::-webkit-scrollbar-thumb': { borderWidth: '0 1px' } }}>
               {hosts.map((h, i) => {
-                const c = chk[h.alias]
-                const checked = multiSel.includes(h.alias)
-                const titleText = h.remark || h.alias
-                const slow = c?.st === 'ok' && c.addr?.host === RELAY && !!h.auto
                 return (
                   <Fragment key={h.alias}>
                   {i === 0 && h.same_account && (
@@ -88,55 +86,8 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
                     </Box>
                   )}
                   {i > 0 && hosts[i - 1].same_account && !h.same_account && <Box role="separator" sx={{ height: '1px', bgcolor: 'divider', mx: 1, mt: 0.4, mb: 1.2 }} />}
-                  <Box
-                    data-flip={h.alias}
-                    onClick={() => (multiMode ? m.toggleMulti(h.alias) : onChoose(h.alias))}
-                    onDoubleClick={() => { if (multiMode) return; onChoose(h.alias); if (!(deskSessions[h.alias] && desk.deskView[h.alias])) desk.openDesktop(h.alias) }}
-                    onContextMenu={(e) => {
-                      e.preventDefault()
-                      e.stopPropagation()
-                      m.openMenu(h, e.clientX, e.clientY)
-                    }}
-                    sx={{      // Clash Verge 节点卡片：白底圆角、没有描边；选中=淡蓝底 + 左边 3px 蓝条；悬停变灰
-                          position: 'relative', py: 1, pl: 0.9, pr: 0.8, mb: 0.8, ml: 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: (multiMode ? checked : sel === h.alias) ? 'primary.main' : 'transparent',
-                          bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; const on = multiMode ? checked : sel === h.alias; return on ? alpha(th.palette.primary.main, d ? 0.16 : 0.12) : d ? '#282a36' : '#ffffff' },
-                          transition: 'background-color .15s',
-                          '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; const on = multiMode ? checked : sel === h.alias; return on ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#33364a' : '#eeeeee' } },
-                        }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5,
-                      ...(preview && { '& .MuiIconButton-root': { p: 0.375 } }) }}>
-                    {multiMode && (
-                      <Checkbox
-                        size="small"
-                        checked={checked}
-                        onClick={(e) => { e.stopPropagation(); m.toggleMulti(h.alias) }}
-                        sx={{ p: 0.2, mr: 0.25, ml: -0.35, flexShrink: 0 }}
-                      />
-                    )}
-                    {(deskPopWins[h.alias] || deskSessions[h.alias]) ? (
-                      <Tooltip title={deskReconn[h.alias]?.active ? '远程桌面重连中…' : '桌面连着（双击切过去）'}>
-                        <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center' }}>
-                          <ActiveRdeskIcon reconnecting={!!deskReconn[h.alias]?.active} still={!!(deskSessions[sel] && desk.deskView[sel])} />
-                        </Box>
-                      </Tooltip>
-                    ) : (
-                      <Tooltip title={`${h.os ? h.os.name + ' · ' : ''}${!c ? '还没测试' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? (slow ? '公网中转，限速 1 Mbps' : '公网中转') : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}`}>
-                        <Box aria-label={h.os?.name} sx={{ position: 'relative', flexShrink: 0, mr: 0.7, color: 'text.secondary', opacity: c?.st === 'bad' ? 0.55 : 1 }}>
-                          {h.os && <OsIcon os={h.os} />}
-                          <Box sx={{ width: 9, height: 9, borderRadius: '50%', bgcolor: slow ? 'warning.main' : c?.st === 'ok' ? 'success.main' : 'text.disabled', animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } },
-                            ...(h.os && { position: 'absolute', right: -3, bottom: -2, width: 8, height: 8, border: '1.5px solid', borderColor: 'background.paper', boxSizing: 'content-box' }) }} />
-                        </Box>
-                      </Tooltip>
-                    )}
-                    <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Tooltip title={h.remark ? `${h.remark}（${h.alias}）` : ''} disableHoverListener={!h.remark}>
-                        <Typography noWrap sx={{ fontWeight: 700, fontSize: 15 }}>{titleText}</Typography>
-                      </Tooltip>
-                    </Box>
-                    <Tooltip title="编辑"><IconButton size="small" onClick={(e) => { e.stopPropagation(); onEdit(h) }}><EditOutlined fontSize="small" /></IconButton></Tooltip>
-                    </Box>
-                    <Reveal show={c?.st === 'ok' || (c?.st === 'checking' && !!gpuSamples[h.alias])}><Box sx={{ pl: 0.2, pt: 0.6 }}><GpuLine sample={gpuSamples[h.alias]} watchAlias={active ? h.alias : undefined} plain={h.os?.name || ''} /></Box></Reveal>
-                  </Box>
+                  <HostCard h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={multiMode ? multiSel.includes(h.alias) : sel === h.alias} multi={multiMode} active={active} preview={preview} act={act}
+                    live={!!(deskPopWins[h.alias] || deskSessions[h.alias])} again={!!deskReconn[h.alias]?.active} still={!!(deskSessions[sel] && desk.deskView[sel])} />
                   </Fragment>
                 )
               })}
@@ -154,3 +105,63 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
     </Box>
   )
 }
+
+type Act = { m: HostManage; onChoose: (alias: string) => void; onEdit: (h: Host) => void; onOpen: (alias: string) => void }
+// 一张主机卡片。单独 memo：来一台的显卡数据只重画那一张，不然每次都要重算十几张，正在放的动画会顿（act 是 ref，引用不变）
+const HostCard = memo(function HostCard({ h, c, sample, on, multi, active, preview, live, again, still, act }: {
+  h: Host; c?: Chk; sample?: Sample; on: boolean; multi: boolean; active: boolean; preview: boolean; live: boolean; again: boolean; still: boolean; act: RefObject<Act>
+}) {
+  const titleText = h.remark || h.alias
+  const slow = c?.st === 'ok' && c.addr?.host === RELAY && !!h.auto
+  return (
+    <Box
+      data-flip={h.alias}
+      onClick={() => (multi ? act.current.m.toggleMulti(h.alias) : act.current.onChoose(h.alias))}
+      onDoubleClick={() => { if (!multi) act.current.onOpen(h.alias) }}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        act.current.m.openMenu(h, e.clientX, e.clientY)
+      }}
+      sx={{      // Clash Verge 节点卡片：白底圆角、没有描边；选中=淡蓝底 + 左边 3px 蓝条；悬停变灰
+            position: 'relative', py: 1, pl: 0.9, pr: 0.8, mb: 0.8, ml: 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: on ? 'primary.main' : 'transparent',
+            bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return on ? alpha(th.palette.primary.main, d ? 0.16 : 0.12) : d ? '#282a36' : '#ffffff' },
+            transition: 'background-color .15s',
+            '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return on ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#33364a' : '#eeeeee' } },
+          }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5,
+        ...(preview && { '& .MuiIconButton-root': { p: 0.375 } }) }}>
+      {multi && (
+        <Checkbox
+          size="small"
+          checked={on}
+          onClick={(e) => { e.stopPropagation(); act.current.m.toggleMulti(h.alias) }}
+          sx={{ p: 0.2, mr: 0.25, ml: -0.35, flexShrink: 0 }}
+        />
+      )}
+      {live ? (
+        <Tooltip title={again ? '远程桌面重连中…' : '桌面连着（双击切过去）'}>
+          <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center' }}>
+            <ActiveRdeskIcon reconnecting={again} still={still} />
+          </Box>
+        </Tooltip>
+      ) : (
+        <Tooltip title={`${h.os ? h.os.name + ' · ' : ''}${!c ? '还没测试' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? (slow ? '公网中转，限速 1 Mbps' : '公网中转') : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}`}>
+          <Box aria-label={h.os?.name} sx={{ position: 'relative', flexShrink: 0, mr: 0.7, color: 'text.secondary', opacity: c?.st === 'bad' ? 0.55 : 1 }}>
+            {h.os && <OsIcon os={h.os} />}
+            <Box sx={{ width: 9, height: 9, borderRadius: '50%', bgcolor: slow ? 'warning.main' : c?.st === 'ok' ? 'success.main' : 'text.disabled', animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } },
+              ...(h.os && { position: 'absolute', right: -3, bottom: -2, width: 8, height: 8, border: '1.5px solid', borderColor: 'background.paper', boxSizing: 'content-box' }) }} />
+          </Box>
+        </Tooltip>
+      )}
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Tooltip title={h.remark ? `${h.remark}（${h.alias}）` : ''} disableHoverListener={!h.remark}>
+          <Typography noWrap sx={{ fontWeight: 700, fontSize: 15 }}>{titleText}</Typography>
+        </Tooltip>
+      </Box>
+      <Tooltip title="编辑"><IconButton size="small" onClick={(e) => { e.stopPropagation(); act.current.onEdit(h) }}><EditOutlined fontSize="small" /></IconButton></Tooltip>
+      </Box>
+      <Reveal show={c?.st === 'ok' || (c?.st === 'checking' && !!sample)}><Box sx={{ pl: 0.2, pt: 0.6 }}><GpuLine sample={sample} watchAlias={active ? h.alias : undefined} plain={h.os?.name || ''} /></Box></Reveal>
+    </Box>
+  )
+})

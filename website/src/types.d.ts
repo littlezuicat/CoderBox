@@ -324,17 +324,6 @@ export interface FeatureTabs extends Omit<Headline, 'classes'>, Widget {
   isReversed?: boolean;
 }
 
-export interface BentoItem extends Item {
-  /** 操作动图的名字：`src/assets/demos/<clip>-light.mp4` 和 `-dark.mp4`。 */
-  clip: string;
-  /** 占几列（共 6 列）；6 是动图在左、文字在右的宽卡片。 */
-  span?: 2 | 3 | 6;
-}
-
-export interface Bento extends Omit<Headline, 'classes'>, Widget {
-  items?: Array<BentoItem>;
-}
-
 export interface Newsletter extends Omit<Headline, 'classes'>, Widget {
   placeholder?: string;
   button?: string;

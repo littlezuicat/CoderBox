@@ -78,7 +78,13 @@ def write_prefs(cfg_dir, target, label, lan):
     peers = os.path.join(cfg_dir, "peers")
     os.makedirs(peers, exist_ok=True)
     stem = str(target).split("/")[0].replace(":", "_")
-    _edit(os.path.join(peers, stem + ".toml"), [
+    path = os.path.join(peers, stem + ".toml")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            seen = re.search(r"^platform = ['\"]\w", f.read(), re.M)
+    except OSError:
+        seen = None
+    _edit(path, [
         ("", "view_style", "'adaptive'"),
         # 内网要清楚、要 60 帧：帧率只有“自定义”画质才会带过去；公网交给它自己按网速调
         ("", "image_quality", "'custom'" if lan else "'balanced'"),
@@ -88,7 +94,8 @@ def write_prefs(cfg_dir, target, label, lan):
         ("options", "alias", _q(label)),
         # 内网桥的地址轮着用，里面可能是上一台主机的机器名，会显示到标题上
         ("info", "username", "''"), ("info", "hostname", "''"),
-    ])
+        # 没有系统名的记录会被客户端一启动就删掉（hbb_common config.rs），上面这些全白写；连上后它会改成真的
+    ] + ([] if seen else [("info", "platform", "'Linux'")]))
 
 
 def _scan(exe, fresh=False):

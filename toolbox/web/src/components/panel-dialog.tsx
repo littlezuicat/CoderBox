@@ -7,9 +7,10 @@ import { BarePages } from './base-page'
 import { DialogClose } from './common'
 
 export function PanelDialog({ open, onClose, label, head, width, height, children }: { open: boolean; onClose: () => void; label: string; head: ReactNode; width: number; height: number; children: ReactNode }) {
+  const macGlass = typeof document !== 'undefined' && document.documentElement.dataset.macGlass === '1'
   return (
-    <Dialog open={open} onClose={onClose} keepMounted aria-label={label}
-      PaperProps={{ sx: { borderRadius: 3, backgroundImage: 'none', bgcolor: (th) => `${th.palette.mode === 'dark' ? '#1e1f27' : 'var(--background-color)'} !important`, width, maxWidth: 'calc(100vw - 48px)', height, maxHeight: 'calc(100vh - 64px)', m: 0, overflow: 'hidden' } }}>
+    <Dialog open={open} onClose={onClose} keepMounted aria-label={label} className={macGlass ? 'lg-panel-dialog' : undefined}
+      PaperProps={{ sx: { borderRadius: macGlass ? '20px' : 3, backgroundImage: 'none', bgcolor: macGlass ? undefined : (th) => `${th.palette.mode === 'dark' ? '#1e1f27' : 'var(--background-color)'} !important`, width, maxWidth: 'calc(100vw - 48px)', height, maxHeight: 'calc(100vh - 64px)', m: 0, overflow: 'hidden' } }}>
       <Box sx={{ display: 'flex', alignItems: 'center', flex: '0 0 54px', pl: 2.2, pr: 1.2, userSelect: 'none' }}>
         <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center' }}>{head}</Box>
         <Box sx={{ display: 'flex', mr: 1 }}><DialogClose onClick={onClose} /></Box>

@@ -2,7 +2,8 @@
 import AddRounded from '@mui/icons-material/AddRounded'
 import DnsOutlined from '@mui/icons-material/DnsOutlined'
 import { alpha, Box, ButtonBase, IconButton, Tooltip } from '@mui/material'
-import { memo, useRef, type RefObject } from 'react'
+import { memo, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 
 import { barColor, gpuLoad, modelSummary, type Sample } from '../../components/gpu-board'
 import PanelToggleButton from '../../ide/panel-toggle'
@@ -11,17 +12,26 @@ import type { Desktop } from './use-desktop'
 import type { HostManage } from './host-manage'
 import type { Chk } from './use-host-check'
 
-export function HostRail({ hosts, sel, chk, gpuSamples, desk, manage, onChoose, onAdd, onExpand }: { hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: Record<string, Sample>; desk: Desktop; manage: HostManage; onChoose: (alias: string) => void; onAdd: () => void; onExpand: () => void }) {
+export function HostRail({ macGlass = false, hosts, sel, chk, gpuSamples, desk, manage, onChoose, onAdd, onExpand }: { macGlass?: boolean; hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: Record<string, Sample>; desk: Desktop; manage: HostManage; onChoose: (alias: string) => void; onAdd: () => void; onExpand: () => void }) {
   const act = useRef<Act>(null!)
   act.current = { onChoose, onOpen: (a) => { onChoose(a); if (!(desk.deskSessions[a] && desk.deskView[a])) void desk.openDesktop(a) }, onMenu: manage.openMenu }
+  const [railSlot, setRailSlot] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => { setRailSlot(macGlass ? document.getElementById('mj-bar-rail-tools') : null) }, [macGlass])
   return (
     <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-      <Box sx={{ flex: '0 0 auto', display: 'flex', flexDirection: 'column', alignItems: 'center', pt: 0.8, pb: 0.8 }}>
-        <PanelToggleButton open={false} onClick={onExpand} label="主机列表" placement="right" />
-        <Tooltip title="添加主机" placement="right"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
-      </Box>
-      <Box sx={{ flex: 1, minHeight: 0, width: '100%', overflow: 'hidden auto', '&::-webkit-scrollbar': { width: 0 } }}>
-        {hosts.map((h) => <RailItem key={h.alias} h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={sel === h.alias} act={act} />)}
+      {macGlass && railSlot && createPortal(
+        <Box className="lg-pill-group" sx={{ mr: 0.5 }}>
+          <PanelToggleButton className="lg-pill-btn" open={false} onClick={onExpand} label="主机列表" placement="bottom" />
+          <Tooltip title="添加主机" placement="bottom"><IconButton className="lg-pill-btn" size="small" aria-label="添加主机" onClick={onAdd}><AddRounded sx={{ fontSize: 18 }} /></IconButton></Tooltip>
+        </Box>, railSlot)}
+      {!macGlass && (
+        <Box sx={{ flex: '0 0 auto', display: 'flex', flexDirection: 'column', alignItems: 'center', pt: 0.8, pb: 0.8 }}>
+          <PanelToggleButton open={false} onClick={onExpand} label="主机列表" placement="right" />
+          <Tooltip title="添加主机" placement="right"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
+        </Box>
+      )}
+      <Box className={macGlass ? 'lg-sidebar-scroll' : undefined} sx={{ flex: 1, minHeight: 0, width: '100%', overflow: 'hidden auto', '&::-webkit-scrollbar': { width: 0 } }}>
+        {hosts.map((h) => <RailItem key={h.alias} macGlass={macGlass} h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={sel === h.alias} act={act} />)}
       </Box>
     </Box>
   )
@@ -31,14 +41,19 @@ type Act = { onChoose: (alias: string) => void; onOpen: (alias: string) => void;
 const bar = (v: number) => (
   <Box sx={{ width: 26, height: 3, borderRadius: 2, bgcolor: 'action.selected', overflow: 'hidden' }}><Box sx={{ width: `${v}%`, height: '100%', bgcolor: barColor(v), transition: 'width .5s ease' }} /></Box>
 )
-const RailItem = memo(function RailItem({ h, c, sample, on, act }: { h: Host; c?: Chk; sample?: Sample; on: boolean; act: RefObject<Act> }) {
+const RailItem = memo(function RailItem({ macGlass, h, c, sample, on, act }: { macGlass?: boolean; h: Host; c?: Chk; sample?: Sample; on: boolean; act: RefObject<Act> }) {
   const load = c?.st === 'bad' ? null : gpuLoad(sample), g = sample?.gpus
   return (
     <Tooltip placement="right" title={<Box sx={{ lineHeight: 1.6 }}><b>{h.remark || h.alias}</b>{c?.st === 'bad' ? <div>没连上</div> : load && <><div>{modelSummary(g!)}</div><div>负载 {load.util}% · 显存 {load.mem}%</div></>}</Box>}>
       <ButtonBase aria-label={h.remark || h.alias} aria-current={on || undefined} onClick={() => act.current.onChoose(h.alias)} onDoubleClick={() => act.current.onOpen(h.alias)}
         onContextMenu={(e) => { e.preventDefault(); act.current.onMenu(h, e.clientX, e.clientY) }}
-        sx={(th) => ({ display: 'flex', flexDirection: 'column', gap: '4px', width: 44, minHeight: 44, py: '7px', mx: 'auto', mb: 0.6, borderRadius: 2, color: on ? 'primary.main' : 'text.secondary',
-          bgcolor: on ? alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.2 : 0.14) : 'transparent', '&:hover': { bgcolor: on ? alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.26 : 0.2) : 'action.hover' } })}>
+        sx={(th) => ({ display: 'flex', flexDirection: 'column', gap: '4px', width: 44, minHeight: 44, py: '7px', mx: 'auto', mb: 0.6, borderRadius: macGlass ? '11px' : 2, color: on ? 'primary.main' : 'text.secondary',
+          border: macGlass ? '0.5px solid' : undefined,
+          borderColor: macGlass ? (on ? 'var(--lg-card-active-border)' : 'transparent') : undefined,
+          background: macGlass && on ? 'var(--lg-card-active-bg)' : undefined,
+          boxShadow: macGlass && on ? 'var(--lg-card-active-shadow)' : undefined,
+          bgcolor: !macGlass && on ? alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.2 : 0.14) : 'transparent',
+          '&:hover': { bgcolor: on ? (macGlass ? undefined : alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.26 : 0.2)) : macGlass ? 'var(--lg-pill-hover)' : 'action.hover' } })}>
         <Box sx={{ position: 'relative', mb: load ? '1px' : 0, opacity: c?.st === 'bad' ? 0.5 : 1 }}>
           {h.os ? <OsIcon os={h.os} size={20} /> : <DnsOutlined sx={{ fontSize: 20, display: 'block' }} />}
           <Box sx={{ position: 'absolute', right: -4, bottom: -3, width: 8, height: 8, borderRadius: '50%', border: '1.5px solid', borderColor: 'background.default', boxSizing: 'content-box', bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled' }} />

@@ -1,6 +1,7 @@
 // 通用小件：拖放高亮、分段选择、设置行。样式沿用 Clash Verge 的 MUI 主题。
+import CloseRounded from '@mui/icons-material/CloseRounded'
 import InfoRounded from '@mui/icons-material/InfoRounded'
-import { Alert, Box, Button, ButtonBase, Dialog, DialogActions, DialogContent, DialogTitle, Snackbar, Tooltip, Typography, type DialogProps } from '@mui/material'
+import { Alert, Box, Button, ButtonBase, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Snackbar, Tooltip, Typography, type DialogProps } from '@mui/material'
 import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
 
 import { Glide } from './glide'
@@ -16,15 +17,21 @@ export function CornerNotice({ open, onClose, severity, children }: {
   )
 }
 
-export function HostDialogLayout({ heading, headingAction, children, actions, paperRef, ...props }: Pick<DialogProps, 'open' | 'onClose' | 'onClick' | 'onDoubleClick'> & {
-  heading: string; headingAction?: ReactNode; children: ReactNode; actions: ReactNode; paperRef?: Ref<HTMLDivElement>
+/** 弹窗右上角的叉。所有弹窗都在这里关，底下只放要做的事，不放「取消」（用户定的）。 */
+export const DialogClose = ({ onClick, disabled, tip = '关闭', corner }: { onClick: () => void; disabled?: boolean; tip?: string; corner?: boolean }) => (
+  <IconButton size="small" aria-label={tip} title={tip} disabled={disabled} onClick={onClick} sx={{ color: 'text.secondary', flexShrink: 0, ...(corner ? { position: 'absolute', top: 12, right: 12, zIndex: 1 } : { mr: -0.8 }) }}><CloseRounded fontSize="small" /></IconButton>
+)
+
+export function HostDialogLayout({ heading, headingAction, children, actions, paperRef, closeDisabled, onClose, ...props }: Pick<DialogProps, 'open' | 'onClick' | 'onDoubleClick'> & {
+  onClose: () => void; closeDisabled?: boolean; heading: string; headingAction?: ReactNode; children: ReactNode; actions: ReactNode; paperRef?: Ref<HTMLDivElement>
 }) {
   const titleId = useId()
   return (
-    <Dialog {...props} aria-labelledby={titleId} PaperProps={{ ref: paperRef, sx: { borderRadius: 3, width: 460 } }}>
+    <Dialog {...props} onClose={onClose} aria-labelledby={titleId} PaperProps={{ ref: paperRef, sx: { borderRadius: 3, width: 460 } }}>
       <DialogTitle id={titleId} sx={{ fontWeight: 700, fontSize: 17, pt: 2.2, pb: 1.4, display: 'flex', alignItems: 'center' }}>
         {heading}
-        {headingAction && <><Box sx={{ flex: 1 }} />{headingAction}</>}
+        <Box sx={{ flex: 1 }} />{headingAction}
+        <Box sx={{ display: 'flex', ml: 1 }}><DialogClose onClick={onClose} disabled={closeDisabled} /></Box>
       </DialogTitle>
       <DialogContent>{children}</DialogContent>
       <DialogActions disableSpacing sx={{ px: 3, pb: 2.4, display: 'grid', gridAutoFlow: 'column', gridAutoColumns: '1fr', gap: 1.2, '& .MuiButton-root': { ...rounded, py: 0.8 } }}>{actions}</DialogActions>
@@ -32,23 +39,27 @@ export function HostDialogLayout({ heading, headingAction, children, actions, pa
   )
 }
 
-/** 小确认窗：标题、一句后果、（可选）内容，底下两个一样宽的按钮。共享、连接请求、分享主机、删除都用这一套排版。 */
-export function AskDialog({ open, onClose, title, text, top, center, children, width = 340, ok, okColor = 'primary', okDisabled, onOk, cancel = '取消', cancelDisabled, onCancel, paperRef }: {
+/** 小确认窗：标题和右上角的叉、一句后果、（可选）内容，底下一个整行的按钮。cancel 只给「拒绝」这种真的要做的第二件事用，这时没有叉。共享、连接请求、分享主机、删除都用这一套排版。 */
+export function AskDialog({ open, onClose, title, text, top, center, children, width = 340, ok, okColor = 'primary', okDisabled, onOk, cancel, cancelDisabled, onCancel, closeTip, paperRef }: {
   open: boolean; onClose?: () => void; title: ReactNode; text?: ReactNode; top?: ReactNode; center?: boolean; children?: ReactNode; width?: number
-  ok: ReactNode; okColor?: 'primary' | 'error'; okDisabled?: boolean; onOk: () => void; cancel?: ReactNode; cancelDisabled?: boolean; onCancel?: () => void; paperRef?: Ref<HTMLDivElement>
+  ok: ReactNode; okColor?: 'primary' | 'error'; okDisabled?: boolean; onOk: () => void; cancel?: ReactNode; cancelDisabled?: boolean; onCancel?: () => void; closeTip?: string; paperRef?: Ref<HTMLDivElement>
 }) {
   const titleId = useId()
   const kept = useRef({ title, text, children })              // 收起的那一瞬间还画着原来的内容，不闪
   if (open) kept.current = { title, text, children }
-  const c = kept.current
+  const c = kept.current, close = onCancel || onClose
+  const x = !cancel && close && <DialogClose onClick={close} disabled={cancelDisabled} tip={closeTip} corner={center} />
   return (
     <Dialog open={open} onClose={onClose} aria-labelledby={titleId} PaperProps={{ ref: paperRef, sx: { borderRadius: 3, width, maxWidth: 'calc(100vw - 64px)', boxSizing: 'border-box', px: 2.5, pt: center ? 3 : 2.2, pb: 2.2, m: 2 } }}>
       {top}
-      <Typography id={titleId} component="div" sx={{ fontSize: 17, fontWeight: 700, lineHeight: 1.45, textAlign: center ? 'center' : 'left', overflowWrap: 'anywhere' }}>{c.title}</Typography>
-      {c.text && <Typography variant="body2" component="div" sx={{ mt: 0.8, lineHeight: 1.75, opacity: 0.8, textAlign: center ? 'center' : 'left', textWrap: center ? 'balance' : 'wrap' }}>{c.text}</Typography>}
+      <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+        <Typography id={titleId} component="div" sx={{ flex: 1, minWidth: 0, fontSize: 17, fontWeight: 700, lineHeight: '30px', textAlign: center ? 'center' : 'left', overflowWrap: 'anywhere' }}>{c.title}</Typography>
+        {x}
+      </Box>
+      {c.text && <Typography variant="body2" component="div" sx={{ mt: 0.5, lineHeight: 1.75, opacity: 0.8, textAlign: center ? 'center' : 'left', textWrap: center ? 'balance' : 'wrap' }}>{c.text}</Typography>}
       {c.children && <Box sx={{ mt: 1.8 }}>{c.children}</Box>}
-      <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1.2, mt: 2 }}>
-        <Button variant="outlined" color="inherit" disabled={cancelDisabled} onClick={onCancel || onClose} sx={{ ...rounded, py: 0.8 }}>{cancel}</Button>
+      <Box sx={{ display: 'grid', gridAutoFlow: 'column', gridAutoColumns: '1fr', gap: 1.2, mt: 2.2 }}>
+        {cancel && <Button variant="outlined" color="inherit" disabled={cancelDisabled} onClick={close} sx={{ ...rounded, py: 0.8 }}>{cancel}</Button>}
         <Button variant="contained" color={okColor} disabled={okDisabled} onClick={onOk} sx={{ ...rounded, py: 0.8 }}>{ok}</Button>
       </Box>
     </Dialog>

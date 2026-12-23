@@ -1,7 +1,6 @@
 import AddRounded from '@mui/icons-material/AddRounded'
 import BugReportOutlined from '@mui/icons-material/BugReportOutlined'
 import CheckRounded from '@mui/icons-material/CheckRounded'
-import CloseRounded from '@mui/icons-material/CloseRounded'
 import ContrastRounded from '@mui/icons-material/ContrastRounded'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import FolderOutlined from '@mui/icons-material/FolderOutlined'
@@ -18,7 +17,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { api, emitLocal } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { Switch } from '../components/base-switch'
-import { AskDialog, rounded, Segment } from '../components/common'
+import { AskDialog, DialogClose, rounded, Segment } from '../components/common'
 import { useMorph } from '../components/morph'
 import { useEvent } from '../hooks'
 import { codeFonts, type EditorPrefs, getPrefs, setPref } from '../ide/editor-prefs'
@@ -64,7 +63,7 @@ function AccountEdit({ open, onClose, onChanged }: { open: boolean; onClose: () 
     <Dialog open={open} onClose={onClose} aria-labelledby="acct-title" PaperProps={{ ref: paperRef, sx: { borderRadius: 3, width: 400, maxWidth: 'calc(100vw - 64px)', boxSizing: 'border-box', px: 3, pt: 2.2, pb: 3 } }}>
       <Box sx={{ display: 'flex', alignItems: 'center' }}>
         <Typography id="acct-title" sx={{ flex: 1, fontSize: 17, fontWeight: 700 }}>编辑账号</Typography>
-        <IconButton size="small" title="关闭窗口" onClick={onClose} sx={{ color: 'text.secondary', mr: -0.8 }}><CloseRounded fontSize="small" /></IconButton>
+        <DialogClose onClick={onClose} />
       </Box>
       {!d ? (
         <Box sx={{ py: 5, textAlign: 'center' }}>{msg ? <Typography color="error" sx={{ fontSize: 13.5 }}>{msg.t}</Typography> : <CircularProgress size={24} />}</Box>

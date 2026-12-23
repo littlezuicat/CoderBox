@@ -1,5 +1,4 @@
 // 头像菜单「让别人连这台电脑」的对话框：让别人连这台电脑。先是一个小确认窗，点「开始共享」后变形展开成面板，这时才有临时密码，一小时后密码作废、别人全部断开。去连别人在「添加主机」里（connect-device.tsx）
-import CloseRounded from '@mui/icons-material/CloseRounded'
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
@@ -9,7 +8,7 @@ import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import { alpha, Alert, Avatar, Badge, Box, Button, Dialog, IconButton, Tooltip, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../bridge'
-import { rounded } from '../../components/common'
+import { DialogClose, rounded } from '../../components/common'
 import { useMorph } from '../../components/morph'
 import { Reveal } from '../../components/reveal'
 import { notify } from '../../components/notice'
@@ -125,14 +124,11 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
   const paperRef = useMorph(sharing, true)
   const ask = (
     <Box key="ask" sx={{ width: `min(${ASK_W}px, calc(100vw - 64px))`, boxSizing: 'border-box', px: 2.5, pt: 2.2, pb: 2.2 }}>
-      <Typography id="share-title" data-morph-in sx={{ fontSize: 17, fontWeight: 700 }}>让别人连这台电脑？</Typography>
-      <Typography data-morph-in variant="body2" sx={{ mt: 0.8, lineHeight: 1.75, opacity: 0.8 }}>
+      <Box data-morph-in sx={{ display: 'flex', alignItems: 'center' }}><Typography id="share-title" sx={{ flex: 1, fontSize: 17, fontWeight: 700 }}>让别人连这台电脑？</Typography><DialogClose onClick={onClose} /></Box>
+      <Typography data-morph-in variant="body2" sx={{ mt: 0.5, lineHeight: 1.75, opacity: 0.8 }}>
         对方能看到你的屏幕、操作鼠标键盘，也能打开和修改你的文件。只让信得过的人连。
       </Typography>
-      <Box data-morph-in sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1.2, mt: 1.8 }}>
-        <Button variant="outlined" color="inherit" onClick={onClose} sx={{ ...rounded, py: 0.8 }}>取消</Button>
-        <Button variant="contained" disabled={busy || !st.on} onClick={toggle} sx={{ ...rounded, py: 0.8, fontWeight: 700 }}>开始共享</Button>
-      </Box>
+      <Button data-morph-in fullWidth variant="contained" disabled={busy || !st.on} onClick={toggle} sx={{ ...rounded, mt: 2.2, py: 0.8, fontWeight: 700 }}>开始共享</Button>
     </Box>
   )
   const panel = (
@@ -143,7 +139,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
         <Typography variant="body2" color="text.secondary">
           <Box component="span" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: left < 300 ? 'warning.main' : 'text.primary' }}>{String(Math.floor(left / 60)).padStart(2, '0')}:{String(left % 60).padStart(2, '0')}</Box> 后断开
         </Typography>
-        <IconButton size="small" title="关闭窗口" onClick={onClose} sx={{ color: 'text.secondary', mr: -0.8 }}><CloseRounded fontSize="small" /></IconButton>
+        <DialogClose onClick={onClose} />
       </Box>
 
       <Box data-morph-in sx={{ display: 'grid', gridTemplateColumns: '1.18fr 1fr', gap: 1.5 }}>

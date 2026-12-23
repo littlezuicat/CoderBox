@@ -127,9 +127,9 @@ const HostCard = memo(function HostCard({ h, c, sample, on, multi, active, previ
       }}
       sx={{      // Clash Verge 节点卡片：白底圆角、没有描边；选中=淡蓝底 + 左边 3px 蓝条；悬停变灰
             position: 'relative', py: 1, pl: 0.9, pr: 0.8, mb: 0.8, ml: 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: on ? 'primary.main' : 'transparent',
-            bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return on ? alpha(th.palette.primary.main, d ? 0.16 : 0.12) : d ? '#242630' : '#ffffff' },
+            bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return on ? alpha(th.palette.primary.main, d ? 0.16 : 0.12) : d ? '#282a36' : '#ffffff' },
             transition: 'background-color .15s',
-            '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return on ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#2e303d' : '#eeeeee' } },
+            '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return on ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#33364a' : '#eeeeee' } },
           }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5,
         ...(preview && { '& .MuiIconButton-root': { p: 0.375 } }) }}>

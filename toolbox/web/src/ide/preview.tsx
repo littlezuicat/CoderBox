@@ -152,7 +152,7 @@ function SheetView({ pv, onMeta }: { pv: Loaded; onMeta: (s: string) => void }) 
         ) : (
           <Box component="table" style={{ zoom }} sx={{ borderCollapse: 'separate', borderSpacing: 0, fontSize: 12.5, userSelect: 'text', fontFamily: 'Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
             '& td, & th': { border: 0, borderRight: 1, borderBottom: 1, borderColor: 'divider', px: 1, py: '3px', whiteSpace: 'pre', maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', height: 24 },
-            '& th': { position: 'sticky', top: 0, zIndex: 2, bgcolor: 'var(--mj-strip)', color: 'text.secondary', fontWeight: 500, textAlign: 'center' },
+            '& th': { position: 'sticky', top: 0, zIndex: 2, bgcolor: 'background.default', color: 'text.secondary', fontWeight: 500, textAlign: 'center' },
             '& th.rn': { position: 'sticky', left: 0, zIndex: 1, top: 'auto', minWidth: 42 }, '& th.corner': { left: 0, zIndex: 3 } }}>
             <thead>
               <tr><th className="corner" />{Array.from({ length: cols }, (_, i) => <th key={i}>{colName(grid.c0 + i)}</th>)}</tr>
@@ -169,7 +169,7 @@ function SheetView({ pv, onMeta }: { pv: Loaded; onMeta: (s: string) => void }) 
         )}
       </Box>
       {pv.sheets!.length > 1 && (
-        <Box sx={{ flex: '0 0 30px', display: 'flex', overflowX: 'auto', borderTop: 1, borderColor: 'divider', bgcolor: 'var(--mj-strip)' }}>
+        <Box sx={{ flex: '0 0 30px', display: 'flex', overflowX: 'auto', borderTop: 1, borderColor: 'divider', bgcolor: 'background.default' }}>
           {pv.sheets!.map((s, i) => (
             <Box key={s + i} onClick={() => setIdx(i)}
               sx={{ px: 1.6, display: 'flex', alignItems: 'center', fontSize: 12.5, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0, color: i === idx ? 'primary.main' : 'text.secondary', fontWeight: i === idx ? 600 : 400,
@@ -447,7 +447,7 @@ export function CsvView({ text, path, dark, onMeta }: { text: string; path: stri
 
   return (
     <Box sx={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}>
-      <Box sx={{ flex: '0 0 32px', display: 'flex', alignItems: 'center', gap: 1, px: 1.2, borderBottom: 1, borderColor: 'divider', bgcolor: 'var(--mj-strip)', fontSize: 12 }}>
+      <Box sx={{ flex: '0 0 32px', display: 'flex', alignItems: 'center', gap: 1, px: 1.2, borderBottom: 1, borderColor: 'divider', bgcolor: 'background.default', fontSize: 12 }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 0.8, height: 22, borderRadius: 1, border: 1, borderColor: 'divider', bgcolor: 'background.paper', flex: '0 1 240px', minWidth: 110 }}>
           <SearchRounded sx={{ fontSize: 14, color: 'text.disabled', flexShrink: 0 }} />
           <Box component="input" value={filter} onChange={(e: any) => setFilter(e.target.value)} placeholder="筛选单元格内容…"
@@ -473,9 +473,9 @@ export function CsvView({ text, path, dark, onMeta }: { text: string; path: stri
             fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
             fontVariantNumeric: 'tabular-nums',
             '& td, & th': { border: 0, borderRight: 1, borderBottom: 1, borderColor: 'divider', px: 1, py: '3px', whiteSpace: 'pre', maxWidth: 380, overflow: 'hidden', textOverflow: 'ellipsis', height: 25 },
-            '& thead th': { position: 'sticky', top: 0, zIndex: 2, bgcolor: 'var(--mj-strip)', color: 'text.primary', fontWeight: 600, textAlign: 'left', userSelect: 'none' },
+            '& thead th': { position: 'sticky', top: 0, zIndex: 2, bgcolor: 'background.default', color: 'text.primary', fontWeight: 600, textAlign: 'left', userSelect: 'none' },
             '& thead th.sortable': { cursor: 'pointer', '&:hover': { bgcolor: dark ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.05)' } },
-            '& th.rn': { position: 'sticky', left: 0, zIndex: 1, top: 'auto', minWidth: 42, bgcolor: 'var(--mj-strip)', color: 'text.secondary', fontWeight: 500, textAlign: 'center', userSelect: 'none' },
+            '& th.rn': { position: 'sticky', left: 0, zIndex: 1, top: 'auto', minWidth: 42, bgcolor: 'background.default', color: 'text.secondary', fontWeight: 500, textAlign: 'center', userSelect: 'none' },
             '& thead th.corner': { left: 0, zIndex: 3, textAlign: 'center', color: 'text.secondary', fontWeight: 500 },
             '& tbody tr:nth-of-type(even) td': { bgcolor: dark ? 'rgba(255,255,255,.025)' : 'rgba(0,0,0,.018)' },
             '& tbody tr:hover td': { bgcolor: dark ? 'rgba(255,255,255,.07)' : 'rgba(25,118,210,.06)' },

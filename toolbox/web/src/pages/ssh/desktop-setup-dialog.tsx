@@ -1,4 +1,4 @@
-// 对方还没装远控组件/工具箱时，问一句要不要自动装
+// 对方电脑没装（或没开着）码境工具箱时，一键装好再连
 import { Alert, Box, LinearProgress, Typography } from '@mui/material'
 
 import { AskDialog } from '../../components/common'
@@ -7,13 +7,12 @@ import type { Desktop } from './use-desktop'
 
 export function DesktopSetupDialog({ rdSetup, setRdSetup, rdSetupBusy, rdSetupProg, rdSetupErr, runRemoteSetup }: Desktop) {
   const morph = useMorph(`${rdSetupBusy}${rdSetupErr}`)
-  const mac = !!rdSetup?.installed && rdSetup.platform === 'darwin'
-  const verb = rdSetup?.setup_kind === 'agent' ? '部署' : mac ? '启动' : rdSetup?.installed ? '更新' : '安装'
+  const has = !!rdSetup?.installed, mac = rdSetup?.platform === 'darwin'
   return (
     <AskDialog open={!!rdSetup} paperRef={morph} width={380} onClose={() => !rdSetupBusy && setRdSetup(null)}
-      title={verb === '部署' ? `「${rdSetup?.alias}」还没有远控组件` : verb === '安装' ? `「${rdSetup?.alias}」还没装码境工具箱` : `「${rdSetup?.alias}」的工具箱没在运行${mac ? '' : '或版本过旧'}`}
-      text={mac ? '首次连接需要在那台 Mac 的系统设置里允许「屏幕录制」和「辅助功能」。' : undefined}
-      cancelDisabled={rdSetupBusy} ok={rdSetupBusy ? '处理中…' : `${verb}并连接`} okDisabled={rdSetupBusy} onOk={runRemoteSetup}>
+      title={has ? `「${rdSetup?.alias}」的码境工具箱没有打开` : '被控电脑需要安装码境工具箱'}
+      text={mac ? '首次连接需要在那台 Mac 的系统设置里允许「屏幕录制」和「辅助功能」。' : has ? undefined : `${rdSetup?.alias} 上还没有安装。`}
+      cancelDisabled={rdSetupBusy} ok={rdSetupBusy ? (has ? '正在启动…' : '正在安装…') : rdSetupErr ? '重试' : has ? '一键启动' : '一键安装'} okDisabled={rdSetupBusy} onOk={runRemoteSetup}>
       {rdSetupBusy || rdSetupErr ? <>
         {rdSetupBusy && (
           <Box data-morph-in>

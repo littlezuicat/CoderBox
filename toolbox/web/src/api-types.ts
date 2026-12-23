@@ -123,7 +123,7 @@ export interface Api {
   rdesk_open_mac_privacy(kind?: string): Promise<any>
   /** 在独立原生窗口中弹出远程桌面（带码境图标），若已存在则聚焦并刷新会话。 */
   rdesk_open_window(alias: any, session_info?: any): Promise<any>
-  /** 在远程 Windows 主机上自动安装或更新最新版码境工具箱、在桌面会话静默启动并打开远程桌面。 */
+  /** 给对方电脑一键装好（或更新、启动）码境工具箱，再打开远程桌面。 */
   rdesk_setup(alias: any): Promise<any>
   /** 把这台主机的原版远控窗口拿到最前面。 */
   rdesk_show(alias: any): Promise<any>

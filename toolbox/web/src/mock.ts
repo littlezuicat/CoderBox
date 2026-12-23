@@ -9,6 +9,7 @@ export const previewExperiment = {
   file: experimentFolder + '/train.py',
 }
 if (new URLSearchParams(location.search).get('hosts') === '0') setTimeout(() => { S.hosts = [] })      // 看新用户首屏
+if (new URLSearchParams(location.search).get('many')) setTimeout(() => { for (let i = 1; i <= 12; i++) S.hosts.push({ alias: `node-${i}`, host: `10.0.1.${i}`, user: 'demo', port: 22, identity: '', has_password: true, managed: true, os: { family: 'linux', name: 'Ubuntu 22.04' } }) })      // 主机很多、列表出滚动条
 const windowsPreview = new URLSearchParams(location.search).get('preview') === 'windows'
 const terminalPrompts = new Map<string, string>()
 

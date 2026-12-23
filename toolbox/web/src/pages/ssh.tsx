@@ -143,12 +143,12 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
       <Box sx={{ width: listW, flexShrink: 0, minHeight: 0, overflow: 'hidden', bgcolor: 'background.default', transition: hostDragging ? 'none' : `width .24s ${EASE}` }}>
         <Box key={hostListOpen ? 'list' : 'rail'} className="mj-fade" sx={{ width: listW, height: '100%', boxSizing: 'border-box', p: 0.5, pt: 0, display: 'flex', flexDirection: 'column' }}>
           {hostListOpen
-            ? <HostList hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} />
-            : <HostRail hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} desk={desk} manage={manage} onChoose={choose} onAdd={() => setDlg({ host: null })} />}
+            ? <HostList hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} onCollapse={toggleHostList} />
+            : <HostRail hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} desk={desk} manage={manage} onChoose={choose} onAdd={() => setDlg({ host: null })} onExpand={toggleHostList} />}
           <UserMenu compact={!hostListOpen} sharing={!!share.sharing} people={people} onShare={() => setShareOpen(true)} />
         </Box>
       </Box>
-      <Splitter dir="v" grip={{ open: hostListOpen, label: '主机列表', onToggle: toggleHostList }} onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
+      <Splitter dir="v" onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
         {!cur ? (loaded && !hosts.length && !preview ? <FirstHost onPick={(way) => setDlg({ host: null, way })} />

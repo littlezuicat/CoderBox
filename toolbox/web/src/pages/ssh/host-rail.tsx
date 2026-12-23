@@ -5,18 +5,22 @@ import { alpha, Box, ButtonBase, IconButton, Tooltip } from '@mui/material'
 import { Fragment } from 'react'
 
 import { barColor, gpuLoad, modelSummary, type Sample } from '../../components/gpu-board'
+import PanelToggleButton from '../../ide/panel-toggle'
 import { OsIcon, type Host } from './shared'
 import type { Desktop } from './use-desktop'
 import type { HostManage } from './host-manage'
 import type { Chk } from './use-host-check'
 
-export function HostRail({ hosts, sel, chk, gpuSamples, desk, manage, onChoose, onAdd }: { hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: Record<string, Sample>; desk: Desktop; manage: HostManage; onChoose: (alias: string) => void; onAdd: () => void }) {
+export function HostRail({ hosts, sel, chk, gpuSamples, desk, manage, onChoose, onAdd, onExpand }: { hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: Record<string, Sample>; desk: Desktop; manage: HostManage; onChoose: (alias: string) => void; onAdd: () => void; onExpand: () => void }) {
   const bar = (v: number) => (
     <Box sx={{ width: 26, height: 3, borderRadius: 2, bgcolor: 'action.selected', overflow: 'hidden' }}><Box sx={{ width: `${v}%`, height: '100%', bgcolor: barColor(v), transition: 'width .5s ease' }} /></Box>
   )
   return (
     <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-      <Box sx={{ flex: '0 0 44px', display: 'flex', alignItems: 'center' }}><Tooltip title="添加主机" placement="right"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip></Box>
+      <Box sx={{ flex: '0 0 auto', display: 'flex', flexDirection: 'column', alignItems: 'center', pt: 0.8, pb: 0.8 }}>
+        <PanelToggleButton open={false} onClick={onExpand} label="主机列表" placement="right" />
+        <Tooltip title="添加主机" placement="right"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
+      </Box>
       <Box sx={{ flex: 1, minHeight: 0, width: '100%', overflow: 'hidden auto', '&::-webkit-scrollbar': { width: 0 } }}>
         {hosts.map((h, i) => {
           const c = chk[h.alias], on = sel === h.alias, load = c?.st === 'bad' ? null : gpuLoad(gpuSamples[h.alias]), g = gpuSamples[h.alias]?.gpus

@@ -15,7 +15,7 @@ import socket
 import sys
 import threading
 import time
-from urllib.parse import parse_qs, urlsplit
+import urllib.parse
 
 import requests
 
@@ -348,7 +348,7 @@ def _read_query(c):
                 break
             buf += d
         first = buf.split(b"\r\n", 1)[0].decode("latin-1").split(" ")
-        return parse_qs(urlsplit(first[1]).query) if len(first) == 3 and first[0] == "GET" and first[1].startswith("/?") else {}
+        return urllib.parse.parse_qs(urllib.parse.urlsplit(first[1]).query) if len(first) == 3 and first[0] == "GET" and first[1].startswith("/?") else {}
     except (OSError, ValueError):
         return {}
 

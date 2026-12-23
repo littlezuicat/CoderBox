@@ -19,7 +19,7 @@ export const PROVIDER: Record<Provider, string> = { coderland: '码境', github:
 
 export function ProviderIcon({ p, size = 20 }: { p: Provider; size?: number }) {
   if (p === 'github') return <GitHubIcon sx={{ fontSize: size, color: 'text.primary' }} />
-  if (p === 'coderland') return <Box component="img" src={logo} alt="" sx={{ width: size, height: size, borderRadius: '24%' }} />
+  if (p === 'coderland') return <Box sx={{ width: size, height: size, borderRadius: '24%', overflow: 'hidden', bgcolor: '#fff', flexShrink: 0 }}><Box component="img" src={logo} alt="" sx={{ display: 'block', width: '100%', height: '100%', transform: 'scale(1.55)' }} /></Box>      // 原图四周留白多，放大裁掉
   return (
     <SvgIcon viewBox="0 0 48 48" sx={{ fontSize: size }}>
       <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />

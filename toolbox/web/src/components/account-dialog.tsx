@@ -105,7 +105,7 @@ export function AccountDialog({ open, onClose }: { open: boolean; onClose: () =>
     )
   }
   return (
-    <Dialog open={open} onClose={close} aria-labelledby="acct-title" PaperProps={{ ref: paper, sx: { borderRadius: 3, width: 420, maxWidth: 'calc(100vw - 64px)', boxSizing: 'border-box', px: 3, pt: 2.2, pb: 2 } }}>
+    <Dialog open={open} onClose={close} aria-labelledby="acct-title" PaperProps={{ ref: paper, sx: { borderRadius: 3, width: 420, maxWidth: 'calc(100vw - 64px)', boxSizing: 'border-box', px: 3, pt: 2.2, pb: 2, scrollbarWidth: 'none' } }}>
       <Box sx={{ display: 'flex', alignItems: 'center' }}>
         <Typography id="acct-title" sx={{ flex: 1, fontSize: 17, fontWeight: 700 }}>我的账号</Typography>
         <DialogClose onClick={close} />

@@ -93,18 +93,18 @@ function Cross({ g, s, w, h, hover }: { g: ReturnType<typeof useShape>; s: Serie
   if (!at || !g.xs.length || at.x < g.x0 || at.x > g.x1) return null
   const i = nearest(g.xs, at.x), x = g.px(g.xs[i]), y = g.py((g.soft || g.ys)[i]), left = x > w - 175
   if (x < L - 1 || x > w - R + 1) return null
+  const here = at.from === s.key
   return (
     <>
       <svg width={w} height={h} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} aria-hidden>
         <line x1={x} x2={x} y1={T} y2={h - B} stroke={th.palette.text.secondary} strokeOpacity={0.55} />
         {y >= T - 2 && y <= h - B + 2 && <circle cx={x} cy={y} r={4} fill={th.palette.primary.main} stroke={th.palette.mode === 'dark' ? '#282A36' : '#fff'} strokeWidth={2} />}
       </svg>
-      {at.from === s.key && (
-        <Box sx={{ position: 'absolute', top: 2, ...(left ? { right: w - x + 9 } : { left: x + 9 }), px: 1, py: 0.5, borderRadius: 1.5, border: 1, borderColor: 'divider', boxShadow: 2, bgcolor: th.palette.mode === 'dark' ? '#3A3D4B' : '#ffffff', pointerEvents: 'none', whiteSpace: 'nowrap', lineHeight: 1.4, fontVariantNumeric: 'tabular-nums', zIndex: 2 }}>
-          <Box sx={{ fontSize: 13, fontWeight: 700 }}>{num((g.soft || g.ys)[i], 5)}{g.soft && <Box component="span" sx={{ fontWeight: 400, fontSize: 11.5, color: 'text.secondary', ml: 0.8 }}>原始 {num(g.ys[i], 5)}</Box>}</Box>
-          <Box sx={{ fontSize: 11.5, color: 'text.secondary' }}>{s.axis === 'wall' ? '' : `${axisName(s.axis)} `}{axisValue(s.axis, g.xs[i])}</Box>
-        </Box>
-      )}
+      {/* 每张图都在同一个横轴位置显示自己的数；鼠标所在的那张多写原始值和横轴 */}
+      <Box sx={{ position: 'absolute', top: 2, ...(left ? { right: w - x + 9 } : { left: x + 9 }), px: here ? 1 : 0.7, py: here ? 0.5 : 0.2, borderRadius: 1.5, border: 1, borderColor: 'divider', boxShadow: here ? 2 : 0, bgcolor: th.palette.mode === 'dark' ? '#3A3D4B' : '#ffffff', pointerEvents: 'none', whiteSpace: 'nowrap', lineHeight: 1.4, fontVariantNumeric: 'tabular-nums', zIndex: 2 }}>
+        <Box sx={{ fontSize: here ? 13 : 12, fontWeight: 700 }}>{num((g.soft || g.ys)[i], 5)}{here && g.soft && <Box component="span" sx={{ fontWeight: 400, fontSize: 11.5, color: 'text.secondary', ml: 0.8 }}>原始 {num(g.ys[i], 5)}</Box>}</Box>
+        {here && <Box sx={{ fontSize: 11.5, color: 'text.secondary' }}>{s.axis === 'wall' ? '' : `${axisName(s.axis)} `}{axisValue(s.axis, g.xs[i])}</Box>}
+      </Box>
     </>
   )
 }

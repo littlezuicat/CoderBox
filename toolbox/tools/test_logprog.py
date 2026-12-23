@@ -225,16 +225,25 @@ check("YOLO 每轮验证计入", r, kind="epoch", eta_src="epoch-eta", frac=189.
 if abs(r["eta_s"] - (175 + 14 + 110 * 364)) > 60:
     FAILS.append("YOLO eta：%s" % r["eta_s"])
 
-# 33. 一个进程依次跑几组，每组步数从头数、还会提前停（msh2 的 run_clean_reference）：进度只算当前这组，不猜整个任务的结束时间
+# 33. 一个进程依次跑几组，每组步数从头数、还会提前停（msh2 的 run_clean_reference）：进度和结束时间都只算当前这组；“启动到现在”里有前面几组的时间，不能拿来算
 def _arm(name, n):
     return "".join("%s step %d, loss 0.5\n" % (name, s) + ("%s step %d, val PSNR 25.1, stale 0\n" % (name, s) if s % 400 == 0 else "") for s in range(200, n + 1, 200))
 arms = _arm("full_20261214", 8000) + _arm("split_20261214", 8000) + _arm("clean_20261214", 3400)
 code = "CONFIG = dict(batch_size=2, max_steps=16000)\n"
 for nm, hd, tl in (("看得到换组", arms[:3000], arms), ("结尾只剩一组", arms[:3000], _arm("clean_20261214", 3400))):
     r = L.analyze(hd, tl, cmd="python run_clean_reference.py", code_text=code, now=NOW, started=NOW - 2287)
-    check("连跑几组：" + nm, r, frac=3400 / 16000, kind="iter", label_has="clean_20261214", eta_src="unknown", tol=0.001)
-    if r["eta_s"] is not None:
-        FAILS.append("连跑几组不该给结束时间：" + nm)
+    check("连跑几组：" + nm, r, frac=3400 / 16000, kind="iter", label_has="clean_20261214", tol=0.001)
+    if r["eta_s"] is not None or r["run"] != "clean_20261214":
+        FAILS.append("连跑几组：没有时间戳时不能拿整个进程的时间去算：" + nm)
+# 日志有时间戳：每 200 步 60 秒，当前组还剩 12600 步 = 3780 秒
+import time as _t  # noqa: E402
+def _tarm(name, n, t0):
+    return "".join("%s %s step %d, loss 0.5\n" % (_t.strftime("%Y-%m-%d %H:%M:%S", _t.localtime(t0 + s * 0.3)), name, s) for s in range(200, n + 1, 200))
+tlog = _tarm("full_20261214", 8000, NOW - 5820) + _tarm("split_20261214", 8000, NOW - 3420) + _tarm("clean_20261214", 3400, NOW - 1020)
+r = L.analyze(tlog[:3000], tlog, cmd="python run_clean_reference.py", code_text=code, now=NOW, started=NOW - 5820)
+check("连跑几组：有时间戳就估当前这组", r, frac=3400 / 16000, kind="iter", eta_src="rate", tol=0.001)
+if not r["eta_s"] or abs(r["eta_s"] - 3780) > 60:
+    FAILS.append("连跑几组：当前组剩余 %s，应约 3780" % r["eta_s"])
 
 # 34. 后面还有哪几组：从入口代码和命令行读（只解析不执行）
 from majing.core import runplan as P  # noqa: E402

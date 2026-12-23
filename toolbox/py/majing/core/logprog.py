@@ -776,9 +776,8 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
             out["label"] = "进度条 %s / %s" % (format(n, ","), format(t, ","))
 
     # ---- 预计结束
-    if run:                                        # 每组会不会提前停看不出来，不估时间，只列出还没跑的组
-        out["eta_src"], out["run"], out["pending"] = "unknown", run, runplan.pending(code_text, cmd, seen)
-        return out
+    if run:                                        # 一个进程连跑几组：下面估的只是当前这组什么时候完，没跑的组只列名字
+        out["run"], out["pending"] = run, runplan.pending(code_text, cmd, seen)
     eta = None
     src = None
     # a) 日志自带 eta（BasicSR / mmcv / MMagic 都有）
@@ -849,7 +848,7 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
         eta, src = lastr.tq[3], "log"
     # d) 从启动到现在的平均速度。续训时断点之前的进度不是这次跑出来的，要扣掉：日志开头第一条进度就是这次的起点
     #    （日志是接着旧文件追加的话看不出起点，由 trainprog 用现场观察到的速度纠正）
-    if eta is None and started:
+    if eta is None and started and not run:         # 启动到现在的时间里有前面几组的，不能算到这组头上
         first = walk([r for r in head_recs if _has_progress(r)])[0]
         f0 = first[0][1] if first and first[0][1] < frac else 0
         el = max(0, now - started)

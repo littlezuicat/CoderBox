@@ -1,16 +1,28 @@
 // 资源管理器：VS Code 那样的可展开文件树，点文件夹才去服务器读它。
-// 支持多选（Ctrl/Shift+点击）、右键菜单和快捷键：剪切/复制/粘贴、下载、复制路径、重命名、删除、压缩（多选才有）、解压。
+// 支持多选（Ctrl/Shift+点击）、右键菜单和快捷键：剪切/复制/粘贴、下载、复制路径、重命名、删除、压缩、解压。
 // “复制”会把文件下载到本机临时目录并放上 Windows 的文件剪贴板，之后在资源管理器/桌面里直接 Ctrl+V 就是粘贴出来；也可以在树里 Ctrl+V 粘贴到服务器的另一个文件夹。
 import ChevronRightRounded from '@mui/icons-material/ChevronRightRounded'
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded'
+import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
+import ContentCutRounded from '@mui/icons-material/ContentCutRounded'
+import ContentPasteRounded from '@mui/icons-material/ContentPasteRounded'
+import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded'
+import DriveFileRenameOutlineRounded from '@mui/icons-material/DriveFileRenameOutlineRounded'
+import FileDownloadOutlined from '@mui/icons-material/FileDownloadOutlined'
+import FolderZipOutlined from '@mui/icons-material/FolderZipOutlined'
+import LinkRounded from '@mui/icons-material/LinkRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
+import TerminalRounded from '@mui/icons-material/TerminalRounded'
+import UnarchiveOutlined from '@mui/icons-material/UnarchiveOutlined'
+import UndoRounded from '@mui/icons-material/UndoRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
-import { alpha, Box, Button, Divider, IconButton, InputBase, LinearProgress, ListItemText, Menu, MenuItem, Tooltip, Typography, useTheme } from '@mui/material'
+import { alpha, Box, Button, IconButton, InputBase, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { getSetting, putSetting, useEvent } from '../hooks'
+import { ActMenu } from './act-menu'
 import FileIcon, { FolderGlyph } from './file-icon'
 import FolderPicker from './folder-picker'
 import { NewFileIcon, NewFolderIcon } from './action-icons'
@@ -22,7 +34,7 @@ type Item = { path: string; name: string; dir: boolean }
 const join = (a: string, b: string) => (a.endsWith('/') ? a + b : a + '/' + b)
 const parentOf = (p: string) => { const s = p.replace(/\/+$/, ''); const i = s.lastIndexOf('/'); return i <= 0 ? '/' : s.slice(0, i) }
 const baseOf = (p: string) => p.replace(/\/+$/, '').split('/').pop() || '/'
-const ARC = /\.(zip|jar|tar|tgz|tbz2|txz|tar\.(gz|bz2|xz|zst|lz)|7z|rar|gz|bz2|xz)$/i
+export const ARC = /\.(zip|jar|tar|tgz|tbz2|txz|tar\.(gz|bz2|xz|zst|lz)|7z|rar|gz|bz2|xz)$/i
 const groupByDir = (items: Item[]) => { const m = new Map<string, string[]>(); items.forEach((i) => { const d = parentOf(i.path); m.set(d, [...(m.get(d) || []), i.name]) }); return m }
 
 const sameList = (a: Ent[] | undefined, b: Ent[]) => !!a && a.length === b.length && a.every((x, i) => x.name === b[i].name && x.dir === b[i].dir && x.size === b[i].size && x.mtime === b[i].mtime)
@@ -282,7 +294,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const selItems = (): Item[] => rows.filter((r) => sel.has(r.path)).map((r) => ({ path: r.path, name: r.ent.name, dir: r.ent.dir }))
   const items = selItems()
   const single = items.length === 1 ? items[0] : null
-  const sameParent = items.length > 1 && items.every((i) => parentOf(i.path) === parentOf(items[0].path))
+  const sameParent = items.length > 0 && items.every((i) => parentOf(i.path) === parentOf(items[0].path))
   const pasteDir = () => (single ? (single.dir ? single.path : parentOf(single.path)) : root)
   CUR_DIR[alias] = pasteDir() || root
   WS.roots[alias] = root
@@ -456,10 +468,10 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     mine.current = false; setProg(null)
     setInfo(r.ok ? `已复制 ${items.length} 项，到 Windows 里按 Ctrl+V 就能粘贴出来。` : (r.error || '复制失败'))
   }
-  const doDownload = async () => {
-    if (!items.length) return
+  const doDownload = async (which = items) => {
+    if (!which.length || mine.current) return
     mine.current = true; progAt.current = Date.now(); setProg({ sent: 0, total: 0, file: '' }); setInfo('')
-    const r = await api.ssh_download(alias, items).catch((e: any) => ({ ok: false, error: String(e?.message || e) }))
+    const r = await api.ssh_download(alias, which).catch((e: any) => ({ ok: false, error: String(e?.message || e) }))
     if (!r.ok) { mine.current = false; setProg(null); setInfo(r.error || '下载失败') }
   }
   const doPaste = async () => {
@@ -525,12 +537,19 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     let made: string[] = []
     run(async () => { const r = await api.ssh_archive(alias, parent, items.map((i) => i.name), 'zip'); made = r.created || []; return r }, `已压缩 ${items.length} 项`, parent).then((ok) => { if (ok && made.length) pushUndo({ label: '压缩', run: () => api.ssh_rm_paths(alias, made), refresh: [parent] }) })
   }
-  const doExtract = () => {
-    if (!single) return
-    const par = parentOf(single.path)
+  const doExtract = (it = single) => {
+    if (!it) return
+    const par = parentOf(it.path)
     let made: string[] = []
-    run(async () => { const r = await api.ssh_extract(alias, par, [single.name], false); made = r.created || []; return r }, `已解压 ${single.name}`, par).then((ok) => { if (ok && made.length) pushUndo({ label: '解压', run: () => api.ssh_rm_paths(alias, made), refresh: [par] }) })
+    run(async () => { const r = await api.ssh_extract(alias, par, [it.name], false); made = r.created || []; return r }, `已解压 ${it.name}`, par).then((ok) => { if (ok && made.length) pushUndo({ label: '解压', run: () => api.ssh_rm_paths(alias, made), refresh: [par] }) })
   }
+
+  // 编辑区里打不开的文件、压缩包：那边点「下载」「解压」也走这里
+  useEvent('ide:file', (d: any) => {
+    if (d?.alias !== alias) return
+    const it = { path: d.path, name: baseOf(d.path), dir: false }
+    if (d.act === 'extract') doExtract(it); else void doDownload([it])
+  })
 
   // ---- 快捷键（树获得焦点时）：Ctrl+X/C/V、Shift+Alt+C、Ctrl+K Ctrl+Shift+C、F2、Delete
   const onKey = (e: React.KeyboardEvent) => {
@@ -548,11 +567,6 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     else if (e.key === 'Delete') { e.preventDefault(); doDelete() }
   }
 
-  const act = (f: () => void) => () => { setMenu(null); f() }
-  const hint = (t: string) => <Typography variant="caption" color="text.secondary" sx={{ ml: 3, whiteSpace: 'nowrap' }}>{t}</Typography>
-  const item = (label: string, key: string, f: () => void, extra?: { color?: string; disabled?: boolean }) => (
-    <MenuItem dense disabled={extra?.disabled} onClick={act(f)} sx={{ color: extra?.color }}><ListItemText>{label}</ListItemText>{key && hint(key)}</MenuItem>
-  )
   const pct = prog && prog.total ? Math.min(100, (prog.sent / prog.total) * 100) : 0
   const hasMenu = !!root
 
@@ -624,29 +638,32 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
         </Box>
       )}
 
-      <Menu open={!!menu && hasMenu} onClose={() => setMenu(null)} anchorReference="anchorPosition" anchorPosition={menu ? { top: menu.y, left: menu.x } : undefined} slotProps={{ paper: { sx: { borderRadius: 2, minWidth: 250 } } }} onContextMenu={(e) => { e.preventDefault(); setMenu(null) }}>
-        {item('新建文件…', '', () => startCreate('file'))}
-        {item('新建文件夹…', '', () => startCreate('dir'))}
-        <Divider />
-        {items.length > 0 && item('剪切', 'Ctrl+X', doCut)}
-        {items.length > 0 && item('复制', 'Ctrl+C', doCopy)}
-        {!!CLIP && item(`粘贴${CLIP.alias === alias ? `（${CLIP.items.length} 项）` : ''}`, 'Ctrl+V', doPaste, { disabled: CLIP.alias !== alias })}
-        {(items.length > 0 || !!CLIP) && <Divider />}
-        {items.length > 0 && item('下载…', '', doDownload)}
-        {(sameParent || (single && !single.dir && ARC.test(single.name))) && <Divider />}
-        {sameParent && item('压缩为 ZIP', '', doArchive)}
-        {single && !single.dir && ARC.test(single.name) && item('解压到同名文件夹', '', doExtract)}
-        <Divider />
-        {!items.length && item('刷新', '', refreshAll)}
-        {!!termDir && item('在此打开终端', '', () => onTerm?.(termDir))}
-        {(!items.length || !!termDir) && <Divider />}
-        {item('复制路径', 'Shift+Alt+C', () => copyPath(false))}
-        {item('复制相对路径', 'Ctrl+K Ctrl+Shift+C', () => copyPath(true))}
-        <Divider />
-        {undos.length > 0 && item(`撤销：${undos[undos.length - 1].label}`, 'Ctrl+Z', doUndo)}
-        {single && item('重命名…', 'F2', startRename)}
-        {items.length > 0 && item('删除', 'Del', doDelete, { color: 'error.main' })}
-      </Menu>
+      <ActMenu at={hasMenu ? menu : null} onClose={() => setMenu(null)} groups={[
+        [
+          (!items.length || single?.dir) && { icon: NewFileIcon, label: '新建文件', run: () => void startCreate('file') },
+          (!items.length || single?.dir) && { icon: NewFolderIcon, label: '新建文件夹', run: () => void startCreate('dir') },
+          !!termDir && { icon: TerminalRounded, label: '在终端中打开', run: () => onTerm?.(termDir) },
+        ],
+        [
+          items.length > 0 && { icon: ContentCutRounded, label: '剪切', key: 'Ctrl+X', run: doCut },
+          items.length > 0 && { icon: ContentCopyRounded, label: '复制', key: 'Ctrl+C', run: () => void doCopy() },
+          !!CLIP && (!items.length || !!single?.dir) && { icon: ContentPasteRounded, label: '粘贴', key: 'Ctrl+V', disabled: CLIP.alias !== alias, run: () => void doPaste() },
+          !items.length && undos.length > 0 && { icon: UndoRounded, label: `撤销${undos[undos.length - 1].label}`, key: 'Ctrl+Z', run: () => void doUndo() },
+        ],
+        [
+          items.length > 0 && { icon: FileDownloadOutlined, label: '下载', run: () => void doDownload() },
+          single && !single.dir && ARC.test(single.name) ? { icon: UnarchiveOutlined, label: '解压', run: () => doExtract() } : sameParent && { icon: FolderZipOutlined, label: '压缩', run: doArchive },
+        ],
+        [
+          { icon: LinkRounded, label: '复制路径', run: () => copyPath(false) },
+          items.length > 0 && { icon: LinkRounded, label: '复制相对路径', run: () => copyPath(true) },
+          !items.length && { icon: RefreshRounded, label: '刷新', run: refreshAll },
+        ],
+        [
+          single && { icon: DriveFileRenameOutlineRounded, label: '重命名', key: 'F2', run: startRename },
+          items.length > 0 && { icon: DeleteOutlineRounded, label: items.length > 1 ? `删除 ${items.length} 项` : '删除', key: 'Del', danger: true, run: () => void doDelete() },
+        ],
+      ]} />
       <FolderPicker alias={alias} open={picker} initial={root} onClose={() => setPicker(false)} onPick={openFolder} />
     </Box>
   )

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""主机的环境：装了哪些工具、有哪些 conda 环境，新开的终端进哪个环境、用哪个 Python 跑脚本。探测全程只读。
+"""主机的环境：有哪些 conda 环境，终端进哪个环境、用哪个 Python 跑脚本。探测全程只读。
 对外统一从 majing.core.sshhosts 引用。"""
 import base64
 import json
@@ -35,20 +35,12 @@ e() {
   echo "ENV=$1|$(R "$1")|$v|$t"
 }
 if [ -n "$B" ]; then
-  for f in "$B"/conda-meta/conda-[0-9]*.json; do [ -e "$f" ] && echo "V conda=${f##*/conda-}"; done
   e "$B"
   for d in "$B"/envs/* "$HOME"/.conda/envs/*; do e "$d"; done
   [ -r "$HOME/.conda/environments.txt" ] && while IFS= read -r d; do e "$d"; done < "$HOME/.conda/environments.txt"
   [ -n "$X" ] || case "$(command -v python 2>/dev/null)" in "$B"/bin/*) X=$B;; esac
 fi
 [ -n "$X" ] && echo "CUR=$(R "$X")"
-v() { n=$1; shift; command -v "$1" >/dev/null 2>&1 && echo "V $n=$(T 5 "$@" 2>&1 </dev/null | grep -m1 '[0-9]\.[0-9]')"; }
-D=$(cat /sys/module/nvidia/version 2>/dev/null); [ -n "$D" ] || D=$(T 8 nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
-[ -n "$D" ] && echo "V driver=$D"
-N=$(command -v nvcc 2>/dev/null); [ -n "$N" ] || N=/usr/local/cuda/bin/nvcc
-[ -x "$N" ] && echo "V cuda=$("$N" --version 2>/dev/null | grep release | sed 's/.*release //')"
-v gcc gcc -dumpfullversion; v cmake cmake --version; v git git --version; v tmux tmux -V; v docker docker --version
-v ffmpeg ffmpeg -version; v node node --version; v uv uv --version
 # 系统自带的 Python：把 conda 的目录从 PATH 里去掉再找
 PATH=$(printf %s "$PATH" | tr ':' '\n' | while IFS= read -r d; do case "$d/" in "${B:-//}"/*|"${X:-//}"/*) ;; *) printf '%s:' "$d";; esac; done)
 for p in python3 python; do command -v $p >/dev/null 2>&1 && { echo "PY=$(T 5 $p --version 2>&1)"; echo "PYX=$(command -v $p)"; echo "TORCH=$(T 8 $p -c 'import importlib.metadata as m;print(m.version("torch"))' 2>/dev/null)"; break; }; done
@@ -71,23 +63,14 @@ $v=(Get-ChildItem "$d\conda-meta\python-3*.json"|select -First 1).Name -replace 
 $t=(Get-ChildItem "$d\Lib\site-packages" -Filter 'torch-*'|select -First 1).Name -replace '^torch-'
 "ENV=$d|$($d.ToLower())|$v|$t"}}
 if($b){
-"V conda="+((Get-ChildItem "$b\conda-meta\conda-*.json"|?{$_.Name -match '^conda-\d'}|select -First 1).Name -replace '^conda-')
 E $b
 Get-ChildItem "$b\envs","$u\.conda\envs" -Directory|%{E $_.FullName}
 Get-Content "$u\.conda\environments.txt" -Encoding UTF8|?{$_}|%{E $_}}
-function V($n,$x,$a){if(Get-Command $x -CommandType Application){"V $n="+(& $x $a 2>&1|?{"$_" -match '\d\.\d'}|select -First 1)}}
-V driver nvidia-smi '--query-gpu=driver_version','--format=csv,noheader'
-$q=& nvcc --version|Out-String;if($q -match 'release ([\d.]+)'){"V cuda="+$matches[1]}
-V gcc gcc '-dumpfullversion'
-foreach($n in 'cmake','git','docker','node','uv'){V $n $n '--version'}
-V ffmpeg ffmpeg '-version'
 $p=(Get-Command python -All -CommandType Application|?{$_.Source -notmatch 'WindowsApps' -and !(Test-Path "$(Split-Path $_.Source)\conda-meta")}|select -First 1).Source
 if($p){"PYX=$p";"PY="+(& $p --version 2>&1);"TORCH="+(& $p -c 'import importlib.metadata as m;print(m.version(chr(116)+chr(111)+chr(114)+chr(99)+chr(104)))' 2>$null)}
 'DONE=1'
 """
 
-_TOOLS = (("driver", "显卡驱动"), ("cuda", "CUDA"), ("conda", "conda"), ("uv", "uv"), ("gcc", "GCC"), ("cmake", "CMake"),
-          ("git", "Git"), ("tmux", "tmux"), ("docker", "Docker"), ("ffmpeg", "FFmpeg"), ("node", "Node.js"))
 _UNIX = ("bash", "zsh", "sh", "dash", "ash", "ksh")
 
 
@@ -97,16 +80,14 @@ def _ver(s):
 
 
 def _parse(out, windows=False, sh=""):
-    """把探测输出整理成 {tools, envs, default, base, sh}；没跑完整（没有 DONE）返回 None。"""
-    kv, vers, envs, seen = {}, {}, [], set()
+    """把探测输出整理成 {envs, default, base, sh}；没跑完整（没有 DONE）返回 None。"""
+    kv, envs, seen = {}, [], set()
     for ln in out.splitlines():
         ln = ln.strip()
         if "=" not in ln:
             continue
         k, v = ln.split("=", 1)
-        if k.startswith("V "):
-            vers.setdefault(k[2:], _ver(v))
-        elif k == "ENV":
+        if k == "ENV":
             p = v.split("|")
             if len(p) != 4 or (p[1] or p[0]) in seen:             # 软链接指到同一处的只算一个
                 continue
@@ -126,11 +107,7 @@ def _parse(out, windows=False, sh=""):
     envs = first + sorted((e for e in envs if e not in first), key=lambda e: e["name"].lower())
     rows = [{"id": SYSTEM, "name": "系统环境", "py": _ver(kv.get("PY")), "torch": _ver(kv.get("TORCH")), "exe": kv.get("PYX", "")}]
     rows += [{**{k: e[k] for k in ("id", "name", "py", "torch")}, "exe": e["id"] + ("\\python.exe" if windows else "/bin/python") if e["py"] else ""} for e in envs]
-    skip = {"tmux"} if windows else set()
-    if "driver" not in vers:                                      # 没有 N 卡的机器不提驱动和 CUDA
-        skip |= {"driver"} | ({"cuda"} if "cuda" not in vers else set())
-    tools = [{"id": i, "name": n, "on": i in vers, "ver": vers.get(i, "")} for i, n in _TOOLS if i not in skip]
-    return {"tools": tools, "envs": rows, "default": cur, "base": base, "sh": sh}
+    return {"envs": rows, "default": cur, "base": base, "sh": sh}
 
 
 def _can(sh):
@@ -166,7 +143,7 @@ def env_info(alias):
     if pick and pick["id"] != SYSTEM and r["base"] and not any(e["id"] == pick["id"] for e in r["envs"]):
         _store(alias, None)                                       # 选过的环境已经被删了
         pick = None
-    return {"ok": True, "tools": r["tools"], "envs": r["envs"], "cur": pick["id"] if pick else r["default"], "can": _can(r["sh"])}
+    return {"ok": True, "envs": r["envs"], "cur": pick["id"] if pick else r["default"], "can": _can(r["sh"])}
 
 
 def _pref(alias):
@@ -200,8 +177,18 @@ def set_env(alias, env_id):
 def enter_line(alias):
     """新终端开好后要补的那一行命令（不含回车）；没选过返回空。失败时不清屏，让报错留在终端里。"""
     d = _pref(alias)
-    if not d:
-        return ""
+    return _line(d) if d else ""
+
+
+def switch_line(alias):
+    """已经开着的终端换到现在选中的环境，要敲的那一行（选回默认的也要敲）。不清屏。"""
+    d, r = _pref(alias), _SEEN.get(alias)
+    if not d and r:
+        d = {"id": r["default"], "base": r["base"], "sh": r["sh"]}
+    return re.sub(r"( &&|;) cl(?:ear|s)$|; and clear$|; if \(\$\?\) \{ cls \}$", "", _line(d)) if d else ""
+
+
+def _line(d):
     env, base, sh = str(d["id"]), str(d.get("base") or ""), str(d.get("sh") or "")
     if any(ord(ch) < 32 for ch in env + base):                    # 路径里混进换行就不能当命令打出去
         return ""

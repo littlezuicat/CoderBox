@@ -2,13 +2,14 @@
 """内嵌终端：交互式 shell 通道。
 对外统一从 majing.core.sshhosts 引用。"""
 import re
+import shlex
 import threading
 import time
 
 import paramiko
 from majing.core.sshconf import _LOCK, _put_status
 from majing.core.sshconn import _login_stop, _params, _run, connect, detect_os
-from majing.core.sshenv import enter_line
+from majing.core.sshenv import enter_line, switch_line
 
 
 # ------------------------------------------------------------------ 内嵌命令行（交互式 shell）
@@ -189,6 +190,30 @@ def term_input(tid, data):
         return True
     except Exception:
         return False
+
+
+# 这条连接开着的 shell 是不是在前台（= 停在提示符上）。每个终端单独一条连接，所以 sshd 底下带终端的子进程就是它；拿不准一律不输出
+_AT_PROMPT = r"""P=$PPID; case "$(cat /proc/$P/comm 2>/dev/null)" in sshd*) ;; *) P=$(sed 's/^.*) //' /proc/$P/stat | cut -d' ' -f2);; esac
+cat /proc/[0-9]*/stat 2>/dev/null | awk -v P="$P" '{sub(/^.*\) /,""); if($2==P && $5!=0){n++; if($3==$6)k++}} END{if(n==1&&k==1)print "MJIDLE"}'"""
+
+
+def at_prompt(tid):
+    ent = _TERMS.get(tid)
+    try:
+        return bool(ent) and "MJIDLE" in _run(ent[0], "sh -c " + shlex.quote(_AT_PROMPT), 5)[1]
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
+def term_follow_env(alias, sure, ask):
+    """换了环境：把开着的终端也换过去。sure = 界面确定闲着的；ask = 敲过字的，先查是不是停在提示符上。返回换了哪些。绝不往正在跑的程序里送字。"""
+    line = switch_line(alias)
+    if not line:
+        return []
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(4) as ex:
+        ids = list(sure) + [t for t, ok in zip(ask, ex.map(at_prompt, ask)) if ok]
+    return [t for t in ids if term_input(t, line + "\r")]
 
 
 def term_resize(tid, cols, rows):

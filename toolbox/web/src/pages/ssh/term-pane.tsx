@@ -31,12 +31,23 @@ const TERM_THEME = {
   },
 }
 
+// 接口调用是并发的，一个字一发会乱序：同一个会话里上一次没送到，后面的先攒着，一起送
+const sending = new Map<string, string>()
+function typeTo(id: string, data: string) {
+  if (sending.has(id)) { sending.set(id, sending.get(id) + data); return }
+  sending.set(id, '')
+  const go = (d: string): void => {
+    void Promise.race([api.term_input(id, d), new Promise((r) => window.setTimeout(r, 3000))]).catch(() => null).then(() => { const more = sending.get(id); if (more) { sending.set(id, ''); go(more) } else sending.delete(id) })
+  }
+  go(data)
+}
+
 /** 编辑器点「运行」时用：这个会话能不能接着跑，能就把命令送进去。 */
-type Runner = { idle: () => boolean; run: (line: string) => void }
+type Runner = { idle: () => boolean; run: (line: string) => void; envOut: () => { id: string; sure: boolean } | null; envIn: () => void }
 export type TermReq = { n: number; dir?: string; run?: string } | null      // dir = 新开一个会话并进这个目录；run = 跑这行命令
 
 function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: { alias: string; visible: boolean; onResult?: PaneResult; initCd?: string; initRun?: string; runners: Map<number, Runner>; k: number }) {
-  const R = useRef({ typed: false, stale: false, last: '', queue: initRun || '' })      // typed 用户敲过字；stale 开着之后又换了环境；last 上次运行的命令；queue 等连上再送
+  const R = useRef({ typed: false, half: false, stale: false, last: '', queue: initRun || '' })      // typed 用户敲过字；half 敲了一半还没回车；stale 开着之后又换了环境；last 上次运行的命令；queue 等连上再送
   const box = useRef<HTMLDivElement>(null)
   const S = useRef<{ term?: Terminal; fit?: FitAddon; id: string | null; buf: { id: string; data: string }[]; alive: boolean; started: boolean; lastCols: number; lastRows: number; retry?: { n: number; until: number; timer?: number } }>({ id: null, buf: [], alive: true, started: false, lastCols: 0, lastRows: 0 })
   const [status, setStatus] = useState<'connecting' | 'on' | 'closed' | 'retry'>('connecting')
@@ -55,7 +66,7 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
     r.n++; setStatus('retry'); setMsg(`第 ${r.n} 次重连`)
     r.timer = window.setTimeout(() => { if (S.current.alive && S.current.retry === r) connect(true) }, wait)
   }
-  const send = (line: string) => { const s = S.current; if (!s.id) { R.current.queue = line; return } const clear = R.current.typed || R.current.last ? (/^cd \/d |; & '/.test(line) ? '\x1b' : '\x15') : ''; R.current.queue = ''; R.current.last = line; api.term_input(s.id, clear + line + '\r');      // 提示符上有没敲完的字先清掉
+  const send = (line: string) => { const s = S.current; if (!s.id) { R.current.queue = line; return } const clear = R.current.typed || R.current.last ? (/^cd \/d |; & '/.test(line) ? '\x1b' : '\x15') : ''; R.current.queue = ''; R.current.last = line; typeTo(s.id, clear + line + '\r');      // 提示符上有没敲完的字先清掉
     s.term?.scrollToBottom(); s.term?.focus() }
   // 刚开、没动过的会话直接能用；跑过或敲过字的，要停在提示符上才行
   const idle = () => {
@@ -67,9 +78,11 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
     for (let i = Math.max(0, end - 3000); i <= end; i++) { const ln = b.getLine(i); if (!ln) continue; const t = ln.translateToString(true); if (ln.isWrapped && rows.length) rows[rows.length - 1] += t; else rows.push(t) }
     return atPrompt(rows, r.last, rows[rows.length - 1] || '')
   }
-  runners.set(k, { idle, run: send })
+  // 换环境：envOut 交出能跟着换的会话（敲了一半的不动），envIn = 已经换好，当成刚开的
+  const envOut = () => { const sure = idle(), r = R.current, id = S.current.id; r.stale = true; return id && !r.half && !r.queue ? { id, sure } : null }
+  const envIn = () => { R.current = { ...R.current, typed: false, stale: false, last: '' } }
+  runners.set(k, { idle, run: send, envOut, envIn })
   useEffect(() => () => { runners.delete(k) }, [])
-  useEvent('env:changed', (d: any) => { if (d?.alias === alias) R.current.stale = true })
   const quiet = useRef(0)      // 上次收到输出的时间
   const connSeq = useRef(0)
   const connect = async (auto = false) => {
@@ -92,7 +105,7 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
     if (auto && term.buffer.active.cursorX > 0) term.write('\r\n')
     stopRetry(); s.id = r.id; setStatus('on')
     const early = s.buf.filter((x) => x.id === r.id); early.forEach((x) => term.write(x.data)); s.buf = []
-    if (initCd && !/^\/[A-Za-z]:/.test(initCd)) { const dir = initCd; api.term_input(r.id, "cd '" + dir.replace(/'/g, "'\\''") + "' && clear\n") }      // 从文件树“在此打开终端”来的：进到那个目录（Windows 主机暂不处理）
+    if (initCd && !/^\/[A-Za-z]:/.test(initCd)) { const dir = initCd; typeTo(r.id, "cd '" + dir.replace(/'/g, "'\\''") + "' && clear\n") }      // 从文件树“在此打开终端”来的：进到那个目录（Windows 主机暂不处理）
     if (R.current.queue) {      // 等欢迎语和提示符出完（安静 0.35 秒）再送，不然命令会在前面多回显一遍；最多等 5 秒
       const id = r.id, t0 = Date.now(); quiet.current = early.length ? t0 : 0
       const t = window.setInterval(() => {
@@ -109,7 +122,7 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
     })
     const fit = new FitAddon(); term.loadAddon(fit); term.open(box.current!)
     S.current.term = term; S.current.fit = fit; S.current.started = false; S.current.lastCols = 0; S.current.lastRows = 0
-    term.onData((d) => { if (!/^\x1b(\[[\d;?>]*[cRnIO]|[\]P])/.test(d)) R.current.typed = true; if (S.current.id) api.term_input(S.current.id, d) })
+    term.onData((d) => { if (!/^\x1b(\[[\d;?>]*[cRnIO]|[\]P])/.test(d)) { R.current.typed = true; R.current.half = !/[\r\x03\x04\x15]$/.test(d) } if (S.current.id) typeTo(S.current.id, d) })
     term.onResize(({ cols, rows }) => {
       const s = S.current
       if (!s.id || (cols === s.lastCols && rows === s.lastRows)) return
@@ -189,6 +202,11 @@ export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req
     added.current = true
     const k = next.current++; if (req.dir) cds.current.set(k, req.dir); if (req.run) runs.current.set(k, req.run); setList((l) => [...l, k]); setCur(k)
   }, [req])
+  useEvent('env:changed', (d: any) => {
+    if (d?.alias !== alias) return
+    const out = list.flatMap((k) => { const r = runners.get(k), o = r?.envOut(); return r && o ? [{ ...o, r }] : [] })
+    if (out.length) void api.term_follow_env(alias, out.filter((o) => o.sure).map((o) => o.id), out.filter((o) => !o.sure).map((o) => o.id)).then((r: any) => out.forEach((o) => { if (r?.ids?.includes(o.id)) o.r.envIn() }))
+  })
   const add = () => { if (list.length >= MAX_SESSIONS) return; const k = next.current++; setList((l) => [...l, k]); setCur(k) }
   // 关掉最后一个会话 = 关掉终端并让上层把终端面板收起；再展开时自动开一个新会话
   const close = (k: number) => {

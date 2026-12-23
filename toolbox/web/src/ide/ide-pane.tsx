@@ -26,8 +26,8 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 
 const MIN_EX = 160, MAX_EX = 520, COLLAPSE_PULL = 70      // 文件栏最窄 160；再往左拽超过 70 像素才收起（中间是“卡住”的手感）
 
-export default function IdePane({ alias, active, dark, info, preview = false, initialFile, renderTerm, onResult }: {
-  alias: string; active: boolean; dark: boolean; info?: SysInfo | null; preview?: boolean; initialFile?: string
+export default function IdePane({ alias, active, connected, dark, info, preview = false, initialFile, renderTerm, onResult }: {
+  alias: string; active: boolean; connected: boolean; dark: boolean; info?: SysInfo | null; preview?: boolean; initialFile?: string
   renderTerm: (visible: boolean, collapse: () => void, tabsSlot: HTMLElement | null, req: TermReq) => React.ReactNode; onResult?: (alias: string, ok: boolean, conn: boolean, err?: string) => void
 }) {
   const [exW, setExW] = useState(preview ? 164 : 250)
@@ -112,7 +112,7 @@ export default function IdePane({ alias, active, dark, info, preview = false, in
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' }}>
         <Box sx={{ flex: 1, minHeight: 80, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
           <ErrorBoundary name="编辑器"><Suspense fallback={<Box sx={{ p: 3, display: 'flex', gap: 1, alignItems: 'center', color: 'text.secondary' }}><CircularProgress size={16} />正在加载编辑器…</Box>}>
-            <EditorPanel alias={alias} compact={preview} req={req} visible={active} dark={dark} info={info} dockOpen={dockOpen} onOpenDock={() => setDockOpen(true)} onRun={preview ? undefined : (line) => { setDockOpen(true); setTermReq({ run: line, n: ++nt.current }) }} />
+            <EditorPanel alias={alias} compact={preview} req={req} visible={active} connected={connected} dark={dark} dockOpen={dockOpen} onOpenDock={() => setDockOpen(true)} onRun={preview ? undefined : (line) => { setDockOpen(true); setTermReq({ run: line, n: ++nt.current }) }} />
           </Suspense></ErrorBoundary>
           {log && <LogPane alias={alias} path={log.path} name={log.name} active={active} onClose={() => setLog(null)} />}
           {curves && <ErrorBoundary name="曲线"><CurvesPane alias={alias} path={curves.path} active={active} onClose={() => setCurves(null)} /></ErrorBoundary>}

@@ -60,7 +60,7 @@ function Account() {
       <Box sx={{ flex: 1, minHeight: 16 }} />
       <Box sx={{ display: 'flex', gap: 1, width: '100%', '& > *': { flex: 1 } }}>
         {inn && !st.offline && <Button color="inherit" sx={soft} onClick={() => setMine(true)}>账号</Button>}
-        {inn && <Button color="inherit" sx={{ ...soft, color: 'text.secondary' }} onClick={() => setAskOut(true)}>退出登录</Button>}
+        {inn && <Button color="error" sx={soft} onClick={() => setAskOut(true)}>退出登录</Button>}
         {st && !inn && <Button variant="contained" disableElevation sx={{ ...rounded, py: 0.8 }} onClick={() => emitLocal('ui:open', 'login')}>登录 / 注册</Button>}
       </Box>
       <AccountDialog open={mine} onClose={() => setMine(false)} />

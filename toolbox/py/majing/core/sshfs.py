@@ -1126,26 +1126,38 @@ def _search_prep(alias, root):
     return c
 
 
+_SEARCH_SECS = 20          # 大盘、网络盘上翻一遍要几分钟：到点就把已经找到的交出去
+# 优先用 ripgrep（多线程）：PATH 里的 rg，或者装过 VS Code Remote 的服务器上自带的那份。T：本机不等了，服务器上也别一直翻下去
+_PICK_RG = ('RG=$(command -v rg 2>/dev/null || ls -d "$HOME"/.vscode-server/bin/*/node_modules/@vscode/ripgrep*/bin/rg "$HOME"/.vscode-server/bin/*/node_modules/@vscode/ripgrep*/bin/linux-*/rg 2>/dev/null | head -n 1); '
+            'T=$(command -v timeout >/dev/null 2>&1 && echo timeout %d)' % (_SEARCH_SECS + 5))
+_SEARCH_NOW = {}           # 主机 -> 最近一次内容搜索的编号
+
+
 def fs_search_files(alias, root, limit=30000):
-    """列出 root 下的文件（相对路径），给 Ctrl+P 找文件用；跳过 .git、node_modules 等。"""
+    """列出 root 下的文件（相对路径），给 Ctrl+P 找文件用；跳过 .git、node_modules 等。partial = 时间到了没翻完。"""
     import shlex
     try:
         c = _search_prep(alias, root)
         prune = " -o ".join("-name %s" % shlex.quote(d) for d in _SKIP_DIRS)
-        cmd = "cd %s || exit 9; find . \( %s \) -prune -o -type f -print 2>/dev/null | head -n %d" % (shlex.quote(root), prune, int(limit) + 1)
-        code, out, err = _run_long(c, cmd, 120, cap=24 * 1024 * 1024)
+        skip = " ".join("-g %s" % shlex.quote("!" + d) for d in _SKIP_DIRS)
+        cmd = ("cd %s || exit 9; %s; if [ -n \"$RG\" ]; then $T \"$RG\" --files --hidden --no-ignore --no-messages %s; else $T find . \\( %s \\) -prune -o -type f -print; fi 2>/dev/null | head -n %d"
+               % (shlex.quote(root), _PICK_RG, skip, prune, int(limit) + 1))
+        code, out, err = _run_long(c, cmd, _SEARCH_SECS, cap=24 * 1024 * 1024, partial=True)
         if code == 9:
             raise ValueError("打不开这个文件夹。")
         files = [l[2:] if l.startswith("./") else l for l in out.split("\n") if l.strip()]
-        return {"ok": True, "files": files[:limit], "limitHit": len(files) > limit}
+        if code == -1 and out and not out.endswith("\n"):
+            files.pop()                                          # 最后一行可能只收到一半
+        return {"ok": True, "files": files[:limit], "limitHit": len(files) > limit, "partial": code == -1}
     except Exception as e:                                       # noqa: BLE001
         return {"ok": False, "error": str(e) if isinstance(e, ValueError) else "搜索失败：%s" % e}
 
 
 def fs_search_text(alias, root, pattern, regex=False, case=False, word=False, includes=None, excludes=None, limit=3000):
-    """在 root 下按内容搜索（grep -rIn）。返回 [{path(相对), line(从 1 起), text}]；每个文件最多 200 处，总共 limit 处。"""
+    """在 root 下按内容搜索（grep -rIn）；同一台又搜了新的，旧的马上停。返回 [{path(相对), line(从 1 起), text}]；每个文件最多 200 处，总共 limit 处。"""
     import shlex
     q = shlex.quote
+    me = _SEARCH_NOW[alias] = object()
     try:
         c = _search_prep(alias, root)
         # 先用 find 挑出要搜的文件（跳过 .git/node_modules 等目录和超过 2MB 的文件，按 include/exclude 通配符过滤），再 4 路并行 grep
@@ -1174,11 +1186,9 @@ def fs_search_text(alias, root, pattern, regex=False, case=False, word=False, in
             rg += ["-g", q("!" + g)]
         gp += ["-e", q(pattern)]
         rg += ["-e", q(pattern), "."]
-        grep_cmd = "find . \( %s \) -prune -o -type f -size -2M%s -print0 2>/dev/null | LC_ALL=C xargs -0 -r -P 4 %s" % (prune, flt, " ".join(gp))
-        # 优先用 ripgrep：PATH 里的 rg，或者装过 VS Code Remote 的服务器上自带的那份；都没有就用 find + 并行 grep
-        pick = 'RG=$(command -v rg 2>/dev/null || ls -d "$HOME"/.vscode-server/bin/*/node_modules/@vscode/ripgrep*/bin/rg "$HOME"/.vscode-server/bin/*/node_modules/@vscode/ripgrep*/bin/linux-*/rg 2>/dev/null | head -n 1)'
-        cmd = "cd %s || exit 9; %s; if [ -n \"$RG\" ]; then %s; else %s; fi 2>/dev/null | head -n %d" % (q(root), pick, " ".join(rg), grep_cmd, int(limit) + 1)
-        code, out, err = _run_long(c, cmd, 120, cap=24 * 1024 * 1024)
+        grep_cmd = "$T find . \( %s \) -prune -o -type f -size -2M%s -print0 2>/dev/null | LC_ALL=C $T xargs -0 -r -P 4 %s" % (prune, flt, " ".join(gp))
+        cmd = "cd %s || exit 9; %s; if [ -n \"$RG\" ]; then $T %s; else %s; fi 2>/dev/null | head -n %d" % (q(root), _PICK_RG, " ".join(rg), grep_cmd, int(limit) + 1)
+        code, out, err = _run_long(c, cmd, _SEARCH_SECS, cap=24 * 1024 * 1024, partial=True, stop=lambda: _SEARCH_NOW.get(alias) is not me)
         if code == 9:
             raise ValueError("打不开这个文件夹。")
         res = []
@@ -1189,7 +1199,7 @@ def fs_search_text(alias, root, pattern, regex=False, case=False, word=False, in
             if len(a) < 3 or not a[1].isdigit():
                 continue
             res.append({"path": a[0][2:] if a[0].startswith("./") else a[0], "line": int(a[1]), "text": a[2][:2000]})
-        return {"ok": True, "matches": res[:limit], "limitHit": len(res) > limit}
+        return {"ok": True, "matches": res[:limit], "limitHit": len(res) > limit, "partial": code == -1}
     except Exception as e:                                       # noqa: BLE001
         return {"ok": False, "error": str(e) if isinstance(e, ValueError) else "搜索失败：%s" % e}
 

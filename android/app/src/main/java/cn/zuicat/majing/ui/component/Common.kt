@@ -161,8 +161,11 @@ fun PrimaryButton(text: String, enabled: Boolean = true, danger: Boolean = false
 }
 
 @Composable
-fun PlainButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    TextButton(text = text, onClick = onClick, enabled = enabled, modifier = modifier.fillMaxWidth())
+fun PlainButton(text: String, enabled: Boolean = true, danger: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    TextButton(
+        text = text, onClick = onClick, enabled = enabled, modifier = modifier.fillMaxWidth(),
+        colors = if (danger) ButtonDefaults.textButtonColors(textColor = Bad) else ButtonDefaults.textButtonColors(),
+    )
 }
 
 @Composable

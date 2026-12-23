@@ -325,16 +325,14 @@ export interface FeatureTabs extends Omit<Headline, 'classes'>, Widget {
 }
 
 export interface BentoItem extends Item {
-  /** Columns the card spans (1–3). */
-  span?: 1 | 2 | 3;
-  rowSpan?: 1 | 2;
-  /** Thumbnail beside the title instead of a full-width visual. */
-  compact?: boolean;
+  /** 操作动图的名字：`src/assets/demos/<clip>-light.mp4` 和 `-dark.mp4`。 */
+  clip: string;
+  /** 占几列（共 6 列）；6 是动图在左、文字在右的宽卡片。 */
+  span?: 2 | 3 | 6;
 }
 
 export interface Bento extends Omit<Headline, 'classes'>, Widget {
   items?: Array<BentoItem>;
-  columns?: 3 | 4;
 }
 
 export interface Newsletter extends Omit<Headline, 'classes'>, Widget {

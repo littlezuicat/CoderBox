@@ -197,6 +197,10 @@ fn parse_args() -> Result<Config> {
 /// 码率/帧率上限：延迟优先，码率封顶在链路带宽以下，避免排队。
 /// 默认：局域网 30 Mbps / 60 帧，公网 1.2 Mbps / 30 帧（由 Python 按网络档位传入覆盖）。
 fn link_limits(cfg: &Config, is_lan: bool) -> (u32, u32) {
+    // 启动参数里的上限是按“走公网”给的，连上才发现是内网
+    if is_lan && !is_direct_target(&cfg.target) {
+        return (30000, 60);
+    }
     let kbps = if cfg.max_kbps > 0 {
         cfg.max_kbps
     } else if is_lan {
@@ -604,7 +608,9 @@ async fn connect_rustdesk(cfg: &Config) -> Result<(RdStream, &'static str, Strin
                         .await
                         .is_ok()
                     {
-                        return Ok((conn, "p2p", peer_addr.ip().to_string()));
+                        // 用设备 ID 连、打通的却是内网地址：就在同一个内网里，按内网的规矩走
+                        let near = matches!(peer_addr.ip(), std::net::IpAddr::V4(ip) if ip.is_private());
+                        return Ok((conn, if near { "lan" } else { "p2p" }, peer_addr.ip().to_string()));
                     }
                 }
             }
@@ -641,7 +647,8 @@ fn build_login_request(cfg: &Config, hash: &Hash, is_lan: bool) -> Message {
     };
 
     let dec = decoding(false, false);
-    let (kbps, fps) = link_limits(cfg, is_lan);
+    let (max, fps) = link_limits(cfg, is_lan);
+    let kbps = link::start_kbps(max, cfg.start_kbps, is_lan);
     let opt = OptionMessage {
         // 延迟优先：码率封顶在链路带宽以下（先按 1080p 算，拿到真实分辨率后再校准）
         image_quality: ImageQuality::NotSet.into(),
@@ -1241,7 +1248,8 @@ async fn handle_ws_session(
     let mut gate = KeyGate::new(Duration::from_millis(if lan { 1000 } else { 5000 }));
     let mut login_at: Option<std::time::Instant> = None;
     let mut net_state = String::new();
-    let mut hb_tick = tokio::time::interval(Duration::from_millis(700));
+    // 内网探得勤一点：堵了大半秒内就能降下来
+    let mut hb_tick = tokio::time::interval(Duration::from_millis(if lan { 350 } else { 700 }));
     hb_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // 每 0.3 秒给界面发一次本机时间：它和视频帧走同一条 WebSocket、按顺序到，界面据此算出自己积压了多久
     let mut lag_tick = tokio::time::interval(Duration::from_millis(300));

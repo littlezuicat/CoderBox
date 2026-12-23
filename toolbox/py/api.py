@@ -11,7 +11,7 @@ import threading
 import time
 
 from majing import APP_VERSION, history, installer
-from majing.core import account, clashfix, devsec, ffsetup, gpumon, hostcheck, media, ppt_engine, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
+from majing.core import account, clashfix, devsec, ffsetup, gpumon, hostcheck, media, ppt_engine, pyls, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -95,6 +95,7 @@ class Api:
         self.mode = "app"                  # app / installer / uninstaller，由 main.py 按启动方式决定
         self._ssh_stop = False
         self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i), on_ask=self._on_share_ask)
+        pyls.emit = self._emit
         sshagent.on_sub = lambda alias, dirs: self._emit("fs:sub", {"alias": alias, "dirs": dirs})
         sshpool.on_route = lambda alias, info: self._emit("ssh:route", {"alias": alias, **info})       # 长连接自动换到优先级更高的地址
         sshpool.on_sftp_progress = lambda alias, info: self._emit("sftp:progress", {"alias": alias, **info})  # SFTP 自动配置/重连进度
@@ -2255,7 +2256,22 @@ class Api:
 
     def ssh_set_env(self, alias, env):
         """以后新开的终端进哪个环境（只记在本机，不改服务器）。"""
-        return sshhosts.set_env(alias, env)
+        r = sshhosts.set_env(alias, env)
+        if r.get("ok"):
+            pyls.stop(alias)                                     # 分析要跟着换环境
+        return r
+
+    def ssh_py_open(self, alias, path, folder=""):
+        """编辑器代码分析：确保服务器上的分析在跑（没装组件返回 ok=False）。"""
+        return pyls.open_(alias, path, folder)
+
+    def ssh_py_sync(self, alias, sid, msgs):
+        """编辑器代码分析：按顺序送去打开 / 改动 / 关闭文件。"""
+        return pyls.sync(alias, sid, msgs)
+
+    def ssh_py_ask(self, alias, sid, method, params):
+        """编辑器代码分析：补全、跳转、找引用。"""
+        return pyls.ask(alias, sid, method, params)
 
     def ssh_run_line(self, alias, path):
         """编辑器里点「运行」：用选中的环境跑这个 Python 脚本该敲的命令。只返回命令，由界面送进内置终端。"""

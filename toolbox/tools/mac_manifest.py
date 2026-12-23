@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """更新服务器上的 Mac 版本清单（/toolbox/macos.json）。Mac 版工具箱先看它知不知道有新安装包，GitHub 连不上时只能靠它。
 从 GitHub 上最新的、两种架构都齐的发布里取大小和 SHA-256，比线上的新才上传（旧的那份备份到 _prev）。
-用法（在 toolbox 目录下）：python tools/mac_manifest.py [--dry]        release-packages.ps1 出完安装包会自动跑"""
+用法（在 toolbox 目录下）：python tools/mac_manifest.py [--dry]        tools/release_packages.py 出完安装包会自动跑"""
 import json
 import os
 import re

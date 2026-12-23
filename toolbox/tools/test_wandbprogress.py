@@ -59,6 +59,20 @@ class DiscoveryTests(unittest.TestCase):
         groups = expmon.build_groups(info, 1000)
         self.assertEqual([(g["pid"], g["gpus"]) for g in groups], [(1, [1])])
 
+    def test_stop_epoch_is_the_end(self):
+        """--num_epoch 2400 --stop_epoch 1920：跑到 1920 就结束，按 2400 算会把进度算低、结束时间算晚。"""
+        def run(epoch, stop):
+            r = wandb.Run()
+            r.config, r.counters, r.stop = {"num_epoch": 2400}, {"epoch": epoch}, stop
+            r.samples = {"epoch": wandb.deque([(i * 10.0, epoch - 20 + i) for i in range(21)])}
+            return r.progress(200)
+        a = run(1644, wandb.logprog.find_stop("python main.py --num_epoch 2400 --stop_epoch 1920 --seed 43"))
+        self.assertAlmostEqual(a["fraction"], 1644 / 1920)
+        self.assertAlmostEqual(a["eta"], 200 + 276 * 10, delta=2)
+        self.assertEqual(run(1920, {"epoch": 1920})["fraction"], 1)
+        self.assertAlmostEqual(run(2000, {"epoch": 1920})["fraction"], 2000 / 2400)      # 已经跑过了头：不是停止的意思
+        self.assertEqual(run(0, {})["fraction"], 0)
+
     def test_eta_survives_slow_flush(self):
         samples = [(i * 3.0, i) for i in range(1, 101)]
         self.assertAlmostEqual(wandb._estimate(samples, 420, 200), 600, delta=2)

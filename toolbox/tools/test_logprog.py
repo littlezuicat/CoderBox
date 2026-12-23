@@ -278,6 +278,18 @@ gd = "".join("net_g step %d loss 0.3\nnet_d step %d loss 0.2\n" % (i, i) for i i
 r = L.analyze("", gd, cmd="python train.py --total_steps 5000", now=NOW, started=NOW - 2000)
 check("并行计数器不算连跑", r, frac=1059 / 5000, kind="iter", eta_src="elapsed", tol=0.001)
 
+# 35. 写明了提前停：--num_epoch 2400 --stop_epoch 1920，跑到 1920 就结束（msh 集群的 ICME27）
+import datetime  # noqa: E402
+logs = "".join("%s Epoch [%d/2400] loss 0.1 eta: 9:00:00\n" % (datetime.datetime.fromtimestamp(NOW - (1644 - e) * 10).strftime("%Y-%m-%d %H:%M:%S"), e) for e in range(1600, 1645))
+r = L.analyze("", logs, cmd="python main.py --num_epoch 2400 --stop_epoch 1920", now=NOW, started=NOW - 16440)
+check("提前停止", r, frac=1644 / 1920, kind="epoch", eta_src="rate", label_has="1644 / 1920", tol=0.001)
+if not r["eta_s"] or abs(r["eta_s"] - 2760) > 120:
+    FAILS.append("提前停止的结束时间：%s" % r["eta_s"])
+r = L.analyze("", logs, cmd="python main.py --num_epoch 2400 --stop_epoch 0", now=NOW, started=NOW - 16440)
+check("stop_epoch 0 表示不停", r, frac=1644 / 2400, kind="epoch", eta_src="log", tol=0.001)
+if L.find_stop("python t.py --early_stop 20 --early-stopping-patience 5 --stop_lr 3") or L.find_stop("t.py --stop-iter=5000") != {"iter": 5000}:
+    FAILS.append("find_stop 认错参数")
+
 print()
 if FAILS:
     print("失败项：", FAILS)

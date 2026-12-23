@@ -28,9 +28,9 @@ import { useCheckLoop, useHostCheck } from './ssh/use-host-check'
 const RAIL_W = 56                      // 主机列表收起后的窄边
 
 // 一台主机的工作区（文件树、编辑器、终端）。单独 memo：别的主机来了显卡数据、主机列表变了，都不用重算它
-const Workspace = memo(function Workspace({ alias, active, dark, info, preview, initialFile, result }: { alias: string; active: boolean; dark: boolean; info: SysInfo | null; preview: boolean; initialFile?: string; result: RefObject<PaneResult> }) {
+const Workspace = memo(function Workspace({ alias, active, connected, dark, info, preview, initialFile, result }: { alias: string; active: boolean; connected: boolean; dark: boolean; info: SysInfo | null; preview: boolean; initialFile?: string; result: RefObject<PaneResult> }) {
   const onResult: PaneResult = (...a) => result.current(...a)
-  return <IdePane alias={alias} active={active} dark={dark} info={info} preview={preview} initialFile={initialFile} onResult={(al, ok, conn, e) => onResult(al, ok, conn, e)}
+  return <IdePane alias={alias} active={active} connected={connected} dark={dark} info={info} preview={preview} initialFile={initialFile} onResult={(al, ok, conn, e) => onResult(al, ok, conn, e)}
     renderTerm={(v, collapse, tabsSlot, req) => <TermPane alias={alias} active={v} onResult={onResult} onEmpty={collapse} tabsSlot={tabsSlot} req={req} />} />
 })
 
@@ -207,7 +207,7 @@ export default function SshPage({ active, initialHost = '', initialFile }: { act
             )}
             <Box sx={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
               {ideHosts.filter((a) => hosts.some((h) => h.alias === a)).map((a) => (
-                <Workspace key={a} alias={a} active={!!active && a === sel && (!deskView[a] || !!deskClosing[a])} dark={dark} info={a === sel ? sysInfo : null} preview={preview} initialFile={a === initialHost ? initialFile : undefined} result={paneRef} />
+                <Workspace key={a} alias={a} active={!!active && a === sel && (!deskView[a] || !!deskClosing[a])} connected={chk[a]?.st === 'ok'} dark={dark} info={a === sel ? sysInfo : null} preview={preview} initialFile={a === initialHost ? initialFile : undefined} result={paneRef} />
               ))}
               {Object.entries(deskSessions).filter(([a]) => hosts.some((h) => h.alias === a)).map(([a, sess]) => (
                 <RemoteDesktopPane

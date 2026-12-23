@@ -35,7 +35,7 @@ from majing.core.sshpool import (  # noqa: F401
     _session, _upgrade, delete_host, drop_exec, exec_client, fix_sftp, host_changed, on_route, on_session, on_sftp_progress,
     err_text, py_paths, steady)
 from majing.core.sshterm import (  # noqa: F401
-    _TERMS, _TERM_RINGS, _TermCodec, _remote_encoding, term_close, term_close_alias, term_input, term_open, term_recent_outputs,
+    _TERMS, _TERM_RINGS, _TermCodec, _remote_encoding, term_close, term_close_alias, term_follow_env, term_input, term_open, term_recent_outputs,
     term_resize)
 from majing.core.sshdesk import (  # noqa: F401
     _CALLER_AVATAR_CACHE, _CALLER_ID_CACHE, _LINUX_REV_PY, _MAC_APP_FIND, _MAC_INSTALL, _WIN_AGENT_CACHE, _WIN_REV_CS_PS, _check_remote_loopback_file, _deploy_win_agent,
@@ -47,7 +47,7 @@ from majing.core.sshfs import (  # noqa: F401
     _bad_name, _check_rev, _cp_sftp, _decode_text, _extract_script, _fs_op, _keep_local, _link_targets, _mkdirs,
     _put_verified, _q, _quote_path, _read_all, _remote_exists, _replace_via_tmp, _rev, _rm_rf, _safe_write,
     _save_lock, _save_result, _search_prep, _trash_dirs, _tree_size, _unique_local, _unique_remote, _write_inplace, download,
-    fs_archive, fs_copy, fs_delete, fs_extract, fs_find_module, fs_list, fs_mkdir, fs_move, fs_move_paths, fs_read_bytes,
+    fs_arc_list, fs_archive, fs_copy, fs_delete, fs_extract, fs_find_module, fs_list, fs_mkdir, fs_move, fs_move_paths, fs_read_bytes, fs_read_image,
     fs_read_text, fs_remove_path, fs_rename, fs_rename_path, fs_restore, fs_rm_paths, fs_rmdir, fs_search_files, fs_search_text, fs_tail,
     fs_stat, fs_trash, fs_write_bytes, fs_write_text, upload)
 from majing.core.sshsys import (  # noqa: F401

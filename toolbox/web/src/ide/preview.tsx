@@ -1,41 +1,48 @@
-// 编辑器里的文件预览：图片、PDF、Excel 表格、Markdown、CSV/TSV。
+// 编辑器里的文件预览：图片、PDF、Word、Excel 表格、压缩包目录、音视频、Markdown、CSV/TSV、Jupyter 笔记本。
 // 图片/PDF/Excel 没有 Monaco 模型，按字节从服务器读回来（api.ssh_read_bytes，base64），在这里渲染；Markdown 和 CSV/TSV 仍是文本文件，默认渲染并支持一键切源码编辑。
 import ArrowDownwardRounded from '@mui/icons-material/ArrowDownwardRounded'
 import ArrowUpwardRounded from '@mui/icons-material/ArrowUpwardRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
-import ZoomInRounded from '@mui/icons-material/ZoomInRounded'
-import ZoomOutRounded from '@mui/icons-material/ZoomOutRounded'
 import { Delayed } from './delayed'
-import { Box, CircularProgress, IconButton, Typography } from '@mui/material'
+import { Box, CircularProgress, Typography } from '@mui/material'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 
 import { api } from '../bridge'
+import ArchiveView, { type ArcList } from './archive-view'
+import ImageView from './image-view'
 
-export type PKind = 'image' | 'pdf' | 'sheet' | 'doc'
+export type PKind = 'image' | 'pdf' | 'sheet' | 'doc' | 'arc' | 'video' | 'audio'
 
 const IMG_MIME: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp',
   svg: 'image/svg+xml', ico: 'image/x-icon', avif: 'image/avif',
 }
+// 浏览器不认的图片，后端转成 PNG 再给
+const IMG_CONV = new Set(['tif', 'tiff', 'tga', 'ppm', 'pgm', 'pbm', 'pnm', 'jp2', 'dds', 'pcx'])
+const AV_MIME: Record<string, string> = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/mp4', webm: 'video/webm', mkv: 'video/webm', ogv: 'video/ogg', mp3: 'audio/mpeg', wav: 'audio/wav', flac: 'audio/flac', ogg: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', opus: 'audio/ogg' }
+const ARC_NAME = /\.(zip|jar|whl|npz|tar|tgz|tbz2|txz|tar\.(gz|bz2|xz|zst))$/i
 const SHEET_EXT = new Set(['xlsx', 'xlsm', 'xlsb', 'xls', 'ods'])
 const DOC_EXT = new Set(['docx', 'doc'])
 const MD_EXT = new Set(['md', 'markdown', 'mdown', 'mkd'])
 const CSV_EXT = new Set(['csv', 'tsv'])
 const MB = 1048576
-const LIMIT: Record<PKind, number> = { image: 60 * MB, pdf: 150 * MB, sheet: 40 * MB, doc: 60 * MB }
+const LIMIT: Record<PKind, number> = { image: 60 * MB, pdf: 150 * MB, sheet: 40 * MB, doc: 60 * MB, arc: 0, video: 120 * MB, audio: 120 * MB }
 
 const extOf = (p: string) => (p.split('/').pop() || '').toLowerCase().split('.').slice(1).pop() || ''
 export const previewKind = (p: string): PKind | null => {
   const e = extOf(p)
-  if (IMG_MIME[e]) return 'image'
+  if (IMG_MIME[e] || IMG_CONV.has(e)) return 'image'
+  if (AV_MIME[e]) return AV_MIME[e].startsWith('video') ? 'video' : 'audio'
+  if (ARC_NAME.test(p)) return 'arc'
   if (e === 'pdf') return 'pdf'
   if (SHEET_EXT.has(e)) return 'sheet'
   if (DOC_EXT.has(e)) return 'doc'
   return null
 }
 export const isMarkdown = (p: string) => MD_EXT.has(extOf(p))
+export const isNotebook = (p: string) => extOf(p) === 'ipynb'
 export const isCsv = (p: string) => CSV_EXT.has(extOf(p))
 
 const toBytes = (b64: string) => {
@@ -44,28 +51,33 @@ const toBytes = (b64: string) => {
   return u
 }
 
-export type Loaded = { url?: string; bytes?: Uint8Array; doc?: any; wb?: any; X?: any; sheets?: string[]; size: number; w?: number; h?: number }
+export type Loaded = { arc?: ArcList; url?: string; bytes?: Uint8Array; doc?: any; wb?: any; X?: any; sheets?: string[]; size: number; w?: number; h?: number }
 
 // 从服务器读回文件并做好渲染要用的东西（对象地址 / 解析好的工作簿）。表格库只在真打开表格时才加载。
-export async function loadPreview(alias: string, path: string, kind: PKind): Promise<{ ok: true; pv: Loaded } | { ok: false; error: string }> {
+export async function loadPreview(alias: string, path: string, kind: PKind): Promise<{ ok: true; pv: Loaded } | { ok: false; error: string; why?: string }> {
   let r: any
-  try { r = await api.ssh_read_bytes(alias, path, LIMIT[kind]) } catch (e) { return { ok: false, error: String(e) } }
-  if (!r?.ok) return { ok: false, error: r?.error || '打不开' }
+  if (kind === 'arc') {
+    try { r = await api.ssh_arc_list(alias, path) } catch (e) { return { ok: false, error: String(e) } }
+    return r?.ok ? { ok: true, pv: { arc: r, size: r.size } } : { ok: false, error: r?.error || '打不开', why: r?.why }
+  }
+  const conv = IMG_CONV.has(extOf(path))
+  try { r = await (conv ? api.ssh_read_image : api.ssh_read_bytes)(alias, path, LIMIT[kind]) } catch (e) { return { ok: false, error: String(e) } }
+  if (!r?.ok) return { ok: false, error: r?.error || '打不开', why: r?.why }
   const bytes = toBytes(r.b64)
   if (kind === 'sheet') {
     try {
       const XLSX = await import('xlsx')
       const wb = XLSX.read(bytes, { type: 'array', cellDates: true })
       return { ok: true, pv: { wb, X: XLSX, sheets: wb.SheetNames, size: bytes.length } }
-    } catch (e) { return { ok: false, error: '表格解析失败：' + String(e) } }
+    } catch (e) { return { ok: false, error: '表格解析失败：' + String(e), why: 'view' } }
   }
   if (kind === 'pdf' || kind === 'doc') return { ok: true, pv: { bytes, size: bytes.length } }
-  const mime = IMG_MIME[extOf(path)] || 'application/octet-stream'
-  return { ok: true, pv: { url: URL.createObjectURL(new Blob([bytes], { type: mime })), size: bytes.length } }
+  const mime = conv ? 'image/png' : IMG_MIME[extOf(path)] || AV_MIME[extOf(path)] || 'application/octet-stream'
+  return { ok: true, pv: { url: URL.createObjectURL(new Blob([bytes], { type: mime })), size: r.size || bytes.length } }
 }
 export const freePreview = (pv?: Loaded) => { if (pv?.url) URL.revokeObjectURL(pv.url); try { pv?.doc?.destroy() } catch { /* 已经销毁 */ } }
 
-const sizeText = (n: number) => (n >= MB ? (n / MB).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB')
+export const sizeText = (n: number) => (n >= MB ? (n / MB).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB')
 
 // 滚轮/捏合缩放的系数：跟滚动量成比例。鼠标滚轮一格 deltaY≈±100（约 1.2 倍）；触控板双指捏合会连发很多个很小的 deltaY（带 ctrlKey），按同样的倍率会放大几十倍，所以小量走更灵敏但平滑的系数
 export const wheelFactor = (e: { deltaY: number; deltaMode?: number }) => {
@@ -84,36 +96,12 @@ export const useCtrlWheel = (ref: React.RefObject<HTMLElement | null>, on: (fact
   }, [])
 }
 
-// ---------------- 图片：适应窗口，滚轮缩放，双击在“适应/原始大小”之间切换 ----------------
-function ImageView({ pv, dark, onMeta }: { pv: Loaded; dark: boolean; onMeta: (s: string) => void }) {
-  const [z, setZ] = useState(0)                           // 0 = 适应窗口；其它是缩放倍数
-  const [nat, setNat] = useState<{ w: number; h: number } | null>(null)
-  const box = useRef<HTMLDivElement>(null)
-  useCtrlWheel(box, (k) => zoomBy(k))
-  const zoomBy = (k: number) => setZ((v) => Math.min(16, Math.max(0.05, (v || fitScale()) * k)))
-  const fitScale = () => {
-    if (!nat || !box.current) return 1
-    return Math.min(1, (box.current.clientWidth - 24) / nat.w, (box.current.clientHeight - 24) / nat.h)
-  }
-  useEffect(() => { onMeta(nat ? `${nat.w} × ${nat.h} · ${sizeText(pv.size)}` : sizeText(pv.size)) }, [nat])
-  const scale = z || fitScale()
-  const checker = dark ? 'linear-gradient(45deg,#33364a 25%,transparent 25%,transparent 75%,#33364a 75%),linear-gradient(45deg,#33364a 25%,#2a2c3a 25%,#2a2c3a 75%,#33364a 75%)'
-    : 'linear-gradient(45deg,#e9e9ee 25%,transparent 25%,transparent 75%,#e9e9ee 75%),linear-gradient(45deg,#e9e9ee 25%,#fff 25%,#fff 75%,#e9e9ee 75%)'
-  return (
-    <Box sx={{ position: 'absolute', inset: 0 }}>
-      <Box ref={box}
-        sx={{ position: 'absolute', inset: 0, overflow: 'auto', display: 'flex', backgroundImage: checker, backgroundSize: '20px 20px', backgroundPosition: '0 0, 10px 10px' }}>
-        <img src={pv.url} alt="" draggable={false} onDoubleClick={() => setZ(z ? 0 : 1)}
-          onLoad={(e) => setNat({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
-          style={{ margin: 'auto', flexShrink: 0, width: nat ? nat.w * scale : undefined, height: nat ? nat.h * scale : undefined, imageRendering: scale > 3 ? 'pixelated' : 'auto' }} />
-      </Box>
-      <Box sx={{ position: 'absolute', right: 14, bottom: 12, display: 'flex', alignItems: 'center', gap: 0.2, px: 0.6, borderRadius: 2, bgcolor: 'background.paper', border: 1, borderColor: 'divider', filter: 'drop-shadow(0 2px 6px rgba(0,0,0,.25))' }}>
-        <IconButton size="small" onClick={() => zoomBy(1 / 1.25)}><ZoomOutRounded fontSize="small" /></IconButton>
-        <Typography onClick={() => setZ(z ? 0 : 1)} title="点一下在“适应窗口 / 原始大小”之间切换" sx={{ fontSize: 12, width: 44, textAlign: 'center', cursor: 'pointer', userSelect: 'none' }}>{Math.round(scale * 100)}%</Typography>
-        <IconButton size="small" onClick={() => zoomBy(1.25)}><ZoomInRounded fontSize="small" /></IconButton>
-      </Box>
-    </Box>
-  )
+/** 表格和文章：Ctrl+滚轮缩放 */
+export function useZoom() {
+  const ref = useRef<HTMLDivElement>(null)
+  const [z, setZ] = useState(1)
+  useCtrlWheel(ref, (k) => setZ((v) => Math.min(3, Math.max(0.5, v * k))))
+  return [ref, Math.abs(z - 1) < 0.04 ? 1 : z] as const
 }
 
 // ---------------- PDF 在 pdf-view.tsx，Word (.docx/.doc) 在 doc-view.tsx（用到时才懒加载）
@@ -155,13 +143,14 @@ function SheetView({ pv, onMeta }: { pv: Loaded; onMeta: (s: string) => void }) 
     onMeta(`${sizeText(pv.size)} · ${grid.nr} 行 × ${grid.nc} 列${cut ? `（只显示前 ${Math.min(grid.nr, MAX_ROWS)} 行 ${Math.min(grid.nc, MAX_COLS)} 列）` : ''}`)
   }, [grid])
   const cols = grid.rows.length ? grid.rows[0].length : 0
+  const [wrap, zoom] = useZoom()
   return (
     <Box sx={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}>
-      <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', bgcolor: 'background.paper' }}>
+      <Box ref={wrap} sx={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
         {grid.rows.length === 0 ? (
           <Typography sx={{ p: 3, color: 'text.disabled', fontSize: 14 }}>这个工作表是空的</Typography>
         ) : (
-          <Box component="table" sx={{ borderCollapse: 'separate', borderSpacing: 0, fontSize: 12.5, fontFamily: 'Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
+          <Box component="table" style={{ zoom }} sx={{ borderCollapse: 'separate', borderSpacing: 0, fontSize: 12.5, userSelect: 'text', fontFamily: 'Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
             '& td, & th': { border: 0, borderRight: 1, borderBottom: 1, borderColor: 'divider', px: 1, py: '3px', whiteSpace: 'pre', maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', height: 24 },
             '& th': { position: 'sticky', top: 0, zIndex: 2, bgcolor: 'background.default', color: 'text.secondary', fontWeight: 500, textAlign: 'center' },
             '& th.rn': { position: 'sticky', left: 0, zIndex: 1, top: 'auto', minWidth: 42 }, '& th.corner': { left: 0, zIndex: 3 } }}>
@@ -201,7 +190,22 @@ const CenterLoading = ({ label }: { label: string }) => (
   </Delayed>
 )
 
-export function PreviewView({ kind, pv, dark, onMeta }: { kind: PKind; pv: Loaded; dark: boolean; onMeta: (s: string) => void }) {
+// 音视频：能放就放；浏览器解不了的编码说一声
+function MediaView({ pv, audio, onMeta }: { pv: Loaded; audio: boolean; onMeta: (s: string) => void }) {
+  const [bad, setBad] = useState(false)
+  useEffect(() => { onMeta(sizeText(pv.size)) }, [])
+  const on = { src: pv.url, controls: true, onError: () => setBad(true), onLoadedMetadata: (e: any) => { const m = e.currentTarget, s = Math.round(m.duration || 0); onMeta([m.videoWidth ? `${m.videoWidth} × ${m.videoHeight}` : '', s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '', sizeText(pv.size)].filter(Boolean).join(' · ')) } }
+  return (
+    <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', p: 2 }}>
+      {bad ? <Typography sx={{ fontSize: 14, color: 'text.secondary' }}>这种编码放不了，请下载后查看</Typography>
+        : audio ? <audio {...on} style={{ width: 'min(520px, 100%)' }} /> : <video {...on} style={{ maxWidth: '100%', maxHeight: '100%', borderRadius: 8, outline: 'none' }} />}
+    </Box>
+  )
+}
+
+export function PreviewView({ alias, path, kind, pv, dark, onMeta }: { alias: string; path: string; kind: PKind; pv: Loaded; dark: boolean; onMeta: (s: string) => void }) {
+  if (kind === 'arc') return <ArchiveView alias={alias} path={path} arc={pv.arc!} dark={dark} onMeta={onMeta} />
+  if (kind === 'video' || kind === 'audio') return <MediaView pv={pv} audio={kind === 'audio'} onMeta={onMeta} />
   if (kind === 'image') return <ImageView pv={pv} dark={dark} onMeta={onMeta} />
   if (kind === 'pdf') return <Suspense fallback={<CenterLoading label="正在加载 PDF 引擎…" />}><PdfView pv={pv} dark={dark} onMeta={onMeta} /></Suspense>
   if (kind === 'doc') return <Suspense fallback={<CenterLoading label="正在加载 Word 预览引擎…" />}><DocView pv={pv} dark={dark} onMeta={onMeta} /></Suspense>
@@ -210,30 +214,60 @@ export function PreviewView({ kind, pv, dark, onMeta }: { kind: PKind; pv: Loade
 
 // ---------------- Markdown ----------------
 marked.setOptions({ gfm: true, breaks: false })
-export function MdView({ text, dark }: { text: string; dark: boolean }) {
-  const html = useMemo(() => DOMPurify.sanitize(marked.parse(text, { async: false }) as string, { USE_PROFILES: { html: true } }), [text])
-  const link = (e: React.MouseEvent) => {
-    const a = (e.target as HTMLElement).closest('a')
-    if (!a) return
-    e.preventDefault()
-    const href = a.getAttribute('href') || ''
-    if (/^https?:\/\//i.test(href)) api.open_url(href)         // 只放行网页链接；相对路径、锚点不处理
-  }
+export const mdHtml = (text: string) => DOMPurify.sanitize(marked.parse(text, { async: false }) as string, { USE_PROFILES: { html: true } })
+/** 渲染出来的内容里点链接：只放行网页链接，用系统浏览器打开；相对路径、锚点不处理 */
+export const openLink = (e: React.MouseEvent) => {
+  const a = (e.target as HTMLElement).closest('a')
+  if (!a) return
+  e.preventDefault()
+  const href = a.getAttribute('href') || ''
+  if (/^https?:\/\//i.test(href)) api.open_url(href)
+}
+export const mdSx = (dark: boolean) => {
   const code = dark ? '#33364a' : '#eceef2'
+  return {
+    lineHeight: 1.75, wordBreak: 'break-word', userSelect: 'text',
+    '& h1,& h2,& h3,& h4,& h5,& h6': { fontWeight: 600, lineHeight: 1.3, mt: 3, mb: 1.4 },
+    '& h1': { fontSize: '2em', pb: 0.6, borderBottom: 1, borderColor: 'divider' }, '& h2': { fontSize: '1.5em', pb: 0.5, borderBottom: 1, borderColor: 'divider' }, '& h3': { fontSize: '1.2em' },
+    '& p, & ul, & ol, & blockquote, & pre, & table': { my: 1.4 }, '& ul, & ol': { pl: 3.2 }, '& li': { my: 0.3 },
+    '& a': { color: 'primary.main', textDecoration: 'none', '&:hover': { textDecoration: 'underline' } },
+    '& code': { fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", monospace', fontSize: '0.88em', bgcolor: code, px: 0.7, py: 0.15, borderRadius: 0.8 },
+    '& pre': { bgcolor: code, p: 1.6, borderRadius: 1.2, overflow: 'auto', '& code': { bgcolor: 'transparent', p: 0, fontSize: '0.86em' } },
+    '& blockquote': { m: 0, my: 1.4, pl: 2, borderLeft: 4, borderColor: 'divider', color: 'text.secondary' },
+    '& table': { borderCollapse: 'collapse', display: 'block', overflow: 'auto', '& th, & td': { border: 1, borderColor: 'divider', px: 1.4, py: 0.6 }, '& th': { bgcolor: code } },
+    '& hr': { border: 0, borderTop: 1, borderColor: 'divider', my: 3 }, '& img': { maxWidth: '100%' },
+  } as const
+}
+/** 文章里引用的本机图片（README 里的 assets/xx.png）从服务器读回来 */
+function useLocalImages(ref: React.RefObject<HTMLDivElement | null>, html: string, alias: string, path: string) {
+  useEffect(() => {
+    let dead = false
+    const urls: string[] = []
+    ref.current?.querySelectorAll('img[data-src]').forEach(async (n) => {
+      const src = n.getAttribute('data-src')!, ps: string[] = []
+      for (const x of (src.startsWith('/') ? src : path.replace(/[^/]*$/, '') + src).split('/')) { if (x === '..') ps.pop(); else if (x && x !== '.') ps.push(x) }
+      const r = await loadPreview(alias, '/' + ps.join('/'), 'image').catch(() => null)
+      if (r?.ok && r.pv.url) { urls.push(r.pv.url); if (!dead) n.setAttribute('src', r.pv.url); else URL.revokeObjectURL(r.pv.url) }
+    })
+    return () => { dead = true; urls.forEach((u) => URL.revokeObjectURL(u)) }
+  }, [html, alias, path])
+}
+export function MdView({ alias, path, text, dark }: { alias: string; path: string; text: string; dark: boolean }) {
+  const html = useMemo(() => {
+    const d = new DOMParser().parseFromString(mdHtml(text), 'text/html')
+    d.querySelectorAll('img[src]').forEach((n) => {
+      const s = n.getAttribute('src')!
+      if (/^([a-z][a-z\d+.-]*:|\/\/|#)/i.test(s)) return
+      n.removeAttribute('src'); try { n.setAttribute('data-src', decodeURIComponent(s.split(/[?#]/)[0])) } catch { n.setAttribute('data-src', s) }
+    })
+    return { __html: d.body.innerHTML }
+  }, [text])
+  const [wrap, zoom] = useZoom()
+  useLocalImages(wrap, html.__html, alias, path)
   return (
-    <Box onClick={link} className="md"
-      sx={{ position: 'absolute', inset: 0, overflow: 'auto', px: { xs: 3, md: 6 }, py: 3, bgcolor: 'background.paper', color: 'text.primary', fontSize: 15, lineHeight: 1.75, wordBreak: 'break-word', userSelect: 'text',
-        '& > *': { maxWidth: 860, mx: 'auto' },
-        '& h1,& h2,& h3,& h4,& h5,& h6': { fontWeight: 600, lineHeight: 1.3, mt: 3, mb: 1.4 },
-        '& h1': { fontSize: '2em', pb: 0.6, borderBottom: 1, borderColor: 'divider' }, '& h2': { fontSize: '1.5em', pb: 0.5, borderBottom: 1, borderColor: 'divider' }, '& h3': { fontSize: '1.2em' },
-        '& p, & ul, & ol, & blockquote, & pre, & table': { my: 1.4 }, '& ul, & ol': { pl: 3.2 }, '& li': { my: 0.3 },
-        '& a': { color: 'primary.main', textDecoration: 'none', '&:hover': { textDecoration: 'underline' } },
-        '& code': { fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", monospace', fontSize: '0.88em', bgcolor: code, px: 0.7, py: 0.15, borderRadius: 0.8 },
-        '& pre': { bgcolor: code, p: 1.6, borderRadius: 1.2, overflow: 'auto', '& code': { bgcolor: 'transparent', p: 0, fontSize: '0.86em' } },
-        '& blockquote': { m: 0, my: 1.4, pl: 2, borderLeft: 4, borderColor: 'divider', color: 'text.secondary' },
-        '& table': { borderCollapse: 'collapse', display: 'block', overflow: 'auto', '& th, & td': { border: 1, borderColor: 'divider', px: 1.4, py: 0.6 }, '& th': { bgcolor: code } },
-        '& hr': { border: 0, borderTop: 1, borderColor: 'divider', my: 3 }, '& img': { maxWidth: '100%' } }}
-      dangerouslySetInnerHTML={{ __html: html }} />
+    <Box ref={wrap} style={{ fontSize: 15 * zoom }} onClick={openLink} className="md"
+      sx={{ position: 'absolute', inset: 0, overflow: 'auto', px: { xs: 3, md: 6 }, py: 3, color: 'text.primary', '& > *': { maxWidth: 860, mx: 'auto' }, ...mdSx(dark) }}
+      dangerouslySetInnerHTML={html} />
   )
 }
 
@@ -346,6 +380,7 @@ export function CsvView({ text, path, dark, onMeta }: { text: string; path: stri
   const isTsv = extOf(path) === 'tsv'
   const parsed = useMemo(() => parseCsv(text, isTsv), [text, isTsv])
   const [hasHeader, setHasHeader] = useState(true)
+  const [wrap, zoom] = useZoom()
   const [filter, setFilter] = useState('')
   const [sort, setSort] = useState<{ col: number; dir: 'asc' | 'desc' } | null>(null)
 
@@ -411,7 +446,7 @@ export function CsvView({ text, path, dark, onMeta }: { text: string; path: stri
   }
 
   return (
-    <Box sx={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', bgcolor: 'background.paper' }}>
+    <Box sx={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}>
       <Box sx={{ flex: '0 0 32px', display: 'flex', alignItems: 'center', gap: 1, px: 1.2, borderBottom: 1, borderColor: 'divider', bgcolor: 'background.default', fontSize: 12 }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 0.8, height: 22, borderRadius: 1, border: 1, borderColor: 'divider', bgcolor: 'background.paper', flex: '0 1 240px', minWidth: 110 }}>
           <SearchRounded sx={{ fontSize: 14, color: 'text.disabled', flexShrink: 0 }} />
@@ -429,11 +464,11 @@ export function CsvView({ text, path, dark, onMeta }: { text: string; path: stri
           {filter.trim() ? `匹配 ${bodyRows.length} / ${useHeader ? Math.max(0, parsed.rows.length - 1) : parsed.rows.length} 行` : `${parsed.totalRows} 行 × ${parsed.totalCols} 列`}
         </Typography>
       </Box>
-      <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', bgcolor: 'background.paper' }}>
+      <Box ref={wrap} sx={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
         {parsed.rows.length === 0 ? (
           <Typography sx={{ p: 3, color: 'text.disabled', fontSize: 14 }}>这个表格是空的</Typography>
         ) : (
-          <Box component="table" sx={{
+          <Box component="table" style={{ zoom }} sx={{
             borderCollapse: 'separate', borderSpacing: 0, fontSize: 12.5, userSelect: 'text',
             fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
             fontVariantNumeric: 'tabular-nums',

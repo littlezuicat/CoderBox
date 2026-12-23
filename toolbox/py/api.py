@@ -2262,11 +2262,11 @@ class Api:
         return sshhosts.sysinfo(alias)
 
     def ssh_env(self, alias):
-        """主机的环境：工具装没装、有哪些 conda 环境、新终端会进哪个。点开「环境」时读一次，只读。"""
+        """主机的环境：有哪些 conda 环境、现在用哪个。只读。"""
         return sshhosts.env_info(alias)
 
     def ssh_set_env(self, alias, env):
-        """以后新开的终端进哪个环境（只记在本机，不改服务器）。"""
+        """终端和运行脚本用哪个环境（只记在本机，不改服务器）。"""
         r = sshhosts.set_env(alias, env)
         if r.get("ok"):
             pyls.stop(alias)                                     # 分析要跟着换环境
@@ -2307,6 +2307,14 @@ class Api:
 
     def ssh_read_bytes(self, alias, path, limit=None):
         return sshhosts.fs_read_bytes(alias, path, limit)
+
+    def ssh_read_image(self, alias, path, limit=None):
+        """浏览器不认的图片（tif、tga、ppm…）：读回来转成 PNG 再给界面。"""
+        return sshhosts.fs_read_image(alias, path, limit)
+
+    def ssh_arc_list(self, alias, path):
+        """压缩包里有哪些文件：items 每项是 [名字, 大小, 是不是文件夹]。"""
+        return sshhosts.fs_arc_list(alias, path)
 
     def ssh_search_files(self, alias, root):
         return sshhosts.fs_search_files(alias, root)
@@ -3055,6 +3063,10 @@ class Api:
 
     def term_input(self, tid, data):
         return sshhosts.term_input(tid, data)
+
+    def term_follow_env(self, alias, sure, ask):
+        """换了环境，已经开着的终端也跟着换；只动停在提示符上的，返回换了哪些。"""
+        return {"ok": True, "ids": sshhosts.term_follow_env(alias, sure or [], ask or [])}
 
     def term_resize(self, tid, cols, rows):
         return sshhosts.term_resize(tid, cols, rows)

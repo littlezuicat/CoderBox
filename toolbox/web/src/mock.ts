@@ -355,10 +355,9 @@ export const mock: any = {
   ssh_env: async (alias: string) => {
     await sleep(700)
     if (alias === 'cloud-hk') return { ok: false, error: '连接超时，请检查网络。' }
-    const conda = alias !== 'nas', has: Record<string, string> = { driver: '535.129.03', cuda: '11.8', conda: conda ? '24.1.2' : '', uv: '', gcc: '11.4.0', cmake: '3.22.1', git: '2.34.1', tmux: '3.2a', docker: '', ffmpeg: '', node: '20.11.0' }
-    const names: Record<string, string> = { driver: '显卡驱动', cuda: 'CUDA', conda: 'conda', uv: 'uv', gcc: 'GCC', cmake: 'CMake', git: 'Git', tmux: 'tmux', docker: 'Docker', ffmpeg: 'FFmpeg', node: 'Node.js' }
+    const conda = alias !== 'nas'
     const envs = [['system', '系统环境', '3.10.12', ''], ...(conda ? [['base', 'base', '3.11.7', ''], ['llm', 'llm', '3.11.9', '2.6.0'], ['sr', 'sr', '3.10.13', '2.1.0'], ['mamba', 'mamba', '3.10.18', '2.1.1'], ['data', 'data', '3.12.1', ''], ['old', 'old', '3.8.18', '1.12.1'], ['eval', 'eval', '3.10.13', '2.3.0'], ['notebook', 'notebook', '3.11.4', '']] : [])].map(([id, name, py, torch]) => ({ id: id === 'system' ? id : `/home/demo/miniconda3/envs/${id}`, name, py, torch, exe: id === 'system' ? '/usr/bin/python3' : `/home/demo/miniconda3/envs/${id}/bin/python` }))
-    return { ok: true, can: true, cur: S.envs?.[alias] || envs[conda ? 1 : 0].id, envs, tools: Object.keys(names).filter((k) => conda || !['driver', 'cuda'].includes(k)).map((id) => ({ id, name: names[id], on: !!has[id], ver: has[id] })) }
+    return { ok: true, can: true, cur: S.envs?.[alias] || envs[conda ? 1 : 0].id, envs }
   },
   ssh_curve_runs: async (alias: string) => {
     await sleep(500)
@@ -406,10 +405,12 @@ export const mock: any = {
     const f = VFS.get(vfsNorm(path))
     if (!f) return { ok: false, error: '文件不存在。' }
     if (f.dir) return { ok: false, error: '这是文件夹。' }
-    if (f.text === undefined) return { ok: false, error: '看起来是二进制文件，不能当文本打开。' }
+    if (f.text === undefined) return { ok: false, error: '这种文件没法预览', why: 'bin' }
     return { ok: true, text: f.text, encoding: 'utf-8', size: f.text.length, mtime: f.mtime || 0, rev: mockRev(f.text) }
   },
   // 预览用：按扩展名现生成一份字节（PNG 用画布画、PDF 手写最小文件、表格临时用 xlsx 库生成）
+  term_follow_env: async (_a: string, sure: string[], ask: string[]) => ({ ok: true, ids: [...sure, ...ask] }),
+  ssh_arc_list: async () => { await sleep(300); const items: [string, number, boolean][] = [['data/', 0, true], ['data/train/', 0, true], ...Array.from({ length: 12 }, (_, i) => [`data/train/${String(i + 1).padStart(4, '0')}.png`, 480000 + i * 9100, false] as [string, number, boolean]), ['data/readme.txt', 812, false], ['data/meta.json', 20480, false]]; return { ok: true, items, count: 14, total: items.reduce((a, x) => a + x[1], 0), more: false, size: 5400000 } },
   ssh_read_bytes: async (_a: string, path: string) => {
     await sleep(200)
     const p = vfsNorm(path), ext = p.split('.').pop()!.toLowerCase()

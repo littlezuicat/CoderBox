@@ -12,18 +12,11 @@ from majing.core import sshconf, sshenv
 
 OUT = """SH=bash
 BASE=/root/miniconda3
-V conda=24.1.2-py311h06a4308_0.json
 ENV=/root/miniconda3|/data/mc3|3.11.7-h955ad1f_0.json|
 ENV=/root/miniconda3/envs/sr|/data/mc3/envs/sr|3.10.13-h955ad1f_0.json|2.1.0+cu118.dist-info
 ENV=/root/miniconda3/envs/Dehaze|/data/mc3/envs/Dehaze|3.8.18-x.json|1.12.1-py3.8.egg-info
 ENV=/data/mc3/envs/sr|/data/mc3/envs/sr|3.10.13-h955ad1f_0.json|2.1.0+cu118.dist-info
 CUR=/data/mc3
-V driver=535.129.03
-V cuda=11.8, V11.8.89
-V gcc=11.4.0
-V git=git version 2.34.1
-V tmux=tmux 3.2a
-V node=v20.11.0
 PY=Python 3.10.12
 TORCH=
 DONE=1
@@ -36,16 +29,10 @@ class ParseTest(unittest.TestCase):
         self.assertEqual([(e["name"], e["py"], e["torch"]) for e in r["envs"]],
                          [("系统环境", "3.10.12", ""), ("base", "3.11.7", ""), ("Dehaze", "3.8.18", "1.12.1"), ("sr", "3.10.13", "2.1.0")])
         self.assertEqual(r["default"], "/root/miniconda3")
-        t = {x["id"]: (x["on"], x["ver"]) for x in r["tools"]}
-        self.assertEqual((t["driver"], t["cuda"], t["conda"], t["tmux"], t["git"], t["node"]),
-                         ((True, "535.129.03"), (True, "11.8"), (True, "24.1.2"), (True, "3.2a"), (True, "2.34.1"), (True, "20.11.0")))
-        self.assertEqual(t["docker"], (False, ""))
 
     def test_no_gpu_no_conda(self):
         r = sshenv._parse("SH=zsh\nBASE=\nDONE=1\n")
         self.assertEqual([e["id"] for e in r["envs"]], ["system"])
-        self.assertFalse({"driver", "cuda"} & {t["id"] for t in r["tools"]})
-        self.assertNotIn("tmux", [t["id"] for t in sshenv._parse("BASE=\nDONE=1", True, "cmd")["tools"]])
 
     def test_project_env(self):
         r = sshenv._parse("BASE=C:\\mc\nENV=D:\\work\\sr\\.conda|d:\\work\\sr\\.conda|3.8.20-x.json|\nDONE=1", True, "cmd")
@@ -86,6 +73,27 @@ class PickTest(unittest.TestCase):
         self.assertEqual(sshenv.enter_line("h"), "")
         sshenv._store("h", {"id": "C:\\e\\sr", "base": "C:\\mc", "sh": "cmd"})
         self.assertEqual(sshenv.enter_line("h"), '"C:\\mc\\Scripts\\activate.bat" "C:\\e\\sr" && cls')
+
+    def test_switch(self):
+        """开着的终端跟着换环境：不清屏；选回默认的也要敲；没读过环境就什么都不敲。"""
+        self.assertEqual(sshenv.switch_line("h"), " . /root/miniconda3/etc/profile.d/conda.sh && conda activate /root/miniconda3")
+        sshenv.set_env("h", "/root/miniconda3/envs/sr")
+        self.assertEqual(sshenv.switch_line("h"), " . /root/miniconda3/etc/profile.d/conda.sh && conda activate /root/miniconda3/envs/sr")
+        sshenv.set_env("h", "system")
+        self.assertTrue(sshenv.switch_line("h").endswith('paste -sd: -)"'))
+        for sh, end in (("cmd", '"C:\\e"'), ("powershell", "'C:\\e'"), ("fish", "activate 'C:\\e'")):
+            sshenv._store("h", {"id": "C:\\e", "base": "C:\\mc", "sh": sh})
+            self.assertTrue(sshenv.switch_line("h").endswith(end), sshenv.switch_line("h"))
+        self.assertEqual(sshenv.switch_line("没读过"), "")
+
+    def test_follow_only_idle(self):
+        """敲过字的终端先查是不是停在提示符上，正在跑程序的绝不送字。"""
+        from majing.core import sshterm
+        sent = []
+        with mock.patch.object(sshterm, "at_prompt", lambda t: t == "idle"), mock.patch.object(sshterm, "term_input", lambda t, d: sent.append((t, d)) or True):
+            self.assertEqual(sshterm.term_follow_env("h", ["new"], ["busy", "idle"]), ["new", "idle"])
+        self.assertEqual([t for t, _ in sent], ["new", "idle"])
+        self.assertTrue(all(d.endswith("\r") and "clear" not in d for _, d in sent))
 
     def test_run_line(self):
         line = sshenv._run_line

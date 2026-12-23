@@ -1,22 +1,25 @@
 // 编辑器：标签页 + Monaco。点开远程文件（经 SFTP 读），Ctrl+S 存回服务器；没保存的标签上有圆点。
-import CloseRounded from '@mui/icons-material/CloseRounded'
+import LayersOutlined from '@mui/icons-material/LayersOutlined'
 import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded'
 import CodeRounded from '@mui/icons-material/CodeRounded'
-import ErrorOutlineRounded from '@mui/icons-material/ErrorOutlineRounded'
+import ArticleOutlined from '@mui/icons-material/ArticleOutlined'
+import FileDownloadOutlined from '@mui/icons-material/FileDownloadOutlined'
+import UnarchiveOutlined from '@mui/icons-material/UnarchiveOutlined'
 import TableChartOutlined from '@mui/icons-material/TableChartOutlined'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import { Delayed } from './delayed'
 import KeyboardArrowUpRounded from '@mui/icons-material/KeyboardArrowUpRounded'
-import { Alert, Box, Button, CircularProgress, IconButton, Popover, Tooltip, Typography } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import { Alert, Box, Button, CircularProgress, IconButton, Tooltip, Typography } from '@mui/material'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 
-import { api } from '../bridge'
+import { api, emitLocal } from '../bridge'
 import { getSetting, putSetting, useEvent } from '../hooks'
 import { EASE } from '../components/motion'
 import { Bubble } from '../components/bubble'
 import { notify } from '../components/notice'
 import { curEnv, EnvList, envLabel, loadEnv, useEnv } from './env'
-import { StatStrip, type SysInfo } from '../components/sysinfo-bar'
+import { TabStrip } from './tab-strip'
+import { ARC } from './explorer'
 import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
 import { getPrefs, monacoOptions, monacoTheme, SAVE_DELAY } from './editor-prefs'
@@ -25,7 +28,7 @@ import './code-theme'
 import './python-lang'
 import { attachPython, dropTemp } from './pyls'
 import { installPython, setJumpHandler, warmPython } from './pysem-monaco'
-import { CsvView, freePreview, isCsv, isMarkdown, type Loaded, loadPreview, MdView, PreviewView, type PKind, previewKind } from './preview'
+import { CsvView, freePreview, isCsv, isMarkdown, isNotebook, type Loaded, loadPreview, MdView, PreviewView, type PKind, previewKind } from './preview'
 
 // 文本文件有 Monaco 模型；图片/PDF/表格没有模型，只有 pv；打开过程与打不开的报错也占一个标签，直接在编辑器中间展示
 type F = {
@@ -40,16 +43,19 @@ type F = {
   saveAsk?: 'conflict' | 'unencodable'      // 保存被拦下来，等用户选：服务器上的文件被改过 / 原编码存不下新字符
   rev?: string                // 打开（或上次保存）时的版本号，保存时拿去和服务器上的核对
   error?: string
+  why?: string                // 打不开的原因：big 太大、bin 不是文本、view 预览不了（都还能下载）；空 = 没读到
   loadId?: number
   timer?: number
   applying?: boolean          // 正在把服务器上的新内容套进编辑器（这时的“修改”不是用户改的，不要触发自动保存）
 }
+const NotebookView = lazy(() => import('./notebook-view'))
+const hasView = (p: string) => isMarkdown(p) || isCsv(p) || isNotebook(p)      // 是文本，但默认看渲染后的样子
 installPython()          // Python 的 Ctrl+点击跳转、补全、找引用、标错
 export type OpenReq = { path: string; n: number; line?: number; col?: number; len?: number } | null       // line/col 从 1 起；len = 打开后选中多长
 
 const base = (p: string) => p.split('/').pop() || p
 
-export default function EditorPanel({ alias, req, visible, dark, info, compact = false, onStatus, dockOpen = true, onOpenDock, onRun }: { alias: string; req: OpenReq; visible: boolean; dark: boolean; info?: SysInfo | null; compact?: boolean; onStatus?: (s: string) => void; dockOpen?: boolean; onOpenDock?: () => void; onRun?: (line: string) => void }) {
+export default function EditorPanel({ alias, req, visible, connected, dark, compact = false, onStatus, dockOpen = true, onOpenDock, onRun }: { alias: string; req: OpenReq; visible: boolean; connected: boolean; dark: boolean; compact?: boolean; onStatus?: (s: string) => void; dockOpen?: boolean; onOpenDock?: () => void; onRun?: (line: string) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const ed = useRef<any>(null)
   const files = useRef<Map<string, F>>(new Map())
@@ -62,10 +68,10 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   const gotoRef = useRef<Map<string, { line: number; col: number; len?: number }>>(new Map())       // 跳转过来、等文件打开后要定位的位置
   const navBack = useRef<{ path: string; line: number; col: number }[]>([])         // Alt+← 回到的位置
   const navFwd = useRef<{ path: string; line: number; col: number }[]>([])
-  const [hostStatusAnchor, setHostStatusAnchor] = useState<HTMLElement | null>(null)
   const [pos, setPos] = useState('')
   const [meta, setMeta] = useState('')
   const [mdSrc, setMdSrc] = useState<Set<string>>(new Set())      // Markdown 默认看渲染结果；进了这个集合的文件显示源码
+  const tabsRef = useRef(tabs); tabsRef.current = tabs
   curRef.current = cur
   mdSrcRef.current = mdSrc
 
@@ -97,7 +103,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       e.revealPositionInCenter(p)
       setTimeout(() => e.focus(), 40)          // 跳转过来就是要看/改这里；等编辑区显示出来再给焦点（还藏着时 focus 无效）
     }
-    if (f.model && !((isMarkdown(path) || isCsv(path)) && !mdSrcRef.current.has(path))) e.focus()
+    if (f.model && !(hasView(path) && !mdSrcRef.current.has(path))) e.focus()
   }
   // 保存某个文件。改完停一会儿自动保存（SSH 主机上的文件不弹“没保存”确认），Ctrl+S 立刻保存
   // force：用户已经选了“仍然覆盖”，不再核对版本
@@ -158,11 +164,16 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       }
     }
     window.clearTimeout(f.timer)
-    const order = tabs.map((t) => t.path), i = order.indexOf(path)
+    const order = tabsRef.current.map((t) => t.path), i = order.indexOf(path)
     files.current.delete(path); f.model?.dispose(); freePreview(f.pv)
     const rest = order.filter((p) => p !== path)
-    setTabs((t) => t.filter((x) => x.path !== path))
-    if (curRef.current === path) { if (rest.length) show(rest[Math.min(i, rest.length - 1)]); else { ed.current?.setModel(null); setCur('') } }
+    tabsRef.current = tabsRef.current.filter((x) => x.path !== path); setTabs((t) => t.filter((x) => x.path !== path))
+    if (curRef.current === path) { if (rest.length) show(rest[Math.min(i, rest.length - 1)]); else { ed.current?.setModel(null); curRef.current = ''; setCur('') } }
+  }
+  const closeAll = async (paths: string[]) => {
+    const keep = tabsRef.current.find((t) => !paths.includes(t.path))
+    if (keep && paths.includes(curRef.current) && paths.length > 1) show(keep.path)      // 关一批时先切到留下的那个，免得挨个闪一遍
+    for (const p of paths) await close(p)
   }
 
   useEffect(() => {
@@ -205,7 +216,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
         const curEntry = files.current.get(path)
         if (!curEntry || curEntry.loadId !== lid) { if ('pv' in r) freePreview(r.pv); return }
         if ('error' in r) {
-          files.current.set(path, { kind: 'error', error: r.error || '打不开这个文件', enc: '', saved: 0, loadId: lid })
+          files.current.set(path, { kind: 'error', error: r.error || '打不开这个文件', why: r.why, enc: '', saved: 0, loadId: lid })
           bump(); say(r.error || '打不开')
           return
         }
@@ -258,7 +269,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       if (!curEntry || curEntry.loadId !== lid) return
       if (!r?.ok) {
         const msg = r?.error || '打不开这个文件'
-        files.current.set(path, { kind: 'error', error: msg, enc: '', saved: 0, loadId: lid })
+        files.current.set(path, { kind: 'error', error: msg, why: r?.why, enc: '', saved: 0, loadId: lid })
         bump(); say(msg)
         return
       }
@@ -294,7 +305,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   useEffect(() => {
     if (!req) return
     if (!req.line) { openFile(req.path); return }
-    if (isMarkdown(req.path) || isCsv(req.path)) { mdSrcRef.current = new Set(mdSrcRef.current).add(req.path); setMdSrc(mdSrcRef.current) }      // 要定位到某一行，就得看源码
+    if (hasView(req.path)) { mdSrcRef.current = new Set(mdSrcRef.current).add(req.path); setMdSrc(mdSrcRef.current) }      // 要定位到某一行，就得看源码
     jumpTo(req.path, req.line, req.col || 1, true, req.len)
   }, [req])
   // 记住开着哪些标签（下次启动恢复）
@@ -308,52 +319,21 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   const f = files.current.get(cur)
   const md = !!f?.model && isMarkdown(cur)
   const csv = !!f?.model && isCsv(cur)
-  const rich = md || csv
+  const nb = !!f?.model && isNotebook(cur)
+  const rich = md || csv || nb
   const mdPreview = md && !mdSrc.has(cur)
   const csvPreview = csv && !mdSrc.has(cur)
-  const richPreview = mdPreview || csvPreview
+  const nbPreview = nb && !mdSrc.has(cur)
+  const richPreview = mdPreview || csvPreview || nbPreview
   const textShown = !!f?.model && !richPreview
   const py = !!onRun && !!f?.model && langOf(cur) === 'python'
-  const env = useEnv(alias, py && visible)
+  const env = useEnv(alias, connected && visible)
   const toggleRich = () => { setMdSrc((s) => { const n = new Set(s); n.has(cur) ? n.delete(cur) : n.add(cur); return n }); setTimeout(() => { ed.current?.layout(); ed.current?.focus() }, 30) }
-
-  // 标签栏：开多了就左右滚，滚轮直接滚；滚动条不占高度（占了标签会被压扁）；当前标签总在看得到的地方
-  const strip = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const n = strip.current; if (!n) return
-    const wheel = (e: WheelEvent) => { if (n.scrollWidth <= n.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; e.preventDefault(); n.scrollLeft += e.deltaY }
-    n.addEventListener('wheel', wheel, { passive: false })
-    return () => n.removeEventListener('wheel', wheel)
-  }, [])
-  useEffect(() => {
-    const n = strip.current; if (!n) return
-    const seek = () => {
-      const t = n.querySelector<HTMLElement>('[data-cur]'); if (!t) return
-      const l = t.offsetLeft - n.offsetLeft, r = l + t.offsetWidth
-      if (l < n.scrollLeft) n.scrollLeft = l - 24; else if (r > n.scrollLeft + n.clientWidth) n.scrollLeft = r - n.clientWidth + 24
-    }
-    const ro = new ResizeObserver(seek); ro.observe(n)          // 挂上时就会先跑一次
-    return () => ro.disconnect()
-  }, [cur, tabs.length])
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <Box sx={{ display: 'flex', flex: '0 0 34px', minWidth: 0, bgcolor: 'background.default', borderBottom: 1, borderColor: 'divider' }}>
-      <Box ref={strip} sx={{ display: 'flex', flex: '1 1 0', minWidth: 0, overflow: 'auto hidden', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
-        {tabs.map((t) => (
-          <Box key={t.path} className="mj-tab" data-cur={t.path === cur || undefined} onClick={() => show(t.path)} title={t.path}
-            onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }} onAuxClick={(e) => { if (e.button === 1) close(t.path) }}
-            sx={{ display: 'flex', alignItems: 'center', gap: 0.6, pl: 1.4, pr: 0.6, cursor: 'pointer', whiteSpace: 'nowrap', fontSize: 13, borderRight: 1, borderColor: 'divider', flexShrink: 0,
-              bgcolor: t.path === cur ? 'background.paper' : 'transparent', borderTop: 2, borderTopColor: t.path === cur ? 'primary.main' : 'transparent', color: t.path === cur ? 'text.primary' : 'text.secondary',
-              '&:hover .x': { visibility: 'visible' } }}>
-            <FileIcon name={base(t.path)} dark={dark} mr={0.4} />{base(t.path)}
-            <Box className="x" onClick={(e) => { e.stopPropagation(); close(t.path) }}
-              sx={{ width: 18, height: 18, borderRadius: 0.8, display: 'flex', alignItems: 'center', justifyContent: 'center', visibility: t.dirty ? 'visible' : 'hidden', '&:hover': { bgcolor: 'action.selected' } }}>
-              {t.dirty ? <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'text.primary' }} /> : <CloseRounded sx={{ fontSize: 14 }} />}
-            </Box>
-          </Box>
-        ))}
-      </Box>
+      <Box sx={{ display: 'flex', flex: '0 0 36px', minWidth: 0, bgcolor: 'background.default', borderBottom: 1, borderColor: 'divider' }}>
+        <TabStrip tabs={tabs} cur={cur} dark={dark} onShow={show} onClose={(ps) => void closeAll(ps)} />
         {py && (
           <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', px: 0.6, bgcolor: 'background.default' }}>
             <Tooltip title={running ? '' : '运行'}><span><IconButton size="small" aria-label="运行" disabled={running} onClick={() => void run(cur)} sx={{ width: 28, height: 28, color: 'success.main' }}>
@@ -362,17 +342,17 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
           </Box>
         )}
         {rich && (
-          <Box onClick={toggleRich} title={richPreview ? '看源码（可编辑）' : (csv ? '以表格查看' : '看渲染后的效果')}
-            sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1.2, cursor: 'pointer', fontSize: 12.5, color: 'text.secondary', flexShrink: 0, '&:hover': { color: 'text.primary', bgcolor: 'action.hover' } }}>
-            {richPreview ? <CodeRounded sx={{ fontSize: 16 }} /> : csv ? <TableChartOutlined sx={{ fontSize: 16 }} /> : <VisibilityRounded sx={{ fontSize: 16 }} />}{richPreview ? '源码' : (csv ? '表格' : '预览')}
+          <Box onClick={toggleRich} sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1.2, cursor: 'pointer', fontSize: 12.5, color: 'text.secondary', flexShrink: 0, '&:hover': { color: 'text.primary', bgcolor: 'action.hover' } }}>
+            {richPreview ? <CodeRounded sx={{ fontSize: 16 }} /> : csv ? <TableChartOutlined sx={{ fontSize: 16 }} /> : <VisibilityRounded sx={{ fontSize: 16 }} />}{richPreview ? '源码' : (csv ? '表格' : nb ? '笔记本' : '预览')}
           </Box>
         )}
       </Box>
       <Box sx={{ flex: 1, minHeight: 0, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
         <div ref={box} style={{ position: 'absolute', inset: 0, visibility: textShown ? 'visible' : 'hidden' }} />
-        {mdPreview && <MdView key={cur} text={f!.model.getValue()} dark={dark} />}
+        {mdPreview && <MdView key={cur} alias={alias} path={cur} text={f!.model.getValue()} dark={dark} />}
         {csvPreview && <CsvView key={cur} text={f!.model.getValue()} path={cur} dark={dark} onMeta={setMeta} />}
-        {f && !f.model && f.pv && <PreviewView key={cur} kind={f.kind as PKind} pv={f.pv} dark={dark} onMeta={setMeta} />}
+        {nbPreview && <Suspense fallback={null}><NotebookView key={cur} text={f!.model.getValue()} dark={dark} onMeta={setMeta} /></Suspense>}
+        {f && !f.model && f.pv && <PreviewView key={cur} alias={alias} path={cur} kind={f.kind as PKind} pv={f.pv} dark={dark} onMeta={setMeta} />}
         {cur && f?.kind === 'loading' && (
           <Delayed key={cur}>
             <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.2, px: 3, userSelect: 'none' }}>
@@ -384,9 +364,14 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
         )}
         {cur && f?.kind === 'error' && (
           <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.1, px: 3, userSelect: 'none' }}>
-            <ErrorOutlineRounded sx={{ fontSize: 38, color: 'warning.main', opacity: 0.9 }} />
-            <Typography sx={{ fontSize: 15, fontWeight: 700, color: 'text.primary' }}>无法打开 {base(cur)}</Typography>
+            <FileIcon name={base(cur)} dark={dark} size={52} mr={0} />
+            <Typography sx={{ fontSize: 15, fontWeight: 700, color: 'text.primary', maxWidth: 460, wordBreak: 'break-all', textAlign: 'center' }}>{base(cur)}</Typography>
             <Typography sx={{ fontSize: 13.5, color: 'text.secondary', textAlign: 'center', maxWidth: 460, lineHeight: 1.6 }}>{f.error || '读取文件失败'}</Typography>
+            {f.why && <Box sx={{ mt: 0.6, display: 'flex', gap: 1, '& button': { borderRadius: 2 } }}>
+              {f.why === 'big' && <Button size="small" variant="outlined" startIcon={<ArticleOutlined />} onClick={() => emitLocal('ide:log', { alias, path: cur, name: base(cur) })}>看末尾</Button>}
+              {ARC.test(cur) && <Button size="small" variant="outlined" startIcon={<UnarchiveOutlined />} onClick={() => emitLocal('ide:file', { alias, path: cur, act: 'extract' })}>解压</Button>}
+              <Button size="small" variant="outlined" startIcon={<FileDownloadOutlined />} onClick={() => emitLocal('ide:file', { alias, path: cur, act: 'download' })}>下载</Button>
+            </Box>}
           </Box>
         )}
         {cur && f?.model && f.saveErr && (
@@ -413,30 +398,23 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       <Box sx={{ flex: '0 0 22px', display: 'flex', alignItems: 'center', pl: 1.2, pr: 0.6, fontSize: 11.5, color: 'text.secondary', borderTop: 1, borderColor: 'divider', whiteSpace: 'nowrap', overflow: 'hidden' }}>
         <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: compact ? 1.1 : 2, overflow: 'hidden', '& > span': { flexShrink: 0 } }}>
         <span title={cur || ''} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flexShrink: 1 }}>{cur}</span>
-        {cur && f?.model && (csvPreview ? <><span>{meta}</span><span>{f.enc}</span></> : <><span>{pos}</span><span>{f.enc}</span>{py ? <Box component="span" role="button" tabIndex={0} aria-label="选择解释器" title={curEnv(env)?.exe || env?.error} onClick={(e) => { if (!env?.ok) void loadEnv(alias); setEnvAnchor(e.currentTarget) }} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.click() }}
-          sx={{ cursor: 'pointer', px: 0.6, mx: -0.6, borderRadius: 0.8, '&:hover': { color: 'text.primary', bgcolor: 'action.hover' } }}>{envLabel(curEnv(env)) || 'Python'}</Box> : <span>{langOf(cur)}</span>}</>)}
+        {cur && f?.model && (csvPreview || nbPreview ? <><span>{meta}</span><span>{f.enc}</span></> : <><span>{pos}</span><span>{f.enc}</span><span>{langOf(cur)}</span></>)}
         {cur && f && !f.model && f.pv && <span>{meta}</span>}
-        {compact ? info?.ok && (
-          <>
-            <Button size="small" color="inherit" aria-expanded={!!hostStatusAnchor} onClick={(event) => setHostStatusAnchor(event.currentTarget)}
-              sx={{ minWidth: 0, flexShrink: 0, py: 0, px: 0.5, lineHeight: 1.4, fontSize: 'inherit' }}>主机状态</Button>
-            <Popover open={visible && !!hostStatusAnchor} anchorEl={hostStatusAnchor} onClose={() => setHostStatusAnchor(null)}
-              anchorOrigin={{ vertical: 'top', horizontal: 'right' }} transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-              slotProps={{ paper: { sx: { px: 1.5, py: 1, fontSize: 12.5 } } }}>
-              <StatStrip info={info} stacked />
-            </Popover>
-          </>
-        ) : <StatStrip info={info ?? null} />}
+        {(connected || env) && (
+          <Box component="span" role="button" tabIndex={0} aria-label="切换环境" title={curEnv(env)?.exe || env?.error} onClick={(e) => { if (!env?.ok) void loadEnv(alias); setEnvAnchor(e.currentTarget) }} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.click() }}
+            sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, height: 18, cursor: 'pointer', px: 0.7, borderRadius: 1, color: envAnchor ? 'primary.main' : 'text.primary', '&:hover': { bgcolor: 'action.hover' } }}>
+            <LayersOutlined sx={{ fontSize: 14, color: 'primary.main' }} />{envLabel(curEnv(env)) || '环境'}
+          </Box>
+        )}
         </Box>
         {/* 终端收起时，终端那一行并进这一行：展开箭头放在最右边，宽度从 0 长出来，左边的文字跟着平滑往左挪 */}
         <Box sx={{ flexShrink: 0, width: !dockOpen && onOpenDock ? 26 : 0, ml: !dockOpen && onOpenDock ? 0.3 : 0, overflow: 'hidden', display: 'flex', justifyContent: 'center', transition: `width .24s ${EASE}, margin .24s ${EASE}` }}>
           <Tooltip title="展开终端"><IconButton size="small" tabIndex={dockOpen ? -1 : 0} onClick={onOpenDock} sx={{ p: 0.15 }}><KeyboardArrowUpRounded sx={{ fontSize: 17 }} /></IconButton></Tooltip>
         </Box>
       </Box>
-      <Bubble anchor={visible && py ? envAnchor : null} onClose={() => setEnvAnchor(null)} up width={300} label="解释器">
-        <Box sx={{ py: 1.1 }}>
-          <Box sx={{ px: 1.75, fontSize: 12, color: 'text.secondary' }}>解释器</Box>
-          {env?.ok ? <EnvList alias={alias} info={env} label="解释器" python onPicked={() => setEnvAnchor(null)} /> : <Box sx={{ px: 1.75, py: 0.8, fontSize: 13, color: 'text.secondary' }}>{env ? env.error || '没读到环境信息' : '正在读取…'}</Box>}
+      <Bubble anchor={visible ? envAnchor : null} onClose={() => setEnvAnchor(null)} up width={310} label="环境">
+        <Box sx={{ py: 0.8 }}>
+          {env?.ok ? <EnvList alias={alias} info={env} onPicked={() => setEnvAnchor(null)} /> : <Box sx={{ px: 1.75, py: 0.8, fontSize: 13, color: 'text.secondary' }}>{env ? env.error || '没读到环境信息' : '正在读取…'}</Box>}
         </Box>
       </Bubble>
     </Box>

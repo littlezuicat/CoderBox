@@ -1,6 +1,7 @@
 // 主机列表收起后的窄边：每台一个系统图标，下面两条小条是负载和显存，悬停看名字
 import AddRounded from '@mui/icons-material/AddRounded'
 import DnsOutlined from '@mui/icons-material/DnsOutlined'
+import PersonRounded from '@mui/icons-material/PersonRounded'
 import { alpha, Box, ButtonBase, IconButton, Tooltip } from '@mui/material'
 import { Fragment } from 'react'
 
@@ -26,6 +27,7 @@ export function HostRail({ hosts, sel, chk, gpuSamples, desk, manage, onChoose, 
           const c = chk[h.alias], on = sel === h.alias, load = c?.st === 'bad' ? null : gpuLoad(gpuSamples[h.alias]), g = gpuSamples[h.alias]?.gpus
           return (
             <Fragment key={h.alias}>
+              {i === 0 && h.same_account && <Tooltip placement="right" title="同账号设备"><PersonRounded aria-label="同账号设备" sx={{ display: 'block', fontSize: 14, mx: 'auto', mb: 0.3, color: 'text.secondary' }} /></Tooltip>}
               {i > 0 && hosts[i - 1].same_account && !h.same_account && <Box role="separator" sx={{ height: '1px', bgcolor: 'divider', mx: 1.4, mt: 0.2, mb: 0.9 }} />}
               <Tooltip placement="right" title={<Box sx={{ lineHeight: 1.6 }}><b>{h.remark || h.alias}</b>{c?.st === 'bad' ? <div>没连上</div> : load && <><div>{modelSummary(g!)}</div><div>负载 {load.util}% · 显存 {load.mem}%</div></>}</Box>}>
                 <ButtonBase aria-label={h.remark || h.alias} aria-current={on || undefined} onClick={() => onChoose(h.alias)} onDoubleClick={() => { onChoose(h.alias); if (!(desk.deskSessions[h.alias] && desk.deskView[h.alias])) void desk.openDesktop(h.alias) }}

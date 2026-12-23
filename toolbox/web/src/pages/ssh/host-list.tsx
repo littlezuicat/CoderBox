@@ -3,6 +3,7 @@ import AddRounded from '@mui/icons-material/AddRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import EditOutlined from '@mui/icons-material/EditOutlined'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
+import PersonRounded from '@mui/icons-material/PersonRounded'
 import ShareOutlined from '@mui/icons-material/ShareOutlined'
 import { alpha, Box, Checkbox, IconButton, Tooltip, Typography } from '@mui/material'
 import { Fragment } from 'react'
@@ -81,6 +82,11 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
                 const slow = c?.st === 'ok' && c.addr?.host === RELAY && !!h.auto
                 return (
                   <Fragment key={h.alias}>
+                  {i === 0 && h.same_account && (
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.4, px: 1, pb: 0.5, color: 'text.secondary' }}>
+                      <PersonRounded sx={{ fontSize: 14 }} /><Typography noWrap sx={{ fontSize: 12, lineHeight: '16px' }}>同账号设备</Typography>
+                    </Box>
+                  )}
                   {i > 0 && hosts[i - 1].same_account && !h.same_account && <Box role="separator" sx={{ height: '1px', bgcolor: 'divider', mx: 1, mt: 0.4, mb: 1.2 }} />}
                   <Box
                     data-flip={h.alias}

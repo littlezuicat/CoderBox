@@ -425,7 +425,7 @@ class Monitor:
             elif a.get("eta_src") != "unknown":     # unknown：一个进程连跑几组，现场速度也只够算当前这组
                 eta_ts = self._estimate_observed_eta(ent, int(time.time()), frac)
             completed = {"unit": a.get("kind") or "epoch", "value": a.get("label") or ""}
-            return {"name": name, "fraction": frac, "eta": eta_ts, "completed": completed, "source": "log", "run": a.get("run") or ""}
+            return {"name": name, "fraction": frac, "eta": eta_ts, "completed": completed, "source": "log", "run": a.get("run") or "", "pending": a.get("pending") or []}
 
         # 极端兜底：无日志/终端进度时，用启动后新保存的编号 checkpoint 估算进度
         if ckpts:
@@ -625,7 +625,8 @@ class Monitor:
                     ent["log_path"] = best_path
 
             # 首次发现有当前进度但缺总数（例如 msh2 的 main.py）：立刻标记并纳入同轮一次补读入口代码
-            if (not best_a or best_a["frac"] is None) and not ent["code_fetched"]:
+            # 一个任务连跑几组的，也要入口代码才知道后面还有哪几组
+            if (not best_a or best_a["frac"] is None or best_a.get("run")) and not ent["code_fetched"]:
                 has_cur = bool(best_a and best_a.get("label")) or bool(d.get("ckpts"))
                 if has_cur:
                     ent["need_code"] = True

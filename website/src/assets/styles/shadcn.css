@@ -63,6 +63,11 @@
   --sidebar-ring: var(--aw-color-primary);
 }
 
+/* 深色下卡片比页面亮一档，浅色下和页面同色靠描边区分 */
+.dark {
+  --card: rgb(18 25 38);
+}
+
 /*
  * Expose the variables as Tailwind theme tokens. `primary`, `secondary`,
  * `accent` and `muted` are intentionally omitted: AstroWind already defines

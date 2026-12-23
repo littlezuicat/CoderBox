@@ -881,7 +881,10 @@ class Server(ThreadingHTTPServer):
 
 
 def seed(path):
-    """上线前跑一次：把主机同步里已有的用户先建好，用户名就不会被新注册的人占走。重复跑没关系。"""
+    """上线前跑一次：把主机同步里已有的用户先建好，用户名就不会被新注册的人占走。
+    只在一个账号都没有时才导：上线以后那份名单里也会有纯工具箱账号，再导就会给它们建出多余的账号。"""
+    if one("SELECT 1 FROM accounts"):
+        return print("已经有账号了，不用导")
     with open(path, encoding="utf-8") as f:
         idx = json.load(f)
     n = 0

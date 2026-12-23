@@ -62,9 +62,11 @@ export function ToolsDialog({ open, onClose }: { open: boolean; onClose: () => v
   const onBusy: Partial<Record<ToolKey, (v: boolean) => void>> = { ppt: onPpt, convert: onConvert, pdf: onPdf }
   const info = TABS.find((t) => t.key === tab)?.info
 
+  const macGlass = typeof document !== 'undefined' && document.documentElement.dataset.macGlass === '1'
+
   return (
     <PanelDialog open={open} onClose={onClose} label="小工具" width={980} height={680} head={<>
-      <Glide role="tablist" aria-label="小工具" pill={(th) => ({ borderRadius: 1.5, bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.25 : 0.12) })} sx={{ display: 'inline-flex', gap: 0.4 }}>
+      <Glide className={macGlass ? 'lg-tools-tabs' : undefined} role="tablist" aria-label="小工具" pill={(th) => ({ borderRadius: macGlass ? 999 : 1.5, bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.25 : 0.14) })} sx={{ display: 'inline-flex', gap: 0.4 }}>
         {TABS.map((t) => (
           <ButtonBase key={t.key} role="tab" aria-selected={tab === t.key} data-on={tab === t.key ? '1' : '0'} onClick={() => pick(t.key)}
             sx={{ height: 32, px: 1.4, gap: 0.65, borderRadius: 1.5, fontFamily: 'inherit', fontSize: 13.5, fontWeight: 600, whiteSpace: 'nowrap', color: tab === t.key ? 'text.primary' : 'text.secondary',

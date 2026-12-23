@@ -3,11 +3,11 @@ import KeyboardArrowLeftRounded from '@mui/icons-material/KeyboardArrowLeftRound
 import KeyboardArrowRightRounded from '@mui/icons-material/KeyboardArrowRightRounded'
 import { IconButton, Tooltip } from '@mui/material'
 
-export default function PanelToggleButton({ open, onClick, label, placement = 'bottom' }: { open: boolean; onClick: () => void; label: string; placement?: 'bottom' | 'right' }) {
+export default function PanelToggleButton({ open, onClick, label, placement = 'bottom', className }: { open: boolean; onClick: () => void; label: string; placement?: 'bottom' | 'right'; className?: string }) {
   const tip = `${open ? '收起' : '展开'}${label}`
   return (
     <Tooltip title={tip} placement={placement}>
-      <IconButton size="small" aria-label={tip} aria-expanded={open} onClick={onClick}>
+      <IconButton className={className} size="small" aria-label={tip} aria-expanded={open} onClick={onClick}>
         {open ? <KeyboardArrowLeftRounded fontSize="small" /> : <KeyboardArrowRightRounded fontSize="small" />}
       </IconButton>
     </Tooltip>

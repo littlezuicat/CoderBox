@@ -1,0 +1,505 @@
+// Apple macOS 26 (Tahoe) / macOS 27 Liquid Glass 设计规范样式层
+// 严格限定在 html[data-mac-glass="1"] 作用域下生效，零侵入 Windows / Linux 原版界面。
+//
+// 核心 HIG 原则：
+// 1. 光学层级分离：Liquid Glass 仅用于浮动导航与控件层（悬浮侧栏、胶囊工具栏、浮动弹层）；
+//    核心工作区（文件树、Monaco 编辑器、xterm 终端、曲线/日志、表单卡片）保持高对比度清晰可读。
+// 2. 同心圆角（Concentric Corner Radii）：外窗 26px → 内嵌 10px 边距 → 侧栏/工作区 16px → 卡片 11px → 胶囊 999px。
+// 3. 镜面高光描边（Specular Rim Highlight）+ 顶部滚动边缘渐进羽化（Scroll Edge Effect）。
+
+html[data-mac-glass='1'] {
+  --lg-gap: 10px;
+  --lg-r-sidebar: 16px;
+  --lg-r-content: 16px;
+  --lg-r-card: 11px;
+  --lg-r-popover: 16px;
+  --lg-r-dialog: 20px;
+  --lg-r-pill: 999px;
+  --lg-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', 'Helvetica Neue', sans-serif;
+  --lg-mono: 'SF Mono', Menlo, Monaco, ui-monospace, Consolas, monospace;
+
+  // Light Mode 光学参数
+  --lg-window-bg:
+    radial-gradient(1100px 680px at 8% 0%, rgba(124, 179, 255, 0.2) 0%, transparent 58%),
+    radial-gradient(900px 620px at 92% 100%, rgba(168, 198, 255, 0.16) 0%, transparent 56%),
+    linear-gradient(160deg, #e7edf6 0%, #eef1f7 52%, #e6eaf3 100%);
+  --lg-window-bg-native: rgba(242, 245, 250, 0.28);
+
+  --lg-sidebar-bg: rgba(255, 255, 255, 0.64);
+  --lg-sidebar-backdrop: blur(34px) saturate(195%);
+  --lg-sidebar-shadow:
+    0 10px 30px rgba(15, 23, 42, 0.08),
+    0 1px 3px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.68);
+  --lg-sidebar-ring: rgba(15, 23, 42, 0.08);
+
+  --lg-card-bg: rgba(255, 255, 255, 0.52);
+  --lg-card-hover-bg: rgba(255, 255, 255, 0.8);
+  --lg-card-active-bg: linear-gradient(180deg, rgba(0, 122, 255, 0.15) 0%, rgba(0, 122, 255, 0.1) 100%);
+  --lg-card-active-hover-bg: linear-gradient(180deg, rgba(0, 122, 255, 0.2) 0%, rgba(0, 122, 255, 0.14) 100%);
+  --lg-card-border: rgba(15, 23, 42, 0.055);
+  --lg-card-active-border: rgba(0, 122, 255, 0.28);
+  --lg-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.86);
+  --lg-card-active-shadow: 0 3px 10px rgba(0, 122, 255, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+
+  --lg-pill-bg: rgba(255, 255, 255, 0.72);
+  --lg-pill-backdrop: blur(28px) saturate(190%);
+  --lg-pill-border: rgba(15, 23, 42, 0.08);
+  --lg-pill-shadow:
+    0 4px 16px rgba(15, 23, 42, 0.075),
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.72);
+  --lg-pill-hover: rgba(15, 23, 42, 0.065);
+  --lg-pill-active: rgba(0, 122, 255, 0.14);
+
+  --lg-prominent-bg: linear-gradient(180deg, #1b8cff 0%, #0071f2 100%);
+  --lg-prominent-hover: linear-gradient(180deg, #2b96ff 0%, #087bff 100%);
+  --lg-prominent-shadow: 0 4px 12px rgba(0, 122, 255, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.42);
+
+  --lg-meta-pill-bg: rgba(15, 23, 42, 0.055);
+  --lg-meta-pill-border: rgba(15, 23, 42, 0.06);
+
+  --lg-popover-bg: rgba(252, 253, 255, 0.8);
+  --lg-popover-backdrop: blur(40px) saturate(200%);
+  --lg-popover-border: rgba(15, 23, 42, 0.1);
+  --lg-popover-shadow:
+    0 20px 48px rgba(15, 23, 42, 0.16),
+    0 3px 10px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.78);
+
+  --lg-dialog-bg: rgba(246, 248, 252, 0.9);
+  --lg-dialog-backdrop: blur(36px) saturate(185%);
+  --lg-dialog-border: rgba(15, 23, 42, 0.11);
+  --lg-dialog-shadow:
+    0 28px 68px rgba(15, 23, 42, 0.22),
+    0 4px 14px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+
+  --lg-content-bg: #ffffff;
+  --lg-content-surface: #f7f8fb;
+  --lg-content-border: rgba(15, 23, 42, 0.075);
+  --lg-content-shadow: 0 2px 14px rgba(15, 23, 42, 0.045), 0 0 0 0.5px rgba(15, 23, 42, 0.05);
+
+  --lg-edge-fade-top: linear-gradient(180deg, rgba(235, 240, 248, 0.82) 0%, rgba(235, 240, 248, 0.45) 62%, rgba(235, 240, 248, 0) 100%);
+  --lg-divider: rgba(15, 23, 42, 0.075);
+
+  --lg-seg-track: rgba(15, 23, 42, 0.065);
+  --lg-seg-thumb-bg: rgba(255, 255, 255, 0.96);
+  --lg-seg-thumb-shadow: 0 1px 4px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 1);
+
+  --lg-scroll-thumb: rgba(15, 23, 42, 0.2);
+  --lg-scroll-thumb-hover: rgba(15, 23, 42, 0.36);
+}
+
+// Dark Mode 光学参数
+html[data-mac-glass='1'][data-theme='dark'] {
+  --lg-window-bg:
+    radial-gradient(1100px 680px at 10% 0%, rgba(44, 98, 196, 0.22) 0%, transparent 56%),
+    radial-gradient(900px 620px at 90% 100%, rgba(72, 68, 148, 0.18) 0%, transparent 56%),
+    linear-gradient(160deg, #161822 0%, #191c27 52%, #151721 100%);
+  --lg-window-bg-native: rgba(20, 22, 30, 0.36);
+
+  --lg-sidebar-bg: rgba(37, 40, 53, 0.62);
+  --lg-sidebar-backdrop: blur(36px) saturate(185%);
+  --lg-sidebar-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.44),
+    0 1px 3px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.17),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  --lg-sidebar-ring: rgba(255, 255, 255, 0.09);
+
+  --lg-card-bg: rgba(255, 255, 255, 0.045);
+  --lg-card-hover-bg: rgba(255, 255, 255, 0.09);
+  --lg-card-active-bg: linear-gradient(180deg, rgba(10, 132, 255, 0.28) 0%, rgba(10, 132, 255, 0.18) 100%);
+  --lg-card-active-hover-bg: linear-gradient(180deg, rgba(10, 132, 255, 0.34) 0%, rgba(10, 132, 255, 0.23) 100%);
+  --lg-card-border: rgba(255, 255, 255, 0.06);
+  --lg-card-active-border: rgba(64, 156, 255, 0.42);
+  --lg-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --lg-card-active-shadow: 0 4px 14px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+
+  --lg-pill-bg: rgba(45, 49, 64, 0.66);
+  --lg-pill-backdrop: blur(30px) saturate(185%);
+  --lg-pill-border: rgba(255, 255, 255, 0.11);
+  --lg-pill-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.36),
+    0 1px 2px rgba(0, 0, 0, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+  --lg-pill-hover: rgba(255, 255, 255, 0.095);
+  --lg-pill-active: rgba(10, 132, 255, 0.26);
+
+  --lg-prominent-bg: linear-gradient(180deg, #2794ff 0%, #0a84ff 100%);
+  --lg-prominent-hover: linear-gradient(180deg, #3ba0ff 0%, #1b8eff 100%);
+  --lg-prominent-shadow: 0 4px 14px rgba(10, 132, 255, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+
+  --lg-meta-pill-bg: rgba(255, 255, 255, 0.075);
+  --lg-meta-pill-border: rgba(255, 255, 255, 0.09);
+
+  --lg-popover-bg: rgba(38, 41, 54, 0.8);
+  --lg-popover-backdrop: blur(42px) saturate(190%);
+  --lg-popover-border: rgba(255, 255, 255, 0.13);
+  --lg-popover-shadow:
+    0 24px 56px rgba(0, 0, 0, 0.56),
+    0 4px 12px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.11);
+
+  --lg-dialog-bg: rgba(31, 34, 45, 0.9);
+  --lg-dialog-backdrop: blur(38px) saturate(180%);
+  --lg-dialog-border: rgba(255, 255, 255, 0.12);
+  --lg-dialog-shadow:
+    0 32px 76px rgba(0, 0, 0, 0.64),
+    0 6px 16px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+
+  --lg-content-bg: #222430;
+  --lg-content-surface: #282a36;
+  --lg-content-border: rgba(255, 255, 255, 0.085);
+  --lg-content-shadow: 0 4px 20px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+
+  --lg-edge-fade-top: linear-gradient(180deg, rgba(23, 25, 35, 0.82) 0%, rgba(23, 25, 35, 0.44) 62%, rgba(23, 25, 35, 0) 100%);
+  --lg-divider: rgba(255, 255, 255, 0.085);
+
+  --lg-seg-track: rgba(255, 255, 255, 0.085);
+  --lg-seg-thumb-bg: rgba(96, 102, 124, 0.72);
+  --lg-seg-thumb-shadow: 0 2px 6px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+
+  --lg-scroll-thumb: rgba(255, 255, 255, 0.2);
+  --lg-scroll-thumb-hover: rgba(255, 255, 255, 0.38);
+}
+
+// 无障碍：降低透明度时自动提高底板不透明度，确保高可读性
+@media (prefers-reduced-transparency: reduce) {
+  html[data-mac-glass='1'] {
+    --lg-sidebar-bg: rgba(246, 247, 250, 0.96);
+    --lg-pill-bg: rgba(255, 255, 255, 0.96);
+    --lg-popover-bg: rgba(255, 255, 255, 0.98);
+    --lg-dialog-bg: rgba(245, 246, 249, 0.99);
+    --lg-sidebar-backdrop: none;
+    --lg-pill-backdrop: none;
+    --lg-popover-backdrop: none;
+    --lg-dialog-backdrop: none;
+  }
+
+  html[data-mac-glass='1'][data-theme='dark'] {
+    --lg-sidebar-bg: rgba(34, 36, 46, 0.96);
+    --lg-pill-bg: rgba(46, 49, 62, 0.96);
+    --lg-popover-bg: rgba(38, 41, 54, 0.98);
+    --lg-dialog-bg: rgba(30, 32, 42, 0.99);
+  }
+}
+
+// ---- 全局画布与原生透明窗体 ----
+html[data-mac-glass='1'],
+html[data-mac-glass='1'] body {
+  background: transparent;
+  font-family: var(--lg-font);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html[data-mac-glass='1'] .layout.mac-glass {
+  background: var(--lg-window-bg) !important;
+  position: relative;
+}
+
+html[data-mac-glass='1'][data-mac-native-glass='1'] .layout.mac-glass {
+  background: var(--lg-window-bg-native) !important;
+}
+
+// ---- 悬浮液态玻璃侧边栏（Inset Floating Sidebar）----
+html[data-mac-glass='1'] .lg-sidebar-shell {
+  position: relative;
+  padding: var(--lg-gap) 0 var(--lg-gap) var(--lg-gap);
+  box-sizing: border-box;
+  background: transparent !important;
+}
+
+html[data-mac-glass='1'][data-rail='1'] .lg-sidebar-shell {
+  // 收起态窄轨位于红绿灯安全区下方，避免与原生红绿灯重叠
+  padding-top: 52px;
+}
+
+html[data-mac-glass='1'][data-mac-fs='1'][data-rail='1'] .lg-sidebar-shell {
+  padding-top: var(--lg-gap);
+}
+
+html[data-mac-glass='1'] .lg-sidebar-glass {
+  height: 100%;
+  border-radius: var(--lg-r-sidebar);
+  background: var(--lg-sidebar-bg);
+  -webkit-backdrop-filter: var(--lg-sidebar-backdrop);
+  backdrop-filter: var(--lg-sidebar-backdrop);
+  border: 0.5px solid var(--lg-sidebar-ring);
+  box-shadow: var(--lg-sidebar-shadow) !important;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+// 侧栏顶部栏（与左侧悬浮玻璃栏同心，内置红绿灯安全区 + 胶囊控制组）
+html[data-mac-glass='1'] .lg-corner {
+  border-radius: var(--lg-r-sidebar) var(--lg-r-sidebar) 0 0;
+  background: transparent !important;
+}
+
+// 侧栏主机列表：上下滚动边缘羽化，避免硬切
+html[data-mac-glass='1'] .lg-sidebar-scroll {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0px, #000 10px, #000 calc(100% - 12px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0px, #000 10px, #000 calc(100% - 12px), transparent 100%);
+  padding-top: 4px;
+  padding-bottom: 8px;
+}
+
+// 侧栏主机卡片（去掉 Windows 左侧 3px 硬条，改用同心圆角液态玻璃高亮）
+html[data-mac-glass='1'] .lg-host-card {
+  border-radius: var(--lg-r-card) !important;
+  border-left-width: 0 !important;
+  border: 0.5px solid var(--lg-card-border) !important;
+  background: var(--lg-card-bg) !important;
+  box-shadow: var(--lg-card-shadow) !important;
+  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease !important;
+
+  &:hover {
+    background: var(--lg-card-hover-bg) !important;
+  }
+
+  &[data-selected='1'] {
+    background: var(--lg-card-active-bg) !important;
+    border-color: var(--lg-card-active-border) !important;
+    box-shadow: var(--lg-card-active-shadow) !important;
+
+    &:hover {
+      background: var(--lg-card-active-hover-bg) !important;
+    }
+  }
+}
+
+// ---- 统一悬浮顶部工具栏（Unified Floating Toolbar + Scroll Edge Effect）----
+html[data-mac-glass='1'] .lg-topbar {
+  position: relative;
+  border-bottom: none !important;
+  background: transparent !important;
+
+  &::after {
+    content: '';
+    position: absolute;
+    left: calc(var(--mj-left, 220px) + 12px);
+    right: 10px;
+    bottom: -14px;
+    height: 14px;
+    background: var(--lg-edge-fade-top);
+    pointer-events: none;
+    z-index: 3;
+    opacity: 0.65;
+  }
+}
+
+// 共享液态玻璃胶囊工具组（Grouped Liquid Glass Pill）
+html[data-mac-glass='1'] .lg-pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  padding: 0 4px;
+  border-radius: var(--lg-r-pill);
+  background: var(--lg-pill-bg);
+  -webkit-backdrop-filter: var(--lg-pill-backdrop);
+  backdrop-filter: var(--lg-pill-backdrop);
+  border: 0.5px solid var(--lg-pill-border);
+  box-shadow: var(--lg-pill-shadow) !important;
+  box-sizing: border-box;
+  transition: background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+html[data-mac-glass='1'] .lg-pill-group-compact {
+  height: 30px;
+  padding: 0 3px;
+  gap: 1px;
+}
+
+// 胶囊组内的圆形工具按钮
+html[data-mac-glass='1'] .lg-pill-btn {
+  width: 28px !important;
+  height: 28px !important;
+  border-radius: var(--lg-r-pill) !important;
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease !important;
+
+  &:hover:not(.Mui-disabled) {
+    background: var(--lg-pill-hover) !important;
+  }
+
+  &[data-active='1'] {
+    background: var(--lg-pill-active) !important;
+  }
+
+  &[data-prominent='1'] {
+    background: var(--lg-prominent-bg) !important;
+    color: #ffffff !important;
+    box-shadow: var(--lg-prominent-shadow) !important;
+
+    &:hover:not(.Mui-disabled) {
+      background: var(--lg-prominent-hover) !important;
+      color: #ffffff !important;
+    }
+  }
+}
+
+html[data-mac-glass='1'] .lg-pill-group-compact .lg-pill-btn {
+  width: 24px !important;
+  height: 24px !important;
+}
+
+// 顶栏信息元胶囊（显卡型号）
+html[data-mac-glass='1'] .lg-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--lg-r-pill);
+  background: var(--lg-meta-pill-bg);
+  border: 0.5px solid var(--lg-meta-pill-border);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+// ---- 右侧高对比度内容视窗容器（不模糊、锐利清晰）----
+html[data-mac-glass='1'] .lg-content-frame {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  margin: 0 var(--lg-gap) var(--lg-gap) 0;
+  border-radius: var(--lg-r-content);
+  background: var(--lg-content-bg);
+  border: 0.5px solid var(--lg-content-border);
+  box-shadow: var(--lg-content-shadow) !important;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+// 侧栏与主工作区之间的隐形拖拽缝（无硬割裂线，悬停或拖动时浮现精致胶囊指示条）
+html[data-mac-glass='1'] .lg-splitter-gap {
+  flex: 0 0 var(--lg-gap) !important;
+
+  &::before {
+    width: 3px !important;
+    height: 44px !important;
+    top: 50% !important;
+    bottom: auto !important;
+    transform: translate(-50%, -50%) !important;
+    border-radius: 999px !important;
+    opacity: 0;
+    transition: opacity 0.16s ease, height 0.16s ease, background-color 0.16s ease !important;
+  }
+
+  &:hover::before,
+  &[data-dragging='1']::before {
+    opacity: 0.78 !important;
+    height: 76px !important;
+  }
+}
+
+// ---- 浮动弹出层（Liquid Glass Popovers / Bubbles / Menus / Dialogs）----
+html[data-mac-glass='1'] .MuiPopover-paper {
+  background: var(--lg-popover-bg) !important;
+  -webkit-backdrop-filter: var(--lg-popover-backdrop);
+  backdrop-filter: var(--lg-popover-backdrop);
+  border: 0.5px solid var(--lg-popover-border) !important;
+  border-radius: var(--lg-r-popover) !important;
+  box-shadow: var(--lg-popover-shadow) !important;
+  filter: none !important;
+}
+
+html[data-mac-glass='1'] .MuiDialog-paper {
+  background: var(--lg-dialog-bg) !important;
+  -webkit-backdrop-filter: var(--lg-dialog-backdrop);
+  backdrop-filter: var(--lg-dialog-backdrop);
+  border: 0.5px solid var(--lg-dialog-border) !important;
+  border-radius: var(--lg-r-dialog) !important;
+  box-shadow: var(--lg-dialog-shadow) !important;
+}
+
+// 弹窗内保持高对比度可读性
+html[data-mac-glass='1'] .lg-panel-dialog .base-container,
+html[data-mac-glass='1'] .lg-panel-dialog .base-container > section {
+  background-color: transparent !important;
+}
+
+// 分段控制器升级为 Apple Capsule Segmented Control
+html[data-mac-glass='1'] .lg-segment {
+  border-radius: var(--lg-r-pill) !important;
+  background: var(--lg-seg-track) !important;
+  border: 0.5px solid var(--lg-divider) !important;
+  padding: 2.5px !important;
+
+  [role='radio'] {
+    border-radius: var(--lg-r-pill) !important;
+    font-weight: 600 !important;
+  }
+}
+
+// 小工具弹窗顶部分段胶囊条
+html[data-mac-glass='1'] .lg-tools-tabs {
+  padding: 3px;
+  border-radius: var(--lg-r-pill);
+  background: var(--lg-pill-bg);
+  -webkit-backdrop-filter: var(--lg-pill-backdrop);
+  backdrop-filter: var(--lg-pill-backdrop);
+  border: 0.5px solid var(--lg-pill-border);
+  box-shadow: var(--lg-pill-shadow) !important;
+
+  [role='tab'] {
+    border-radius: var(--lg-r-pill) !important;
+    height: 30px !important;
+  }
+}
+
+// 弹窗右上角精致圆形关闭按钮
+html[data-mac-glass='1'] .lg-dialog-close {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--lg-r-pill) !important;
+  background: var(--lg-meta-pill-bg) !important;
+  border: 0.5px solid var(--lg-meta-pill-border);
+
+  &:hover {
+    background: var(--lg-pill-hover) !important;
+  }
+}
+
+// 编辑器标签条在 macOS 下的柔和胶囊化
+html[data-mac-glass='1'] .lg-tab-bar {
+  background: var(--lg-content-surface) !important;
+  border-bottom: 0.5px solid var(--lg-divider) !important;
+}
+
+html[data-mac-glass='1'] .lg-tab-item {
+  border-radius: 8px !important;
+
+  &[data-cur='true'] {
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+  }
+}
+
+// 滚动条：macOS 纤细胶囊风
+html[data-mac-glass='1'] ::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+html[data-mac-glass='1'] ::-webkit-scrollbar-thumb {
+  background-color: var(--lg-scroll-thumb);
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+}
+
+html[data-mac-glass='1'] ::-webkit-scrollbar-thumb:hover {
+  background-color: var(--lg-scroll-thumb-hover);
+}

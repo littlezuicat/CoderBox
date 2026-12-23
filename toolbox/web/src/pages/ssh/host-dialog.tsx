@@ -58,8 +58,8 @@ export function PickHost({ hosts, live, onPick }: { hosts: Host[]; live: (alias:
             const Icon = h.same_account ? ComputerRounded : DnsRounded
             return (
               <ButtonBase key={h.alias} onClick={() => onPick(h.alias)} sx={(th) => ({
-                display: 'flex', flexDirection: 'column', px: 1.6, pt: 2.4, pb: 2, borderRadius: 3, border: '1.5px solid', borderColor: 'divider', bgcolor: th.palette.mode === 'dark' ? '#282a36' : '#ffffff', transition: 'border-color .15s, background-color .15s',
-                '&:hover, &:focus-visible': { borderColor: 'primary.main', bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.14 : 0.05) },
+                display: 'flex', flexDirection: 'column', px: 1.6, pt: 2.4, pb: 2, borderRadius: 3.5, border: '1px solid', borderColor: 'divider', bgcolor: th.palette.mode === 'dark' ? '#282a36' : '#ffffff', transition: 'border-color .15s, background-color .15s, transform .15s',
+                '&:hover, &:focus-visible': { borderColor: 'primary.main', bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.14 : 0.05), transform: 'translateY(-1px)' },
               })}>
                 <Box sx={(th) => ({ width: 48, height: 48, borderRadius: '50%', mb: 1.2, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(th.palette.primary.main, 0.12) })}>{h.os ? <OsIcon os={h.os} size={24} /> : <Icon sx={{ fontSize: 24 }} />}</Box>
                 <Typography noWrap sx={{ fontSize: 14.5, fontWeight: 700, maxWidth: '100%' }}>{h.remark || h.alias}</Typography>
@@ -80,8 +80,8 @@ export function FirstHost({ onPick }: { onPick: (w: 'ssh' | 'device') => void })
       <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 240px))', gap: 2 }}>
         {WAYS.map(({ way, icon: Icon, title, sub }) => (
           <ButtonBase key={way} onClick={() => onPick(way)} sx={(th) => ({
-            display: 'flex', flexDirection: 'column', px: 2, pt: 3.4, pb: 3, borderRadius: 3, border: '1.5px solid', borderColor: 'divider', bgcolor: th.palette.mode === 'dark' ? '#282a36' : '#ffffff', transition: 'border-color .15s, background-color .15s',
-            '&:hover, &:focus-visible': { borderColor: 'primary.main', bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.14 : 0.05) },
+            display: 'flex', flexDirection: 'column', px: 2, pt: 3.4, pb: 3, borderRadius: 3.5, border: '1px solid', borderColor: 'divider', bgcolor: th.palette.mode === 'dark' ? '#282a36' : '#ffffff', transition: 'border-color .15s, background-color .15s, transform .15s',
+            '&:hover, &:focus-visible': { borderColor: 'primary.main', bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.14 : 0.05), transform: 'translateY(-1px)' },
           })}>
             <Box sx={(th) => ({ width: 64, height: 64, borderRadius: '50%', mb: 1.8, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(th.palette.primary.main, 0.12) })}><Icon sx={{ fontSize: 30 }} /></Box>
             <Typography sx={{ fontSize: 16.5, fontWeight: 700 }}>{title}</Typography>

@@ -1,4 +1,5 @@
 import AddRounded from '@mui/icons-material/AddRounded'
+import AutoAwesomeOutlined from '@mui/icons-material/AutoAwesomeOutlined'
 import BugReportOutlined from '@mui/icons-material/BugReportOutlined'
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import ContrastRounded from '@mui/icons-material/ContrastRounded'
@@ -261,7 +262,7 @@ function LogItem() {
   )
 }
 
-export default function SettingsPage({ pref, setPref }: { pref: 'light' | 'dark' | 'system'; setPref: (m: 'light' | 'dark' | 'system') => void; version: string }) {
+export default function SettingsPage({ pref, setPref, isMac = false, macStyle = 'glass', setMacStyle }: { pref: 'light' | 'dark' | 'system'; setPref: (m: 'light' | 'dark' | 'system') => void; version: string; isMac?: boolean; macStyle?: 'glass' | 'classic'; setMacStyle?: (s: 'glass' | 'classic') => void }) {
   const [autoSt, setAutoSt] = useState<{ enabled: boolean; supported: boolean }>({ enabled: false, supported: true })
   const [autoBusy, setAutoBusy] = useState(false)
   const [autoErr, setAutoErr] = useState('')
@@ -282,6 +283,11 @@ export default function SettingsPage({ pref, setPref }: { pref: 'light' | 'dark'
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, minWidth: 0 }}>
           <Box sx={group}>
             <Item icon={<ContrastRounded />} label="界面主题"><Segment value={pref === 'dark' ? 1 : pref === 'system' ? 2 : 0} options={['浅色', '深色', '系统']} onChange={(i) => setPref(i === 1 ? 'dark' : i === 2 ? 'system' : 'light')} /></Item>
+            {isMac && setMacStyle && (
+              <Item icon={<AutoAwesomeOutlined />} label="窗口风格">
+                <Segment value={macStyle === 'classic' ? 1 : 0} options={['液态玻璃', '经典']} onChange={(i) => setMacStyle(i === 1 ? 'classic' : 'glass')} />
+              </Item>
+            )}
             <Item icon={<PowerSettingsNewRounded />} label="开机自启" sub={autoErr} bad>
               <Switch checked={autoSt.enabled} disabled={autoBusy || !autoSt.supported} slotProps={{ input: { 'aria-label': '开机自启' } }} onChange={toggleAutostart} />
             </Item>

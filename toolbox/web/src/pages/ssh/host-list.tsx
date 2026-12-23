@@ -21,8 +21,8 @@ import type { Desktop } from './use-desktop'
 
 const RELAY = 'code.zuicat.cn'          // 码境公网中转。同账号设备连上的是它才算慢；借内网里的主机转的不算
 
-export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, manage: m, onChoose, onEdit, onAdd, onCollapse }: {
-  hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: ReturnType<typeof useGpu>['samples']; active: boolean; preview: boolean; desk: Desktop; manage: HostManage
+export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active, preview, desk, manage: m, onChoose, onEdit, onAdd, onCollapse }: {
+  macGlass?: boolean; hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: ReturnType<typeof useGpu>['samples']; active: boolean; preview: boolean; desk: Desktop; manage: HostManage
   onChoose: (alias: string) => void; onEdit: (h: Host) => void; onAdd: () => void; onCollapse: () => void
 }) {
   const { deskPopWins, deskSessions, deskReconn } = desk
@@ -79,17 +79,17 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
                 </Tooltip>
               </Box>
             </Reveal>
-            <Box ref={list} sx={{ flex: 1, minHeight: 60, overflow: 'hidden auto', ml: -0.25, mr: -0.5, scrollbarGutter: 'stable',      // 细滚动条一直占着右边那条空白：主机多了出滚动条时，卡片不变窄
+            <Box ref={list} className={macGlass ? 'lg-sidebar-scroll' : undefined} sx={{ flex: 1, minHeight: 60, overflow: 'hidden auto', ml: macGlass ? 0 : -0.25, mr: macGlass ? -0.4 : -0.5, pr: macGlass ? 0.4 : 0, scrollbarGutter: 'stable',      // 细滚动条一直占着右边那条空白：主机多了出滚动条时，卡片不变窄
               '&::-webkit-scrollbar': { width: 6 }, '&::-webkit-scrollbar-thumb': { borderWidth: '0 1px' } }}>
               {hosts.map((h, i) => {
                 return (
                   <Fragment key={h.alias}>
                   {(i === 0 || !!hosts[i - 1].same_account !== !!h.same_account) && (
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1, pt: i ? 0.9 : 0, pb: 0.6, color: 'text.secondary', '& svg': { fontSize: 14 } }}>
-                      {h.same_account ? <PersonRounded /> : <DnsOutlined />}<Typography noWrap sx={{ fontSize: 12, fontWeight: 600, lineHeight: '16px' }}>{h.same_account ? '同账号设备' : hosts[0].same_account ? '添加的主机' : '主机'}</Typography>
+                      {h.same_account ? <PersonRounded /> : <DnsOutlined />}<Typography noWrap sx={{ fontSize: macGlass ? 11.5 : 12, fontWeight: 600, lineHeight: '16px', letterSpacing: macGlass ? '0.02em' : undefined }}>{h.same_account ? '同账号设备' : hosts[0].same_account ? '添加的主机' : '主机'}</Typography>
                     </Box>
                   )}
-                  <HostCard h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={multiMode ? multiSel.includes(h.alias) : sel === h.alias} multi={multiMode} active={active} preview={preview} act={act}
+                  <HostCard macGlass={macGlass} h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={multiMode ? multiSel.includes(h.alias) : sel === h.alias} multi={multiMode} active={active} preview={preview} act={act}
                     live={!!(deskPopWins[h.alias] || deskSessions[h.alias])} again={!!deskReconn[h.alias]?.active} still={!!(deskSessions[sel] && desk.deskView[sel])} />
                   </Fragment>
                 )
@@ -98,11 +98,17 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
           </>
   )
   return (
-    <Box sx={{ flex: 1, minHeight: 0, pt: 0.9, display: 'flex', flexDirection: 'column' }}>
-      {slot && createPortal(<>
-        <Tooltip title="添加主机"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
-        <PanelToggleButton open onClick={onCollapse} label="主机列表" />
-      </>, slot)}
+    <Box sx={{ flex: 1, minHeight: 0, pt: macGlass ? 0.4 : 0.9, display: 'flex', flexDirection: 'column' }}>
+      {slot && createPortal(
+        macGlass ? (
+          <Box className="lg-pill-group lg-pill-group-compact">
+            <Tooltip title="添加主机"><IconButton className="lg-pill-btn" size="small" aria-label="添加主机" onClick={onAdd}><AddRounded sx={{ fontSize: 17 }} /></IconButton></Tooltip>
+            <PanelToggleButton className="lg-pill-btn" open onClick={onCollapse} label="主机列表" />
+          </Box>
+        ) : <>
+          <Tooltip title="添加主机"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
+          <PanelToggleButton open onClick={onCollapse} label="主机列表" />
+        </>, slot)}
       {body}
     </Box>
   )
@@ -110,13 +116,15 @@ export function HostList({ hosts, sel, chk, gpuSamples, active, preview, desk, m
 
 type Act = { m: HostManage; onChoose: (alias: string) => void; onEdit: (h: Host) => void; onOpen: (alias: string) => void }
 // 一张主机卡片。单独 memo：来一台的显卡数据只重画那一张，不然每次都要重算十几张，正在放的动画会顿（act 是 ref，引用不变）
-const HostCard = memo(function HostCard({ h, c, sample, on, multi, active, preview, live, again, still, act }: {
-  h: Host; c?: Chk; sample?: Sample; on: boolean; multi: boolean; active: boolean; preview: boolean; live: boolean; again: boolean; still: boolean; act: RefObject<Act>
+const HostCard = memo(function HostCard({ macGlass, h, c, sample, on, multi, active, preview, live, again, still, act }: {
+  macGlass?: boolean; h: Host; c?: Chk; sample?: Sample; on: boolean; multi: boolean; active: boolean; preview: boolean; live: boolean; again: boolean; still: boolean; act: RefObject<Act>
 }) {
   const titleText = h.remark || h.alias
   const slow = c?.st === 'ok' && c.addr?.host === RELAY && !!h.auto
   return (
     <Box
+      className={macGlass ? 'lg-host-card' : undefined}
+      data-selected={on ? '1' : '0'}
       data-flip={h.alias}
       onClick={() => (multi ? act.current.m.toggleMulti(h.alias) : act.current.onChoose(h.alias))}
       onDoubleClick={() => { if (!multi) act.current.onOpen(h.alias) }}
@@ -125,8 +133,8 @@ const HostCard = memo(function HostCard({ h, c, sample, on, multi, active, previ
         e.stopPropagation()
         act.current.m.openMenu(h, e.clientX, e.clientY)
       }}
-      sx={{      // Clash Verge 节点卡片：白底圆角、没有描边；选中=淡蓝底 + 左边 3px 蓝条；悬停变灰
-            position: 'relative', py: 1, pl: 0.9, pr: 0.8, mb: 0.8, ml: 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: on ? 'primary.main' : 'transparent',
+      sx={{      // Clash Verge 节点卡片：白底圆角、没有描边；选中=淡蓝底 + 左边 3px 蓝条；悬停变灰（macOS Liquid Glass 由 .lg-host-card 接管）
+            position: 'relative', py: 1, pl: macGlass ? 1.1 : 0.9, pr: 0.8, mb: 0.8, ml: macGlass ? 0 : 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: on ? 'primary.main' : 'transparent',
             bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return on ? alpha(th.palette.primary.main, d ? 0.16 : 0.12) : d ? '#242630' : '#ffffff' },
             transition: 'background-color .15s',
             '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return on ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#2e303d' : '#eeeeee' } },

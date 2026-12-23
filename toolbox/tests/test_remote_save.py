@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from sftpstub import Remote
-from majing.core import sshhosts
+from majing.core import sshfs, sshhosts
 
 OLD, NEW = "x = 1\n" * 20000, "y = 22\n" * 20000
 
@@ -22,6 +22,9 @@ class SaveTest(unittest.TestCase):
             p = mock.patch.object(sshhosts, name, val)
             p.start()
             self.addCleanup(p.stop)
+        p = mock.patch.object(sshfs, "_agent", lambda a: (None, None))          # 这里只测 SFTP 那条路
+        p.start()
+        self.addCleanup(p.stop)
         self.home = home.name
         self.put(OLD)
 
@@ -160,6 +163,14 @@ class SaveTest(unittest.TestCase):
     def test_tmp_hidden_in_listing(self):
         self.put("x", ".a.py.mj-0011aabb.tmp")
         self.assertEqual([e["name"] for e in sshhosts.fs_list("h", "/")["entries"]], ["a.py"])
+
+    def test_big_listing(self):
+        for i in range(230):                                     # 服务器一次只给一批，连着发几个“继续读”不能漏、不能重
+            self.put("x", "f%03d.txt" % i)
+        self.assertEqual([e["name"] for e in sshhosts.fs_list("h", "/")["entries"]], ["a.py"] + ["f%03d.txt" % i for i in range(230)])
+
+    def test_missing_dir(self):
+        self.assertFalse(sshhosts.fs_list("h", "/没有")["ok"])
 
 
 if __name__ == "__main__":

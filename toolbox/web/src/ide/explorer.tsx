@@ -14,7 +14,7 @@ import { getSetting, putSetting, useEvent } from '../hooks'
 import FileIcon, { FolderGlyph } from './file-icon'
 import FolderPicker from './folder-picker'
 import { NewFileIcon, NewFolderIcon } from './action-icons'
-import { dropCached } from './file-cache'
+import { dropCached, readAhead } from './file-cache'
 import { WS } from './workspace'
 
 type Ent = { name: string; dir: boolean; size: number; mtime: number }
@@ -24,6 +24,20 @@ const parentOf = (p: string) => { const s = p.replace(/\/+$/, ''); const i = s.l
 const baseOf = (p: string) => p.replace(/\/+$/, '').split('/').pop() || '/'
 const ARC = /\.(zip|jar|tar|tgz|tbz2|txz|tar\.(gz|bz2|xz|zst|lz)|7z|rar|gz|bz2|xz)$/i
 const groupByDir = (items: Item[]) => { const m = new Map<string, string[]>(); items.forEach((i) => { const d = parentOf(i.path); m.set(d, [...(m.get(d) || []), i.name]) }); return m }
+
+const sameList = (a: Ent[] | undefined, b: Ent[]) => !!a && a.length === b.length && a.every((x, i) => x.name === b[i].name && x.dir === b[i].dir && x.size === b[i].size && x.mtime === b[i].mtime)
+// 上次看到的根目录和它下面一层，存在本机：下次打开先显示出来，连上后再换成最新的
+type Snap = { root: string; dirs: Record<string, Ent[]> }
+const snapKey = (alias: string, folder: string) => `ide.tree.${alias}|${folder}`
+function readSnap(alias: string, folder: string): Snap | null {
+  try { const s = JSON.parse(localStorage.getItem(snapKey(alias, folder)) || 'null'); return s?.root && s.dirs?.[s.root] ? s : null } catch { return null }
+}
+function saveSnap(alias: string, folder: string, root: string, all: Record<string, Ent[]>) {
+  const dirs: Record<string, Ent[]> = {}
+  let n = 0
+  for (const p of [root, ...(all[root] || []).filter((e) => e.dir).map((e) => join(root, e.name))]) { const l = all[p]; if (!l) continue; n += l.length; if (n > 3000) break; dirs[p] = l }
+  try { if (dirs[root]) localStorage.setItem(snapKey(alias, folder), JSON.stringify({ root, dirs })) } catch { /* 存满了：下次照常等服务器 */ }
+}
 
 type Edit = null | { kind: 'file' | 'dir' | 'rename'; dir: string; old?: string; isDir?: boolean; text: string; err?: string }      // 树里正在行内输入名字的那一行
 type Undo = { label: string; run: () => Promise<any>; refresh: string[] }
@@ -65,11 +79,18 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   })
 
   const stamp = useRef<Record<string, number>>({})                               // 每个文件夹上次读到内容的时间（预加载/缓存新不新）
+  const deep = useRef(false)                     // 服务器上的小助手在用：每次读文件夹都会顺带送来下一层，不用自己再预读
+  useEvent('fs:sub', (d: any) => {
+    if (d?.alias !== alias || !d.dirs) return
+    const now = Date.now()
+    for (const p of Object.keys(d.dirs)) stamp.current[p] = now
+    setDirs((m) => { const ch = Object.entries(d.dirs as Record<string, Ent[]>).filter(([p, l]) => !sameList(m[p], l)); return ch.length ? { ...m, ...Object.fromEntries(ch) } : m })
+  })
   const loadEx = async (p: string, silentErr = false, quiet = false) => {
     const t = quiet ? 0 : setTimeout(() => setBusy((b) => new Set(b).add(p)), 500)           // 很快就读完的不显示转圈；等了半秒还没好才出现；quiet = 后台悄悄读，永远不转圈
     let r: any
     try {
-      r = await api.ssh_ls(alias, p)
+      r = await api.ssh_ls(alias, p, true)
     } catch (e: any) {
       r = { ok: false, error: String(e?.message || e || '读取失败') }              // 后端抛异常也要往下走，不能让进度条卡住
     } finally {
@@ -82,7 +103,8 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
       return { ok: false as const, r }
     }
     if (!quiet) { setErr(''); setSftpProg(null) }
-    stamp.current[r.path] = Date.now(); setDirs((d) => ({ ...d, [r.path]: r.entries }))
+    if (r.deep) deep.current = true
+    stamp.current[r.path] = Date.now(); setDirs((d) => (sameList(d[r.path], r.entries) ? d : { ...d, [r.path]: r.entries }))
     return { ok: true as const, path: r.path as string, r }
   }
   const load = async (p: string) => {
@@ -93,6 +115,10 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     const seq = ++runSeq.current
     setInitBusy(true); setErr(''); setSftpProg(null)
     const saved = getSetting('ide.folder.' + alias, startFolder ?? '') as string
+    const snap = readSnap(alias, saved)
+    let shown = ''                                // 先显示的是上次的哪个根目录
+    if (snap) { shown = snap.root; setDirs(snap.dirs); setRoot(shown); setOpen(new Set([shown])) }
+    const opened = (p: string) => { if (p !== shown) { setRoot(p); setOpen(new Set([p])) } setInitBusy(false) }          // 根目录没变就别动，用户可能已经点开了几个文件夹
     defaultRoot.current = !saved; switched.current = false
     let lastErr = ''
     const t0 = Date.now()
@@ -109,12 +135,12 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
       if (!aliveRef.current || seq !== runSeq.current) return              // 期间改了密码/地址，已经重新开始连了
       if (trySaved && !trySaved.ok && trySaved.r?.stop) { lastErr = trySaved.r.error; break }      // 密码不对、被对方挡住：再试只会让对方挡得更久
       if (trySaved?.ok) {
-        setRoot(trySaved.path); setOpen(new Set([trySaved.path])); setInitBusy(false); return
+        opened(trySaved.path); return
       }
       // 仅当 saved 不存在/无权限时立刻退回主目录；若因连接或 SFTP 尚未就绪，走静默等待重试
       if (trySaved && !trySaved.r?.nosftp && !trySaved.r?.conn) {
         const home = await loadEx('', true)
-        if (home.ok) { setRoot(home.path); setOpen(new Set([home.path])); setInitBusy(false); return }
+        if (home.ok) { opened(home.path); return }
         lastErr = home.r?.error || '读取失败'
         if (!home.r?.nosftp && !home.r?.conn) break
         continue
@@ -123,7 +149,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
         const home = await loadEx('', true)
         if (!aliveRef.current || seq !== runSeq.current) return
         if (!home.ok && home.r?.stop) { lastErr = home.r.error; break }
-        if (home.ok) { setRoot(home.path); setOpen(new Set([home.path])); setInitBusy(false); return }
+        if (home.ok) { opened(home.path); return }
         lastErr = home.r?.error || '读取失败'
         if (!home.r?.nosftp && !home.r?.conn) break
       } else {
@@ -132,6 +158,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     }
     if (!aliveRef.current || seq !== runSeq.current) return
     setInitBusy(false); setSftpProg(null)
+    if (shown) { setRoot(''); setDirs({}); setOpen(new Set()) }
     if (lastErr) { setErr(lastErr); onResult?.(false, true, lastErr) }
   }
   useEffect(() => {
@@ -173,10 +200,25 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
 
   const toggle = async (p: string) => {
     if (open.has(p)) { setOpen((o) => { const n = new Set(o); n.delete(p); return n }); return }
+    setOpen((o) => new Set(o).add(p))                       // 马上展开，内容到了再填进去
     if (!dirsRef.current[p]) await load(p)
-    else if (Date.now() - (stamp.current[p] || 0) > 20000) loadEx(p, true, true)      // 预加载过的：直接用缓存展开；缓存超过 20 秒才在后台悄悄刷新一次（不显示加载标）
-    setOpen((o) => new Set(o).add(p))
+    else if (Date.now() - (stamp.current[p] || 0) > (deep.current ? 1500 : 20000)) loadEx(p, true, true)      // 已经读好的直接用，后台悄悄核对一次（不显示加载标）
+    else if (deep.current) loadEx(p, true, true)             // 刚送来的：内容不用核对，但要它的下一层
   }
+  // 鼠标停在一行上：没读过的文件夹、没读过的小文件提前读回来，点下去就在手边了
+  const restT = useRef(0)
+  const rest = (path: string, ent: Ent) => {
+    window.clearTimeout(restT.current)
+    if (dragging.current) return
+    restT.current = window.setTimeout(() => { if (!ent.dir) readAhead(alias, path, ent.size); else if (!dirsRef.current[path] && !preSeen.current.has(path)) { preSeen.current.add(path); void loadEx(path, true, true) } }, 50)
+  }
+  useEffect(() => () => window.clearTimeout(restT.current), [])
+  // 根目录和下一层存一份在本机，下次打开先显示
+  useEffect(() => {
+    if (!root || initBusy) return
+    const t = window.setTimeout(() => saveSnap(alias, getSetting('ide.folder.' + alias, startFolder ?? '') as string, root, dirsRef.current), 1500)
+    return () => window.clearTimeout(t)
+  }, [dirs, root, initBusy])
   const refresh = (p: string) => load(p)
 
   // ---- 预加载一层：展开着的文件夹里，下一层的子文件夹提前在后台读好，点开时不用再等。
@@ -187,7 +229,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
   const SKIP_PRE = /^(node_modules|\.git|__pycache__|\.cache|\.venv|venv|\.npm|\.conda|site-packages)$/
   useEffect(() => { preSeen.current = new Set(); preQueue.current = [] }, [alias, root])
   useEffect(() => {
-    if (!root) return
+    if (!root || initBusy || deep.current) return
     for (const p of open) {
       for (const e of dirs[p] || []) {
         if (!e.dir || SKIP_PRE.test(e.name)) continue
@@ -207,7 +249,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
       }
     }
     pump()
-  }, [dirs, open, root, alias])
+  }, [dirs, open, root, alias, initBusy])
 
   // ---- 传输事件（复制到 Windows 剪贴板 / 下载）
   useEvent('ssh:progress', (d: any) => { if (mine.current) { progAt.current = Date.now(); setProg({ sent: d.sent || 0, total: d.total || 0, file: d.file || '' }) } })
@@ -562,7 +604,7 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
           </Box>
         )}
         {view.map((v, vi) => 'edit' in v ? editRow(v.depth, edit?.kind === 'dir', 'edit' + vi) : (edit?.kind === 'rename' && edit.dir === parentOf(v.path) && edit.old === v.ent.name) ? editRow(v.depth, v.ent.dir, v.path) : (({ path, ent, depth }) => (
-          <Box key={path} data-exrow={path} data-dir={ent.dir ? '1' : '0'} onClick={(e) => clickRow(e, path, ent)} onMouseDown={(e) => startDrag(e, path, ent)}
+          <Box key={path} data-exrow={path} data-dir={ent.dir ? '1' : '0'} onClick={(e) => clickRow(e, path, ent)} onMouseEnter={() => rest(path, ent)} onMouseLeave={() => window.clearTimeout(restT.current)} onMouseDown={(e) => startDrag(e, path, ent)}
             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); box.current?.focus(); if (!sel.has(path)) { setSel(new Set([path])); anchor.current = path } setMenu({ x: e.clientX, y: e.clientY }) }}
             sx={{ display: 'flex', alignItems: 'center', height: 24, mx: 0.5, borderRadius: '5px', pl: `${4 + depth * 11}px`, pr: 0.8, cursor: 'pointer', userSelect: 'none', fontSize: 12.5, transition: 'background-color .1s', bgcolor: sel.has(path) ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'transparent', outline: dropOn && ent.dir && dropOn === path ? '1px solid' : 'none', ...(dropOn && ent.dir && dropOn === path ? { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.16) } : {}), outlineColor: 'primary.main', outlineOffset: -1, '&:hover': { bgcolor: sel.has(path) ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'action.hover' },
               opacity: ghost?.paths.has(path) || (CLIP?.cut && CLIP.alias === alias && CLIP.items.some((i) => i.path === path)) ? 0.5 : 1 }}>

@@ -2,14 +2,14 @@
 """Windows / macOS / Android 三端 SSH 设备免口令全自动云同步。
 
 设计要点：
-· 登录码境账号即自动启用同步，无需同步口令、无需手动点同步按钮。
+· 登录工具箱账号即自动启用同步，无需同步口令、无需手动点同步按钮。
 · 服务端端点：https://www.zuicat.cn/toolbox/api/vault?ns=hosts（与旧版口令库彻底隔离）。
 · 每账号由服务端主密钥派生独立 32 字节 AES-256-GCM 同步密钥（HTTPS + Bearer token 鉴权下发），
   云端落盘始终为 AES-256-GCM 密文（BLOB_AAD=b"majing-sync-blob-v1"），与 Android 端字节级兼容。
 · Schema "majing-hosts-v1"：同步主机列表、多 IP 池、跳板机（拓扑排序写入）、主机密码、共享设备及删除墓碑。
 · **私钥不上传也不接收**：每台设备用自己的密钥，拿到同步来的密码后由工具箱自己连上去配（api._auto_setup_key）。
   同步绝不读写本机的密钥文件；云端快照里的 ssh_key 字段留空，只为旧版和安卓端能照常解析。
-· 自动触发：应用启动、码境账号登录、本地增删改主机/共享设备（防抖），
+· 自动触发：应用启动、工具箱账号登录、本地增删改主机/共享设备（防抖），
   以及每 45 秒静默轮询（通过 rev + 内容哈希跳过无效 PUT，远端有变更实时推送 hosts:synced 刷新界面）。
 """
 import base64
@@ -286,7 +286,7 @@ def _canonical_hash(snap):
 def _req(method, body=None, token=None):
     tok = token or account.token()
     if not tok:
-        raise HostSyncError("还没有登录码境账号。")
+        raise HostSyncError("还没有登录。")
     r = None
     for attempt in range(4):
         try:
@@ -309,7 +309,7 @@ def _req(method, body=None, token=None):
     except ValueError:
         j = None
     if r.status_code == 401:
-        raise HostSyncError("码境账号登录已失效，请重新登录。")
+        raise HostSyncError("登录已失效，请重新登录。")
     if not isinstance(j, dict):
         raise HostSyncError("同步服务不可用（%d）。" % r.status_code)
     if r.status_code == 409:
@@ -544,7 +544,7 @@ def _sync_once():
             exists = bool(remote.get("exists"))
             rev = int(remote.get("rev") or 0) if exists else 0
 
-            # 切换码境账号时重置本地同步游标（保留本地主机，自动合并到新账号）
+            # 切换工具箱账号时重置本地同步游标（保留本地主机，自动合并到新账号）
             if st.get("user") and user and st.get("user") != user:
                 st = {}
 
@@ -750,14 +750,14 @@ def enable(password="", confirm=None):
     r = monitor._run_once()
     if r and r.get("ok"):
         return {"ok": True, "count": r.get("count", 0), "message": "已开启自动同步（共 %d 台主机）" % r.get("count", 0)}
-    raise HostSyncError((r or {}).get("error") or "请先登录码境账号。")
+    raise HostSyncError((r or {}).get("error") or "请先登录。")
 
 
 def sync_now():
     r = monitor._run_once(wait=True)
     if r and r.get("ok"):
         return {"ok": True, "count": r.get("count", 0), "last_ok": r.get("last_ok", 0), "message": "同步完成（共 %d 台主机）" % r.get("count", 0)}
-    raise HostSyncError((r or {}).get("error") or "请先登录码境账号。")
+    raise HostSyncError((r or {}).get("error") or "请先登录。")
 
 
 def disable():

@@ -327,7 +327,7 @@ def cmd_key(ctx, a):
 
 # ---------------------------------------------------------------- coderland -ssh <设备码>（连接共享设备）
 def _ensure_coderland_login(ctx, timeout=300, no_browser=False):
-    """主控连接共享设备前校验码境账号登录；未登录时在交互终端里提示并 3 秒后自动跳浏览器授权。"""
+    """主控连接共享设备前校验工具箱账号登录；未登录时在交互终端里提示并 3 秒后自动跳浏览器授权。"""
     from majing import APP_VERSION
     from majing.core import account
     tok = account.token()
@@ -335,13 +335,13 @@ def _ensure_coderland_login(ctx, timeout=300, no_browser=False):
     if st.get("bound") and not st.get("offline"):
         return st
     if st.get("bound") and st.get("offline"):
-        raise CliError("E_NETWORK", "暂时连不上码境服务器，无法验证登录状态。", "检查网络后重试。")
+        raise CliError("E_NETWORK", "暂时连不上账号服务器，无法验证登录状态。", "检查网络后重试。")
     expired = bool(st.get("expired"))
     interactive = (not ctx.json) and bool(sys.stdin and sys.stdin.isatty())
     if not interactive:
-        raise CliError("E_NOT_BOUND", "码境账号登录已过期。" if expired else "连别人的电脑要先登录码境账号。",
-                       "先运行 coderland account login 登录码境账号。")
-    tip = "码境账号登录已过期，3 秒后自动打开浏览器重新登录…（按 Ctrl+C 取消）" if expired else "未登录码境账号，3 秒后自动打开浏览器前往登录…（按 Ctrl+C 取消）"
+        raise CliError("E_NOT_BOUND", "登录已过期。" if expired else "连别人的电脑要先登录。",
+                       "先运行 coderland account login 登录。")
+    tip = "登录已过期，3 秒后自动打开浏览器重新登录…（按 Ctrl+C 取消）" if expired else "还没登录，3 秒后自动打开浏览器前往登录…（按 Ctrl+C 取消）"
     print(tip, file=sys.stderr, flush=True)
     time.sleep(3)
     r = account.start(APP_VERSION)
@@ -373,7 +373,7 @@ def cmd_share_ssh(ctx, a):
     from majing.core import sharetunnel, sshhosts
     code = (a.code or "").strip()
     if not code or not sharetunnel.NAME_RE.match(code):
-        raise CliError("E_USAGE", "用户 ID 或用户名“%s”格式不对。" % code, "请直接输入对方的用户 ID 或码境用户名，例如：coderland -ssh 482910374")
+        raise CliError("E_USAGE", "用户 ID 或用户名“%s”格式不对。" % code, "请直接输入对方的用户 ID 或用户名，例如：coderland -ssh 482910374")
 
     _ensure_coderland_login(ctx, timeout=a.login_timeout, no_browser=a.no_browser)
 
@@ -413,7 +413,7 @@ def cmd_share_ssh(ctx, a):
     if not r.get("ok"):
         err = r.get("error") or "连接失败。"
         if r.get("need_login"):
-            raise CliError("E_NOT_BOUND", err, "运行 coderland account login 重新登录码境账号。")
+            raise CliError("E_NOT_BOUND", err, "运行 coderland account login 重新登录。")
         ecode = "E_AUTH" if ("拒绝" in err or "认证" in err or "授权" in err or "密码" in err) else "E_USAGE" if ("占用" in err or "格式" in err or "别名" in err) else "E_CONNECT"
         raise CliError(ecode, err, "确认对方点了「开始共享」（一小时有效）、在弹窗里点击「允许」，且码境设备 ID / 用户名正确。")
 
@@ -539,7 +539,7 @@ def register(sub, parent, Fmt):
 
     sp = sub.add_parser("ssh", help="连接共享设备（支持简写：coderland -ssh <用户ID或用户名>）", formatter_class=Fmt, parents=[parent],
                         description="连接对方用码境工具箱「共享本机 SSH」开放的设备（无需密码）。\n"
-                                    "  · 主控必须登录码境账号：未登录时会提示并在 3 秒后自动打开浏览器登录；\n"
+                                    "  · 主控必须登录工具箱账号：未登录时会提示并在 3 秒后自动打开浏览器登录；\n"
                                     "  · 首次连接时会在对方电脑弹窗显示你的用户名和头像，对方点击「允许」后放行，本次共享期间不再需要重复授权；\n"
                                     "  · 连接成功后自动保存为你填的主机备注（别名），并自动配置免密密钥（同步到 ~/.ssh/config），\n"
                                     "    之后可直接 `ssh <备注>`、`coderland exec <备注> -- ...`，或让 Claude 直接操作。\n"
@@ -547,7 +547,7 @@ def register(sub, parent, Fmt):
                         epilog="示例：\n  coderland -ssh 482910374\n  coderland -ssh zuicat --alias bro2\n"
                                "  coderland -ssh 482910374 --shell\n"
                                "--json 输出：{\"ok\":true,\"alias\":\"bro2\",\"code\":\"482910374\",\"account\":\"...\",\"key_ok\":true,\"host\":{...}}\n")
-    sp.add_argument("code", help="对方的用户 ID（设置页可见，如 482910374）或码境用户名")
+    sp.add_argument("code", help="对方的用户 ID（设置页可见，如 482910374）或用户名")
     sp.add_argument("-a", "--alias", help="主机备注/别名（如 bro2，用于 ssh bro2；留空交互输入）")
     sp.add_argument("-p", "--password", default="", help="可选：对方设置的无人值守密码（免弹窗直接连接）")
     sp.add_argument("--desktop", action="store_true", help="连接完成后直接打开内置远程桌面")

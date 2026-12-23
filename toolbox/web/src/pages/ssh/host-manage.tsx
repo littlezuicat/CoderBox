@@ -7,7 +7,7 @@ import ChecklistRounded from '@mui/icons-material/ChecklistRounded'
 import VerticalAlignTopRounded from '@mui/icons-material/VerticalAlignTopRounded'
 import { Alert, Box, Button, Chip, Divider, ListItemIcon, ListItemText, Menu, MenuItem, TextField } from '@mui/material'
 import { useState } from 'react'
-import { api } from '../../bridge'
+import { api, emitLocal } from '../../bridge'
 import { AskDialog } from '../../components/common'
 import { PopOut } from '../../components/motion'
 import { Reveal } from '../../components/reveal'
@@ -199,7 +199,7 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
         </Reveal>
         <Reveal show={!!shareHostDlg?.err}>
           <Alert severity="error" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}
-            action={shareHostDlg?.needLogin ? <Button size="small" color="inherit" onClick={() => { void api.account_login() }}>去登录</Button> : undefined}>
+            action={shareHostDlg?.needLogin ? <Button size="small" color="inherit" onClick={() => emitLocal('ui:open', 'login')}>登录</Button> : undefined}>
             {shareHostDlg?.err}
           </Alert>
         </Reveal>

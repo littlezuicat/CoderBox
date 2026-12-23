@@ -165,14 +165,14 @@ def connect_share(code, alias="", password="", on_step=None):
     if not _ALIAS.match(alias):
         return {"ok": False, "error": "主机备注（别名）只能用字母、数字、点、横线和下划线（最长 64 位），方便直接 ssh <备注>。"}
 
-    # 1) 强制校验主控码境账号登录
+    # 1) 强制校验主控工具箱账号登录
     if not account.token():
-        return {"ok": False, "need_login": True, "error": "连别人的电脑要先登录码境账号。"}
+        return {"ok": False, "need_login": True, "error": "连别人的电脑要先登录。"}
     st = account.status(APP_VERSION)
     if not st.get("bound"):
-        return {"ok": False, "need_login": True, "error": "码境账号登录已失效，请重新登录。"}
+        return {"ok": False, "need_login": True, "error": "登录已失效，请重新登录。"}
     if st.get("offline"):
-        return {"ok": False, "error": "暂时连不上码境服务器，无法确认账号登录状态，请检查网络。"}
+        return {"ok": False, "error": "暂时连不上账号服务器，无法确认账号登录状态，请检查网络。"}
 
     host, port = sharetunnel.CFG["host"], int(sharetunnel.CFG["port"])
     existing = find_share_host(code)
@@ -245,7 +245,7 @@ def connect_share(code, alias="", password="", on_step=None):
         except Exception as e:                                   # noqa: BLE001
             return {"ok": False, "error": "保存主机配置失败：%s" % e}
 
-        # 4) 自动配置免密密钥（绑定公钥到主控码境账号 + 写入被控端 authorized_keys + 写 IdentityFile）
+        # 4) 自动配置免密密钥（绑定公钥到主控工具箱账号 + 写入被控端 authorized_keys + 写 IdentityFile）
         if on_step:
             on_step("key")
         kr = setup_key_for(alias, on_step=on_step)

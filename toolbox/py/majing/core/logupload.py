@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""把本机日志打包上传到码境服务器（设置 → 日志 → 上传日志），用来排查“等一会儿/重启就好了”这类说不清的问题。
+"""把本机日志打包上传到服务器（设置 → 日志 → 上传日志），用来排查“等一会儿/重启就好了”这类说不清的问题。
 只在用户点按钮时上传，不会在后台偷偷发。流程：取最近的日志（最多约 2MB 文本）→ 再打码一遍 → 加一个说明头 → gzip → base64 →
-POST /api/toolbox/log（需要登录码境账号；服务器侧接口见 deploy/account-api/patch_logs.py）。
+POST /log（账号服务，要登录；服务器侧见 deploy/account/account_server.py）。
 日志里可能有主机地址、用户名、本机路径；密码/令牌/私钥内容不会写进日志，这里还会按关键字再抹一遍。"""
 import base64
 import glob
@@ -82,7 +82,7 @@ def upload(app_version, note=""):
     except OSError as e:
         return {"ok": False, "error": "读日志失败：%s" % e}
     payload = {"version": app_version, "level": mlog.current_level(), "chars": chars, "note": head[:300], "log_gz_b64": base64.b64encode(gz).decode("ascii")}
-    r = account._call("POST", "/api/toolbox/log", app_version, payload, timeout=60)
+    r = account._call("POST", "/log", app_version, payload, timeout=60)
     if r.get("ok"):
         log.info("日志已上传：%d 字符，压缩后 %d 字节，编号 %s", chars, len(gz), r.get("id"))
         return {"ok": True, "id": r.get("id", ""), "chars": chars}
@@ -90,7 +90,7 @@ def upload(app_version, note=""):
     err = r.get("error") or "上传失败。"
     if code == "unsupported":
         err = "服务器还没开通日志接收功能。"
-    elif code == "unbound":
-        err = "请先在设置里登录码境账号，再上传日志。"
+    elif code in ("unbound", "expired"):
+        err = "请先登录，再上传日志。"
     log.warning("日志上传失败：%s %s", code, err)
     return {"ok": False, "error": err, "code": code}

@@ -3,7 +3,7 @@
 
 OVERVIEW = """coderland —— 码境工具箱的命令行（给 Agent 和习惯终端的人用）。
 
-和工具箱界面用同一套后端、同一份数据：主机列表（~/.ssh/config）、SSH 连接逻辑（IP 池、跳板、通用密钥）、日志、码境账号都是共享的，
+和工具箱界面用同一套后端、同一份数据：主机列表（~/.ssh/config）、SSH 连接逻辑（IP 池、跳板、通用密钥）、日志、工具箱账号都是共享的，
 所以在界面里加的主机，命令行里马上能用；反过来也一样。
 
 命令一览（每个命令都能加 --help 看参数和示例）：
@@ -19,7 +19,7 @@ OVERVIEW = """coderland —— 码境工具箱的命令行（给 Agent 和习惯
          ffmpeg  转换组件的安装
          security 设备安全：出口 IP 质量、DNS 泄露、Claude 可用性
   系统   doctor  自检（遇到问题先跑它）
-         account 码境账号登录 / 状态
+         account 工具箱账号登录 / 状态
          log     日志：path tail level upload
          feedback 报错反馈：把日志和说明上传给开发者
          settings update self version

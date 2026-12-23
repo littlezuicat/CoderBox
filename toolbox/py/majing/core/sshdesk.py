@@ -461,7 +461,7 @@ def _write_remote_win_incoming(c, my_ident, chain):
 
 
 def _local_caller_identity():
-    """读取本机主控的码境账号用户名与头像（缓存 5 分钟，未登录回退本机系统用户名），供被控端右下角控制悬浮栏展示。"""
+    """读取本机主控的工具箱账号用户名与头像（缓存 5 分钟，未登录回退本机系统用户名），供被控端右下角控制悬浮栏展示。"""
     now = time.time()
     if now - _CALLER_ID_CACHE["ts"] < 300.0 and _CALLER_ID_CACHE["name"]:
         return _CALLER_ID_CACHE["name"], _CALLER_ID_CACHE["avatar"]

@@ -8,7 +8,7 @@ import ComputerRounded from '@mui/icons-material/ComputerRounded'
 import DnsRounded from '@mui/icons-material/DnsRounded'
 import { alpha, Alert, Box, Button, ButtonBase, Divider, Fade, IconButton, InputAdornment, MenuItem, TextField, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../../bridge'
+import { api, emitLocal } from '../../bridge'
 import { Switch } from '../../components/base-switch'
 import { AskDialog, HostDialogLayout, InfoTip, rounded } from '../../components/common'
 import { useFlip } from '../../components/glide'
@@ -192,7 +192,7 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
     const r = await api.ssh_connect_share(shareCode, f.alias.trim())
     setBusy(''); setShareStep('')
     if (!r?.ok) {
-      if (r?.need_login) { setNeedLogin(true); setErr(r.error || '连别人的电脑要先登录码境账号。'); return }
+      if (r?.need_login) { setNeedLogin(true); setErr(r.error || '连别人的电脑要先登录。'); return }
       setErr(r?.error || '连接失败')
       return
     }
@@ -201,21 +201,16 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
   }
   const connectShareRef = useRef(connectShare); connectShareRef.current = connectShare
   const loginBusyRef = useRef(loginBusy); loginBusyRef.current = loginBusy
+  useEvent('login:closed', () => setLoginBusy(false))
   useEvent('account:event', (r: any) => {
-    if (!open || !loginBusyRef.current) return
+    if (!open || !loginBusyRef.current || r?.state !== 'ok' || !r.status?.bound) return
     setLoginBusy(false)
     if (r?.state === 'ok') {
       setNeedLogin(false); setErr(''); setRes(null)
       if (shareCode) connectShareRef.current()
-    } else if (r?.state && r.state !== 'pending') {
-      setErr(r.error || '码境账号授权未完成，请重试。')
     }
   })
-  const startLogin = async () => {
-    setLoginBusy(true); setErr('')
-    const r = await api.account_login()
-    if (!r?.ok) { setLoginBusy(false); setErr(r?.error || '发起码境账号登录失败。') }
-  }
+  const startLogin = () => { setLoginBusy(true); emitLocal('ui:open', 'login') }
 
   // 添加主机的主按钮：先连接，连上了才保存；连不上留在这里显示原因（想存个暂时不在线的主机，点“仍然保存”）
   const connectSave = async () => {
@@ -225,7 +220,7 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
     const r = await api.ssh_test(payload())
     if (!r.ok) {
       setBusy('')
-      if (r.need_login) { setNeedLogin(true); setErr(r.error || '连别人的电脑要先登录码境账号。'); return }
+      if (r.need_login) { setNeedLogin(true); setErr(r.error || '连别人的电脑要先登录。'); return }
       const rows: any[] = r.rows || []
       setRes({ ok: false, rows, text: rows.length > 1 ? '所有地址都没连上，看每一行右边的原因。' : r.error })
       return
@@ -247,7 +242,7 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
   }
   const del = async () => { setDelAsk(false); await api.ssh_delete(host!.alias); onSaved({ ...host!, alias: '' }, '已删除。'); onClose() }
   const [delAsk, setDelAsk] = useState(false)
-  const [delSync, setDelSync] = useState(true)                // 登录了码境账号 = 删除会经云同步传到所有同账号设备
+  const [delSync, setDelSync] = useState(true)                // 登录了工具箱账号 = 删除会经云同步传到所有同账号设备
   const askDel = () => { setDelSync(true); setDelAsk(true); api.account_status().then((s: any) => setDelSync(!!s?.bound)).catch(() => {}) }
 
   const paperRef = useMorph(way)
@@ -349,10 +344,10 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
           <Reveal show={needLogin}>
             <Alert severity="warning" sx={{ borderRadius: 2, mb: 1 }} action={
               <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
-                {loginBusy ? '等待授权…' : '去登录'}
+                登录
               </Button>
             }>
-              {loginBusy ? '请在浏览器里完成码境账号授权…' : (err || '连别人的电脑要先登录码境账号。')}
+              {err || '连别人的电脑要先登录。'}
             </Alert>
           </Reveal>
           <Reveal show={!needLogin && !!err}><Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert></Reveal>

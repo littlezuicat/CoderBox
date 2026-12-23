@@ -202,6 +202,15 @@ if __name__ == "__main__":
 })()
 
 const mockRev = (t: string) => `${t.length}:${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}`
+// 工具箱账号：登录前是随机名，登录后是演示账号
+S.nick = '快乐的土豆'
+let A: any = { username: 'demo', name: '演示用户', bio: '', pw: true, links: { phone: '138****0000', coderland: 'demo' } }
+const maskTo = (k: string, t: string) => (k === 'phone' ? `${t.slice(0, 3)}****${t.slice(-4)}` : t.replace(/^(..).*(@.*)$/, '$1****$2'))
+const acctStatus = () => (S.acct ? { bound: true, name: A.name, username: A.username, avatar: '' } : { bound: false, name: S.nick })
+const acctView = () => ({ ok: true, ...acctStatus(), bio: A.bio, has_password: A.pw, need_old: A.pw, links: A.links, username_wait: 0 })
+const tellAcct = () => emitLocal('account:event', { state: 'ok', status: acctStatus(), skipped: [] })
+const enter = (a: any) => { if (a) A = { bio: '', ...a }; S.acct = true; tellAcct(); return { ok: true, status: acctStatus() } }
+
 export const mock: any = {
   autostart_get: () => ({ enabled: !!S.autostart, supported: true, exe: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox\\ClaudeToolbox.exe' }),
   autostart_set: (on: boolean) => { S.autostart = !!on; return { ok: true, enabled: !!S.autostart, supported: true } },
@@ -555,7 +564,7 @@ export const mock: any = {
   },
   share_kick: () => true,
   ssh_connect_share: async (code: string, alias = '', _pw = '') => {
-    if (!S.acct) return { ok: false, need_login: true, error: '连别人的电脑要先登录码境账号。' }
+    if (!S.acct) return { ok: false, need_login: true, error: '连别人的电脑要先登录。' }
     emitLocal('ssh:sharestep', { step: 'approve' }); await sleep(600)
     if (_pw === '000000') return { ok: false, error: '密码不对，还能再试 4 次' }      // 看密码错的样子
     if (/reject/.test(location.search) && !_pw) { await sleep(6000); return { ok: false, error: '对方拒绝了连接申请' } }      // 看等待/被拒绝的样子
@@ -612,15 +621,28 @@ export const mock: any = {
   set_titlebar: () => true,
   win_dim: () => true,
   win_splash: () => true,
-  account_status: () => (S.acct ? { bound: true, name: '演示用户', username: 'demo', avatar: '' } : { bound: false }),
-  account_login: () => { setTimeout(() => { S.acct = true; emitLocal('account:event', { state: 'ok', status: { bound: true, name: '演示用户', username: 'demo', avatar: '' } }) }, 4000); return { ok: true, user_code: 'K7XM-4P9Q', url: 'https://code.zuicat.cn/toolbox-auth.html?code=K7XM-4P9Q' } },
-  account_cancel: () => true,
-  account_detail: () => ({ ok: true, username: 'demo', name: '演示用户', avatar: '', bio: '', email: S.mail ? 'de****mo@example.com' : '', has_email: !!S.mail, email_verified: !!S.mailOk }),
-  account_set_username: async (n: string) => ({ ok: true, username: n }),
-  account_set_bio: async (b: string) => ({ ok: true, bio: b }),
-  account_avatar_pick: async () => ({ ok: true }),
-  account_email_send: async () => { S.mail = true; return { ok: true, expires_in: 300 } },
-  account_email_verify: async (c: string) => (c === '123456' ? (S.mailOk = true, { ok: true }) : { ok: false, error: '验证码错误，还可尝试 4 次。' }),
-  account_unbind: () => { S.acct = false; return { ok: true } },
+  account_status: () => acctStatus(),
+  account_providers: () => ({ ok: true, phone: true, email: true, coderland: true, github: true, google: true }),
+  account_register: async (u: string, p: string) => (/^[A-Za-z][\w.-]{2,31}$/.test(u.trim()) ? enter({ username: u.trim(), name: S.nick, pw: !!p, links: {} }) : { ok: false, error: '用户名要 3–32 位，字母开头，只能用字母、数字、点、横线和下划线。' }),
+  account_signin: async (_u: string, p: string) => { await sleep(400); return p === 'wrong' ? { ok: false, error: '账号或密码不对。' } : enter(null) },
+  account_code_send: async (_k: string, _t: string) => { await sleep(500); return { ok: true, expires_in: 300, resend_in: 60 } },
+  account_code_signin: async (k: string, t: string, c: string) => { await sleep(400); return c === '123456' ? enter({ username: 'mjk7x9p2q', name: S.nick, pw: false, links: { [k]: maskTo(k, t) } }) : { ok: false, error: '验证码不对，还能试 4 次。' } },
+  account_web: async (p: string, bind?: boolean) => {
+    S.webJob = window.setTimeout(() => {
+      if (bind) { A.links = { ...A.links, [p]: 'demo' }; tellAcct() } else enter(null)
+    }, 4000)
+    return { ok: true, user_code: p === 'coderland' ? 'K7XM-4P9Q' : '', url: 'https://example.com' }
+  },
+  account_cancel: () => { window.clearTimeout(S.webJob); return true },
+  account_detail: async () => { await sleep(250); return acctView() },
+  account_nickname: async (n?: string) => { S.nick = n || ['快乐的土豆', '机灵的水獭', '贪睡的橘猫', '爱笑的汤圆'].filter((x) => x !== S.nick)[Math.floor(Math.random() * 3)]; tellAcct(); return { ok: true } },
+  account_set_name: async (n: string) => { A.name = n.trim(); tellAcct(); return acctView() },
+  account_set_username: async (n: string) => { A.username = n.trim(); tellAcct(); return acctView() },
+  account_set_bio: async (b: string) => { A.bio = b.trim(); return acctView() },
+  account_set_password: async (old: string, _p: string) => { if (A.pw && old === 'wrong') return { ok: false, error: '旧密码不对。' }; A.pw = true; return acctView() },
+  account_link: async (k: string, t: string, c: string) => { await sleep(300); if (c !== '123456') return { ok: false, error: '验证码不对，还能试 4 次。' }; A.links = { ...A.links, [k]: maskTo(k, t) }; return acctView() },
+  account_unlink: async (k: string) => { const { [k]: _, ...rest } = A.links; if (!A.pw && !Object.keys(rest).length) return { ok: false, error: '这是唯一的登录方式，先设个密码再解绑。' }; A.links = rest; return acctView() },
+  account_avatar_pick: async () => acctView(),
+  account_unbind: () => { S.acct = false; tellAcct(); return { ok: true } },
 }
 setTimeout(() => emitLocal('remote:event', remoteState), 500)

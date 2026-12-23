@@ -26,7 +26,7 @@ import { useDesktop } from './ssh/use-desktop'
 import { useCheckLoop, useHostCheck } from './ssh/use-host-check'
 
 const RAIL_W = 56                      // 主机列表收起后的窄边
-const MAC_RAIL_W = 68                  // macOS 悬浮窄轨总占位宽（含 10px 左外距）
+const MAC_RAIL_W = 58                  // macOS 通透窄轨宽（紧贴窗口左沿，无外框边距）
 
 // 一台主机的工作区（文件树、编辑器、终端）。单独 memo：别的主机来了显卡数据、主机列表变了，都不用重算它
 const Workspace = memo(function Workspace({ alias, active, connected, dark, info, preview, initialFile, result }: { alias: string; active: boolean; connected: boolean; dark: boolean; info: SysInfo | null; preview: boolean; initialFile?: string; result: RefObject<PaneResult> }) {
@@ -104,10 +104,10 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
   const [hostListOpen, setHostListOpen] = useState(true)      // 左边主机列表收起/展开：每次启动都展开，收起只在本次运行内有效
   const toggleHostList = () => setHostListOpen((o) => !o)
   // 主机列表左右拖着改宽度（和文件栏一样：太窄先卡住，再往左拽过阈值才收起；收起后按住往右拽能一路拉出来）
-  const HOST_MIN = macGlass ? 220 : 180                           // macOS 悬浮侧栏需容纳红绿灯安全区 + Logo + 胶囊控件
+  const HOST_MIN = macGlass ? 236 : 180                           // macOS 侧栏需容纳红绿灯 + Logo + 标准 34px 双按钮胶囊
   const [hostW, setHostW] = useState(() => {
     const saved = Number(getSetting('ide.hostlist_w2', 0))
-    return saved ? Math.max(saved, HOST_MIN) : (macGlass ? 236 : HOST_MIN)
+    return saved ? Math.max(saved, HOST_MIN) : (macGlass ? 248 : HOST_MIN)
   })
   useEffect(() => {
     setHostW((w) => Math.max(w, HOST_MIN))
@@ -178,10 +178,13 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
       {active && cur && <HostBar macGlass={macGlass} desk={desk} cur={cur} addr={addrOf(cur)} sysInfo={sysInfo} sample={gpuSamples[cur.alias]} dark={dark} checking={chk[cur.alias]?.st === 'checking'} vscBusy={!!vscBusy[cur.alias]}
         onVscode={() => void openVscode(cur.alias)} onMore={(x, y) => manage.openMenu(cur, x, y)} />}
       <Box className={macGlass ? 'lg-sidebar-shell' : undefined} sx={macGlass ? {
-        width: listW, flexShrink: 0, minHeight: 0, mt: '-52px', height: 'calc(100% + 52px)', overflow: 'visible',
+        width: listW, flexShrink: 0, minHeight: 0,
+        mt: hostListOpen ? '-52px' : 0,
+        height: hostListOpen ? 'calc(100% + 52px)' : '100%',
+        overflow: 'visible',
       } : { width: listW, flexShrink: 0, minHeight: 0, overflow: 'hidden', bgcolor: 'background.default' }}>
         <Box key={hostListOpen ? 'list' : 'rail'} className={macGlass ? 'mj-fade lg-sidebar-glass' : 'mj-fade'} sx={macGlass ? {
-          width: '100%', height: '100%', boxSizing: 'border-box', px: hostListOpen ? 0.75 : 0.5, pb: 0.75, pt: hostListOpen ? '42px' : 0.75, display: 'flex', flexDirection: 'column',
+          width: '100%', height: '100%', boxSizing: 'border-box', px: hostListOpen ? 1.25 : 0.75, pb: 1.25, pt: hostListOpen ? '52px' : 0.75, display: 'flex', flexDirection: 'column',
         } : { width: listW, height: '100%', boxSizing: 'border-box', p: 0.5, pt: 0, display: 'flex', flexDirection: 'column' }}>
           {hostListOpen
             ? <HostList macGlass={macGlass} hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} onCollapse={toggleHostList} />
@@ -190,7 +193,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
         </Box>
       </Box>
       <Box ref={right} sx={{ flex: 1, minWidth: 0, display: 'flex', position: 'relative', bgcolor: macGlass ? 'transparent' : 'background.paper' }}>
-      <Splitter dir="v" className={macGlass ? 'lg-splitter-gap' : undefined} onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
+      <Splitter dir="v" className={macGlass ? 'lg-splitter-pane' : undefined} onDragStart={() => setHostDragging(true)} onDragEnd={() => setHostDragging(false)} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
       <Box className={macGlass ? 'lg-content-frame' : undefined} sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
         {!cur ? (loaded && !hosts.length && !preview ? <FirstHost onPick={(way) => setDlg({ host: null, way })} />

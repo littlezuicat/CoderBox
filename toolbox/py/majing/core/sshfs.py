@@ -192,6 +192,8 @@ def _fs_op(alias, fn):
         return {"ok": False, "error": "没有权限。"}
     except FileNotFoundError:
         return {"ok": False, "error": "文件不存在（可能已被改动，刷新看看）。"}
+    except CantShow as e:
+        return {"ok": False, "error": str(e), "why": e.why}
     except Exception as e:
         return {"ok": False, "error": "操作失败：%s" % e}
 
@@ -540,10 +542,14 @@ def fs_extract(alias, parent, names, here=False):
             if not kind:
                 raise ValueError("不支持解压这种文件：%s（支持 zip / tar / tar.gz / tar.bz2 / tar.xz / 7z / rar / gz / bz2 / xz）" % n)
             arc = posixpath.join(parent, n)
-            dest = parent if here else _unique_remote(sftp, posixpath.join(parent, stem))
+            dest = parent if here else _unique_remote(sftp, posixpath.join(parent, stem), True)
             if not here:
                 sftp.mkdir(dest)
-            code, out, err = _run_long(c, "sh -c " + _q(_extract_script(kind, arc, dest, here)))
+            if detect_os(c) == "Windows":
+                cmd = _win_tar(parent, "-xkf" if here else "-xf", n, "-C", "./" + posixpath.relpath(dest, parent))
+            else:
+                cmd = "sh -c " + _q(_extract_script(kind, arc, dest, here))
+            code, out, err = _run_long(c, cmd)
             if code != 0:
                 if not here:
                     try:
@@ -562,6 +568,71 @@ def _q(s):
     return shlex.quote(s)
 
 
+def _win_tar(cwd, *args):
+    """Windows 主机没有 sh，用系统自带的 tar.exe（Win10 起都有，zip / tar / 7z 都认）。默认 shell 可能是 cmd 也可能是 PowerShell，编码后两边都能跑。"""
+    q = lambda s: "'" + s.replace("'", "''") + "'"               # noqa: E731
+    ps = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;Set-Location -LiteralPath %s;& \"$env:SystemRoot\\System32\\tar.exe\" %s;exit $LASTEXITCODE" % (
+        q(re.sub(r"^/([A-Za-z]:)$", r"\1/", cwd).lstrip("/") if re.match(r"^/[A-Za-z]:", cwd) else cwd), " ".join(q(a) for a in args))
+    return "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.b64encode(ps.encode("utf-16-le")).decode()
+
+
+# ---- 压缩包里有什么（只列目录，不解压）
+ARC_ITEMS = 3000
+
+
+def _zip_name(i):
+    """没打 UTF-8 标志的中文名：先按 UTF-8 认，不行按 GBK（和解压时一样）。"""
+    if i.flag_bits & 0x800:
+        return i.filename.removeprefix("./")
+    try:
+        raw = i.filename.encode("cp437")
+    except UnicodeEncodeError:
+        return i.filename
+    for e in ("utf-8", "gb18030"):
+        try:
+            return raw.decode(e).removeprefix("./")
+        except UnicodeDecodeError:
+            pass
+    return i.filename
+
+
+def _tar_rows(out):
+    """tar -tv 的输出 -> [[名字, 大小, 是不是文件夹]]。GNU 和 bsdtar 的列不一样，都从「日期 时间」后面取名字。"""
+    rows = []
+    for ln in out.splitlines():
+        m = re.match(r"^([-dlhcbps])\S*\s+.*?(\d+)\s+(?:\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?|[A-Z][a-z]{2}\s+\d+\s+[\d:]+) (.+)$", ln)
+        if m:
+            name = m.group(3).split(" -> ")[0] if m.group(1) == "l" else m.group(3)
+            rows.append([name[2:] if name.startswith("./") else name, int(m.group(2)), m.group(1) == "d"])
+    return [r for r in rows if r[0]]
+
+
+def fs_arc_list(alias, path):
+    """列出压缩包里的文件：zip 只读文件尾部的目录，多大都快；tar 要从头扫，最多扫 12 秒，扫到哪算哪。"""
+    kind = _arc_kind(posixpath.basename(path))[0]
+
+    def go(sftp, c):
+        size = sftp.stat(path).st_size or 0
+        if kind == "zip":
+            import zipfile
+            with sftp.open(path, "rb", 65536) as f:
+                try:
+                    with zipfile.ZipFile(f) as z:
+                        infos = z.infolist()
+                        rows = [[_zip_name(i), i.file_size, i.is_dir()] for i in infos[:ARC_ITEMS]]
+                        return {"items": rows, "count": sum(not i.is_dir() for i in infos), "total": sum(i.file_size for i in infos), "more": len(infos) > ARC_ITEMS, "size": size}
+                except zipfile.BadZipFile:
+                    raise CantShow("view", "压缩包不完整或已损坏") from None
+        if kind == "tar" and detect_os(c) != "Windows":
+            _, out, err = _run_long(c, "sh -c " + _q("export LC_ALL=C.UTF-8; timeout 12 tar -tvf %s --quoting-style=literal 2>/dev/null | head -n %d; echo MJEND" % (_q(path), ARC_ITEMS + 1)), 20, cap=4 << 20)
+            rows = _tar_rows(out)
+            if rows:
+                more = len(rows) > ARC_ITEMS
+                return {"items": rows[:ARC_ITEMS], "count": sum(not r[2] for r in rows), "total": sum(r[1] for r in rows), "more": more, "size": size}
+        raise CantShow("view", "看不了这种压缩包里的内容")
+    return _fs_op(alias, go)
+
+
 def fs_archive(alias, parent, names, kind="zip"):
     """把 parent 里的 names 压缩成一个包放在同一个文件夹里（重名自动加序号）。kind: zip | tgz。返回 created=[包路径]。"""
     def go(sftp, c):
@@ -571,7 +642,7 @@ def fs_archive(alias, parent, names, kind="zip"):
         if len(names) == 1:
             stem = names[0]
             base, ext = posixpath.splitext(stem)
-            if base and not stem.startswith(".") and 1 < len(ext) <= 6:
+            if base and not statmod.S_ISDIR(sftp.stat(posixpath.join(parent, stem)).st_mode or 0) and not stem.startswith(".") and 1 < len(ext) <= 6:
                 stem = base
         else:
             stem = posixpath.basename(parent.rstrip("/")) or "压缩包"
@@ -579,14 +650,17 @@ def fs_archive(alias, parent, names, kind="zip"):
         out = _unique_remote(sftp, posixpath.join(parent, stem + ext))
         rel = posixpath.basename(out)
         args = " ".join(_q(n) for n in names)
-        if kind == "zip":
+        win = detect_os(c) == "Windows"
+        if win:
+            cmd = _win_tar(parent, "-a", *(("--options", "hdrcharset=UTF-8") if kind == "zip" else ()), "-cf", rel, *("./" + n if n[0] in "-@" else n for n in names))      # 按后缀决定压成 zip 还是 tar.gz
+        elif kind == "zip":
             # 优先 python3：它给非 ASCII 文件名打 UTF-8 标志，Windows/macOS 打开中文名才不乱码；Info-ZIP 的 zip 在 POSIX 语言环境下不打标志（要加 -UN=UTF8）
             cmd = ("cd %s && if command -v python3 >/dev/null 2>&1; then python3 -c %s %s %s; "
                    "elif command -v zip >/dev/null 2>&1; then zip -UN=UTF8 -rq %s -- %s 2>/dev/null || zip -rq %s -- %s; "
-                   "else echo '服务器上没有 python3 或 zip，可以改选“压缩为 tar.gz”' >&2; exit 127; fi") % (_q(parent), _q(_PY_ZIP), _q(rel), args, _q(rel), args, _q(rel), args)
+                   "else echo '服务器上没有 python3 或 zip，没法压缩' >&2; exit 127; fi") % (_q(parent), _q(_PY_ZIP), _q(rel), args, _q(rel), args, _q(rel), args)
         else:
             cmd = "cd %s && tar -czf %s -- %s" % (_q(parent), _q(rel), args)
-        code, o, e = _run_long(c, "sh -c " + _q(cmd))
+        code, o, e = _run_long(c, cmd if win else "sh -c " + _q(cmd))
         if code != 0:
             try:
                 sftp.remove(out)                              # 清掉压到一半的半成品
@@ -621,6 +695,13 @@ def _decode_text(data):
 READ_CHUNK = 64 * 1024
 
 
+class CantShow(ValueError):
+    """不能当文本打开，但能下载。why：big 太大 / bin 不是文本。"""
+    def __init__(self, why, text):
+        super().__init__(text)
+        self.why = why
+
+
 def fs_read_text(alias, path, progress=None):
     """读远程文本文件。progress(已读字节, 总字节)：分块读取，每块回调一次，给编辑器画进度条。"""
     def go(sftp, c):
@@ -629,7 +710,7 @@ def fs_read_text(alias, path, progress=None):
         if statmod.S_ISDIR(st.st_mode or 0):
             raise ValueError("这是文件夹。")
         if size > EDIT_LIMIT:
-            raise ValueError("文件太大（%.1f MB），超过 %d MB 不在编辑器里打开。" % (size / 1048576, EDIT_LIMIT // 1048576))
+            raise CantShow("big", "文件有 %.1f MB，太大了，没法在编辑器里打开" % (size / 1048576))
         parts, got = [], 0
         if progress:
             progress(0, size)
@@ -647,7 +728,7 @@ def fs_read_text(alias, path, progress=None):
 
     def done(st, data):
         if b"\x00" in data[:8192]:
-            raise ValueError("看起来是二进制文件，不能当文本打开。")
+            raise CantShow("bin", "这种文件没法预览")
         text, enc = _decode_text(data)
         return {"text": text, "encoding": enc, "size": len(data), "mtime": st.st_mtime or 0, "rev": _rev(st, data)}
     try:
@@ -666,7 +747,7 @@ def fs_read_text(alias, path, progress=None):
         try:
             return {"ok": True, **done(st, r[1])}
         except ValueError as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": str(e), "why": getattr(e, "why", "")}
     r = _fs_op(alias, go)
     if not r["ok"] and r["error"].startswith("操作失败："):
         r["error"] = r["error"][len("操作失败："):]
@@ -902,7 +983,7 @@ def fs_stat(alias, path):
     return _fs_op(alias, go)
 
 
-def fs_read_bytes(alias, path, limit=None):
+def fs_read_bytes(alias, path, limit=None, png=None):
     """按原始字节读整个文件（base64），不做任何解码，编码交给编辑器去猜。并发预取，千兆内网能跑满。"""
     def go(sftp, c):
         st = sftp.stat(path)
@@ -911,7 +992,7 @@ def fs_read_bytes(alias, path, limit=None):
             raise ValueError("这是文件夹。")
         cap = min(int(limit), BYTES_LIMIT) if limit else BYTES_LIMIT           # 预览按类型给更小的上限（图片/PDF/表格），免得在界面里 base64 一个几百 MB 的文件
         if size > cap:
-            raise ValueError("文件太大（%.1f MB），超过 %d MB 不在编辑器里预览，请下载后查看。" % (size / 1048576, cap // 1048576))
+            raise CantShow("view", "文件有 %.1f MB，太大了，没法在这里预览" % (size / 1048576))
         parts = []
         with sftp.open(path, "rb") as f:
             if size:
@@ -922,8 +1003,31 @@ def fs_read_bytes(alias, path, limit=None):
                     break
                 parts.append(chunk)
         data = b"".join(parts)
-        return {"b64": base64.b64encode(data).decode("ascii"), "size": len(data), "mtime": st.st_mtime or 0}
+        return {"b64": base64.b64encode(png(data) if png else data).decode("ascii"), "size": len(data), "mtime": st.st_mtime or 0}
     return _fs_op(alias, go)
+
+
+def _to_png(data):
+    """浏览器不认的图片（tif、tga、ppm…）转成 PNG。16 位和浮点图按最小最大值拉到 0～255，不然一片黑或一片白。"""
+    import io
+    from PIL import Image
+    try:
+        im = Image.open(io.BytesIO(data))
+        im.load()
+        if im.mode[:1] in "IF":
+            lo, hi = im.getextrema()
+            im = im.convert("F").point(lambda v, k=255 / ((hi - lo) or 1), lo=lo: v * k - lo * k).convert("L")
+        elif im.mode not in ("1", "L", "LA", "P", "RGB", "RGBA"):
+            im = im.convert("RGB")
+    except Exception:                                            # noqa: BLE001
+        raise CantShow("view", "图片打不开，可能不完整或格式特殊") from None
+    o = io.BytesIO()
+    im.save(o, "PNG", compress_level=1)
+    return o.getvalue()
+
+
+def fs_read_image(alias, path, limit=None):
+    return fs_read_bytes(alias, path, limit, _to_png)
 
 
 def fs_write_bytes(alias, path, b64, create=True, overwrite=True):
@@ -1072,10 +1176,18 @@ def _remote_exists(sftp, p):
         return False
 
 
-def _unique_remote(sftp, p):
+def _unique_remote(sftp, p, isdir=None):
+    """重名就在名字后面加序号。文件夹的点不是扩展名（“数据 v1.5” → “数据 v1.5 (2)”），.tar.gz 这种双扩展名不拆开。"""
     if not _remote_exists(sftp, p):
         return p
-    base, ext = posixpath.splitext(p)
+    if isdir is None:
+        try:
+            isdir = statmod.S_ISDIR(sftp.stat(p).st_mode or 0)
+        except (IOError, AttributeError):
+            isdir = False
+    base, ext = (p, "") if isdir else posixpath.splitext(p)
+    if posixpath.splitext(base)[1].lower() == ".tar":
+        base, ext = base[:-4], base[-4:] + ext
     k = 2
     while _remote_exists(sftp, "%s (%d)%s" % (base, k, ext)):
         k += 1

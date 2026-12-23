@@ -1,4 +1,4 @@
-// 主机上的 Python 环境：顶栏「环境」弹窗和编辑器的解释器选择共用同一份数据、同一个选择
+// 主机上的 Python 环境：在编辑器右下角切换；终端、运行脚本、代码分析都按这个选择走
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import { Box, ButtonBase } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
@@ -8,7 +8,7 @@ import { notify } from '../components/notice'
 import { useEvent } from '../hooks'
 
 export type Env = { id: string; name: string; py: string; torch: string; exe: string }
-export type EnvInfo = { ok: boolean; error?: string; cur?: string; can?: boolean; envs?: Env[]; tools?: { id: string; name: string; on: boolean; ver: string }[] }
+export type EnvInfo = { ok: boolean; error?: string; cur?: string; can?: boolean; envs?: Env[] }
 const seen = new Map<string, EnvInfo>()                    // 上次读到的先显示，再后台刷新一遍
 const busy = new Map<string, Promise<void>>()
 const put = (alias: string, info: EnvInfo) => { seen.set(alias, info); emitLocal('env:info', { alias }) }
@@ -40,16 +40,16 @@ async function pick(alias: string, id: string) {
   put(alias, { ...old, cur: id })
   const r = await api.ssh_set_env(alias, id)
   if (!r.ok) { put(alias, { ...seen.get(alias)!, cur: old.cur }); notify(r.error || '没切换成功'); return }
-  emitLocal('env:changed', { alias })                      // 已经开着的终端还在旧环境里，运行脚本时不再复用
+  emitLocal('env:changed', { alias })                      // 已经开着的终端也换过去；正在跑程序的不动，运行脚本时不再复用它
 }
 
-/** 环境列表，点一下就选中。python = 只列有 Python 的 */
-export function EnvList({ alias, info, label, python, onPicked }: { alias: string; info: EnvInfo; label: string; python?: boolean; onPicked?: () => void }) {
+/** 环境列表，点一下就选中 */
+export function EnvList({ alias, info, onPicked }: { alias: string; info: EnvInfo; onPicked?: () => void }) {
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => { list.current?.querySelector('[aria-checked=true]')?.scrollIntoView({ block: 'nearest' }) }, [])
   return (
-    <Box ref={list} role="radiogroup" aria-label={label} sx={{ mt: 0.4, px: 0.75, maxHeight: 226, overflow: 'hidden auto' }}>
-      {(info.envs || []).filter((e) => !python || e.py || e.id === info.cur).map((e) => {
+    <Box ref={list} role="radiogroup" aria-label="环境" sx={{ px: 0.75, maxHeight: 286, overflow: 'hidden auto' }}>
+      {(info.envs || []).map((e) => {
         const on = e.id === info.cur
         return (
           <ButtonBase key={e.id} role="radio" aria-checked={on} disabled={!info.can && !on} title={e.exe || (e.id === 'system' ? undefined : e.id)} onClick={() => { void pick(alias, e.id); onPicked?.() }}

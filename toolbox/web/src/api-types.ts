@@ -129,6 +129,8 @@ export interface Api {
   share_respond(req_id: any, allow: any): Promise<any>
   /** 断开某个用户的全部连接并取消授权，下次他再连要重新点允许。 */
   share_revoke(uid: any): Promise<any>
+  /** 压缩包里有哪些文件：items 每项是 [名字, 大小, 是不是文件夹]。 */
+  ssh_arc_list(alias: any, path: any): Promise<any>
   /** 右键“压缩”：在服务器上把所选压成 zip 或 tar.gz。 */
   ssh_archive(alias: any, parent: any, names: any, kind?: string): Promise<any>
   ssh_cancel(): Promise<any>
@@ -149,7 +151,7 @@ export interface Api {
   ssh_download(alias: any, items: any): Promise<any>
   /** 把服务器上选中的文件从窗口里拖出去（拖到资源管理器/桌面）：虚拟文件，拖的时候不下载，放下的那一刻系统才来读，资源管理器自己出进度框。 */
   ssh_drag(alias: any, items: any): Promise<any>
-  /** 主机的环境：工具装没装、有哪些 conda 环境、新终端会进哪个。点开「环境」时读一次，只读。 */
+  /** 主机的环境：有哪些 conda 环境、现在用哪个。只读。 */
   ssh_env(alias: any): Promise<any>
   ssh_exe(): Promise<any>
   /** 右键“解压”：在服务器上解 zip/tar/7z/rar 等（默认解到同名新文件夹，不覆盖）。 */
@@ -176,6 +178,8 @@ export interface Api {
   ssh_read_bytes(alias: any, path: any, limit?: any): Promise<any>
   /** 编辑器打开远程文本文件：返回 text / encoding（utf-8、utf-8-sig、gb18030…）。 */
   ssh_read_file(alias: any, path: any): Promise<any>
+  /** 浏览器不认的图片（tif、tga、ppm…）：读回来转成 PNG 再给界面。 */
+  ssh_read_image(alias: any, path: any, limit?: any): Promise<any>
   ssh_rename(alias: any, parent: any, old: any, new_: any): Promise<any>
   ssh_restore(alias: any, pairs: any): Promise<any>
   ssh_rm(alias: any, parent: any, names: any): Promise<any>
@@ -186,7 +190,7 @@ export interface Api {
   ssh_save(h: any, old_alias?: any): Promise<any>
   ssh_search_files(alias: any, root: any): Promise<any>
   ssh_search_text(alias: any, root: any, pattern: any, regex?: boolean, case_?: boolean, word?: boolean, includes?: any, excludes?: any): Promise<any>
-  /** 以后新开的终端进哪个环境（只记在本机，不改服务器）。 */
+  /** 终端和运行脚本用哪个环境（只记在本机，不改服务器）。 */
   ssh_set_env(alias: any, env: any): Promise<any>
   /** 置顶或取消置顶主机，并同步到同账号其他设备。 */
   ssh_set_pinned(alias: any, pinned?: boolean): Promise<any>
@@ -207,6 +211,8 @@ export interface Api {
   /** 把输出文件从窗口里用鼠标拖出去（拖到资源管理器、桌面、聊天窗口都行）：在窗口线程上发起系统拖放，只允许复制。前端在鼠标按下并移动后调用。 */
   start_drag(paths: any): Promise<any>
   term_close(tid: any): Promise<any>
+  /** 换了环境，已经开着的终端也跟着换；只动停在提示符上的，返回换了哪些。 */
+  term_follow_env(alias: any, sure: any, ask: any): Promise<any>
   term_input(tid: any, data: any): Promise<any>
   term_open(alias: any, cols: any, rows: any): Promise<any>
   term_resize(tid: any, cols: any, rows: any): Promise<any>

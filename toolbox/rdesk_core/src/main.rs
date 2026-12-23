@@ -14,17 +14,19 @@ mod agent;
 mod brand_vec;
 mod h264sps;
 mod hud;
+mod link;
 
 use anyhow::{anyhow, bail, Context, Result};
 use base::protos::message::{
     message, misc, option_message, supported_decoding, video_frame, Chroma, Clipboard,
-    ClipboardFormat, CodecAbility, ControlKey, EncodedVideoFrames, Hash, ImageQuality, KeyEvent,
+    ClipboardFormat, ControlKey, EncodedVideoFrames, Hash, ImageQuality, KeyEvent,
     KeyboardMode, LoginRequest, Message, Misc, MouseEvent, MultiClipboards, OptionMessage,
     PublicKey, SupportedDecoding, SwitchDisplay, TestDelay,
 };
 use base64::Engine as _;
 use bytes::Bytes;
-use futures::{SinkExt, StreamExt};
+use futures::StreamExt;
+use link::{KeyGate, PageOut, RateCtl, RdOut, RdReader};
 use hbb_common::{
     compress::{compress, decompress},
     protobuf::{Enum, EnumOrUnknown, Message as ProtoMessage, MessageField},
@@ -53,9 +55,10 @@ use std::{
     env,
     io::{self, Write},
     net::SocketAddr,
+    sync::Arc,
     time::Duration,
 };
-use tokio::{net::TcpListener, time::timeout};
+use tokio::{net::TcpSocket, sync::Notify, time::timeout};
 
 const CONNECT_TIMEOUT_MS: u64 = 12_000;
 const READ_TIMEOUT_SECS: u64 = 15;
@@ -77,6 +80,10 @@ struct Config {
     fps: u32,
     /// 本机标识（设备 ID），放进中转请求里，中控据此“每人一条”
     who: String,
+    /// 不同步剪贴板：上次连接死在接收对方的大图片上，再同步一连上又会死
+    no_clip: bool,
+    /// 从多少码率开始（上次连这台稳定下来的值），0 = 直接用上限
+    start_kbps: u32,
 }
 
 fn parse_args() -> Result<Config> {
@@ -89,6 +96,8 @@ fn parse_args() -> Result<Config> {
     let mut max_kbps: u32 = 0;
     let mut fps: u32 = 0;
     let mut who = String::new();
+    let mut no_clip = false;
+    let mut start_kbps: u32 = 0;
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
@@ -123,6 +132,15 @@ fn parse_args() -> Result<Config> {
                 if i < args.len() {
                     password = args[i].clone();
                 }
+            }
+            "--start-kbps" => {
+                i += 1;
+                if i < args.len() {
+                    start_kbps = args[i].trim().parse().unwrap_or(0);
+                }
+            }
+            "--no-clip" => {
+                no_clip = true;
             }
             "--force-relay" => {
                 force_relay = true;
@@ -171,6 +189,8 @@ fn parse_args() -> Result<Config> {
         max_kbps,
         fps,
         who,
+        no_clip,
+        start_kbps,
     })
 }
 
@@ -629,7 +649,7 @@ fn build_login_request(cfg: &Config, hash: &Hash, is_lan: bool) -> Message {
         custom_fps: fps as i32,
         show_remote_cursor: option_message::BoolOption::Yes.into(),
         disable_audio: option_message::BoolOption::Yes.into(),
-        disable_clipboard: option_message::BoolOption::No.into(),
+        disable_clipboard: if cfg.no_clip { option_message::BoolOption::Yes } else { option_message::BoolOption::No }.into(),
         supported_decoding: MessageField::some(dec),
         ..Default::default()
     };
@@ -833,7 +853,7 @@ fn png_dims_from_ihdr(png_bytes: &[u8]) -> (i32, i32) {
     (0, 0)
 }
 
-fn cmd_to_rd_message(cmd: ClientCmd, peer_platform: &str, peer_multi_clip: bool) -> Message {
+fn cmd_to_rd_message(cmd: ClientCmd, clip_max: usize, peer_multi_clip: bool) -> Message {
     let mut msg = Message::new();
     match cmd {
         ClientCmd::Mouse {
@@ -908,48 +928,29 @@ fn cmd_to_rd_message(cmd: ClientCmd, peer_platform: &str, peer_multi_clip: bool)
                         // 将 PNG 解码为 RGBA（zstd 压缩）发送 ImageRgba：
                         // Windows arboard 从 ImageRgba 写 CF_DIBV5（兼容画图/Word/WPS/微信/QQ 等所有应用），
                         // macOS 写 public.tiff，Linux 写单份 image/png（避免双粘贴问题）。
-                        let decoded = decode_png_to_rgba(&raw);
-                        if let Some((rgba, dw, dh)) = decoded {
+                        // 只发这一份：以前对 Windows 还附带原始 PNG，数据翻倍，公网上要多卡好几秒。
+                        // 压完仍超过线路能接受的大小时，PNG 够小就改发 PNG。
+                        let mut clip = Clipboard {
+                            compress: false,
+                            format: ClipboardFormat::ImagePng.into(),
+                            ..Default::default()
+                        };
+                        (clip.width, clip.height) = if width > 0 && height > 0 { (width, height) } else { png_dims_from_ihdr(&raw) };
+                        if let Some((rgba, dw, dh)) = decode_png_to_rgba(&raw) {
+                            (clip.width, clip.height) = (dw, dh);
                             let c = compress(&rgba);
-                            let (content, is_comp) = if !c.is_empty() && c.len() < rgba.len() {
-                                (c, true)
-                            } else {
-                                (rgba, false)
-                            };
-                            mc.clipboards.push(Clipboard {
-                                compress: is_comp,
-                                content: content.into(),
-                                width: dw,
-                                height: dh,
-                                format: ClipboardFormat::ImageRgba.into(),
-                                ..Default::default()
-                            });
-                            // Windows 端同时附带原始 PNG（保留精确 PNG 字节），macOS/Linux 仅发 ImageRgba 防重复粘贴
-                            if peer_platform.eq_ignore_ascii_case("Windows") || peer_platform.is_empty() {
-                                mc.clipboards.push(Clipboard {
-                                    compress: false,
-                                    content: raw.into(),
-                                    width: dw,
-                                    height: dh,
-                                    format: ClipboardFormat::ImagePng.into(),
-                                    ..Default::default()
-                                });
+                            let is_comp = !c.is_empty() && c.len() < rgba.len();
+                            let c = if is_comp { c } else { rgba };
+                            if c.len() <= clip_max || raw.len() > clip_max {
+                                clip.compress = is_comp;
+                                clip.content = c.into();
+                                clip.format = ClipboardFormat::ImageRgba.into();
                             }
-                        } else {
-                            let (dw, dh) = if width > 0 && height > 0 {
-                                (width, height)
-                            } else {
-                                png_dims_from_ihdr(&raw)
-                            };
-                            mc.clipboards.push(Clipboard {
-                                compress: false,
-                                content: raw.into(),
-                                width: dw,
-                                height: dh,
-                                format: ClipboardFormat::ImagePng.into(),
-                                ..Default::default()
-                            });
                         }
+                        if clip.content.is_empty() {
+                            clip.content = raw.into();
+                        }
+                        mc.clipboards.push(clip);
                         msg.set_multi_clipboards(mc);
                     }
                 }
@@ -1031,7 +1032,7 @@ fn cmd_to_rd_message(cmd: ClientCmd, peer_platform: &str, peer_multi_clip: bool)
     msg
 }
 
-fn clipboard_to_ws_json(cbs: &[Clipboard]) -> Option<String> {
+fn clipboard_to_ws_json(cbs: &[Clipboard]) -> Option<serde_json::Value> {
     let mut best_text: Option<String> = None;
     let mut best_png: Option<(Vec<u8>, i32, i32)> = None;
     let mut best_rgba: Option<(Vec<u8>, i32, i32)> = None;
@@ -1067,7 +1068,7 @@ fn clipboard_to_ws_json(cbs: &[Clipboard]) -> Option<String> {
         }
     }
     if let Some(text) = best_text {
-        return Some(json!({"type": "clipboard", "kind": "text", "text": text}).to_string());
+        return Some(json!({"type": "clipboard", "kind": "text", "text": text}));
     }
     if let Some((png, width, height)) = best_png {
         let (w, h) = if width > 0 && height > 0 { (width, height) } else { png_dims_from_ihdr(&png) };
@@ -1078,7 +1079,7 @@ fn clipboard_to_ws_json(cbs: &[Clipboard]) -> Option<String> {
             "width": w,
             "height": h,
             "data_b64": b64,
-        }).to_string());
+        }));
     }
     if let Some((rgba, width, height)) = best_rgba {
         // 远端仅发 ImageRgba（如 Windows 截图）时先在 Rust 侧高速压成 PNG，避免十几 MB 原始 RGBA 经过 WebView2 IPC
@@ -1090,7 +1091,7 @@ fn clipboard_to_ws_json(cbs: &[Clipboard]) -> Option<String> {
                 "width": width,
                 "height": height,
                 "data_b64": b64,
-            }).to_string());
+            }));
         }
         let b64 = base64::engine::general_purpose::STANDARD.encode(&rgba);
         return Some(json!({
@@ -1099,7 +1100,7 @@ fn clipboard_to_ws_json(cbs: &[Clipboard]) -> Option<String> {
             "width": width,
             "height": height,
             "data_b64": b64,
-        }).to_string());
+        }));
     }
     None
 }
@@ -1122,7 +1123,20 @@ fn pack_video_frames(codec_id: u8, display: i32, frames: &EncodedVideoFrames) ->
 }
 
 async fn preconnect_rustdesk(cfg: Config) -> Result<(RdStream, &'static str, String, Vec<Bytes>)> {
-    let (mut rd, mode, peer_ip) = connect_rustdesk(&cfg).await?;
+    let mut tries = 0;
+    let (mut rd, mode, peer_ip) = loop {
+        let t = std::time::Instant::now();
+        match connect_rustdesk(&cfg).await {
+            Ok(x) => break x,
+            // 刚给代理加完绕过路由时，第一下常常立刻失败（网络不可达），隔一会儿就好
+            Err(e) if tries < 3 && t.elapsed() < Duration::from_secs(1) && e.chain().any(|c| c.is::<io::Error>()) => {
+                eprintln!("connect retry: {e:#}");
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    };
     let mut pending = Vec::new();
     // Eagerly read the first frame (usually Hash) and send LoginRequest immediately while WebView2 mounts & opens WS
     if let Ok(Some(Ok(bytes))) = timeout(Duration::from_secs(6), rd.next()).await {
@@ -1136,6 +1150,26 @@ async fn preconnect_rustdesk(cfg: Config) -> Result<(RdStream, &'static str, Str
         pending.push(Bytes::from(bytes));
     }
     Ok((rd, mode, peer_ip, pending))
+}
+
+/// 收到一半的消息超过这么大，就算“对方在传大内容”（公网关键帧一般 100～300 KB）
+const BULK_IN: usize = 700 * 1024;
+
+/// 有一条不小的消息正收到一半，多半就是要的那个关键帧
+fn receiving_big(rd: &RdReader) -> bool {
+    rd.partial().is_some_and(|(_, n, _)| n > 24 * 1024)
+}
+
+/// 断在对方的大图片上：告诉 Python，下次重连不同步剪贴板，否则对方一连上又重发一遍、再断一次
+fn note_bulk_dead(rd: &RdReader) {
+    if rd.partial().is_some_and(|(_, n, _)| n > BULK_IN) {
+        eprintln!("BULK_IN_DEAD");
+    }
+}
+
+async fn finish_page(page: &PageOut, task: tokio::task::JoinHandle<()>) {
+    page.end();
+    let _ = timeout(Duration::from_millis(1500), task).await;
 }
 
 async fn handle_ws_session(
@@ -1162,38 +1196,52 @@ async fn handle_ws_session(
     })
     .await?;
 
-    let (mut ws_tx, mut ws_rx) = ws.split();
-    let _ = ws_tx
-        .send(WsMsg::Text(
-            json!({"type": "status", "state": "connecting", "text": "正在建立 RustDesk 加密连接…"}).to_string().into(),
-        ))
-        .await;
+    let (ws_tx, mut ws_rx) = ws.split();
+    let gone = Arc::new(Notify::new());
+    let (mut page, page_task) = PageOut::start(ws_tx, Duration::from_millis(500), gone.clone());
+    page.text(json!({"type": "status", "state": "connecting", "text": "正在建立 RustDesk 加密连接…"}));
 
     let pre_res = match pre_task.await {
         Ok(r) => r,
         Err(e) => Err(anyhow!("预连接任务中断：{e}")),
     };
-    let (mut rd, mode, peer_ip, mut pending) = match pre_res {
+    let (rd, mode, peer_ip, mut pending) = match pre_res {
         Ok(x) => x,
         Err(e) => {
-            let _ = ws_tx
-                .send(WsMsg::Text(
-                    json!({"type": "error", "message": format!("连接远端失败：{e}")}).to_string().into(),
-                ))
-                .await;
+            page.text(json!({"type": "error", "message": format!("连接远端失败：{e}")}));
+            eprintln!("connect failed: {e:#}");
+            finish_page(&page, page_task).await;
             return Err(e);
         }
     };
 
-    let _ = ws_tx
-        .send(WsMsg::Text(
-            json!({"type": "status", "state": "authenticating", "mode": mode, "peer_ip": peer_ip, "text": "连接已建立，正在认证…"}).to_string().into(),
-        ))
-        .await;
+    page.text(json!({"type": "status", "state": "authenticating", "mode": mode, "peer_ip": peer_ip, "text": "连接已建立，正在认证…"}));
 
-    // Main bidirectional select loop between RustDesk stream and WebView2 WebSocket
-    let mut last_rd_rx = std::time::Instant::now();
-    let mut hb_tick = tokio::time::interval(Duration::from_secs(2));
+    // 主循环只收消息、往队列里放，从不等网络（为什么见 link.rs）
+    // MAJING_RD_MODE：测试用，直连本机假被控端时按公网的规矩走
+    let mode = match env::var("MAJING_RD_MODE").as_deref() {
+        Ok("p2p") => "p2p",
+        Ok("relay") => "relay",
+        _ => mode,
+    };
+    let lan = mode == "lan";
+    eprintln!("session start: mode={mode} peer={peer_ip} no_clip={}", cfg.no_clip);
+    if !lan {
+        page.set_max_age(Duration::from_millis(1500));
+    }
+    // 剪贴板大内容上限：再大就不同步并说明，否则发送期间键鼠要排在后面等
+    let clip_max: usize = match mode {
+        "lan" => 24 << 20,
+        "p2p" => 6 << 20,
+        _ => 3 << 19,
+    };
+    let dead = Arc::new(Notify::new());
+    let (mut rd, wr, enc) = link::split(rd)?;
+    let out = RdOut::start(wr, enc, Duration::from_millis(if lan { 150 } else { 1200 }), if lan { clip_max } else { 1 << 20 }, dead.clone());
+    let mut gate = KeyGate::new(Duration::from_millis(if lan { 1000 } else { 5000 }));
+    let mut login_at: Option<std::time::Instant> = None;
+    let mut net_state = String::new();
+    let mut hb_tick = tokio::time::interval(Duration::from_millis(700));
     hb_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // 每 0.3 秒给界面发一次本机时间：它和视频帧走同一条 WebSocket、按顺序到，界面据此算出自己积压了多久
     let mut lag_tick = tokio::time::interval(Duration::from_millis(300));
@@ -1202,29 +1250,36 @@ async fn handle_ws_session(
     let mut logged_in = false;
     let mut ping_inflight: Option<(i64, std::time::Instant)> = None;
     let mut peer_platform = String::new();
-    let (link_kbps, link_fps) = link_limits(&cfg, mode == "lan");
+    let (link_kbps, link_fps) = link_limits(&cfg, lan);
+    let mut rate = RateCtl::new(link_kbps, cfg.start_kbps, lan);
+    // 最近一秒多实际收到的速度：(时刻, 累计字节) 每 0.3 秒记一次
+    // 正在传（或刚传完）大图、大段文字：这时延迟高是它占的，不是画面堵了，不能拿来降码率
+    let mut bulk_at: Option<std::time::Instant> = None;
+    let mut rx_log: std::collections::VecDeque<(std::time::Instant, u64)> = Default::default();
     // 当前生效的帧率（界面解码跟不上时会临时调低）和远端屏幕尺寸，切屏/重发画质时沿用
     let mut cur_fps = link_fps;
     let (mut cur_w, mut cur_h) = (0i32, 0i32);
     let mut peer_multi_clip = true;
     loop {
         let bytes = if !pending.is_empty() {
-            last_rd_rx = std::time::Instant::now();
             pending.remove(0)
         } else {
             tokio::select! {
                 rd_item = rd.next() => {
                     let Some(res) = rd_item else {
-                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端已断开连接"}).to_string().into())).await;
+                        eprintln!("peer closed");
+                        note_bulk_dead(&rd);
+                        page.text(json!({"type":"closed","reason":"远端已断开连接"}));
                         break;
                     };
                     match res {
                         Ok(b) => {
-                            last_rd_rx = std::time::Instant::now();
                             Bytes::from(b)
                         }
                         Err(e) => {
-                            let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":format!("网络中断：{e}")}).to_string().into())).await;
+                            eprintln!("recv failed: {e}");
+                            note_bulk_dead(&rd);
+                            page.text(json!({"type":"error","message":format!("网络中断：{e}")}));
                             break;
                         }
                     }
@@ -1236,16 +1291,52 @@ async fn handle_ws_session(
                                 if let ClientCmd::Fps { fps } = cmd {
                                     cur_fps = if fps == 0 { link_fps } else { fps.clamp(5, link_fps.max(5)) };
                                     if cur_w > 0 && cur_h > 0 {
-                                        if rd.send(&quality_message(link_kbps, cur_fps, cur_w, cur_h)).await.is_err() {
-                                            break;
-                                        }
+                                        out.send(&quality_message(rate.kbps, cur_fps, cur_w, cur_h));
                                     }
                                     continue;
                                 }
-                                let msg = cmd_to_rd_message(cmd, &peer_platform, peer_multi_clip);
-                                if rd.send(&msg).await.is_err() {
-                                    let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端连接已中断"}).to_string().into())).await;
-                                    break;
+                                match &cmd {
+                                    ClientCmd::RefreshVideo => {
+                                        gate.want();
+                                        if gate.fire(receiving_big(&rd)) {
+                                            out.send(&cmd_to_rd_message(cmd, clip_max, peer_multi_clip));
+                                        }
+                                    }
+                                    ClientCmd::Mouse { mask, .. } => {
+                                        let (mv, menu) = (*mask == 0, *mask == (2 << 3 | 2));
+                                        out.input(&cmd_to_rd_message(cmd, clip_max, peer_multi_clip), mv, false, menu);
+                                    }
+                                    ClientCmd::Key { down, chr, control_key, modifiers, .. } => {
+                                        let has = |k: ControlKey| modifiers.contains(&k.value());
+                                        let paste = *down
+                                            && ((matches!(*chr, 86 | 118) && (has(ControlKey::Control) || has(ControlKey::Meta)))
+                                                || (*control_key == ControlKey::Insert.value() && has(ControlKey::Shift)));
+                                        out.input(&cmd_to_rd_message(cmd, clip_max, peer_multi_clip), false, paste, false);
+                                    }
+                                    ClientCmd::Clipboard { kind, text, .. } => {
+                                        if cfg.no_clip {
+                                            continue;
+                                        }
+                                        if kind != "image_png" && text.len() <= 64 * 1024 {
+                                            out.clip(None, true);
+                                            out.send(&cmd_to_rd_message(cmd, clip_max, peer_multi_clip));
+                                            continue;
+                                        }
+                                        // 图片和大段文字：后台压缩，等手停下来或真要粘贴时再发
+                                        let (p, multi) = (page.clone(), peer_multi_clip);
+                                        let job = tokio::task::spawn_blocking(move || {
+                                            let b = cmd_to_rd_message(cmd, clip_max, multi).write_to_bytes().ok()?;
+                                            if b.len() > clip_max + 4096 {
+                                                p.text(json!({"type":"notice","text":format!("复制的内容太大（{:.1} MB），公网下没有同步给对方", b.len() as f64 / 1048576.0)}));
+                                                return None;
+                                            }
+                                            Some(b)
+                                        });
+                                        // 公网刚连上时发来的是早先的剪贴板，多半用不上：等真的粘贴再传
+                                        let fresh = login_at.is_some_and(|t| t.elapsed() > Duration::from_secs(2));
+                                        out.clip(Some(job), lan || fresh);
+                                    }
+                                    _ => out.send(&cmd_to_rd_message(cmd, clip_max, peer_multi_clip)),
                                 }
                             }
                             continue;
@@ -1255,23 +1346,73 @@ async fn handle_ws_session(
                         _ => continue,
                     }
                 }
+                _ = gone.notified() => break,
+                _ = dead.notified() => {
+                    page.text(json!({"type":"closed","reason":"远端连接已中断"}));
+                    break;
+                }
+                _ = page.want_key.notified() => {
+                    gate.want();
+                    if gate.fire(receiving_big(&rd)) {
+                        out.send(&cmd_to_rd_message(ClientCmd::RefreshVideo, clip_max, peer_multi_clip));
+                    }
+                    continue;
+                }
                 _ = lag_tick.tick() => {
+                    rx_log.push_back((std::time::Instant::now(), rd.rx_bytes));
+                    if out.progress().is_some() || rd.partial().is_some_and(|(_, n, _)| n > BULK_IN) {
+                        bulk_at = Some(std::time::Instant::now());
+                    }
+                    if rx_log.len() > 5 {
+                        rx_log.pop_front();
+                    }
                     if logged_in {
                         let t = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|d| d.as_millis() as u64)
                             .unwrap_or(0);
-                        if ws_tx.send(WsMsg::Text(json!({"type":"tick","t":t}).to_string().into())).await.is_err() {
-                            break;
+                        page.latest("tick", json!({"type":"tick","t":t}));
+                        if gate.fire(receiving_big(&rd)) {
+                            out.send(&cmd_to_rd_message(ClientCmd::RefreshVideo, clip_max, peer_multi_clip));
+                        }
+                        // 线路状态：长时间没动静、正在传大内容，都让界面说一声，别让人以为死机了
+                        let now = if rd.last_rx.elapsed() >= Duration::from_millis(3200) {
+                            json!({"type":"net","state":"weak"})
+                        } else if let Some((have, need, _)) = rd.partial().filter(|(_, n, d)| *n > BULK_IN && d.as_millis() > 600) {
+                            json!({"type":"net","state":"recv","pct":have * 100 / need.max(1)})
+                        } else if let Some((sent, total)) = out.progress() {
+                            json!({"type":"net","state":"send","pct":sent * 100 / total.max(1)})
+                        } else {
+                            json!({"type":"net","state":"ok"})
+                        };
+                        let key = now.to_string();
+                        if key != net_state {
+                            if key.contains("weak") || net_state.contains("weak") {
+                                eprintln!("net: {key}");
+                            }
+                            net_state = key;
+                            page.latest("net", now);
                         }
                     }
                     continue;
                 }
                 _ = hb_tick.tick() => {
-                    let idle = last_rd_rx.elapsed();
-                    if idle >= Duration::from_secs(12) {
-                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端无响应，连接已中断"}).to_string().into())).await;
+                    let idle = rd.last_rx.elapsed();
+                    if idle >= Duration::from_secs(9) {
+                        eprintln!("no data for {} ms, closing", idle.as_millis());
+                        note_bulk_dead(&rd);
+                        page.text(json!({"type":"closed","reason":"远端无响应，连接已中断"}));
                         break;
+                    }
+                    // 上一次探测还没回来：不再叠加，把已经等的时间当延迟报给界面
+                    if let Some((_, sent)) = ping_inflight {
+                        let ms = sent.elapsed().as_millis() as u64;
+                        if ms < 6000 {
+                            if logged_in && ms > 1000 {
+                                page.latest("rtt", json!({"type":"rtt","ms":ms}));
+                            }
+                            continue;
+                        }
                     }
                     if logged_in || idle >= Duration::from_secs(4) {
                         hb_seq = hb_seq.wrapping_add(1);
@@ -1282,10 +1423,7 @@ async fn handle_ws_session(
                             ..Default::default()
                         });
                         ping_inflight = Some((hb_seq, std::time::Instant::now()));
-                        if rd.send(&ping).await.is_err() {
-                            let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":"远端连接已中断"}).to_string().into())).await;
-                            break;
-                        }
+                        out.send(&ping);
                     }
                     continue;
                 }
@@ -1295,15 +1433,12 @@ async fn handle_ws_session(
         match msg.union {
             Some(message::Union::Hash(h)) => {
                 let lr = build_login_request(&cfg, &h, mode == "lan");
-                if let Err(e) = rd.send(&lr).await {
-                    let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":format!("发送登录认证失败：{e}")}).to_string().into())).await;
-                    break;
-                }
+                out.send(&lr);
             }
             Some(message::Union::LoginResponse(lr)) => {
                 match lr.union {
                     Some(base::protos::message::login_response::Union::Error(err)) => {
-                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"error","message":err}).to_string().into())).await;
+                        page.text(json!({"type":"error","message":err}));
                         break;
                     }
                     Some(base::protos::message::login_response::Union::PeerInfo(pi)) => {
@@ -1331,19 +1466,20 @@ async fn handle_ws_session(
                             "current_display": pi.current_display,
                             "displays": displays,
                             "mode": mode,
+                            "no_clip": cfg.no_clip,
                             "peer_ip": peer_ip,
                         });
-                        if ws_tx.send(WsMsg::Text(payload.to_string().into())).await.is_err() {
-                            break;
-                        }
+                        page.text(payload);
                         logged_in = true;
+                        login_at = Some(std::time::Instant::now());
+                        eprintln!("logged in: {} {} {}x{}", pi.platform, pi.version, pi.displays.first().map_or(0, |d| d.width), pi.displays.first().map_or(0, |d| d.height));
                         // 按当前屏幕的真实分辨率重算码率上限
                         let cur = pi.displays.get(pi.current_display.max(0) as usize);
                         let (dw, dh) = cur.map(|d| (d.width, d.height)).unwrap_or((0, 0));
                         if dw > 0 && dh > 0 {
                             (cur_w, cur_h) = (dw, dh);
                         }
-                        let _ = rd.send(&quality_message(link_kbps, cur_fps, dw, dh)).await;
+                        out.send(&quality_message(rate.kbps, cur_fps, dw, dh));
                         // 建连后立即发一次延迟探测，避免等待首个心跳周期
                         hb_seq = hb_seq.wrapping_add(1);
                         let mut ping = Message::new();
@@ -1353,7 +1489,7 @@ async fn handle_ws_session(
                             ..Default::default()
                         });
                         ping_inflight = Some((hb_seq, std::time::Instant::now()));
-                        let _ = rd.send(&ping).await;
+                        out.send(&ping);
                     }
                     _ => {}
                 }
@@ -1390,14 +1526,12 @@ async fn handle_ws_session(
                     "mode": mode,
                     "peer_ip": peer_ip,
                 });
-                if ws_tx.send(WsMsg::Text(payload.to_string().into())).await.is_err() {
-                    break;
-                }
+                page.text(payload);
                 let cur = pi.displays.get(pi.current_display.max(0) as usize);
                 let (dw, dh) = cur.map(|d| (d.width, d.height)).unwrap_or((0, 0));
                 if dw > 0 && dh > 0 {
                     (cur_w, cur_h) = (dw, dh);
-                    let _ = rd.send(&quality_message(link_kbps, cur_fps, dw, dh)).await;
+                    out.send(&quality_message(rate.kbps, cur_fps, dw, dh));
                 }
             }
             Some(message::Union::VideoFrame(vf)) => {
@@ -1411,9 +1545,11 @@ async fn handle_ws_session(
                     _ => Vec::new(),
                 };
                 for pkt in packets {
-                    if ws_tx.send(WsMsg::Binary(pkt.into())).await.is_err() {
-                        return Ok(());
+                    let key = pkt.get(2) == Some(&1);
+                    if key {
+                        gate.got();
                     }
+                    page.video(pkt, key);
                 }
             }
             Some(message::Union::TestDelay(td)) => {
@@ -1426,33 +1562,47 @@ async fn handle_ws_session(
                         target_bitrate: td.target_bitrate,
                         ..Default::default()
                     });
-                    let _ = rd.send(&echo).await;
+                    out.send(&echo);
                     if td.last_delay > 0 && ping_inflight.is_none() {
-                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"rtt","ms":td.last_delay}).to_string().into())).await;
+                        page.text(json!({"type":"rtt","ms":td.last_delay}));
                     }
                 } else if let Some((seq, sent)) = ping_inflight {
                     if seq == td.time {
                         ping_inflight = None;
                         let rtt_ms = sent.elapsed().as_millis().min(9999) as u64;
-                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"rtt","ms":rtt_ms}).to_string().into())).await;
+                        let rx = rx_log.front().map_or(0, |(t, b)| ((rd.rx_bytes - b) as f64 * 8.0 / t.elapsed().as_millis().max(200) as f64) as u32);
+                        let bulk = out.progress().is_some() || bulk_at.is_some_and(|t| t.elapsed().as_secs() < 4);
+                        if let Some(k) = (!bulk && cur_w > 0).then(|| rate.sample(rtt_ms, rx)).flatten() {
+                            eprintln!("rate -> {k} kbps (rtt {rtt_ms} ms, rx {rx} kbps)");
+                            out.send(&quality_message(k, cur_fps, cur_w, cur_h));
+                        }
+                        page.text(json!({"type":"rtt","ms":rtt_ms}));
                     }
                 }
             }
             Some(message::Union::Clipboard(cb)) => {
-                if let Some(payload) = clipboard_to_ws_json(&[cb]) {
-                    let _ = ws_tx.send(WsMsg::Text(payload.into())).await;
-                }
+                // 解压和转 PNG 要几十到几百毫秒，放后台，别挡住画面
+                let p = page.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Some(v) = clipboard_to_ws_json(&[cb]) {
+                        p.text(v);
+                    }
+                });
             }
             Some(message::Union::MultiClipboards(mc)) => {
-                if let Some(payload) = clipboard_to_ws_json(&mc.clipboards) {
-                    let _ = ws_tx.send(WsMsg::Text(payload.into())).await;
-                }
+                // 解压和转 PNG 要几十到几百毫秒，放后台，别挡住画面
+                let p = page.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Some(v) = clipboard_to_ws_json(&mc.clipboards) {
+                        p.text(v);
+                    }
+                });
             }
             Some(message::Union::CursorData(cd)) => {
                 let rgba = decompress(&cd.colors);
                 let raw = if rgba.is_empty() { cd.colors.to_vec() } else { rgba };
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
-                let _ = ws_tx.send(WsMsg::Text(json!({
+                page.text(json!({
                     "type": "cursor_data",
                     "id": cd.id.to_string(),
                     "hotx": cd.hotx,
@@ -1460,18 +1610,18 @@ async fn handle_ws_session(
                     "width": cd.width,
                     "height": cd.height,
                     "rgba_b64": b64,
-                }).to_string().into())).await;
+                }));
             }
             Some(message::Union::CursorId(cid)) => {
-                let _ = ws_tx.send(WsMsg::Text(json!({"type":"cursor_id","id":cid.to_string()}).to_string().into())).await;
+                page.text(json!({"type":"cursor_id","id":cid.to_string()}));
             }
             Some(message::Union::CursorPosition(cp)) => {
-                let _ = ws_tx.send(WsMsg::Text(json!({"type":"cursor_pos","x":cp.x,"y":cp.y}).to_string().into())).await;
+                page.latest("cursor", json!({"type":"cursor_pos","x":cp.x,"y":cp.y}));
             }
             Some(message::Union::Misc(m)) => {
                 match m.union {
                     Some(misc::Union::SwitchDisplay(sd)) => {
-                        let _ = ws_tx.send(WsMsg::Text(json!({
+                        page.text(json!({
                             "type": "switch_display",
                             "display": sd.display,
                             "x": sd.x,
@@ -1479,12 +1629,12 @@ async fn handle_ws_session(
                             "width": sd.width,
                             "height": sd.height,
                             "cursor_embedded": sd.cursor_embedded,
-                        }).to_string().into())).await;
+                        }));
                         (cur_w, cur_h) = (sd.width, sd.height);
-                        let _ = rd.send(&quality_message(link_kbps, cur_fps, sd.width, sd.height)).await;
+                        out.send(&quality_message(rate.kbps, cur_fps, sd.width, sd.height));
                     }
                     Some(misc::Union::CloseReason(reason)) => {
-                        let _ = ws_tx.send(WsMsg::Text(json!({"type":"closed","reason":reason}).to_string().into())).await;
+                        page.text(json!({"type":"closed","reason":reason}));
                         break;
                     }
                     _ => {}
@@ -1492,12 +1642,13 @@ async fn handle_ws_session(
             }
             Some(message::Union::MessageBox(mb)) => {
                 if mb.msgtype == "error" || !mb.text.is_empty() {
-                    let _ = ws_tx.send(WsMsg::Text(json!({"type":"msgbox","msgtype":mb.msgtype,"title":mb.title,"text":mb.text}).to_string().into())).await;
+                    page.text(json!({"type":"msgbox","msgtype":mb.msgtype,"title":mb.title,"text":mb.text}));
                 }
             }
             _ => {}
         }
     }
+    finish_page(&page, page_task).await;
     Ok(())
 }
 
@@ -1530,7 +1681,11 @@ async fn main() -> Result<()> {
 
     let _ = hbb_common::sodiumoxide::init();
     let cfg = parse_args()?;
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    // 发给界面的系统缓冲别太大：界面卡住时旧画面会先攒在里面，恢复后还得一张张看完
+    let sock = TcpSocket::new_v4()?;
+    let _ = sock.set_send_buffer_size(256 * 1024);
+    sock.bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+    let listener = sock.listen(8)?;
     let port = listener.local_addr()?.port();
     let mut tok_bytes = [0u8; 18];
     rand::thread_rng().fill(&mut tok_bytes);

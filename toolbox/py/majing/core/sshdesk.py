@@ -5,6 +5,7 @@ import base64
 import getpass
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -18,6 +19,8 @@ from majing.core import account
 from majing.core.sshconf import _LOCK, list_hosts
 from majing.core.sshconn import _run, _run_stdin, _win_cmd, detect_os
 from majing.core.sshpool import _EXEC, _POOL, _drop, drop_exec, exec_client
+
+log = logging.getLogger("majing.rdesk")
 
 
 _LINUX_REV_PY = (
@@ -166,6 +169,85 @@ def _spawn_win_rev_fallback(c, lan_ips, rev_port, rev_tok, direct_port):
                     pass
 
     threading.Thread(target=_bg, daemon=True).start()
+
+
+_VIA = {}                # alias -> (借道主机, 对方地址)：上次成功的那条先试
+_NO_VIA = {}             # alias -> 什么时候再试：借不到的别每次都等
+
+
+def _desk_via(alias, bridge, lan_ips, port):
+    """对方没能连回本机（部分 WiFi 常把同一网段的设备互相隔开）：借一台两头都够得着的主机把桌面端口接过来，比公网快几十倍。
+    先试 SSH 正在借的那台、它自己设的跳板，再试别的可能在同一内网里的主机。"""
+    from majing.core import devsame
+    h = next((x for x in list_hosts() if x["alias"] == alias), None) or {}
+    ways = [_VIA[alias]] if alias in _VIA else []
+    ways += [(a["via"], a["host"]) for a in h.get("addrs") or [] if a.get("via")]
+    ips = [ip for ip in lan_ips or [] if ip and not ip.startswith(("127.", "169.254.", "198.18.", "198.19.", "172.17."))][:3]
+    if h.get("jump"):
+        ways += [(h["jump"], ip) for ip in ips]
+    if not ways and time.time() < _NO_VIA.get(alias, 0):
+        return False
+    # 192.168.x 到处都有，借不相干的主机会连到别人那台；同一内网中的 10.x 地址可区分设备
+    ways += [(v, ip) for v in devsame._helpers(alias, h.get("jump") or "")[:4] for ip in ips if ip.startswith("10.")]
+    ways = list(dict.fromkeys(ways))[:6]
+    if not ways:
+        return False
+    got, lock, ev, left = [], threading.Lock(), threading.Event(), [len(ways)]
+
+    def _try(via, ip):
+        s = None
+        try:
+            s = devsame.dial_back(exec_client(via), via, ip, int(port), mark=False)
+        except Exception as e:                               # noqa: BLE001
+            log.info("远程桌面借 %s 转 %s 没成：%s", via, alias, e)
+        with lock:
+            left[0] -= 1
+            if s is not None and not got and not bridge.closed and not ev.is_set():
+                got.append((via, ip))
+                bridge.put_ready(s, ip)
+                s = None
+                ev.set()
+            elif left[0] <= 0:
+                ev.set()
+        if s is not None:
+            s.close()
+
+    for w in ways:
+        threading.Thread(target=_try, args=w, daemon=True).start()
+    ev.wait(6)
+    with lock:
+        ev.set()
+        if got:
+            _VIA[alias] = got[0]
+            log.info("远程桌面借 %s 从内网连到 %s（%s:%s）", got[0][0], alias, got[0][1], port)
+            return True
+    _VIA.pop(alias, None)
+    _NO_VIA[alias] = time.time() + 120
+    return False
+
+
+_ID_FIX = {}             # alias -> (对方报的旧 ID, 实际在用的 ID)
+
+
+def _live_rd_id(c, alias, d):
+    """对方报的 ID 刚被中控说“不在线”：旧版本工具箱会一直报换掉之前的 ID，直接去问它正在跑的被控程序。"""
+    from majing.core import rdesk
+    rid = str(d.get("rd_id") or "")
+    if time.time() - rdesk._CORE_OFFLINE.get(alias, 0) < 120:
+        rdesk._CORE_OFFLINE.pop(alias, None)
+        home = "MajingRdeskAgent\\rd_home" if d.get("agent") else "MajingToolbox\\rustdesk_home"
+        ps = ("$h=Join-Path $env:LOCALAPPDATA '%s'; $env:USERPROFILE=$h; $env:APPDATA=\"$h\\AppData\\Roaming\"; $env:LOCALAPPDATA=\"$h\\AppData\\Local\"; "
+              "& \"$h\\AppData\\Local\\rustdesk\\rustdesk.exe\" --get-id | Out-String") % home
+        try:
+            _rc, out, _e = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.b64encode(ps.encode("utf-16-le")).decode("ascii"), timeout=15)
+            m = re.search(r"^\s*(\d{6,})\s*$", out or "", re.M)
+            if m and m.group(1) != rid:
+                log.warning("%s 报的远程桌面 ID %s 已经换成 %s", alias, rid, m.group(1))
+                _ID_FIX[alias] = (rid, m.group(1))
+        except Exception as e:                               # noqa: BLE001
+            log.info("核对 %s 的远程桌面 ID 没成：%s", alias, e)
+    old, new = _ID_FIX.get(alias) or ("", "")
+    return new if new and old == rid else rid
 
 
 _CALLER_ID_CACHE = {"ts": 0.0, "name": "", "avatar": ""}
@@ -887,8 +969,10 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     _prog(70, "正在探测内网直连 / P2P 通道…")
                     if bridge.wait_ready(1.5):
                         rev_target, rev_peer = bridge.target, bridge.peer_ip
+                if bridge and not rev_target and _desk_via(alias, bridge, d.get("lan_ips"), d.get("direct_port") or rdesk.DIRECT_PORT):
+                    rev_target, rev_peer = bridge.target, bridge.peer_ip
                 r = rdesk.connect_peer(
-                    d.get("rd_id", ""),
+                    d.get("rd_id", "") if rev_target else _live_rd_id(c, alias, d),
                     d.get("rd_pw", ""),
                     lan_ips=d.get("lan_ips") or [],
                     public_ip=d.get("public_ip") or "",
@@ -1016,8 +1100,10 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                         _spawn_win_rev_fallback(c, my_lan_ips, bridge.lan_port, bridge.token, dport)
                         if bridge.wait_ready(6.0):
                             rev_target, rev_peer = bridge.target, bridge.peer_ip
+                    if not rev_target and _desk_via(alias, bridge, lan_list, dport):
+                        rev_target, rev_peer = bridge.target, bridge.peer_ip
                 r = rdesk.connect_peer(
-                    dw.get("rd_id", ""),
+                    dw.get("rd_id", "") if rev_target else _live_rd_id(c, alias, dw),
                     dw.get("rd_pw", ""),
                     lan_ips=lan_list,
                     public_ip=dw.get("public_ip") or "",

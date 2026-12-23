@@ -11,6 +11,8 @@
 import datetime
 import re
 
+from majing.core import runplan
+
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 N = r"(\d[\d,_]*(?:\.\d+)?)"
 
@@ -503,8 +505,8 @@ def _run_tag(r):
     return "" if RE_TAG_SKIP.search(tag) or RE_TAG_LEVEL.match(tag) else tag
 
 
-def _current_run(head_recs, recs):
-    """一个进程里依次跑几组实验（full → split → clean），每组步数都从头数：返回正在跑的那组的名字，不是这种情况返回 ""。
+def _seen_runs(head_recs, recs):
+    """一个进程里依次跑几组实验（full → split → clean），每组步数都从头数：返回先后出现过的组名（最后一个正在跑），不是这种情况返回 []。
     换组名的同时步数变小才算；换下去的名字又回来，说明是交替打印的并行计数器（G / D），不算。"""
     seq = []                                       # [组名, 这组最后的步数]
     for r in recs:
@@ -515,14 +517,14 @@ def _current_run(head_recs, recs):
             seq[-1][1] = r.it
             continue
         if any(t == tag for t, _ in seq) or (seq and r.it >= seq[-1][1]):
-            return ""
+            return []
         seq.append([tag, r.it])
     if not seq:
-        return ""
+        return []
     if len(seq) > 1:
-        return seq[-1][0]
+        return [t for t, _ in seq]
     first = next((t for t in map(_run_tag, head_recs) if t), "")      # 日志很长、结尾只看得到最后一组时，和开头那组比
-    return seq[0][0] if first and first != seq[0][0] else ""
+    return [first, seq[0][0]] if first and first != seq[0][0] else []
 
 
 def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None, code_text="", env_text=""):
@@ -664,7 +666,8 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
             I_total = acc
         else:
             stage_off = {}
-    run = _current_run(head_recs, prog) if mode == "iter" and not has_epoch and not stages else ""
+    seen = _seen_runs(head_recs, prog) if mode == "iter" and not has_epoch and not stages else []
+    run = seen[-1] if seen else ""
     if run:
         prog = [r for r in prog if _run_tag(r) == run]         # 前面几组的步数和这组无关
 
@@ -753,8 +756,8 @@ def analyze(head, tail, cmd="", cfg_text="", now=None, mtime=None, started=None,
             out["label"] = "进度条 %s / %s" % (format(n, ","), format(t, ","))
 
     # ---- 预计结束
-    if run:                                        # 后面还有几组、每组会不会提前停都看不出来，不猜整个任务的结束时间
-        out["eta_src"], out["run"] = "unknown", run
+    if run:                                        # 每组会不会提前停看不出来，不估时间，只列出还没跑的组
+        out["eta_src"], out["run"], out["pending"] = "unknown", run, runplan.pending(code_text, cmd, seen)
         return out
     eta = None
     src = None

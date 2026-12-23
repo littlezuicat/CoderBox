@@ -26,9 +26,10 @@ export function TrainIcon({ runs }: { runs: TrainRun[] }) {
   )
 }
 
+const cut = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } as const
+
 function left(r: TrainRun, now: number) {
   if (r.fraction === null) return '认不出进度'
-  if (r.run) return `${r.run} 这一组的进度`                    // 一个任务连跑几组：后面还有多少看不出来，不给结束时间
   if (r.fraction >= 1) return '收尾中'
   if (r.eta === null || r.eta < now) return '正在估算结束时间'
   const end = new Date(r.eta * 1000), days = Math.round((new Date(end).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000)
@@ -50,20 +51,47 @@ export function TrainingPop({ alias, sample, onLog, onCurve }: { alias: string; 
   }
   return (
     <Box sx={{ px: 1.75, py: 1.4, display: 'flex', flexDirection: 'column', gap: 1.5, lineHeight: 1.35 }}>
-      {runs.map((r) => (
-        <Box key={r.key}>
-          <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, fontVariantNumeric: 'tabular-nums' }}>
-            <Box title={r.name} sx={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.name}</Box>
+      {runs.map((r) => {
+        const links = ([['曲线', r.curve, onCurve], ['日志', r.log, onLog]] as const).map(([t, has, go]) => has && <Button key={t} size="small" onClick={() => go(r)} sx={{ borderRadius: 1.5, fontSize: 12, fontWeight: 600, lineHeight: '20px', py: 0, px: 0.8, minWidth: 0, '&:last-child': { mr: -0.8 } }}>{t}</Button>)
+        const head = (
+          <>
+            <Box title={r.name} sx={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 600, ...cut }}>{r.name}</Box>
             <Box sx={{ fontSize: 12, color: 'text.secondary', flexShrink: 0 }}>卡 {r.gpus.join('、')}</Box>
-            <Box sx={{ minWidth: 34, textAlign: 'right', fontSize: 13, fontWeight: 600 }}>{r.fraction === null ? '—' : pct(r.fraction)}</Box>
+          </>
+        )
+        const percent = <Box sx={{ minWidth: 34, textAlign: 'right', fontSize: 13, fontWeight: 600 }}>{r.fraction === null ? '—' : pct(r.fraction)}</Box>
+        const bar = <LinearProgress aria-label={`${r.run || r.name} 的进度`} variant="determinate" value={(r.fraction ?? 0) * 100} sx={{ mt: '5px', height: 4, borderRadius: 2, '& .MuiLinearProgress-bar': { borderRadius: 2 } }} />
+        // 一个任务连跑几组：正在跑的那组有进度，没跑的只列名字、进度条留空，都不估时间
+        if (r.run) return (
+          <Box key={r.key} sx={{ fontVariantNumeric: 'tabular-nums' }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, height: 20 }}>{head}<Box sx={{ display: 'flex', flexShrink: 0 }}>{links}</Box></Box>
+            <Box sx={{ mt: '5px' }}>
+              <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}><Box title={r.run} sx={{ flex: 1, minWidth: 0, fontSize: 12, ...cut }}>{r.run}</Box>{percent}</Box>
+              {bar}
+            </Box>
+            {r.pending.length > 0 && (
+              <Box role="list" aria-label="还没跑的" sx={{ mt: 1, mr: '-12px', pr: '2px', scrollbarGutter: 'stable', display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 250, overflowY: 'auto' }}>
+                {r.pending.map((n) => (
+                  <Box key={n} role="listitem">
+                    <Box title={n} sx={{ fontSize: 12, color: 'text.secondary', ...cut }}>{n}</Box>
+                    <Box sx={{ mt: '4px', height: 4, borderRadius: 2, bgcolor: 'action.selected' }} />
+                  </Box>
+                ))}
+              </Box>
+            )}
           </Box>
-          <LinearProgress aria-label={`${r.name} 的进度`} variant="determinate" value={(r.fraction ?? 0) * 100} sx={{ mt: '5px', height: 4, borderRadius: 2, '& .MuiLinearProgress-bar': { borderRadius: 2 } }} />
-          <Box sx={{ display: 'flex', alignItems: 'center', mt: '4px', height: 20 }}>
-            <Box sx={{ flex: 1, minWidth: 0, fontSize: 12, color: 'text.secondary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{left(r, now)}</Box>
-            {([['曲线', r.curve, onCurve], ['日志', r.log, onLog]] as const).map(([t, has, go]) => has && <Button key={t} size="small" onClick={() => go(r)} sx={{ borderRadius: 1.5, fontSize: 12, fontWeight: 600, lineHeight: '20px', py: 0, px: 0.8, minWidth: 0, '&:last-child': { mr: -0.8 } }}>{t}</Button>)}
+        )
+        return (
+          <Box key={r.key}>
+            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, fontVariantNumeric: 'tabular-nums' }}>{head}{percent}</Box>
+            {bar}
+            <Box sx={{ display: 'flex', alignItems: 'center', mt: '4px', height: 20 }}>
+              <Box sx={{ flex: 1, minWidth: 0, fontSize: 12, color: 'text.secondary', fontVariantNumeric: 'tabular-nums', ...cut }}>{left(r, now)}</Box>
+              {links}
+            </Box>
           </Box>
-        </Box>
-      ))}
+        )
+      })}
     </Box>
   )
 }

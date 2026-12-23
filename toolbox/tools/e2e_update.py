@@ -30,9 +30,42 @@ def edit(rel, a, b):
 
 def prepare():
     edit("py/majing/__init__.py", r'APP_VERSION = "[\d.]+"', 'APP_VERSION = "%s"' % OLD)
-    edit("py/main.py", r"( +)api\._start_background\(\)\n", r"\1api._start_background()\n\1threading.Timer(3, api.update_install).start()\n"
-         # 25 秒后旧程序还没退出，就把每个线程卡在哪写到 stacks.txt（用 __import__，不影响运行时编号）
-         r'\1_f = globals()["_stk"] = open(os.path.join(os.path.expanduser("~"), "stacks.txt"), "w"); __import__("faulthandler").dump_traceback_later(25, file=_f)' "\n")
+    edit("py/main.py", r"( +)api\._start_background\(\)\n", r"\1api._start_background()\n\1if not os.environ.get('E2E_NO_UPDATE'): threading.Timer(3, api.update_install).start()\n")
+    # 每 10 秒把各线程卡在哪写到 stacks.txt（用 __import__，不影响运行时编号）
+    edit("py/main.py", r"( +)mode = run_mode\(args\)\n", r"""\1mode = run_mode(args)
+\1if mode == "app":
+\1    _f = globals()["_stk"] = open(os.path.join(os.path.expanduser("~"), "stacks.txt"), "w")
+\1    __import__("faulthandler").dump_traceback_later(10, repeat=True, file=_f)
+""")
+
+
+def cold(exe, home, env):
+    """连开三次，看界面多久出来。"""
+    import socket
+    for name, f in (("getfqdn(127.0.0.1)", lambda: socket.getfqdn("127.0.0.1")), ("getaddrinfo(本机名)", lambda: socket.getaddrinfo(socket.gethostname(), None))):
+        for _ in range(2):
+            t0 = time.time()
+            try:
+                r = f()
+            except OSError as e:
+                r = e
+            print("%s %.1f 秒：%s" % (name, time.time() - t0, str(r)[:90]), flush=True)
+    d = os.path.join(home, ".local", "share", "MajingToolbox", "payload", OLD)
+    for n in range(3):
+        for m in (".verified", ".launching"):
+            if os.path.exists(os.path.join(d, m)):
+                os.remove(os.path.join(d, m))
+        t0 = time.time()
+        c = subprocess.Popen([os.path.abspath(exe)], env=dict(env, E2E_NO_UPDATE="1"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        while time.time() - t0 < 25 and not os.path.exists(os.path.join(d, ".verified")):
+            time.sleep(0.1)
+        took = time.time() - t0
+        print("第 %d 次打开：%.1f 秒" % (n + 1, took), flush=True)
+        if took > 10:
+            print(open(home + "/stacks.txt").read()[:9000])
+        time.sleep(3)
+        c.kill()
+        c.wait()
 
 
 def procs(home):
@@ -87,6 +120,7 @@ def run(exe):
     env["HOME"] = home
     env.pop("LOCALAPPDATA", None)
     print("旧版 %s → 线上 %s（编号 %s）" % (OLD, want, live["payload"]["runtime"]), flush=True)
+    cold(exe, home, env)
     out = open(os.path.join(home, "out.txt"), "wb")
     first = subprocess.Popen([os.path.abspath(exe)], env=env, stdout=out, stderr=out, start_new_session=True)
     t0, ok, seen = time.time(), False, set()

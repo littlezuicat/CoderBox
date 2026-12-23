@@ -16,10 +16,11 @@ const PARTS: [boolean, string][] = [
   [true, "M557.31,545.65v-17.06h73.21c-1.6,2.37-2.95,4.49-4.42,6.51-2.32,3.18-4.75,6.29-7.09,9.46-.62,.84-1.3,1.17-2.39,1.16-17.17-.06-34.33-.06-51.5-.08-2.53,0-5.07,0-7.81,0Z"],
 ]
 
-export default function Logo({ dark, height = 17, ...rest }: { dark: boolean; height?: number } & Omit<SVGProps<SVGSVGElement>, 'height'>) {
+/** mark = 只要左边的图形，不带“码境”两个字 */
+export default function Logo({ dark, height = 17, mark = false, ...rest }: { dark: boolean; height?: number; mark?: boolean } & Omit<SVGProps<SVGSVGElement>, 'height'>) {
   return (
-    <svg viewBox="126 413 748 171" height={height} width={(height * 748) / 171} xmlns="http://www.w3.org/2000/svg" role="img" aria-label="码境" {...rest}>
-      {PARTS.map(([navy, d], i) => <path key={i} d={d} fill={navy ? (dark ? '#ffffff' : '#172b4c') : '#5db7fd'} />)}
+    <svg viewBox={`126 413 ${mark ? 346 : 748} 171`} height={height} width={(height * (mark ? 346 : 748)) / 171} xmlns="http://www.w3.org/2000/svg" role="img" aria-label="码境" {...rest}>
+      {(mark ? PARTS.slice(0, 5) : PARTS).map(([navy, d], i) => <path key={i} d={d} fill={navy ? (dark ? '#ffffff' : '#172b4c') : '#5db7fd'} />)}
     </svg>
   )
 }

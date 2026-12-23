@@ -321,10 +321,18 @@ export default function App() {
       {updateDialog}
       {releaseDialog}
       <Paper square elevation={0} className="windows layout" sx={({ palette }) => ({ bgcolor: palette.background.paper })}>
+        {/* 左上角：和下面的主机列表是同一栏（同色、同宽、一条竖线到底）。列表收起后只剩图形 */}
+        <Box id="mj-corner" onMouseDown={barDown} sx={{ position: 'absolute', left: 0, top: 0, zIndex: 2, width: 'var(--mj-left, 180px)', height: 47, boxSizing: 'border-box', pl: 1.5, pr: 0.6, display: 'flex', alignItems: 'center', overflow: 'hidden', userSelect: 'none', bgcolor: 'background.default',
+          'html[data-rail] &': { pl: '10px', pr: 0 }, 'html[data-rail] & .full, html:not([data-rail]) & .mark': { display: 'none !important' },
+          ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *': { WebkitAppRegion: 'no-drag' } } : {}) }}>
+          <Logo className="full" dark={mode === 'dark'} height={17} style={{ display: 'block', flexShrink: 0, pointerEvents: 'none' }} />
+          <Logo className="mark" mark dark={mode === 'dark'} height={17} style={{ display: 'block', flexShrink: 0, pointerEvents: 'none' }} />
+          <Box id="mj-bar-list" onMouseDown={(e) => e.stopPropagation()} sx={{ ml: 'auto', display: 'flex', flexShrink: 0 }} />
+        </Box>
         <Box onMouseDown={barDown}
-          sx={{ flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 1.5, pr: fs ? 1.5 : cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
+          sx={{ flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 0, pr: fs ? 1.5 : cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
             ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *:not(.btns)': { WebkitAppRegion: 'no-drag' } } : {}) }}>
-          <Box sx={{ width: 'calc(var(--mj-left, 184px) - 12px)', flexShrink: 0, pointerEvents: 'none' }}><Logo dark={mode === 'dark'} height={17} style={{ display: 'block' }} /></Box>
+          <Box sx={{ width: 'calc(var(--mj-left, 180px) + 14px)', flexShrink: 0, pointerEvents: 'none' }} />
           <Box id="mj-bar-host" onMouseDown={(e) => e.stopPropagation()} sx={{ display: 'flex', alignItems: 'center', minWidth: 0, '&:empty': { display: 'none' } }} />
           <Box ref={blankRef} sx={{ flex: '1 0 24px', alignSelf: 'stretch', ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
           {/* 当前主机的图标，由主机页挂进来 */}

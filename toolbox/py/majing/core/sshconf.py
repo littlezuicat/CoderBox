@@ -581,6 +581,42 @@ def _probe_server_key(host, port, timeout=1.3):
                 pass
 
 
+def _probe_many(addrs, timeout=1.3):
+    """几个地址同时探测（一个个来，连不上的每个都要等一两秒）。返回和 addrs 一一对应的公钥，没拿到的是空串。"""
+    out = [""] * len(addrs)
+
+    def one(i, a):
+        out[i] = _probe_server_key(a.get("host"), a.get("port", 22), timeout=timeout)
+    ts = [threading.Thread(target=one, args=(i, a), daemon=True) for i, a in enumerate(addrs)]
+    for t in ts:
+        t.start()
+    end = time.time() + timeout * 2 + 1
+    for t in ts:
+        t.join(max(0, end - time.time()))
+    return list(out)
+
+
+def _cloned_keys(groups):
+    """groups = [(地址集合, 公钥集合)]。同一把主机公钥出现在两台没有共同地址的主机上，就是同一个镜像开出来的容器
+    （如 msh、msh2、msh3），这种公钥认不出是哪一台。返回这些公钥。"""
+    seen, bad = {}, set()
+    for addrs, keys in groups:
+        for k in keys:
+            if any(not (addrs & o) for o in seen.get(k, ())):
+                bad.add(k)
+            seen.setdefault(k, []).append(addrs)
+    return bad
+
+
+def _addr_set(addrs):
+    return {(str(a["host"]).lower(), int(a.get("port") or 22)) for a in addrs or [] if a.get("host") and not _is_rev(a["host"])}
+
+
+def _same_ip_other_port(a, b):
+    """两组地址里有同一个 IP 的不同端口：多半是一台服务器上的几个容器。"""
+    return any(h == h2 and p != p2 for h, p in a for h2, p2 in b)
+
+
 def _collect_host_keys(addrs, hk_map, probe=False):
     keys = set()
     for a in addrs or []:
@@ -590,11 +626,7 @@ def _collect_host_keys(addrs, hk_map, probe=False):
             continue
         keys |= hk_map.get((ah, ap), set())
     if probe and not keys:
-        for a in (addrs or [])[:3]:
-            k = _probe_server_key(a.get("host"), a.get("port", 22), timeout=1.2)
-            if k:
-                keys.add(k)
-                break
+        keys.update([k for k in _probe_many((addrs or [])[:3], 1.2) if k][:1])
     return sorted(keys)
 
 
@@ -607,6 +639,7 @@ def export_share_hosts(aliases):
     all_hosts = {h["alias"]: h for h in list_hosts()}
     pw_map = _load_pw()
     hk_map = _load_all_known_host_keys()
+    cloned = _cloned_keys([(_addr_set(h.get("addrs") or [h]), _collect_host_keys(h.get("addrs") or [h], hk_map)) for h in all_hosts.values()])
 
     ordered_aliases = []
     seen = set()
@@ -636,7 +669,7 @@ def export_share_hosts(aliases):
                  if a.get("host") and not _is_rev(a.get("host"))]
         if not addrs:
             continue
-        hkeys = _collect_host_keys(addrs, hk_map, probe=True)
+        hkeys = _collect_host_keys(addrs, hk_map, probe=not h.get("jump"))      # 要经跳板的，直接探测到的可能是另一台
         out.append({
             "alias": al,
             "remark": h.get("remark") or "",
@@ -646,7 +679,8 @@ def export_share_hosts(aliases):
             "addrs": addrs,
             "jump": h.get("jump") or "",
             "password": pw_map.get(al) or "",
-            "host_keys": hkeys,
+            "host_keys": [] if set(hkeys) & cloned else hkeys,      # 这把公钥好几台都在用（同一个镜像的容器），发过去只会让对方认错
+            "cloned": bool(set(hkeys) & cloned),
         })
     if not out:
         raise ValueError("没有找到可分享的主机地址。")
@@ -688,8 +722,7 @@ def _verified_addrs(info, new_addrs, hk_map):
     if not info["keys"]:
         info["keys"].update(_collect_host_keys(info["addrs"], hk_map, probe=True))
     good = []
-    for a in new_addrs[:6]:
-        k = _probe_server_key(a["host"], a["port"]) if info["keys"] else ""
+    for a, k in zip(new_addrs[:6], _probe_many(new_addrs[:6]) if info["keys"] else ()):
         if k and k in info["keys"]:
             _remember_host_key(a["host"], a["port"], k)      # 记下来：这个地址以后换了公钥会被拒绝
             good.append(a)
@@ -710,12 +743,14 @@ def _remember_host_key(host, port, line):
         logging.getLogger("majing.ssh").info("记录主机公钥失败：%s", e)
 
 
-def import_shared_hosts(shared_hosts, from_user=""):
+def import_shared_hosts(shared_hosts, from_user="", on_save=None):
     """接收他人分享的主机列表（收到就自动导入，没有确认这一步，所以内容一律当不可信的处理）：
     · 同主机过滤：若已有主机的地址重叠，或 SSH 主机公钥指纹一致（即使地址不同，也是同一台物理机），
       则不会新建重复主机；
     · IP 池合并：若是同一台机器但分享带来了新的地址（如对方有内网 IP、本机只有公网 IP），
       核对过主机公钥后合并到已有主机的地址池（IP 池）里，核对不了的不合并；
+      同一个镜像开出来的容器公钥都一样（msh2、msh3），公钥分不清时按两台处理：多一条重复的，好过把别的机器的地址并进来；
+    · on_save(别名)：写入前调用。同步那边先记成“刚改过”，不然以前删过同名主机的话，刚加进去就会被当成已删除清掉；
     · 登录只用对方给的密码，旧版对方带来的私钥一律不用；连上后由 api._auto_setup_key 配本机自己的密钥。
     """
     incoming = [h for h in (shared_hosts or []) if isinstance(h, dict) and (h.get("host") or h.get("addrs"))]
@@ -743,7 +778,14 @@ def import_shared_hosts(shared_hosts, from_user=""):
         }
 
     alias_remap = {}
-    added, merged, skipped, failed = [], [], [], []
+    added, merged, skipped, failed, split = [], [], [], [], []
+    cloned = _cloned_keys([(i["addr_set"], i["keys"]) for i in local_info.values()]
+                          + [(_addr_set(sh.get("addrs") or [sh]), {str(k).strip() for k in sh.get("host_keys") or []}) for sh in incoming])
+
+    def save(payload, old=None):
+        if on_save:
+            on_save(payload["alias"])
+        return save_host(payload, old)
 
     def one(sh):
         raw_alias = str(sh.get("alias") or "").strip() or "shared-host"
@@ -757,7 +799,8 @@ def import_shared_hosts(shared_hosts, from_user=""):
         in_addr_set = {(a["host"].lower(), a["port"]) for a in in_addrs}
         in_keys = set(str(k).strip() for k in (sh.get("host_keys") or []) if str(k).strip())
         if not in_keys:
-            in_keys = set(_collect_host_keys(in_addrs, hk_map, probe=True))
+            in_keys = set(_collect_host_keys(in_addrs, hk_map, probe=not sh.get("jump")))
+        is_clone = bool(sh.get("cloned")) or bool(in_keys & cloned)
 
         match_alias = None
         for al, info in local_info.items():
@@ -767,27 +810,36 @@ def import_shared_hosts(shared_hosts, from_user=""):
             if info["addr_set"] & in_addr_set:
                 match_alias = al
                 break
-        if match_alias is None and in_keys:
+        if match_alias is not None and is_clone and match_alias != raw_alias and in_addr_set < local_info[match_alias]["addr_set"] \
+                and _same_ip_other_port(in_addr_set, local_info[match_alias]["addr_set"] - in_addr_set):
+            # 2.1.12 以前把 msh3 的地址错并进了 msh2：拆出来，下面按新主机加
+            info = local_info[match_alias]
+            info["addrs"] = [a for a in info["addrs"] if (a["host"].lower(), a["port"]) not in in_addr_set]
+            info["addr_set"] -= in_addr_set
+            lh = info["host"]
+            info["host"] = save({"alias": match_alias, "host": info["addrs"][0]["host"], "port": info["addrs"][0]["port"], "user": lh.get("user") or in_user,
+                                 "addrs": info["addrs"], "identity": lh.get("identity") or "", "keep_jump": True}, match_alias)
+            split.append(match_alias)
+            match_alias = None
+        if match_alias is None and in_keys and not is_clone:
             for al, info in local_info.items():
                 same_u = (not info["user"]) or (not in_user_l) or (info["user"] == in_user_l)
                 if not same_u:
                     continue
-                if info["keys"] & in_keys:
+                if info["keys"] & in_keys and not _same_ip_other_port(in_addr_set, info["addr_set"]):
                     match_alias = al
                     break
-            if match_alias is None:
-                probed = 0
-                for al, info in local_info.items():
-                    same_u = (not info["user"]) or (not in_user_l) or (info["user"] == in_user_l)
-                    if not same_u or info["keys"] or probed >= 4:
-                        continue
-                    probed += 1
-                    pk = _collect_host_keys(info["addrs"], hk_map, probe=True)
-                    if pk:
-                        info["keys"].update(pk)
-                        if info["keys"] & in_keys:
-                            match_alias = al
-                            break
+            if match_alias is None:                          # 还没连过、不知道公钥的几台，同时探一下（每台只探一次）
+                todo = [(al, i) for al, i in local_info.items() if not i["keys"] and not i.get("probed") and i["addrs"] and not i["host"].get("jump")
+                        and (not i["user"] or not in_user_l or i["user"] == in_user_l)][:6]
+                same = []
+                for (al, info), k in zip(todo, _probe_many([i["addrs"][0] for _, i in todo], 1.2)):
+                    info["probed"] = True
+                    if k:
+                        info["keys"].add(k)
+                        if k in in_keys and not _same_ip_other_port(in_addr_set, info["addr_set"]):
+                            same.append(al)
+                match_alias = same[0] if len(same) == 1 else None      # 好几台都对得上，就是公钥分不清
 
         sh_pw = str(sh.get("password") or "")
 
@@ -810,7 +862,7 @@ def import_shared_hosts(shared_hosts, from_user=""):
                 }
                 if sh_pw and not pw_map.get(match_alias):
                     payload["password"] = sh_pw
-                saved = save_host(payload, match_alias)
+                saved = save(payload, match_alias)
                 info["host"] = saved
                 info["addrs"] = merged_addrs
                 info["addr_set"] |= {(a["host"].lower(), a["port"]) for a in new_addrs}
@@ -843,7 +895,7 @@ def import_shared_hosts(shared_hosts, from_user=""):
         remark = str(sh.get("remark") or "").strip()[:80]
         if remark:
             payload["remark"] = remark
-        saved = save_host(payload)
+        saved = save(payload)
         local_info[new_alias] = {
             "host": saved,
             "addrs": list(in_addrs),
@@ -860,7 +912,7 @@ def import_shared_hosts(shared_hosts, from_user=""):
             failed.append(str(sh.get("alias") or "")[:64])
             logging.getLogger("majing.ssh").warning("分享来的主机没有加入：%s", e)
 
-    return {"ok": True, "added": added, "merged": merged, "skipped": skipped, "failed": failed, "aliases": added + merged}
+    return {"ok": True, "added": added, "merged": merged, "skipped": skipped, "failed": failed, "aliases": added + merged + split}
 
 
 # ------------------------------------------------------------------ 密码（明文保存，2026-12-14 用户要求：编辑主机时要能反复看到）

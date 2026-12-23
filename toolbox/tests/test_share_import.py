@@ -3,6 +3,7 @@
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -79,6 +80,50 @@ class ImportTest(Base):
             self.assertEqual(self.hosts()["mine"], ["1.1.1.1"])
         self.assertEqual(sshconf.get_password("mine"), "secret")
 
+    def clone(self, n, **kw):
+        a = {"host": "10.7.55.195", "port": 30040 + n}
+        return {"alias": "msh%d" % n, "user": "root", "password": "p%d" % n, "addrs": [a], "host_keys": [REAL], **kw, **a}
+
+    def ports(self):
+        return {h["alias"]: [a["port"] for a in h["addrs"]] for h in sshconf.list_hosts()}
+
+    def test_containers_with_same_key_are_different_hosts(self):
+        """同一个镜像开出来的容器公钥都一样：已经有 msh2 的人收到 msh3，要新增一台，不能并进 msh2（2026-12-23 就是这样“只提示没加进去”）。"""
+        self.keys["10.7.55.195"] = REAL
+        sshconf.import_shared_hosts([self.clone(2)], "bob")
+        r = sshconf.import_shared_hosts([self.clone(5)], "bob")
+        self.assertEqual((r["added"], self.ports()), (["msh5"], {"msh2": [30042], "msh5": [30045]}))
+        far = {**self.clone(6), "host": "10.9.9.9", "addrs": [{"host": "10.9.9.9", "port": 22}]}
+        self.keys["10.9.9.9"] = REAL
+        self.assertEqual(sshconf.import_shared_hosts([far], "bob")["added"], ["msh6"], "公钥有两台在用，认不出是谁")
+
+    def test_wrongly_merged_container_is_split_out(self):
+        two = [{"host": "10.7.55.195", "port": 30042}, {"host": "10.7.55.195", "port": 30045}]
+        sshconf.save_host({"alias": "msh2", "user": "root", "password": "mine", "host": two[0]["host"], "port": 30042, "addrs": two})
+        r = sshconf.import_shared_hosts([self.clone(5, cloned=True)], "bob")
+        self.assertEqual((r["added"], self.ports()), (["msh5"], {"msh2": [30042], "msh5": [30045]}))
+        self.assertEqual((sshconf.get_password("msh2"), sshconf.get_password("msh5")), ("mine", "p5"))
+        self.assertIn("msh2", r["aliases"], "拆过的也要同步出去")
+
+    def test_unreachable_hosts_do_not_slow_it_down(self):
+        for i in range(6):
+            sshconf.save_host({"alias": "h%d" % i, "host": "10.1.0.%d" % (i + 1), "port": 22, "user": "root", "password": "x"})
+
+        def dead(h, p, timeout=1):
+            time.sleep(0.3)
+            return ""
+        with mock.patch.object(sshconf, "_probe_server_key", dead):
+            t = time.time()
+            r = sshconf.import_shared_hosts([shared("a", "10.2.0.1", host_keys=[EVIL]), shared("b", "10.2.0.2", host_keys=[EVIL])], "bob")
+        self.assertEqual(r["added"], ["a", "b"])
+        self.assertLess(time.time() - t, 1.2)
+
+    def test_marked_before_saved(self):
+        """以前删过同名主机时，同步正好插在“写入”和“记时间”之间就会把它删掉，所以要先记。"""
+        seen = []
+        sshconf.import_shared_hosts([shared()], "bob", on_save=lambda a: seen.append((a, a in self.hosts())))
+        self.assertEqual(seen, [("gpu", False)])
+
     def test_bad_fields_are_dropped_alone(self):
         bad = [shared("a", "x\n ProxyCommand calc"), shared("b", "x;calc"), shared("c", "-oProxyCommand=calc"), shared("d", "h$(calc)"),
                shared("e", user="u`calc`"), shared("f", user="-x")]
@@ -101,6 +146,13 @@ class ImportTest(Base):
 
 
 class ExportTest(Base):
+    def test_shared_key_is_not_sent(self):
+        for n in (2, 5):
+            sshconf.save_host({"alias": "msh%d" % n, "user": "root", "password": "p", "host": "10.7.55.195", "port": 30040 + n})
+            sshconf._remember_host_key("10.7.55.195", 30040 + n, REAL)
+        h = sshconf.export_share_hosts(["msh5"])[0]
+        self.assertEqual((h["host_keys"], h["cloned"]), ([], True))
+
     def test_password_only(self):
         with open(sshconf.key_path(), "w", encoding="utf-8") as f:
             f.write("-----BEGIN OPENSSH PRIVATE KEY-----\nMYKEY\n-----END OPENSSH PRIVATE KEY-----")
@@ -139,7 +191,7 @@ class TakeTest(Base):
 
     def test_added_without_asking(self):
         self.assertEqual(self.take({"ok": True, "offer": self.offer}), ["hosts:synced", "hostshare:added"])
-        self.assertEqual(self.events[-1][1], {"from": "Bob", "error": "", "added": 1, "merged": 0, "skipped": 0, "failed": 0})
+        self.assertEqual(self.events[-1][1], {"from": "Bob", "error": "", "added": ["gpu"], "merged": [], "skipped": [], "failed": []})
         self.assertIn("gpu", self.hosts())
         self.assertEqual(self.keyed, ["gpu"], "收到就用密码去配自己的密钥")
 

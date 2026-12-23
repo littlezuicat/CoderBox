@@ -124,8 +124,8 @@ export function ShareApprovalDialog() {
 export function HostShareNotice() {
   useEvent('hostshare:added', (d: any) => {
     if (d?.error) { notify(`${d.from} 分享的主机没能加入：${d.error}`); return }
-    const parts = [d.added && `新增 ${d.added} 台`, d.merged && `${d.merged} 台已有的补了新地址`, d.skipped && `${d.skipped} 台已经有了`, d.failed && `${d.failed} 台信息不合法没有加入`].filter(Boolean)
-    if (parts.length) notify(`${d.from} 分享了主机给你：${parts.join('，')}`, d.failed ? 'warning' : 'success')
+    const parts = ([['added', '新增'], ['merged', '补了新地址'], ['skipped', '已经有了'], ['failed', '信息不合法没有加入']] as const).filter(([k]) => d[k]?.length).map(([k, t]) => `${t} ${d[k].join('、')}`)
+    if (parts.length) notify(`${d.from} 分享了主机给你：${parts.join('，')}`, d.failed?.length ? 'warning' : 'success')
   })
   return null
 }

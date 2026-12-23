@@ -15,8 +15,11 @@ data class SshHost(
     val isShare: Boolean = false,
     val shareCode: String = "",
     val useCommonKey: Boolean = false,
+    val pinned: Boolean = false,        // 手机上不能改，只是原样带回去，别把电脑上的置顶弄丢
+    val pinnedAt: Long = 0L,
     val updatedAt: Long = System.currentTimeMillis() / 1000L,
 ) {
+    val title: String get() = note.ifBlank { alias }
     val allAddresses: List<String>
         get() = buildList {
             if (host.isNotBlank()) add(if (port == 22) host else "$host:$port")
@@ -24,67 +27,39 @@ data class SshHost(
         }
 }
 
-@Serializable
 data class GpuCard(
-    val index: Int = 0,
-    val name: String = "",
-    val utilPct: Int = 0,
-    val memUsedMb: Int = 0,
-    val memTotalMb: Int = 0,
-    val tempC: Int = 0,
-    val processes: List<String> = emptyList(),
-)
-
-@Serializable
-data class HostSysInfo(
-    val os: String = "",
-    val cpuPct: Int = 0,
-    val memUsedGb: Float = 0f,
-    val memTotalGb: Float = 0f,
-    val diskUsedGb: Float = 0f,
-    val diskTotalGb: Float = 0f,
-)
-
-data class HostRuntimeState(
-    val alias: String,
-    val online: Boolean? = null,
-    val activeAddr: String = "",
-    val latencyMs: Int = -1,
-    val error: String = "",
-    val gpus: List<GpuCard> = emptyList(),
-    val sysInfo: HostSysInfo? = null,
-    val lastCheckedAt: Long = 0L,
+    val index: Int,
+    val name: String,
+    val util: Int,
+    val memUsedMb: Int,
+    val memTotalMb: Int,
+    val temp: Int,
 ) {
-    val totalVramMb: Int get() = gpus.sumOf { it.memTotalMb }
-    val usedVramMb: Int get() = gpus.sumOf { it.memUsedMb }
-    val avgGpuUtil: Int get() = if (gpus.isEmpty()) 0 else gpus.sumOf { it.utilPct } / gpus.size
-    val primaryGpuModel: String get() = gpus.firstOrNull()?.name.orEmpty()
+    val memRatio: Float get() = if (memTotalMb > 0) (memUsedMb.toFloat() / memTotalMb).coerceIn(0f, 1f) else 0f
 }
 
-@Serializable
-data class ExperimentRecord(
-    val id: String,
-    val host: String,
-    val user: String = "",
-    val name: String = "",
-    val cwd: String = "",
-    val cmd: String = "",
-    val gpus: List<String> = emptyList(),
-    val gpuUtilPct: Int = 0,
-    val gpuMemUsedMb: Int = 0,
-    val gpuMemTotalMb: Int = 0,
-    val logFile: String = "",
-    val startTs: Long = 0L,
-    val endTs: Long = 0L,
-    val status: String = "running", // running | done | failed | stopped
-    val progress: Float? = null,    // 0f..1f
-    val progressText: String = "",
-    val etaSec: Long? = null,
-    val stage: String = "",
-    val note: String = "",
-    val subscribed: Boolean = false,
-    val mailState: String = "",
-    val metrics: Map<String, String> = emptyMap(),
+data class DiskInfo(val mount: String, val used: Long, val total: Long) {
+    val ratio: Float get() = if (total > 0) (used.toFloat() / total).coerceIn(0f, 1f) else 0f
+}
+
+data class HostStats(
+    val os: String = "",
+    val cpuPct: Int = 0,
+    val memUsed: Long = 0L,
+    val memTotal: Long = 0L,
+    val disks: List<DiskInfo> = emptyList(),
+    val gpus: List<GpuCard> = emptyList(),
+) {
+    val memRatio: Float get() = if (memTotal > 0) (memUsed.toFloat() / memTotal).coerceIn(0f, 1f) else 0f
+}
+
+/** online 为 null：还没连过。hostKeyChanged：主机公钥和上次记下的不一样，要用户确认才继续。 */
+data class HostState(
+    val online: Boolean? = null,
+    val checking: Boolean = false,
+    val error: String = "",
+    val hostKeyChanged: Boolean = false,
+    val stats: HostStats? = null,
 )
 
 data class SftpEntry(
@@ -97,34 +72,14 @@ data class SftpEntry(
     val isSymlink: Boolean = false,
 )
 
-@Serializable
-data class AccountProfile(
+data class Account(
     val bound: Boolean = false,
     val offline: Boolean = false,
     val expired: Boolean = false,
-    val name: String = "",
     val username: String = "",
     val avatar: String = "",
     val bio: String = "",
-    val email: String = "",
-    val hasEmail: Boolean = false,
-    val emailVerified: Boolean = false,
-)
-
-enum class CheckState { IDLE, RUNNING, PASS, WARN, FAIL, INFO, UNKNOWN }
-
-data class DevSecItem(
-    val id: String,
-    val label: String,
-    val state: CheckState = CheckState.IDLE,
-    val text: String = "",
-    val sub: String = "",
-)
-
-data class OnlineToolItem(
-    val title: String,
-    val hostLabel: String,
-    val description: String,
-    val url: String,
-    val accentIndex: Int,
+    val hasPassword: Boolean = false,
+    val needOld: Boolean = false,
+    val links: Map<String, String> = emptyMap(),
 )

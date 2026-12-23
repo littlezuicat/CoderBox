@@ -51,7 +51,6 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.MiuixIndication
 
 private val LocalGlassMenus = staticCompositionLocalOf<GlassMenuHostState?> { null }
-private val LocalGlassSearchLayers = staticCompositionLocalOf<MutableList<@Composable BoxScope.() -> Unit>?> { null }
 
 private class GlassMenuEntry(val menu: GlassMenuState, val content: @Composable BoxScope.() -> Unit)
 
@@ -111,15 +110,6 @@ internal fun GlassMenuHost(content: @Composable () -> Unit) {
 }
 
 @Composable
-internal fun GlassSearchHost(content: @Composable () -> Unit) {
-    val layers = remember { mutableStateListOf<@Composable BoxScope.() -> Unit>() }
-    Box(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalGlassSearchLayers provides layers, content = content)
-        layers.forEach { layer -> key(layer) { layer() } }
-    }
-}
-
-@Composable
 internal fun GlassMenuLayer(menu: GlassMenuState, content: @Composable BoxScope.() -> Unit) {
     val host = LocalGlassMenus.current
     if (host == null) {
@@ -131,21 +121,6 @@ internal fun GlassMenuLayer(menu: GlassMenuState, content: @Composable BoxScope.
     DisposableEffect(host, entry) {
         host.entries.add(entry)
         onDispose { host.remove(entry) }
-    }
-}
-
-@Composable
-internal fun GlassSearchLayer(content: @Composable BoxScope.() -> Unit) {
-    val layers = LocalGlassSearchLayers.current
-    if (layers == null) {
-        Box(content = content)
-        return
-    }
-    val currentContent by rememberUpdatedState(content)
-    val entry: @Composable BoxScope.() -> Unit = remember { { currentContent() } }
-    DisposableEffect(layers, entry) {
-        layers.add(entry)
-        onDispose { layers.remove(entry) }
     }
 }
 

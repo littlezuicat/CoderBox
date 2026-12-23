@@ -10,7 +10,8 @@
 
 export interface IO {
   read(path: string): Promise<string | null>
-  ls(dir: string): Promise<Map<string, boolean> | null>        // 名字 → 是不是文件夹；读不到返回 null
+  ls(dir: string): Promise<Map<string, boolean> | null>        // 名字 → 是不是文件夹；读不到返回 null，没连上抛错
+  find?(roots: string[], parts: string[]): Promise<string | null | undefined>      // 一次在多个目录里找模块文件；undefined = 不支持，自己一层层找
   pyPaths(): Promise<string[]>                                  // 远端 python 的 sys.path
 }
 export interface Loc { path: string; line: number; col: number; endCol: number }
@@ -249,27 +250,65 @@ export class PyEngine {
   private sysPath: Promise<string[]> | null = null
   constructor(private io: IO, private ttl = 45000) {}
 
-  clear() { this.mods.clear(); this.lsCache.clear(); this.sysPath = null }
+  private found = new Map<string, { ts: number; p: Promise<string | null> }>()
+
+  clear() { this.mods.clear(); this.lsCache.clear(); this.found.clear(); this.sysPath = null }
 
   private ls(dir: string) {
     const now = Date.now(), c = this.lsCache.get(dir)
     if (c && now - c.ts < this.ttl) return c.p
-    const p = this.io.ls(dir).catch(() => null)
+    // 没读到的不记：刚打开时连接还没好，记下来的话要等缓存过期才能跳转
+    const p = this.io.ls(dir).catch(() => { this.lsCache.delete(dir); return null })
     this.lsCache.set(dir, { ts: now, p }); return p
   }
   private loadMod(path: string): Promise<Mod | null> {
     const now = Date.now(), c = this.mods.get(path)
     if (c && now - c.ts < this.ttl) return c.p
-    const p = this.io.read(path).then((t) => (t == null || t.length > 1_500_000 ? null : parse(path, t))).catch(() => null)
+    const p = this.io.read(path).then((t) => {
+      if (t != null && t.length <= 1_500_000) return parse(path, t)
+      this.mods.delete(path); return null
+    }).catch(() => { this.mods.delete(path); return null })
+    // 过期了：先用旧的，后台换新的
+    if (c) { c.ts = now; void p.then((m) => { if (m) this.mods.set(path, { ts: Date.now(), p }); else this.mods.delete(path) }); return c.p }
     this.mods.set(path, { ts: now, p }); return p
   }
-  private async roots(fromPath: string): Promise<string[]> {
+  private near(fromPath: string): string[] {
     const out: string[] = []
     let d = dirname(fromPath)
     for (let i = 0; i < 8; i++) { out.push(d); if (d === '/') break; d = dirname(d) }
-    this.sysPath ||= this.io.pyPaths().catch(() => [])
-    for (const p of await this.sysPath) if (!out.includes(p)) out.push(p)
     return out
+  }
+  private far(): Promise<string[]> {
+    if (!this.sysPath) {
+      const p: Promise<string[]> = this.io.pyPaths().catch(() => []).then((x) => { if (!x.length && this.sysPath === p) this.sysPath = null; return x })
+      this.sysPath = p
+    }
+    return this.sysPath
+  }
+  /** 先在项目里找（马上就有结果），没有再去问解释器的包装在哪 */
+  private async findModule(fromPath: string, parts: string[]): Promise<string | null> {
+    const near = this.near(fromPath)
+    return (await this.locate(near, parts)) || this.locate((await this.far()).filter((p) => !near.includes(p)), parts)
+  }
+  private async locate(roots: string[], parts: string[]): Promise<string | null> {
+    if (!roots.length) return null
+    if (!this.io.find) return this.findFile(roots, parts)
+    const k = roots.join(':') + '|' + parts.join('.'), now = Date.now(), c = this.found.get(k)
+    if (c && now - c.ts < this.ttl) return c.p
+    const drop = () => { this.found.delete(k) }
+    const p = this.io.find(roots, parts).then(async (r) => {
+      if (r === undefined) { const f = await this.findFile(roots, parts); if (!f) drop(); return f }
+      return r
+    }).catch(() => { drop(); return null })
+    this.found.set(k, { ts: now, p }); return p
+  }
+  /** 把这个文件导入的模块提前找好、读好 */
+  async warm(path: string, text: string) {
+    const mod = parse(path, text), want = new Map<string, [number, string]>()
+    for (const s of mod.top) if (s.imp) want.set(s.imp.lvl + s.imp.mod, [s.imp.lvl, s.imp.mod])
+    for (const s of mod.stars) want.set(s.lvl + s.mod, [s.lvl, s.mod])
+    const list = [...want.values()].slice(0, 40)
+    await Promise.all([0, 1, 2, 3].map(async () => { for (let x = list.shift(); x; x = list.shift()) await this.resolveModule(path, x[0], x[1]) }))
   }
   private async findFile(roots: string[], parts: string[]): Promise<string | null> {
     for (const root of roots) {
@@ -297,8 +336,8 @@ export class PyEngine {
     if (lvl > 0) {
       let base = dirname(fromPath)
       for (let i = 1; i < lvl; i++) base = dirname(base)
-      file = parts.length ? await this.findFile([base], parts) : `${base === '/' ? '' : base}/__init__.py`
-    } else if (parts.length) file = await this.findFile(await this.roots(fromPath), parts)
+      file = parts.length ? await this.locate([base], parts) : `${base === '/' ? '' : base}/__init__.py`
+    } else if (parts.length) file = await this.findModule(fromPath, parts)
     return file ? this.loadMod(file) : null
   }
 
@@ -312,7 +351,7 @@ export class PyEngine {
       if (m && m !== mod) { const r = await this.symInModule(m, name, depth + 1); if (r) return r }
     }
     if (/\/__init__\.pyi?$/.test(mod.path)) {            // 包里的子模块：from pkg import submodule
-      const dir = dirname(mod.path), f = await this.findFile([dir], [name])
+      const dir = dirname(mod.path), f = await this.locate([dir], [name])
       if (f) { const m = await this.loadMod(f); if (m) return { mod: m } }
     }
     return null

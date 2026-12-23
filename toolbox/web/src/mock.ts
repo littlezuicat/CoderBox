@@ -327,6 +327,7 @@ export const mock: any = {
       .map(([k, v]) => ({ name: k.slice(pre.length), dir: v.dir, size: v.dir ? 4096 : v.size ?? (v.text || '').length, mtime: v.mtime || 1762000000 }))
     return { ok: true, path: p, entries }
   },
+  ssh_find_module: async () => ({ ok: false, error: '' }),
   ssh_py_paths: async () => ({ ok: true, paths: [] }),
   ssh_mkdir: (_a: string, dir: string, name: string) => { VFS.set(vfsNorm(dir + '/' + name), { dir: true }); return { ok: true } },
   ssh_rename: (_a: string, dir: string, from: string, to: string) => {

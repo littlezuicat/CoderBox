@@ -37,14 +37,14 @@ class LinkKeepTest(unittest.TestCase):
                 if e:
                     raise e
             return []
-        sftp.normalize, sftp.listdir_attr = (lambda p: p), listdir
+        sftp.normalize = lambda p: p
 
         @contextlib.contextmanager
         def lease(_a):
             if "h" not in sshpool._POOL:
                 sshpool._POOL["h"] = (FakeClient(), None)
             yield sshpool._POOL["h"][0], sftp
-        with mock.patch.object(sshfs, "_lease", lease), mock.patch.object(sshfs, "_put_status", lambda *a: None):
+        with mock.patch.object(sshfs, "_agent", lambda a: (sshpool._POOL[a][0], None)), mock.patch.object(sshfs, "_listdir", lambda _s, p: listdir(p)), mock.patch.object(sshfs, "_lease", lease), mock.patch.object(sshfs, "_put_status", lambda *a: None):
             return sshfs.fs_list("h", "/x")
 
     def test_refusal_keeps_link(self):

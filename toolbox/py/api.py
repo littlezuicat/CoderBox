@@ -11,7 +11,7 @@ import threading
 import time
 
 from majing import APP_VERSION, history, installer
-from majing.core import account, clashfix, devsec, ffsetup, gpumon, hostcheck, media, ppt_engine, rdesk, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
+from majing.core import account, clashfix, devsec, ffsetup, gpumon, hostcheck, media, ppt_engine, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -95,6 +95,7 @@ class Api:
         self.mode = "app"                  # app / installer / uninstaller，由 main.py 按启动方式决定
         self._ssh_stop = False
         self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i), on_ask=self._on_share_ask)
+        sshagent.on_sub = lambda alias, dirs: self._emit("fs:sub", {"alias": alias, "dirs": dirs})
         sshpool.on_route = lambda alias, info: self._emit("ssh:route", {"alias": alias, **info})       # 长连接自动换到优先级更高的地址
         sshpool.on_sftp_progress = lambda alias, info: self._emit("sftp:progress", {"alias": alias, **info})  # SFTP 自动配置/重连进度
         self._agent = RemoteAgent()
@@ -2205,8 +2206,13 @@ class Api:
         self._emit("hostshare:added", {"from": offer.get("from_name") or offer.get("from_user") or "码境用户", "error": res.get("error") or "",
                                        **{k: len(res.get(k) or []) for k in ("added", "merged", "skipped", "failed")}})
 
-    def ssh_ls(self, alias, path=""):
-        return sshhosts.fs_list(alias, path)
+    def ssh_ls(self, alias, path="", deep=False):
+        """列目录。deep：顺带把下一层子文件夹也读好，读到后推 fs:sub {alias, dirs}。"""
+        return sshhosts.fs_list(alias, path, bool(deep))
+
+    def ssh_find_module(self, alias, roots, parts):
+        """编辑器代码跳转用：在 roots 里依次找 Python 模块的源文件。"""
+        return sshhosts.fs_find_module(alias, roots or [], parts or [])
 
     def ssh_py_paths(self, alias):
         """编辑器代码跳转用：远端 python 的 sys.path。"""

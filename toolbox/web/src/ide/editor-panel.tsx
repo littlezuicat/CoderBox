@@ -20,8 +20,8 @@ import { StatStrip, type SysInfo } from '../components/sysinfo-bar'
 import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
 import { getPrefs, monacoOptions, monacoTheme } from './editor-prefs'
-import { getCached, isCacheable, putCached } from './file-cache'
-import { installPython, setJumpHandler } from './pysem-monaco'
+import { getCached, isCacheable, isFresh, putCached, readRemote } from './file-cache'
+import { installPython, setJumpHandler, warmPython } from './pysem-monaco'
 import { CsvView, freePreview, isCsv, isMarkdown, type Loaded, loadPreview, MdView, PreviewView, type PKind, previewKind } from './preview'
 
 // 文本文件有 Monaco 模型；图片/PDF/表格没有模型，只有 pv；打开过程与打不开的报错也占一个标签，直接在编辑器中间展示
@@ -265,15 +265,16 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       files.current.set(path, f)
       if (curRef.current === path) show(path)
       bump(); say(`${base(path)} · ${encoding}`)
+      if (langOf(path) === 'python') warmPython(alias, path, text)
     }
     const cacheable = isCacheable(base(path))
     const cached = cacheable ? getCached(alias, path) : undefined
     if (cached) {
       // 小文件有缓存：先用缓存秒开，再悄悄读一遍服务器上的最新内容；内容变了而且用户还没改过，就换成新的（光标、滚动位置保留）
       build(cached.text, cached.enc, cached.rev)
-      api.ssh_read_file(alias, path).then((r: any) => {
+      if (isFresh(alias, path)) return
+      readRemote(alias, path).then((r: any) => {
         if (!r?.ok || typeof r.text !== 'string') return
-        putCached(alias, path, { text: r.text, enc: r.encoding || cached.enc, size: r.size ?? r.text.length, mtime: r.mtime ?? 0, rev: r.rev })
         const cur = files.current.get(path)
         // 校对期间用户已经改过、或者已经存过：保留打开时的版本号，真有冲突会在保存时拦下来
         if (!cur?.model || cur.loadId !== lid || cur.rev !== cached.rev || cur.model.getAlternativeVersionId() !== cur.saved) return
@@ -287,7 +288,7 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
       }).catch(() => { /* 校对失败就继续用缓存里的 */ })
       return
     }
-    api.ssh_read_file(alias, path).then((r: any) => {
+    readRemote(alias, path).then((r: any) => {
       const curEntry = files.current.get(path)
       if (!curEntry || curEntry.loadId !== lid) return
       if (!r?.ok) {
@@ -296,7 +297,6 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
         bump(); say(msg)
         return
       }
-      if (cacheable) putCached(alias, path, { text: r.text, enc: r.encoding, size: r.size ?? r.text.length, mtime: r.mtime ?? 0, rev: r.rev })
       build(r.text, r.encoding, r.rev)
     }).catch((err: any) => {
       const curEntry = files.current.get(path)
@@ -352,11 +352,32 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
   const env = useEnv(alias, py && visible)
   const toggleRich = () => { setMdSrc((s) => { const n = new Set(s); n.has(cur) ? n.delete(cur) : n.add(cur); return n }); setTimeout(() => { ed.current?.layout(); ed.current?.focus() }, 30) }
 
+  // 标签栏：开多了就左右滚，滚轮直接滚；滚动条不占高度（占了标签会被压扁）；当前标签总在看得到的地方
+  const strip = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const n = strip.current; if (!n) return
+    const wheel = (e: WheelEvent) => { if (n.scrollWidth <= n.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; e.preventDefault(); n.scrollLeft += e.deltaY }
+    n.addEventListener('wheel', wheel, { passive: false })
+    return () => n.removeEventListener('wheel', wheel)
+  }, [])
+  useEffect(() => {
+    const n = strip.current; if (!n) return
+    const seek = () => {
+      const t = n.querySelector<HTMLElement>('[data-cur]'); if (!t) return
+      const l = t.offsetLeft - n.offsetLeft, r = l + t.offsetWidth
+      if (l < n.scrollLeft) n.scrollLeft = l - 24; else if (r > n.scrollLeft + n.clientWidth) n.scrollLeft = r - n.clientWidth + 24
+    }
+    const ro = new ResizeObserver(seek); ro.observe(n)          // 挂上时就会先跑一次
+    return () => ro.disconnect()
+  }, [cur, tabs.length])
+
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <Box sx={{ display: 'flex', flex: '0 0 34px', overflowX: 'auto', bgcolor: 'background.default', borderBottom: 1, borderColor: 'divider' }}>
+      <Box sx={{ display: 'flex', flex: '0 0 34px', minWidth: 0, bgcolor: 'background.default', borderBottom: 1, borderColor: 'divider' }}>
+      <Box ref={strip} sx={{ display: 'flex', flex: '1 1 0', minWidth: 0, overflow: 'auto hidden', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
         {tabs.map((t) => (
-          <Box key={t.path} className="mj-tab" onClick={() => show(t.path)} onAuxClick={(e) => { if (e.button === 1) close(t.path) }} title={t.path}
+          <Box key={t.path} className="mj-tab" data-cur={t.path === cur || undefined} onClick={() => show(t.path)} title={t.path}
+            onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }} onAuxClick={(e) => { if (e.button === 1) close(t.path) }}
             sx={{ display: 'flex', alignItems: 'center', gap: 0.6, pl: 1.4, pr: 0.6, cursor: 'pointer', whiteSpace: 'nowrap', fontSize: 13, borderRight: 1, borderColor: 'divider', flexShrink: 0,
               bgcolor: t.path === cur ? 'background.paper' : 'transparent', borderTop: 2, borderTopColor: t.path === cur ? 'primary.main' : 'transparent', color: t.path === cur ? 'text.primary' : 'text.secondary',
               '&:hover .x': { visibility: 'visible' } }}>
@@ -367,9 +388,9 @@ export default function EditorPanel({ alias, req, visible, dark, info, compact =
             </Box>
           </Box>
         ))}
-        <Box sx={{ flex: 1 }} />
+      </Box>
         {py && (
-          <Box sx={{ position: 'sticky', right: 0, flexShrink: 0, display: 'flex', alignItems: 'center', px: 0.6, bgcolor: 'background.default' }}>
+          <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', px: 0.6, bgcolor: 'background.default' }}>
             <Tooltip title={running ? '' : '运行'}><span><IconButton size="small" aria-label="运行" disabled={running} onClick={() => void run(cur)} sx={{ width: 28, height: 28, color: 'success.main' }}>
               {running ? <CircularProgress size={15} color="inherit" /> : <PlayArrowRounded sx={{ fontSize: 22 }} />}
             </IconButton></span></Tooltip>

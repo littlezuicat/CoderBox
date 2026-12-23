@@ -16,9 +16,12 @@ import threading
 import time
 
 import paramiko
+from majing.core import sshagent
 from majing.core.sshconf import _LOCK, _data_dir, _put_status
 from majing.core.sshconn import _login_stop, _params, _run, _run_long, connect, detect_os
-from majing.core.sshpool import NoSftp, _drop, _lease, _link_lost, exec_client
+from majing.core.sshpool import NoSftp, _drop, _lease, _link_lost, _session, exec_client
+
+CMD_CLOSE, CMD_NAME, CMD_OPENDIR, CMD_READDIR, CMD_STATUS = (getattr(paramiko.sftp, "CMD_" + n) for n in ("CLOSE", "NAME", "OPENDIR", "READDIR", "STATUS"))      # 不写成 import：运行时编号会变，所有人要重下整包
 
 log = logging.getLogger("majing.ssh")
 
@@ -39,21 +42,80 @@ def _link_targets(sftp, cwd, items):
     return out
 
 
-def fs_list(alias, path=""):
+def _listdir(sftp, path):
+    """和 listdir_attr 一样，但“继续读”连着发几个、关闭不等回应：四趟来回变成两趟。"""
+    _, msg = sftp._request(CMD_OPENDIR, sftp._adjust_cwd(path))
+    handle = msg.get_binary()
+    out, st = [], {"flying": 0, "end": False, "err": None}
+
+    class Sink:
+        @staticmethod
+        def _async_response(t, m, num):
+            st["flying"] -= 1
+            if t == CMD_NAME:
+                for _ in range(m.get_int()):
+                    name, longname = m.get_text(), m.get_text()
+                    a = paramiko.SFTPAttributes._from_msg(m, name, longname)
+                    if name not in (".", ".."):
+                        out.append(a)
+                return
+            st["end"] = True
+            if t == CMD_STATUS:
+                try:
+                    sftp._convert_status(m)
+                except EOFError:
+                    pass
+                except OSError as e:
+                    st["err"] = e
+    while not st["end"] or st["flying"]:
+        while not st["end"] and st["flying"] < 3:
+            st["flying"] += 1
+            sftp._async_request(Sink, CMD_READDIR, handle)
+        sftp._read_response()
+    sftp._async_request(type(None), CMD_CLOSE, handle)
+    if st["err"] and not out:
+        raise st["err"]
+    return out
+
+
+def _agent(alias):
+    """(连接, 能用的小助手或 None)。还没有就在后台起一个，这一次先走 SFTP。"""
+    c = _session(alias)[0]
+    a = sshagent.of(c)
+    if a is None:
+        sshagent.start(alias, c, lambda x: detect_os(x) == "Windows")
+    return c, a
+
+
+_AGENT_ERR = {"perm": PermissionError, "none": FileNotFoundError}
+
+
+def fs_list(alias, path="", deep=False):
+    """列目录。deep：有小助手时顺带把下一层也读好，稍后经 sshagent.on_sub 送来（返回里 deep=True 表示会送）。"""
     links, cli = {}, None
+    if path.startswith("/"):
+        path = "/" + posixpath.normpath(path).lstrip("/")
     try:
         try:
+            if path.startswith("/"):
+                cli, ag = _agent(alias)
+                r = ag.call("ls", p=path, deep=bool(deep)) if ag else None
+                if r and "e" in r[0]:
+                    ents = [e for e in sshagent.entries(r[0]["e"]) if not _SAVE_TMP.match(e["name"])]
+                    return {"ok": True, "path": path, "entries": ents, "deep": bool(deep), **_via(cli)}
+                if r and r[0].get("err") in _AGENT_ERR:
+                    raise _AGENT_ERR[r[0]["err"]]
             with _lease(alias) as (cli, sftp):
-                cwd = sftp.normalize(path or ".")
-                items = sftp.listdir_attr(cwd)
+                cwd = path if path.startswith("/") else sftp.normalize(path or ".")
+                items = _listdir(sftp, cwd)
                 links = _link_targets(sftp, cwd, items)
         except (OSError, EOFError, paramiko.SSHException) as e:
             if not _link_lost(e):                                # 没权限、不存在：连接是好的；刚去连就没连上：再连一遍只会多一次失败登录
                 raise
             _drop(alias, cli)
             with _lease(alias) as (cli, sftp):
-                cwd = sftp.normalize(path or ".")
-                items = sftp.listdir_attr(cwd)
+                cwd = path if path.startswith("/") else sftp.normalize(path or ".")
+                items = _listdir(sftp, cwd)
                 links = _link_targets(sftp, cwd, items)
     except NoSftp as e:
         return {"ok": False, "error": str(e), "nosftp": True}
@@ -76,8 +138,23 @@ def fs_list(alias, path=""):
             e["link"] = True
         ents.append(e)
     ents.sort(key=lambda x: (not x["dir"], x["name"].lower()))
+    return {"ok": True, "path": cwd, "entries": ents, **_via(cli)}
+
+
+def _via(cli):
+    """实际连上的地址（内网超时会自动换公网）、是不是内网、用什么登录的。"""
     ta = getattr(cli, "tb_addr", None)
-    return {"ok": True, "path": cwd, "entries": ents, "addr": {"host": ta["host"], "port": ta["port"]} if ta else None, "internal": bool(getattr(cli, "tb_internal", False)), "via": getattr(cli, "tb_via", None)}      # addr：实际连上的地址（内网超时会自动换公网）
+    return {"addr": {"host": ta["host"], "port": ta["port"]} if ta else None, "internal": bool(getattr(cli, "tb_internal", False)), "via": getattr(cli, "tb_via", None)}
+
+
+def fs_find_module(alias, roots, parts):
+    """编辑器代码跳转用：在这些目录里依次找 Python 模块 a/b/c 的源文件，一趟来回。没有小助手返回 ok=False，前端自己一层层找。"""
+    try:
+        _, ag = _agent(alias)
+        r = ag.call("find", roots=[str(x) for x in roots][:60], parts=[str(x) for x in parts][:12]) if ag else None
+    except Exception as e:                                       # noqa: BLE001
+        return {"ok": False, "error": str(e), "conn": isinstance(e, ConnectionError)}
+    return {"ok": True, "path": r[0].get("path")} if r and "path" in r[0] else {"ok": False, "error": ""}
 
 
 def fs_mkdir(alias, parent, name):
@@ -566,11 +643,30 @@ def fs_read_text(alias, path, progress=None):
                 got += len(chunk)
                 if progress:
                     progress(got, size)
-        data = b"".join(parts)
+        return done(st, b"".join(parts))
+
+    def done(st, data):
         if b"\x00" in data[:8192]:
             raise ValueError("看起来是二进制文件，不能当文本打开。")
         text, enc = _decode_text(data)
         return {"text": text, "encoding": enc, "size": len(data), "mtime": st.st_mtime or 0, "rev": _rev(st, data)}
+    try:
+        ag = _agent(alias)[1]
+        r = ag.call("read", p=path, max=sshagent.READ_LIMIT) if ag else None
+    except NoSftp as e:
+        return {"ok": False, "error": str(e), "nosftp": True}
+    except ConnectionError as e:                                 # 没连上就直接报：再走一遍 SFTP 只会多一次失败登录
+        _put_status(alias, {"ok": False, "error": str(e)})
+        return {"ok": False, "error": str(e), "conn": True}
+    except Exception:                                            # noqa: BLE001
+        r = None
+    if r and "size" in r[0]:
+        st = paramiko.SFTPAttributes()
+        st.st_size, st.st_mtime = r[0]["size"], r[0]["mtime"]
+        try:
+            return {"ok": True, **done(st, r[1])}
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
     r = _fs_op(alias, go)
     if not r["ok"] and r["error"].startswith("操作失败："):
         r["error"] = r["error"][len("操作失败："):]

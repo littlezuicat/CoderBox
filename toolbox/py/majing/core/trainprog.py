@@ -422,10 +422,10 @@ class Monitor:
                     obs = ent["observed"]
                     if seen and len(obs) >= 5 and obs[-1][0] - obs[0][0] >= 300 and not 0.7 < (seen - now) / max(1, eta_ts - now) < 1.4:
                         eta_ts = seen
-            else:
+            elif a.get("eta_src") != "unknown":     # unknown：一个进程连跑几组，现场速度也只够算当前这组
                 eta_ts = self._estimate_observed_eta(ent, int(time.time()), frac)
             completed = {"unit": a.get("kind") or "epoch", "value": a.get("label") or ""}
-            return {"name": name, "fraction": frac, "eta": eta_ts, "completed": completed, "source": "log"}
+            return {"name": name, "fraction": frac, "eta": eta_ts, "completed": completed, "source": "log", "run": a.get("run") or ""}
 
         # 极端兜底：无日志/终端进度时，用启动后新保存的编号 checkpoint 估算进度
         if ckpts:

@@ -225,6 +225,23 @@ check("YOLO 每轮验证计入", r, kind="epoch", eta_src="epoch-eta", frac=189.
 if abs(r["eta_s"] - (175 + 14 + 110 * 364)) > 60:
     FAILS.append("YOLO eta：%s" % r["eta_s"])
 
+# 33. 一个进程依次跑几组，每组步数从头数、还会提前停（msh2 的 run_clean_reference）：进度只算当前这组，不猜整个任务的结束时间
+def _arm(name, n):
+    return "".join("%s step %d, loss 0.5\n" % (name, s) + ("%s step %d, val PSNR 25.1, stale 0\n" % (name, s) if s % 400 == 0 else "") for s in range(200, n + 1, 200))
+arms = _arm("full_20261214", 8000) + _arm("split_20261214", 8000) + _arm("clean_20261214", 3400)
+code = "CONFIG = dict(batch_size=2, max_steps=16000)\n"
+for nm, hd, tl in (("看得到换组", arms[:3000], arms), ("结尾只剩一组", arms[:3000], _arm("clean_20261214", 3400))):
+    r = L.analyze(hd, tl, cmd="python run_clean_reference.py", code_text=code, now=NOW, started=NOW - 2287)
+    check("连跑几组：" + nm, r, frac=3400 / 16000, kind="iter", label_has="clean_20261214", eta_src="unknown", tol=0.001)
+    if r["eta_s"] is not None:
+        FAILS.append("连跑几组不该给结束时间：" + nm)
+one = _arm("full_20261214", 3400)
+r = L.analyze(one[:3000], one, cmd="python run.py", code_text=code, now=NOW, started=NOW - 2287)
+check("只有一组照常估时间", r, frac=3400 / 16000, kind="iter", eta_src="elapsed", tol=0.001)
+gd = "".join("net_g step %d loss 0.3\nnet_d step %d loss 0.2\n" % (i, i) for i in range(1000, 1060))
+r = L.analyze("", gd, cmd="python train.py --total_steps 5000", now=NOW, started=NOW - 2000)
+check("并行计数器不算连跑", r, frac=1059 / 5000, kind="iter", eta_src="elapsed", tol=0.001)
+
 print()
 if FAILS:
     print("失败项：", FAILS)

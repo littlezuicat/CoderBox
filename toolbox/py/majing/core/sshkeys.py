@@ -154,7 +154,7 @@ def setup_key_for(alias, on_step=None):
         log.info("  第2步 对方系统：%s", os_name)
         if relay_conn:
             b = bind_relay_key(key_path())
-            log.info("  第2b步 公钥已绑定到码境账号 %s", b.get("username") or "")
+            log.info("  第2b步 公钥已绑定到工具箱账号 %s", b.get("username") or "")
         pub = _pub_line()
         key_added = False
         if via == "key" and _verify_key(p):

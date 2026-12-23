@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """同账号设备自动发现与直连（2026-12-14 用户需求）。
 
-两台设备登录同一个码境账号后：
+两台设备登录同一个工具箱账号后：
 · 各自每 ≤20 秒向 www.zuicat.cn/toolbox/api/vault?ns=presence 长轮询上报：本机内网地址（跨网段内网 10.x / 路由器 192.168.x 等）、
   内置 SSH 服务的内网监听端口、本机通用密钥公钥；服务端记下它看到的公网出口 IP，并把同账号其它在线设备回给我们。
 · 发现同账号设备后自动在主机列表里建一台主机（别名取对方电脑名），地址池 =
@@ -58,7 +58,7 @@ def hostshare_url():
 def hostshare_req(body, timeout=15):
     tok = account.token()
     if not tok:
-        return {"ok": False, "need_login": True, "error": "请先登录码境账号。"}
+        return {"ok": False, "need_login": True, "error": "请先登录。"}
     try:
         r = requests.post(hostshare_url(), json=body, timeout=timeout, headers=_headers(tok))
     except requests.RequestException:
@@ -68,7 +68,7 @@ def hostshare_req(body, timeout=15):
     except ValueError:
         j = None
     if r.status_code == 401:
-        return {"ok": False, "need_login": True, "error": "码境账号登录已失效，请重新登录。"}
+        return {"ok": False, "need_login": True, "error": "登录已失效，请重新登录。"}
     if not isinstance(j, dict):
         return {"ok": False, "offline": True, "error": "服务器返回异常（%d）。" % r.status_code}
     if r.status_code >= 400 or not j.get("ok"):
@@ -240,7 +240,7 @@ def trusted_key(blob):
 
 
 def my_uid():
-    """当前码境账号在服务端的标识（与中转核对出来的 uid 同一规则：user.id，没有则 username）。"""
+    """当前工具箱账号在服务端的标识（与中转核对出来的 uid 同一规则：user.id，没有则 username）。"""
     with monitor._lock:
         return monitor._uid if account.token() else ""
 
@@ -355,7 +355,7 @@ def open_rev(dev, timeout=4.0):
     tok = account.token()
     me = monitor.device_id()
     if not tok or not me:
-        raise ConnectionError("未登录码境账号，不能反向直连。")
+        raise ConnectionError("还没登录，不能反向直连。")
     with monitor._lock:
         if dev not in monitor._peers:
             raise ConnectionError("对方设备当前不在线。")
@@ -744,7 +744,7 @@ class Monitor:
         }
         r = requests.post(presence_url(), json=body, timeout=wait + 15, headers=_headers(tok))
         if r.status_code == 401:
-            raise RuntimeError("码境账号登录已失效")
+            raise RuntimeError("登录已失效")
         if r.status_code == 404:
             raise RuntimeError("同步服务器还没升级到支持设备发现的版本")
         j = r.json()

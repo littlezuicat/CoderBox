@@ -1,24 +1,23 @@
 import AddRounded from '@mui/icons-material/AddRounded'
 import BugReportOutlined from '@mui/icons-material/BugReportOutlined'
+import CasinoOutlined from '@mui/icons-material/CasinoOutlined'
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import ContrastRounded from '@mui/icons-material/ContrastRounded'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import FolderOutlined from '@mui/icons-material/FolderOutlined'
 import PaletteOutlined from '@mui/icons-material/PaletteOutlined'
-import PersonOutline from '@mui/icons-material/PersonOutline'
-import PhotoCameraOutlined from '@mui/icons-material/PhotoCameraOutlined'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
 import RemoveRounded from '@mui/icons-material/RemoveRounded'
 import SaveOutlined from '@mui/icons-material/SaveOutlined'
 import TextFieldsRounded from '@mui/icons-material/TextFieldsRounded'
-import { alpha, Avatar, Box, Button, ButtonBase, CircularProgress, Dialog, IconButton, InputAdornment, MenuItem, Select, TextField, Tooltip, Typography } from '@mui/material'
+import { alpha, Avatar, Box, Button, ButtonBase, IconButton, MenuItem, Select, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useState, type ReactNode } from 'react'
 
 import { api, emitLocal } from '../bridge'
+import { AccountDialog } from '../components/account-dialog'
 import { BasePage } from '../components/base-page'
 import { Switch } from '../components/base-switch'
-import { AskDialog, DialogClose, rounded, Segment } from '../components/common'
-import { useMorph } from '../components/morph'
+import { AskDialog, rounded, Segment } from '../components/common'
 import { useEvent } from '../hooks'
 import { codeFonts, type EditorPrefs, getPrefs, setPref } from '../ide/editor-prefs'
 
@@ -28,125 +27,44 @@ const soft = { ...rounded, px: 1.6, minWidth: 0, whiteSpace: 'nowrap', bgcolor: 
 // 一组选项：一张卡，行之间细线隔开
 const group = { ...card, px: 1.2, py: 0.4, '& > * + *': { borderTop: '1px solid', borderColor: 'divider' } }
 
-// 编辑码境账号：头像 / 用户名 / 个性签名 / 邮箱（邮箱要发验证码确认）。改过的那一项右边才出现按钮
-function AccountEdit({ open, onClose, onChanged }: { open: boolean; onClose: () => void; onChanged: () => void }) {
-  const [d, setD] = useState<any>(null)
-  const [name, setName] = useState('')
-  const [bio, setBio] = useState('')
-  const [email, setEmail] = useState('')
-  const [code, setCode] = useState('')
-  const [sent, setSent] = useState(false)
-  const [msg, setMsg] = useState<{ k: string; ok: boolean; t: string } | null>(null)
-  const [busy, setBusy] = useState('')
-  const paperRef = useMorph(`${!!d}${sent}${msg?.k || ''}`)
-  const load = async () => {
-    const r: any = await api.account_detail()
-    if (r.ok) { setD(r); setName(r.username); setBio(r.bio) } else setMsg({ k: 'all', ok: false, t: r.error || '读不到账号信息' })
-  }
-  useEffect(() => { if (open) { setD(null); setMsg(null); setSent(false); setCode(''); setEmail(''); load() } }, [open])
-  const run = async (k: string, fn: () => Promise<any>, okText: string, after?: (r: any) => void) => {
-    setBusy(k); setMsg(null)
-    const r = await fn()
-    setBusy('')
-    if (r.code === 'cancel') return
-    setMsg({ k, ok: !!r.ok, t: r.ok ? okText : r.error || '操作失败' })
-    if (r.ok) { after?.(r); await load(); onChanged() }
-  }
-  const field = (k: string, label: string, value: string, set: (v: string) => void, act: { show: boolean; text: string; run: () => void }, help?: string, max?: number) => (
-    <TextField fullWidth label={label} value={value} onChange={(e) => set(e.target.value)} error={msg?.k === k && !msg.ok}
-      helperText={msg?.k === k ? <Box component="span" sx={{ color: msg.ok ? 'success.main' : 'error.main' }}>{msg.t}</Box> : help}
-      onKeyDown={(e) => { if (e.key === 'Enter' && act.show && !busy) act.run() }}
-      inputProps={{ maxLength: max, spellCheck: false }} sx={{ mt: 2, '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-      InputProps={{ endAdornment: act.show ? <InputAdornment position="end"><Button className="mj-fade" size="small" variant="contained" disabled={!!busy} sx={rounded} onClick={act.run}>{busy === k ? '稍等…' : act.text}</Button></InputAdornment> : undefined }} />
-  )
-  return (
-    <Dialog open={open} onClose={onClose} aria-labelledby="acct-title" PaperProps={{ ref: paperRef, sx: { borderRadius: 3, width: 400, maxWidth: 'calc(100vw - 64px)', boxSizing: 'border-box', px: 3, pt: 2.2, pb: 3 } }}>
-      <Box sx={{ display: 'flex', alignItems: 'center' }}>
-        <Typography id="acct-title" sx={{ flex: 1, fontSize: 17, fontWeight: 700 }}>编辑账号</Typography>
-        <DialogClose onClick={onClose} />
-      </Box>
-      {!d ? (
-        <Box sx={{ py: 5, textAlign: 'center' }}>{msg ? <Typography color="error" sx={{ fontSize: 13.5 }}>{msg.t}</Typography> : <CircularProgress size={24} />}</Box>
-      ) : (
-        <Box data-morph-in>
-          <Box sx={{ textAlign: 'center', mt: 1, mb: 0.6 }}>
-            <Tooltip title="换头像">
-              <ButtonBase disabled={busy === 'avatar'} onClick={() => run('avatar', () => api.account_avatar_pick(), '头像已更新')} sx={{ position: 'relative', borderRadius: '50%', '&:hover .cam': { opacity: 1 } }}>
-                <Avatar src={d.avatar || undefined} sx={{ width: 84, height: 84, bgcolor: 'primary.main', fontWeight: 700, fontSize: 32 }}>{(d.name || '码')[0]}</Avatar>
-                <Box className="cam" sx={{ position: 'absolute', inset: 0, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', bgcolor: 'rgba(0,0,0,.45)', opacity: busy === 'avatar' ? 1 : 0, transition: 'opacity .15s' }}>
-                  {busy === 'avatar' ? <CircularProgress size={24} color="inherit" /> : <PhotoCameraOutlined />}
-                </Box>
-              </ButtonBase>
-            </Tooltip>
-            {msg?.k === 'avatar' && <Typography sx={{ fontSize: 12.5, mt: 0.6, color: msg.ok ? 'success.main' : 'error.main' }}>{msg.t}</Typography>}
-          </Box>
-          {field('name', '用户名', name, setName, { show: !!name.trim() && name.trim().toLowerCase() !== d.username, text: '保存', run: () => run('name', () => api.account_set_username(name), '用户名已修改') }, '3–32 位字母或数字，30 天内只能改一次')}
-          {field('bio', '个性签名', bio, setBio, { show: bio.trim() !== d.bio, text: '保存', run: () => run('bio', () => api.account_set_bio(bio), '已保存') }, undefined, 240)}
-          {field('email', d.has_email ? '换一个邮箱' : '邮箱', email, setEmail, { show: email.includes('@'), text: sent ? '重发' : '发验证码', run: () => run('email', () => api.account_email_send(email), '验证码已发出，5 分钟内有效', () => setSent(true)) },
-            d.has_email ? `现在是 ${d.email}${d.email_verified ? '' : '（未验证）'}` : undefined)}
-          {sent && field('verify', '6 位验证码', code, (v) => setCode(v.replace(/\D/g, '').slice(0, 6)), { show: code.length === 6, text: '验证', run: () => run('verify', () => api.account_email_verify(code), '邮箱已验证', () => { setSent(false); setCode(''); setEmail('') }) })}
-          {!sent && msg?.k === 'verify' && <Typography sx={{ fontSize: 12.5, mt: 1, color: msg.ok ? 'success.main' : 'error.main' }}>{msg.t}</Typography>}
-        </Box>
-      )}
-    </Dialog>
-  )
-}
-
-// 左边一栏：头像和名字、设备 ID、登录
+// 左边一栏：头像和名字、设备 ID、登录。没登录时是随机起的名字，点名字能改、骰子换一个
 function Account() {
   const [st, setSt] = useState<any>(null)
-  const [wait, setWait] = useState<null | { code: string }>(null)
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const [edit, setEdit] = useState(false)
+  const [mine, setMine] = useState(false)
   const [askOut, setAskOut] = useState(false)
-  const [email, setEmail] = useState<{ has: boolean; masked: string; ok: boolean } | null>(null)
-  const refresh = () => api.account_status().then(setSt)
-  const loadEmail = () => api.account_detail().then((r: any) => setEmail(r.ok ? { has: r.has_email, masked: r.email, ok: r.email_verified } : null))
-
-  useEffect(() => { refresh() }, [])
-  useEffect(() => { if (st?.bound && !st.offline) loadEmail() }, [st?.bound, st?.offline])
-  useEvent('account:event', (r: any) => {
-    setWait(null); setBusy(false)
-    if (r.state === 'ok') { setSt(r.status); setErr('') }
-    else if (r.state === 'denied') setErr('你在网页上拒绝了授权。')
-    else if (r.state === 'expired') setErr('授权请求已过期，请重新登录。')
-    else setErr(r.error || '授权失败，请重试。')
-  })
-
-  const login = async () => {
-    setBusy(true); setErr('')
-    const r = await api.account_login()
-    if (!r.ok) { setBusy(false); return setErr(r.error || '无法发起授权。') }
-    setWait({ code: r.user_code })
-  }
-  const cancel = () => { api.account_cancel(); setWait(null); setBusy(false) }
-  const unbind = async () => { setAskOut(false); await api.account_unbind(); emitLocal('account:event', { state: 'ok', status: { bound: false } }) }
-
-  const view = !st ? 'load' : st.bound ? 'in' : wait ? 'wait' : 'out'
-  const lines: string[] = view === 'in' ? [st.username && st.username !== st.name && `@${st.username}`, email?.has && `${email.masked}${email.ok ? '' : '（未验证）'}`].filter(Boolean)
-    : view === 'wait' ? ['在网页上核对授权码'] : view === 'out' ? [st.expired ? '登录已过期' : '登录后会同步主机和密码'] : []
+  const [edit, setEdit] = useState<string | null>(null)
+  useEffect(() => { api.account_status().then(setSt) }, [])
+  useEvent('account:event', (r: any) => { if (r?.state === 'ok') setSt(r.status) })
+  const inn = !!st?.bound, name = st?.offline ? '账号暂离线' : st?.name || ''
+  const keep = () => { const v = (edit || '').trim(); setEdit(null); if (v && v !== st.name) void api.account_nickname(v) }
+  const signOut = () => { setAskOut(false); void api.account_unbind() }
+  const sub = st?.expired ? '登录已过期' : inn && st.username && st.username !== st.name ? `@${st.username}` : ''
   return (
     <Box sx={{ ...card, display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', px: 2, pt: 3.2, pb: 2, minWidth: 0 }}>
-      {view === 'in' ? <Avatar src={st.avatar || undefined} sx={{ width: 84, height: 84, bgcolor: 'primary.main', fontWeight: 700, fontSize: 32 }}>{(st.name || '码')[0]}</Avatar>
-        : <Box sx={(th) => ({ width: 84, height: 84, borderRadius: '50%', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(th.palette.primary.main, 0.12) })}>{view === 'wait' ? <CircularProgress size={28} /> : <PersonOutline sx={{ fontSize: 40 }} />}</Box>}
-      <Box key={view} className="mj-fade" sx={{ mt: 1.4, width: '100%', minWidth: 0 }}>
-        <Typography noWrap sx={view === 'wait' ? { fontFamily: MONO, fontWeight: 700, fontSize: 23, letterSpacing: 1, lineHeight: 1.4, userSelect: 'text' } : { fontSize: 20, fontWeight: 700, lineHeight: 1.4 }}>
-          {view === 'in' ? (st.offline ? '账号暂离线' : st.name) : view === 'wait' ? wait!.code : view === 'out' ? '还没登录' : ''}
-        </Typography>
-        {err ? <Typography sx={{ fontSize: 12.5, color: 'error.main', userSelect: 'text' }}>{err}</Typography>
-          : lines.map((t) => <Typography key={t} noWrap title={t} sx={{ fontSize: 12.5, color: st?.expired ? 'warning.main' : 'text.secondary', userSelect: 'text' }}>{t}</Typography>)}
+      <Avatar src={(inn && st.avatar) || undefined} sx={{ width: 84, height: 84, fontWeight: 700, fontSize: 32, ...(inn ? { bgcolor: 'primary.main', color: '#fff' } : { bgcolor: (th) => alpha(th.palette.primary.main, 0.12), color: 'primary.main' }) }}>{name[0]?.toUpperCase()}</Avatar>
+      <Box sx={{ mt: 1.4, width: '100%', minWidth: 0 }}>
+        {edit !== null ? (
+          <TextField autoFocus fullWidth size="small" variant="standard" value={edit} onChange={(e) => setEdit(e.target.value)} onBlur={keep} onFocus={(e) => e.target.select()}
+            onKeyDown={(e) => { if (e.key === 'Enter') keep(); if (e.key === 'Escape') { e.stopPropagation(); setEdit(null) } }} inputProps={{ maxLength: 24, spellCheck: false, 'aria-label': '名字', style: { textAlign: 'center', fontSize: 18, fontWeight: 700 } }} />
+        ) : inn || !st ? (
+          <Typography noWrap title={name} sx={{ fontSize: 20, fontWeight: 700, lineHeight: 1.4, minHeight: 28 }}>{name}</Typography>
+        ) : (
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.2, ml: 3.4 }}>
+            <ButtonBase onClick={() => setEdit(st.name)} title="改名" sx={{ minWidth: 0, borderRadius: 1.5, px: 0.6, fontFamily: 'inherit', '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}><Typography noWrap sx={{ fontSize: 18, fontWeight: 700, lineHeight: 1.55 }}>{name}</Typography></ButtonBase>
+            <IconButton size="small" title="换一个" aria-label="换一个名字" onClick={() => void api.account_nickname()} sx={{ color: 'text.secondary' }}><CasinoOutlined sx={{ fontSize: 18 }} /></IconButton>
+          </Box>
+        )}
+        {sub && <Typography noWrap title={sub} sx={{ fontSize: 12.5, color: st?.expired ? 'warning.main' : 'text.secondary', userSelect: 'text' }}>{sub}</Typography>}
       </Box>
       <DeviceId />
       <Box sx={{ flex: 1, minHeight: 16 }} />
       <Box sx={{ display: 'flex', gap: 1, width: '100%', '& > *': { flex: 1 } }}>
-        {view === 'in' && !st.offline && <Button color="inherit" sx={soft} onClick={() => setEdit(true)}>编辑</Button>}
-        {view === 'in' && <Button color="inherit" sx={{ ...soft, color: 'text.secondary' }} onClick={() => setAskOut(true)}>退出登录</Button>}
-        {view === 'wait' && <Button color="inherit" sx={soft} onClick={cancel}>取消</Button>}
-        {view === 'out' && <Button variant="contained" disableElevation disabled={busy} sx={{ ...rounded, py: 0.8 }} onClick={login}>登录码境账号</Button>}
+        {inn && !st.offline && <Button color="inherit" sx={soft} onClick={() => setMine(true)}>账号</Button>}
+        {inn && <Button color="inherit" sx={{ ...soft, color: 'text.secondary' }} onClick={() => setAskOut(true)}>退出登录</Button>}
+        {st && !inn && <Button variant="contained" disableElevation sx={{ ...rounded, py: 0.8 }} onClick={() => emitLocal('ui:open', 'login')}>登录 / 注册</Button>}
       </Box>
-      <AccountEdit open={edit} onClose={() => setEdit(false)} onChanged={() => { api.account_status().then((status: any) => emitLocal('account:event', { state: 'ok', status })); loadEmail() }} />
-      <AskDialog open={askOut} onClose={() => setAskOut(false)} title="退出码境账号？" text="这台电脑不再同步主机和密码，已有的主机会留着。" ok="退出登录" okColor="error" onOk={unbind} />
+      <AccountDialog open={mine} onClose={() => setMine(false)} />
+      <AskDialog open={askOut} onClose={() => setAskOut(false)} title="退出登录？" text="这台电脑不再同步主机和密码，已有的主机会留着。" ok="退出登录" okColor="error" onOk={signOut} />
     </Box>
   )
 }

@@ -4,15 +4,29 @@ export interface Api {
   /** 弹出选图片对话框，选好就上传当头像。 */
   account_avatar_pick(): Promise<any>
   account_cancel(): Promise<any>
+  /** 发验证码。kind 是 phone 或 email。 */
+  account_code_send(kind: any, target: any): Promise<any>
+  /** 验证码登录；没有账号就自动建一个。 */
+  account_code_signin(kind: any, target: any, code: any): Promise<any>
   account_detail(): Promise<any>
-  account_email_send(email: any): Promise<any>
-  account_email_verify(code: any): Promise<any>
-  /** 发起跳转授权：打开浏览器授权页，后台轮询，结果通过 account:event 推给前端。 */
-  account_login(): Promise<any>
+  /** 把手机号或邮箱绑到当前账号（已有的会换掉）。 */
+  account_link(kind: any, target: any, code: any): Promise<any>
+  /** 没登录时的名字：给了 name 就改成它，没给就随机换一个。 */
+  account_nickname(name?: any): Promise<any>
+  /** 服务器现在开着哪些登录方式：{phone, email, coderland, github, google}。 */
+  account_providers(): Promise<any>
+  account_register(username: any, password: any): Promise<any>
   account_set_bio(bio: any): Promise<any>
+  account_set_name(name: any): Promise<any>
+  account_set_password(old: any, new_: any): Promise<any>
   account_set_username(name: any): Promise<any>
+  account_signin(username: any, password: any): Promise<any>
   account_status(): Promise<any>
+  /** 退出登录。 */
   account_unbind(): Promise<any>
+  account_unlink(kind: any): Promise<any>
+  /** 在浏览器里授权：provider 是 coderland / github / google，bind 表示绑到当前账号。结果通过 account:event 推给前端。 */
+  account_web(provider: any, bind?: boolean): Promise<any>
   /** VS Code 的右键菜单要读剪贴板（判断“粘贴”能不能点），WebView2 会为此弹“想要查看复制到剪贴板的文本和图像”。 */
   allow_clipboard_read(): Promise<any>
   app_info(): Promise<any>
@@ -66,7 +80,7 @@ export interface Api {
   log_open(): Promise<any>
   /** 切换调试日志：off / debug，立即生效。 */
   log_set_level(level: any): Promise<any>
-  /** 把最近的日志（已打码）上传到码境服务器。需要登录码境账号；点按钮才上传。 */
+  /** 把最近的日志（已打码）上传到服务器。需要登录；点按钮才上传。 */
   log_upload(): Promise<any>
   /** 用系统默认程序打开文件，或直接打开文件夹（带多级兜底）。 */
   open_path(path: any): Promise<any>

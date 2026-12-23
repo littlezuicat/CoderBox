@@ -396,7 +396,7 @@ def op_coderland(body, s):
     tok = str(body.get("token") or "")
     u = cl_user(tok)
     if not u:
-        raise Bad("码境登录已过期，请重新授权。", "expired", 401)
+        raise Bad("码境登录已过期，请重新授权。", "cl_expired", 403)       # 不用 401：那个只表示工具箱自己的登录失效
     contacts = cl_contacts(tok)
     with tx() as c:
         if s:

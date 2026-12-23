@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """“共享本机 SSH”：在工具箱里开一个内置 SSH 服务，通过公网中转把本机共享给经你点击允许的码境用户（命令行、scp/sftp、VS Code/Claude 都行）。
 
-- 每台设备有固定 9 位设备 ID（若登录了码境账号，也同时支持用码境用户名连接）。
-- **连进来就能开终端，等于坐在这台电脑前**，所以只有同一个码境账号的设备能一直连（服务常开就是为了它们）。
+- 每台设备有固定 9 位设备 ID（若登录了工具箱账号，也同时支持用用户名连接）。
+- **连进来就能开终端，等于坐在这台电脑前**，所以只有同一个工具箱账号的设备能一直连（服务常开就是为了它们）。
 - 别人平时一律连不进来：要在界面上点「开始共享」（open_share），才有临时密码、才会弹窗询问；一小时后（SHARE_SECS）自动结束。
   没有长期密码，也没有“一直允许”。共享状态只在内存里，重启工具箱就是关的。
 - 共享结束或撤销某个人时：断开他的全部连接、结束他跑着的命令、停掉远程桌面并换密码。他的公钥只记在内存里，不留在 ~/.ssh/authorized_keys。"""
@@ -725,7 +725,7 @@ class ShareServer:
         return {"ok": True, **self.info()}
 
     def refresh_tunnel(self):
-        """码境账号登录/解绑/改名后同步刷新中转登记的用户名别名。"""
+        """工具箱账号登录/解绑/改名后同步刷新中转登记的用户名别名。"""
         if self.on:
             self.tunnel.refresh()
 
@@ -765,7 +765,7 @@ class ShareServer:
         if ent["mode"] == "permanent":
             if self._same_account(uid):
                 return ent
-            self._approved.pop(uid, None)                      # 退出或换了码境账号：原来那个账号的设备不再算自己的
+            self._approved.pop(uid, None)                      # 退出或换了工具箱账号：原来那个账号的设备不再算自己的
             return None
         return ent if self._sharing() else None
 
@@ -1143,7 +1143,7 @@ class ShareServer:
                     ent["username"] = uname
                 self._pend_meta[sid] = {"uid": uid, "who": uname, "name": ent["name"], "avatar": ent["avatar"], "auth_mode": ent["mode"]}
                 return True
-            # 同一个码境账号的另一台设备（中转已核验身份）：直接放行，不弹窗
+            # 同一个工具箱账号的另一台设备（中转已核验身份）：直接放行，不弹窗
             if self._same_account(uid):
                 self._approve_locked(uid, uname, name, avatar, mode="permanent")
                 self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar, "auth_mode": "permanent"}
@@ -1291,7 +1291,7 @@ class ShareServer:
 
     # ------------------------------------------------------------ 跳板转发（ssh -J / ProxyJump）
     def _forward_open(self, sid, t, chanid, dest):
-        """别的设备把本机当跳板：只给同一个码境账号的设备开，只转发到内网/本机地址；
+        """别的设备把本机当跳板：只给同一个工具箱账号的设备开，只转发到内网/本机地址；
         「共享设备」连进来的别人（经授权的其他账号）一律拒绝，免得被拿来当跳板进你的内网。"""
         with self._lock:
             meta = self._pend_meta.get(sid) or self.sessions.get(sid) or {}

@@ -4,7 +4,7 @@ import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
 import LockOutlined from '@mui/icons-material/LockOutlined'
 import { alpha, Alert, Box, Button, CircularProgress, Dialog, IconButton, InputAdornment, LinearProgress, TextField, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../../bridge'
+import { api, emitLocal } from '../../bridge'
 import { DialogClose, rounded } from '../../components/common'
 import { useMorph } from '../../components/morph'
 import { notify } from '../../components/notice'
@@ -136,7 +136,7 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
     if (!r?.ok) {
       if (r?.need_login) {
         setWaitPhase('idle'); setWaitTarget(''); setCtlProg(null)
-        setNeedLogin(true); setCtlErr(r.error || '连别人的电脑要先登录码境账号。')
+        setNeedLogin(true); setCtlErr(r.error || '连别人的电脑要先登录。')
         return
       }
       const errMsg = String(r?.error || '对方未同意或暂未响应')
@@ -190,7 +190,7 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
     if (!r?.ok) {
       if (r?.need_login) {
         setWaitPhase('idle'); setWaitTarget(''); setCtlProg(null)
-        setNeedLogin(true); setCtlErr(r.error || '连别人的电脑要先登录码境账号。')
+        setNeedLogin(true); setCtlErr(r.error || '连别人的电脑要先登录。')
         return
       }
       setPwErr(r?.error || '密码不正确，请重试。')
@@ -201,17 +201,13 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
   }
   const doConnectRef = useRef(doConnect); doConnectRef.current = doConnect
   const loginBusyRef = useRef(loginBusy); loginBusyRef.current = loginBusy
+  useEvent('login:closed', () => setLoginBusy(false))
   useEvent('account:event', (r: any) => {
-    if (!open || !loginBusyRef.current) return
+    if (!open || !loginBusyRef.current || r?.state !== 'ok' || !r.status?.bound) return
     setLoginBusy(false)
     if (r?.state === 'ok') { setNeedLogin(false); setCtlErr(''); doConnectRef.current() }
-    else if (r?.state && r.state !== 'pending') setCtlErr(r.error || '码境账号授权未完成，请重试。')
   })
-  const startLogin = async () => {
-    setLoginBusy(true); setCtlErr('')
-    const r = await api.account_login()
-    if (!r?.ok) { setLoginBusy(false); setCtlErr(r?.error || '发起码境账号登录失败。') }
-  }
+  const startLogin = () => { setLoginBusy(true); emitLocal('ui:open', 'login') }
 
   const locked = busy || loginBusy
   const enter = (e: React.KeyboardEvent) => { if (e.key === 'Enter' && !locked && parsedTarget) { e.preventDefault(); doConnect() } }
@@ -240,10 +236,10 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
       <Reveal show={needLogin}>
         <Alert severity="warning" sx={{ borderRadius: 2, mt: 1.4 }} action={
           <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
-            {loginBusy ? '等待授权…' : '去登录'}
+            登录
           </Button>
         }>
-          {loginBusy ? '请在浏览器完成码境账号授权…' : (ctlErr || '连别人的电脑要先登录码境账号。')}
+          {ctlErr || '连别人的电脑要先登录。'}
         </Alert>
       </Reveal>
       <Reveal show={!needLogin && !!ctlErr}><Alert severity="error" sx={{ borderRadius: 2, mt: 1.4 }}>{ctlErr}</Alert></Reveal>

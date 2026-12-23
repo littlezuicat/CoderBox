@@ -154,7 +154,7 @@ class Api:
         gpumon.monitor.start(self._emit)             # GPU 采样只在界面要求时做（gpu_sample_now），这里只记下事件推送函数
         try:
             from majing.core import hostsync
-            hostsync.monitor.start(self._emit)       # 登录码境账号后全自动三端同步 SSH 设备（无感后台运行）
+            hostsync.monitor.start(self._emit)       # 登录工具箱账号后全自动三端同步 SSH 设备（无感后台运行）
         except Exception:                                    # noqa: BLE001
             pass
         self._thread(self._share.start, 0)           # 共享默认常开（弹窗授权 / 可选无人值守密码，不支持关闭）
@@ -394,7 +394,7 @@ class Api:
         return {"ok": True, **self.log_info()}
 
     def log_upload(self):
-        """把最近的日志（已打码）上传到码境服务器。需要登录码境账号；点按钮才上传。"""
+        """把最近的日志（已打码）上传到服务器。需要登录；点按钮才上传。"""
         from majing.core import logupload
         return logupload.upload(APP_VERSION)
 
@@ -3130,52 +3130,88 @@ class Api:
     def devsec_avail(self):
         return self._dev(devsec.avail)
 
-    # ------------------------------------------------------------------ 码境账号
+    # ------------------------------------------------------------------ 工具箱账号
     def account_status(self):
         return account.status(APP_VERSION)
 
-    def account_login(self):
-        """发起跳转授权：打开浏览器授权页，后台轮询，结果通过 account:event 推给前端。"""
-        r = account.start(APP_VERSION)
+    def account_providers(self):
+        """服务器现在开着哪些登录方式：{phone, email, coderland, github, google}。"""
+        return account.providers(APP_VERSION)
+
+    def _acct_tell(self, r, entered=False):
+        """账号有变化：告诉界面各处；刚登录的话让同步、设备发现、中转马上用上新账号。"""
         if not r.get("ok"):
             return r
-        self._acct_code = r["device_code"]
+        st = r.get("status") or {k: r.get(k) for k in ("bound", "name", "username", "avatar")}
+        self._emit("account:event", {"state": "ok", "status": st, "created": bool(r.get("created")), "skipped": r.get("skipped") or [], "entered": entered})
+        if entered:
+            self._thread(self._acct_entered)
+        return r
+
+    def _acct_entered(self):
+        if self._share.on and not self._share.sessions:
+            self._share.refresh_tunnel()
+        try:
+            from majing.core import hostsync, devdisco
+            hostsync.monitor.trigger_now()
+            devdisco.monitor.wake()
+        except Exception:                                    # noqa: BLE001
+            pass
+
+    def account_register(self, username, password):
+        return self._acct_tell(account.register(APP_VERSION, username, password), True)
+
+    def account_signin(self, username, password):
+        return self._acct_tell(account.login(APP_VERSION, username, password), True)
+
+    def account_code_send(self, kind, target):
+        """发验证码。kind 是 phone 或 email。"""
+        return account.code_send(APP_VERSION, kind, target)
+
+    def account_code_signin(self, kind, target, code):
+        """验证码登录；没有账号就自动建一个。"""
+        return self._acct_tell(account.code_login(APP_VERSION, kind, target, code), True)
+
+    def account_web(self, provider, bind=False):
+        """在浏览器里授权：provider 是 coderland / github / google，bind 表示绑到当前账号。结果通过 account:event 推给前端。"""
+        cl = provider == "coderland"
+        r = account.start(APP_VERSION) if cl else account.oauth_start(APP_VERSION, provider, bind)
+        if not r.get("ok"):
+            return r
+        self._acct_job = job = object()
         self.open_url(r["url"])
-        self._thread(self._account_poll, r["device_code"], time.time() + r["expires_in"])
-        return {"ok": True, "user_code": r["user_code"], "url": r["url"]}
+        self._thread(self._account_wait, job, r, cl, bool(bind))
+        return {"ok": True, "user_code": r.get("user_code", ""), "url": r["url"]}
 
     def account_cancel(self):
-        self._acct_code = None
+        self._acct_job = None
         return True
 
-    def _account_poll(self, code, deadline):
-        while getattr(self, "_acct_code", None) == code and time.time() < deadline:
-            time.sleep(2)
-            if getattr(self, "_acct_code", None) != code:
-                return
-            r = account.poll(code, APP_VERSION)
-            if r["state"] == "pending":
-                continue
-            self._acct_code = None
+    def _account_wait(self, job, rec, cl, bind):
+        def alive():
+            return getattr(self, "_acct_job", None) is job
+        if cl:
+            end, r = time.time() + rec["expires_in"], {"state": "expired"}
+            while alive() and time.time() < end:
+                time.sleep(2)
+                p = account.poll(rec["device_code"], APP_VERSION, bind) if alive() else {"state": "cancel"}
+                if p["state"] != "pending":
+                    r = p
+                    break
+        else:
+            r = account.oauth_wait(rec, APP_VERSION, alive)
+        if r["state"] == "ok":
+            self._acct_tell(r, not bind)                     # 已经登录进去了，就算同时点了取消也要告诉界面
+        elif alive():
             self._emit("account:event", r)
-            if r.get("state") == "ok":
-                if self._share.on and not self._share.sessions:
-                    self._share.refresh_tunnel()
-                try:
-                    from majing.core import hostsync, devdisco
-                    hostsync.monitor.trigger_now()
-                    devdisco.monitor.wake()
-                except Exception:                            # noqa: BLE001
-                    pass
-            return
-        if getattr(self, "_acct_code", None) == code:
-            self._acct_code = None
-            self._emit("account:event", {"state": "expired"})
+        if alive():
+            self._acct_job = None
 
     def account_unbind(self):
+        """退出登录。"""
         try:
             from majing.core import devdisco
-            devdisco.monitor.bye()                           # 解绑前先下线（解绑后就没有凭证了）
+            devdisco.monitor.bye()                           # 退出前先下线（退出后就没有凭证了）
         except Exception:                                    # noqa: BLE001
             pass
         r = account.unbind(APP_VERSION)
@@ -3186,19 +3222,37 @@ class Api:
             hostsync.monitor.on_account_unbind()
         except Exception:                                    # noqa: BLE001
             pass
-        return r
+        return self._acct_tell(r)
 
     def account_detail(self):
         return account.detail(APP_VERSION)
 
+    def account_nickname(self, name=None):
+        """没登录时的名字：给了 name 就改成它，没给就随机换一个。"""
+        account.set_guest_name(name) if name is not None else account.roll_guest_name()
+        return self._acct_tell({"ok": True, "status": account.status(APP_VERSION)})
+
+    def account_set_name(self, name):
+        return self._acct_tell(account.set_name(APP_VERSION, name))
+
     def account_set_username(self, name):
-        r = account.set_username(APP_VERSION, name)
+        r = self._acct_tell(account.set_username(APP_VERSION, name))
         if r.get("ok") and self._share.on and not self._share.sessions:
             self._share.refresh_tunnel()
         return r
 
     def account_set_bio(self, bio):
         return account.set_bio(APP_VERSION, bio)
+
+    def account_set_password(self, old, new):
+        return account.set_password(APP_VERSION, old, new)
+
+    def account_link(self, kind, target, code):
+        """把手机号或邮箱绑到当前账号（已有的会换掉）。"""
+        return account.link(APP_VERSION, kind, target, code)
+
+    def account_unlink(self, kind):
+        return account.unlink(APP_VERSION, kind)
 
     def account_avatar_pick(self):
         """弹出选图片对话框，选好就上传当头像。"""
@@ -3208,13 +3262,7 @@ class Api:
         r = self._window.create_file_dialog(mode, file_types=("图片 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)",))
         if not r:
             return {"ok": False, "code": "cancel", "error": ""}
-        return account.set_avatar(APP_VERSION, r if isinstance(r, str) else r[0])
-
-    def account_email_send(self, email):
-        return account.email_send(APP_VERSION, email)
-
-    def account_email_verify(self, code):
-        return account.email_verify(APP_VERSION, code)
+        return self._acct_tell(account.set_avatar(APP_VERSION, r if isinstance(r, str) else r[0]))
 
     def update_check(self):
         self._thread(self._update_check_once, True)

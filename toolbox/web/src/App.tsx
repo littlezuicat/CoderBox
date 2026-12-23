@@ -21,6 +21,7 @@ import { NoticeHost } from './components/notice'
 import { AskDialog } from './components/common'
 import { useMorph } from './components/morph'
 import { Installer, Uninstaller } from './pages/installer'
+import { LoginDialog } from './components/login-dialog'
 import { PanelDialog } from './components/panel-dialog'
 import SettingsPage from './pages/settings'
 import SshPage from './pages/ssh'
@@ -412,6 +413,7 @@ export default function App() {
           <ErrorBoundary name="设置"><Settings pref={pref} setPref={changePref} version={version} /></ErrorBoundary>
         </PanelDialog>
       </>}
+      {!windowsPreview && <LoginDialog />}
       <NoticeHost />
       <ShareToast />
       <ShareApprovalDialog />

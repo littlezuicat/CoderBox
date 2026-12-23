@@ -82,7 +82,7 @@ class BlockedError(ConnectionError):
 
 
 class NeedLoginError(AuthError):
-    """主控连接共享设备时未登录码境账号或登录已失效。"""
+    """主控连接共享设备时还没登录或登录已失效。"""
 
 
 def _tag(c, a, via, prio):
@@ -233,10 +233,10 @@ def is_share_relay(host, port):
 
 
 def _relay_token():
-    """主控连接共享中转必须已登录码境账号；返回登录凭证，否则抛 NeedLoginError。"""
+    """主控连接共享中转必须已登录工具箱账号；返回登录凭证，否则抛 NeedLoginError。"""
     tok = account.token()
     if not tok:
-        raise NeedLoginError("连别人的电脑要先登录码境账号（设置 → 码境账号，或运行 coderland account login）。")
+        raise NeedLoginError("连别人的电脑要先登录（点左下角头像，或运行 coderland account login）。")
     return tok
 
 
@@ -270,7 +270,7 @@ def _trust_openssh_known_host(host, port, key):
 
 
 def bind_relay_key(key_file=None):
-    """向共享中转（tb-relay）登记“本机 SSH 公钥 ↔ 当前码境账号”，让原生 ssh / VS Code / Claude 也能免密直连。"""
+    """向共享中转（tb-relay）登记“本机 SSH 公钥 ↔ 当前工具箱账号”，让原生 ssh / VS Code / Claude 也能免密直连。"""
     from majing.core import sharetunnel
     tok = _relay_token()
     kp = key_file or key_path()
@@ -295,7 +295,7 @@ def bind_relay_key(key_file=None):
         code, out, err = _run(c, "bind " + tok, timeout=12)
         if code != 0:
             if "invalid_token" in err:
-                raise NeedLoginError("码境账号登录已失效，请重新登录后再试。")
+                raise NeedLoginError("登录已失效，请重新登录后再试。")
             raise ConnectionError("向中转绑定密钥失败：%s" % (err.strip() or code))
         parts = out.strip().split(None, 1)
         return {"ok": True, "username": parts[1] if len(parts) > 1 else ""}
@@ -313,7 +313,7 @@ def bind_relay_key(key_file=None):
 
 
 def unbind_relay_key(key_file=None):
-    """退出码境账号时通知中转解除本机通用公钥绑定（网络不通时静默忽略）。"""
+    """退出工具箱账号时通知中转解除本机通用公钥绑定（网络不通时静默忽略）。"""
     from majing.core import sharetunnel
     kp = key_file or key_path()
     if not os.path.isfile(kp):
@@ -637,7 +637,7 @@ def _connect_try(p, timeout=10, use_password=True, use_key=True, retry_slow=True
             from majing import APP_VERSION
             st = account.status(APP_VERSION)
             if not st.get("bound") and not st.get("offline"):
-                raise NeedLoginError("码境账号登录已失效，请重新登录后再连接共享设备。")
+                raise NeedLoginError("登录已失效，请重新登录后再连接共享设备。")
         except NeedLoginError:
             raise
         except Exception:                                    # noqa: BLE001

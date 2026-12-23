@@ -49,16 +49,12 @@ export function UserMenu({ compact, sharing, people, onShare }: { compact: boole
     api.update_check().catch(() => { asked.current = false; tell('检查失败', 3500) })
   }
   const go = (f: () => void) => () => { setAt(null); f() }
-  const signOut = async () => {
-    setAskOut(false)
-    await api.account_unbind()
-    emitLocal('account:event', { state: 'ok', status: { bound: false } })
-  }
+  const signOut = () => { setAskOut(false); void api.account_unbind() }
   const inn = !!acct?.bound
-  const name = !acct ? '' : inn ? (acct.name || acct.username || '码境用户') : '未登录'
+  const name = !acct ? '' : acct.name || acct.username || '码境用户'
   const face = (size: number) => (
     <Avatar src={(inn && acct.avatar) || undefined} sx={{ width: size, height: size, fontSize: size * 0.44, fontWeight: 700, bgcolor: inn ? 'primary.main' : 'action.selected', color: inn ? '#fff' : 'text.secondary' }}>
-      {inn ? name[0]?.toUpperCase() : <PersonRounded sx={{ fontSize: size * 0.62 }} />}
+      {name ? name[0].toUpperCase() : <PersonRounded sx={{ fontSize: size * 0.62 }} />}
     </Avatar>
   )
   const tip = [compact && name, sharing && (people ? `${people} 人正连着这台电脑` : '正在共享这台电脑')].filter(Boolean).join(' · ')
@@ -74,11 +70,12 @@ export function UserMenu({ compact, sharing, people, onShare }: { compact: boole
       </Tooltip>
       <Bubble anchor={at} onClose={() => setAt(null)} up align="left" width={224} label="账号和设置">
         <Box sx={{ p: 0.8 }}>
-          <ButtonBase onClick={go(() => emitLocal('ui:open', 'settings'))} sx={{ width: '100%', justifyContent: 'flex-start', gap: 1.2, px: 1.1, py: 0.8, mb: 0.3, borderRadius: 2, fontFamily: 'inherit', textAlign: 'left', '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}>
+          <ButtonBase onClick={go(() => emitLocal('ui:open', inn ? 'settings' : 'login'))} sx={{ width: '100%', justifyContent: 'flex-start', gap: 1.2, px: 1.1, py: 0.8, mb: 0.3, borderRadius: 2, fontFamily: 'inherit', textAlign: 'left', '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}>
             {face(34)}
             <Box sx={{ minWidth: 0 }}>
-              <Typography noWrap sx={{ fontSize: 14, fontWeight: 700, lineHeight: 1.35 }}>{inn ? name : '登录码境账号'}</Typography>
-              {inn && acct.username && acct.username !== name && <Typography noWrap sx={{ fontSize: 12, color: 'text.secondary', lineHeight: 1.35 }}>@{acct.username}</Typography>}
+              <Typography noWrap sx={{ fontSize: 14, fontWeight: 700, lineHeight: 1.35 }}>{name}</Typography>
+              {inn ? acct.username && acct.username !== name && <Typography noWrap sx={{ fontSize: 12, color: 'text.secondary', lineHeight: 1.35 }}>@{acct.username}</Typography>
+                : <Typography noWrap sx={{ fontSize: 12, fontWeight: 600, color: 'primary.main', lineHeight: 1.35 }}>登录 / 注册</Typography>}
             </Box>
           </ButtonBase>
           <Row icon={<RemoteControlIcon size={18} />} text="让别人连这台电脑" side={people ? `${people} 人` : sharing ? '共享中' : undefined} sideColor="success.main" onClick={go(onShare)} />
@@ -90,7 +87,7 @@ export function UserMenu({ compact, sharing, people, onShare }: { compact: boole
           {inn && <Row icon={<LogoutRounded />} text="退出登录" onClick={go(() => setAskOut(true))} />}
         </Box>
       </Bubble>
-      <AskDialog open={askOut} onClose={() => setAskOut(false)} title="退出码境账号？" text="这台电脑不再同步主机和密码，已有的主机会留着。" ok="退出登录" okColor="error" onOk={() => void signOut()} />
+      <AskDialog open={askOut} onClose={() => setAskOut(false)} title="退出登录？" text="这台电脑不再同步主机和密码，已有的主机会留着。" ok="退出登录" okColor="error" onOk={signOut} />
     </>
   )
 }

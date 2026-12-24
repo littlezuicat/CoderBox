@@ -5,6 +5,7 @@ import base64
 import logging
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -225,7 +226,7 @@ def setup_key_for(alias, on_step=None):
                 log.info("  第3b步 Windows 管理员组：写 administrators_authorized_keys code=%s out=%r err=%r", code, out.strip()[:200], err.strip()[:300])
                 ok = _verify_key(p)
             if not ok and os_name != "Windows" and not relay_conn:
-                code, out, err = _run(c, _SH_AKF.replace("{k}", pub), 20)
+                code, out, err = _run(c, "sh -c " + shlex.quote(_SH_AKF.replace("{k}", pub)), 20)
                 paths = [x[4:] for x in out.splitlines() if x.startswith("AKF:")]
                 log.info("  第3c步 sshd 指定的 AuthorizedKeysFile：补写 %s code=%s err=%r", paths, code, err.strip()[:200])
                 if paths:

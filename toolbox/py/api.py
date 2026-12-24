@@ -2687,10 +2687,16 @@ class Api:
         if sys.platform == "darwin":
             from majing.core import macfiles
             try:
-                macfiles.copy_remote(alias, items)
+                def emit(kind, d):
+                    if kind == "ssh:paste":
+                        self._ssh_stop = False
+                    self._emit(kind, d)
+                macfiles.copy_remote(alias, items, emit, lambda: self._ssh_stop)
                 return {"ok": True, "count": len(items)}
             except Exception as e:
-                return {"ok": False, "error": "复制到 Finder 失败：%s" % e}
+                return {"ok": False, "error": "复制到访达失败：%s" % e}
+        if sys.platform != "win32":                           # Linux 桌面没有“虚拟文件”剪贴板：只在工具箱里能粘贴
+            return {"ok": True, "count": len(items)}
         from majing.core import vclip
         ok, err = vclip.offer(sshhosts.ClipSource(alias, items))
         return {"ok": True, "count": len(items)} if ok else {"ok": False, "error": err}
@@ -2796,6 +2802,8 @@ class Api:
             return {"ok": False, "error": "没有选中文件。" if not items else "正在拖放。"}
         if sys.platform == "darwin":
             return self._mac_drag(alias=alias, items=items)
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Linux 上不能直接拖出去，请用右键里的「下载」。"}
         from majing.core import vclip
         self._dragging = True
 

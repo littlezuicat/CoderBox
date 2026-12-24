@@ -28,12 +28,14 @@ import FileIcon, { FolderGlyph } from './file-icon'
 import FolderPicker from './folder-picker'
 import { NewFileIcon, NewFolderIcon } from './action-icons'
 import { dropCached, readAhead } from './file-cache'
+import { FILES, keys, OS } from './os-words'
 import { WS } from './workspace'
 
 type Ent = { name: string; dir: boolean; size: number; mtime: number }
 type Item = { path: string; name: string; dir: boolean }
 const join = (a: string, b: string) => (a.endsWith('/') ? a + b : a + '/' + b)
 const parentOf = (p: string) => { const s = p.replace(/\/+$/, ''); const i = s.lastIndexOf('/'); return i <= 0 ? '/' : s.slice(0, i) }
+const copied = (n: number) => (OS === 'linux' ? `已复制 ${n} 项。` : `已复制 ${n} 项，到${OS === 'mac' ? '访达' : ' Windows '}里按 ${keys('Ctrl+V')} 就能粘贴出来。`)
 const baseOf = (p: string) => p.replace(/\/+$/, '').split('/').pop() || '/'
 export const ARC = /\.(zip|jar|tar|tgz|tbz2|txz|tar\.(gz|bz2|xz|zst|lz)|7z|rar|gz|bz2|xz)$/i
 // 选中了文件夹又选中了它里面的东西：只动外面那个，里面的会跟着走（不然移完外面的，里面的就“文件不存在”了）
@@ -342,6 +344,8 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   }, [dirs, open, root, alias, initBusy])
 
   // ---- 传输事件（复制到 Windows 剪贴板 / 下载）
+  // Mac：在访达里按了 ⌘V，这时才开始从服务器下
+  useEvent('ssh:paste', (d: any) => { if (d.alias === alias && !mine.current) { mine.current = true; progAt.current = Date.now(); setProg({ sent: 0, total: 0, file: '' }); setInfo('') } })
   useEvent('ssh:progress', (d: any) => { if (mine.current) { progAt.current = Date.now(); setProg({ sent: d.sent || 0, total: d.total || 0, file: d.file || '' }) } })
   useEvent('ssh:done', (d: any) => {
     if (!mine.current || d.alias !== alias) return
@@ -349,7 +353,8 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     if (!d.ok && d.kind === 'up' && upDir.current) void reload([upDir.current])       // 传了一半：已经上去的也要看得到
     if (!d.ok) return setInfo(d.cancelled ? '已取消。' : d.error || '传输失败。')
     if (d.kind === 'up') { const to = upDir.current; setInfo(`已上传 ${d.count} 个文件到 ${baseOf(to)}。`); if (to) void loadEx(to, true, true).then(() => setOpen((o) => new Set(o).add(to))); return }
-    if (d.kind === 'clip') setInfo(`已复制 ${d.count} 个文件，到 Windows 里按 Ctrl+V 就能粘贴出来。`)
+    if (d.kind === 'paste') setInfo(`已粘贴 ${d.count} 项。`)
+    else if (d.kind === 'clip') setInfo(copied(d.count))
     else setInfo(`已下载 ${d.count} 个文件到 ${d.dest || '下载文件夹'}。`)
   })
 
@@ -483,7 +488,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
       if (m.clientX < 0 || m.clientY < 0 || m.clientX >= window.innerWidth || m.clientY >= window.innerHeight) {
         // 拖出窗口：交给系统拖放（此时左键还按着）
         stop()
-        setInfo(`正在拖出 ${picked.length} 项，放到资源管理器或桌面里就开始复制…`)
+        setInfo(`正在拖出 ${picked.length} 项，放到${FILES}或桌面里就开始复制…`)
         api.ssh_drag(alias, picked).then((r: any) => { if (!r?.ok) setInfo(r?.error || '拖出失败') }).finally(() => { dragging.current = false })
         return
       }
@@ -589,7 +594,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const doCut = () => {
     if (!items.length) return
     CLIP = { alias, items, cut: true }; setClipVer((v) => v + 1)
-    setInfo(`已剪切 ${items.length} 项，选中目标文件夹后按 Ctrl+V 粘贴。`)
+    setInfo(`已剪切 ${items.length} 项，选中目标文件夹后按 ${keys('Ctrl+V')} 粘贴。`)
   }
   const doCopy = async () => {
     if (!items.length) return
@@ -599,7 +604,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     // 复制只是往剪贴板放一份“虚拟文件”清单，后端立刻返回、不会再发 ssh:done；真正读文件是在 Windows 里粘贴时才发生。
     // 所以这里不管成功失败都立刻收掉进度条（以前成功后一直等 ssh:done，进度条就永远转下去）
     mine.current = false; setProg(null)
-    setInfo(r.ok ? `已复制 ${items.length} 项，到 Windows 里按 Ctrl+V 就能粘贴出来。` : (r.error || '复制失败'))
+    setInfo(r.ok ? copied(items.length) : (r.error || '复制失败'))
   }
   const doDownload = async (which = items) => {
     if (!which.length || mine.current) return
@@ -706,7 +711,8 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     else if (e.shiftKey && e.altKey && !c && e.code === 'KeyC') { e.preventDefault(); copyPath(false) }
     else if (c && !e.shiftKey && !e.altKey && e.code === 'KeyZ') { e.preventDefault(); doUndo() }
     else if (e.key === 'F2') { e.preventDefault(); startRename() }
-    else if (e.key === 'Delete') { e.preventDefault(); doDelete() }
+    else if (e.key === 'Delete' || (OS === 'mac' && e.metaKey && e.key === 'Backspace')) {      // Mac 笔记本没有 Delete 键，照访达用 ⌘⌫
+      e.preventDefault(); doDelete() }
   }
 
   const rowAct = useRef<RowAct>(null as any)
@@ -732,7 +738,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
         ...(compact && { '& .MuiIconButton-root': { p: 0.375 }, '& .MuiSvgIcon-root': { fontSize: 15 } }) }}>
         <Typography sx={{ fontSize: 12, fontWeight: 700, pl: 0.75, letterSpacing: 0.3, color: 'text.secondary' }}>文件</Typography>
         <Box sx={{ flex: 1 }} />
-        {onSearch && <Tooltip title="搜索（Ctrl+Shift+F）"><span><IconButton size="small" aria-label="搜索" disabled={!root} onClick={onSearch}><SearchRounded sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>}
+        {onSearch && <Tooltip title={`搜索（${keys('Ctrl+Shift+F')}）`}><span><IconButton size="small" aria-label="搜索" disabled={!root} onClick={onSearch}><SearchRounded sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>}
         <Tooltip title="打开文件夹"><span><IconButton size="small" disabled={!root} onClick={() => setPicker(true)}><FolderOpenOutlined sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>
         {compact ? (
           <Tooltip title="文件操作"><span><IconButton size="small" aria-label="文件操作" disabled={!root} onClick={(e) => {
@@ -790,10 +796,10 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
           !!termDir && { icon: TerminalRounded, label: '在终端中打开', run: () => onTerm?.(termDir) },
         ],
         [
-          items.length > 0 && { icon: ContentCutRounded, label: '剪切', key: 'Ctrl+X', run: doCut },
-          items.length > 0 && { icon: ContentCopyRounded, label: '复制', key: 'Ctrl+C', run: () => void doCopy() },
-          !!CLIP && (!items.length || !!single?.dir) && { icon: ContentPasteRounded, label: '粘贴', key: 'Ctrl+V', disabled: CLIP.alias !== alias, run: () => void doPaste() },
-          !items.length && undos.length > 0 && { icon: UndoRounded, label: `撤销${undos[undos.length - 1].label}`, key: 'Ctrl+Z', run: () => void doUndo() },
+          items.length > 0 && { icon: ContentCutRounded, label: '剪切', key: keys('Ctrl+X'), run: doCut },
+          items.length > 0 && { icon: ContentCopyRounded, label: '复制', key: keys('Ctrl+C'), run: () => void doCopy() },
+          !!CLIP && (!items.length || !!single?.dir) && { icon: ContentPasteRounded, label: '粘贴', key: keys('Ctrl+V'), disabled: CLIP.alias !== alias, run: () => void doPaste() },
+          !items.length && undos.length > 0 && { icon: UndoRounded, label: `撤销${undos[undos.length - 1].label}`, key: keys('Ctrl+Z'), run: () => void doUndo() },
         ],
         [
           items.length > 0 && { icon: FileDownloadOutlined, label: '下载', run: () => void doDownload() },

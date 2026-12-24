@@ -57,7 +57,8 @@ const needsTrainingSetup = (sample: Sample, gpu: Gpu) =>
 export function Bar({ v, h = 6, dim }: { v: number; h?: number; dim?: boolean }) {
   return (
     <Box sx={{ height: h, borderRadius: h / 2, bgcolor: 'action.hover', overflow: 'hidden', opacity: dim ? 0.45 : 1 }}>
-      <Box sx={{ height: '100%', width: `${Math.max(0, Math.min(100, v))}%`, borderRadius: h / 2, bgcolor: barColor(v), transition: 'width .4s, background-color .4s' }} />
+      {/* 用平移露出长度，不改宽度：每来一条数据所有主机的条都在动，改宽度会让整页跟着重排 */}
+      <Box style={{ transform: `translateX(${Math.max(0, Math.min(100, v)) - 100}%)` }} sx={{ height: '100%', borderRadius: h / 2, bgcolor: barColor(v), transition: 'transform .4s, background-color .4s' }} />
     </Box>
   )
 }
@@ -247,7 +248,7 @@ export function GpuLine({ sample, plain, watchAlias }: { sample?: Sample; plain:
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, height: 18 }}>
       <Typography component="span" sx={{ fontSize: 12, color: 'text.secondary', flexShrink: 0 }}>{label}</Typography>
       <Box sx={{ flex: 1, minWidth: 0, height: 6, borderRadius: 3, bgcolor: 'action.selected', overflow: 'hidden' }}>
-        <Box sx={{ width: `${v}%`, height: '100%', borderRadius: 3, bgcolor: barColor(v), transition: 'width .5s ease, background-color .4s' }} />
+        <Box style={{ transform: `translateX(${v - 100}%)` }} sx={{ height: '100%', borderRadius: 3, bgcolor: barColor(v), transition: 'transform .5s ease, background-color .4s' }} />
       </Box>
       <Typography component="span" sx={{ width: 37, textAlign: 'right', fontSize: 12.5, fontWeight: 700, color: barColor(v), fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>{v}%</Typography>
     </Box>

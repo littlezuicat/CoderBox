@@ -1,7 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, on } from './bridge'
 
 /** 订阅后端推送的事件；handler 总是用最新的，不用关心依赖。 */
+/** 一直是同一个函数，调用时跑最新的那份。传给加了 memo 的组件用，免得每次重算都算作“变了”。 */
+export function useStable<A extends any[], R>(fn: (...a: A) => R): (...a: A) => R {
+  const last = useRef(fn)
+  last.current = fn
+  return useCallback((...a: A) => last.current(...a), [])
+}
+
 export function useEvent(type: string, handler: (d: any) => void) {
   const ref = useRef(handler)
   ref.current = handler

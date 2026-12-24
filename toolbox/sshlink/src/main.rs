@@ -5,15 +5,21 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::process::{exit, Command};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const CONNECT: Duration = Duration::from_millis(1000);
 const REQ: &str = "MJLAN1Q ";
 const RSP: &[u8] = b"MJLAN1R ";
 const FIND: Duration = Duration::from_millis(450);
 /// 中转也不行时再等这么久：对方 DNS 坏了的话，旧版本回话要好几秒
 const LATE: Duration = Duration::from_secs(4);
+/// 没回话就隔这么久再问一遍：WiFi 丢一个包很平常
+const AGAIN: Duration = Duration::from_millis(150);
+/// 已经接通了：别的路停手，不再多连一条（没登录的连接会占对方的名额）
+static DONE: AtomicBool = AtomicBool::new(false);
 
 fn disc_port() -> u16 {
     std::env::var("MAJING_LAN_DISCOVER_PORT").ok().and_then(|x| x.parse().ok()).unwrap_or(41765)
@@ -58,8 +64,8 @@ fn parse(d: &[u8], code: &str, nonce: &str) -> Option<(u16, Vec<Ipv4Addr>)> {
 }
 
 /// 连上并等到对方先说话，才算找对了地方
-fn open(a: SocketAddr) -> Option<(TcpStream, Vec<u8>)> {
-    let mut s = TcpStream::connect_timeout(&a, Duration::from_millis(1000)).ok()?;
+fn open(a: SocketAddr, wait: Duration) -> Option<(TcpStream, Vec<u8>)> {
+    let mut s = TcpStream::connect_timeout(&a, wait).ok()?;
     let _ = s.set_nodelay(true);
     s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
     let mut b = vec![0u8; 1024];
@@ -75,7 +81,7 @@ fn open(a: SocketAddr) -> Option<(TcpStream, Vec<u8>)> {
 struct Finder {
     code: String,
     nonce: String,
-    socks: Vec<UdpSocket>,
+    socks: Vec<(UdpSocket, Vec<Ipv4Addr>)>,
 }
 
 impl Finder {
@@ -97,19 +103,29 @@ impl Finder {
         let Ok(s) = UdpSocket::bind((me, 0)) else { return };
         let _ = s.set_broadcast(true);
         let _ = s.set_nonblocking(true);
+        self.socks.push((s, to.to_vec()));
+    }
+
+    fn ask(&self) {
         let q = format!("{REQ}{{\"c\":\"{}\",\"n\":\"{}\"}}", self.code, self.nonce);
-        for d in to {
-            let _ = s.send_to(q.as_bytes(), (*d, disc_port()));
+        for (s, to) in &self.socks {
+            for d in to {
+                let _ = s.send_to(q.as_bytes(), (*d, disc_port()));
+            }
         }
-        self.socks.push(s);
     }
 
     fn wait(&self, how_long: Duration) -> Option<(TcpStream, Vec<u8>)> {
         let end = Instant::now() + how_long;
         let mut tried: Vec<SocketAddr> = vec![];
         let mut b = [0u8; 1024];
-        while Instant::now() < end {
-            for s in &self.socks {
+        let mut next = Instant::now();
+        while Instant::now() < end && !DONE.load(Ordering::SeqCst) {
+            if Instant::now() >= next {
+                self.ask();
+                next = Instant::now() + AGAIN;
+            }
+            for (s, _) in &self.socks {
                 let Ok((n, from)) = s.recv_from(&mut b) else { continue };
                 let Some((port, ips)) = parse(&b[..n], &self.code, &self.nonce) else { continue };
                 let src = match from {
@@ -122,7 +138,7 @@ impl Finder {
                         continue;
                     }
                     tried.push(a);
-                    if let Some(x) = open(a) {
+                    if let Some(x) = open(a, CONNECT) {
                         return Some(x);
                     }
                 }
@@ -167,6 +183,24 @@ fn carry(s: TcpStream, first: Vec<u8>) -> ! {
     exit(0)
 }
 
+/// 上次的地址和广播同时试，哪个先通用哪个；两个都通时，多出来的那条马上关掉
+fn both(f: &Arc<Finder>, last: Option<(Ipv4Addr, u16)>, connect: Duration, find: Duration) -> Option<(TcpStream, Vec<u8>)> {
+    let (tx, rx) = mpsc::channel();
+    let (t2, g) = (tx.clone(), f.clone());
+    thread::spawn(move || {
+        let _ = t2.send(last.and_then(|x| open(SocketAddr::from(x), connect)));
+    });
+    thread::spawn(move || {
+        let _ = tx.send(g.wait(find));
+    });
+    let got = rx.iter().flatten().next();
+    if got.is_some() {
+        DONE.store(true, Ordering::SeqCst);
+        thread::spawn(move || rx.iter().for_each(drop)); // 晚到的那条收下就关；只扔掉 rx 的话，刚好已经送进来的会一直开着
+    }
+    got
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let ok = a.len() == 4 && a[1].len() == 9 && a[1].bytes().all(|c| c.is_ascii_digit()) && a[3].parse::<u16>().is_ok() && !a[2].starts_with('-');
@@ -176,20 +210,9 @@ fn main() {
     }
     let (key, code, host, port) = (&a[0], a[1].clone(), &a[2], &a[3]);
     let last = last_addr(&code);
-    let f = std::sync::Arc::new(Finder::new(&code, last.map(|x| x.0)));
-    let (tx, rx) = mpsc::channel();
-    let t2 = tx.clone();
-    thread::spawn(move || {
-        let _ = t2.send(last.and_then(|x| open(SocketAddr::from(x))));
-    });
-    let g = f.clone();
-    thread::spawn(move || {
-        let _ = tx.send(g.wait(FIND));
-    });
-    for got in rx.iter() {
-        if let Some((s, b)) = got {
-            carry(s, b);                                             // f 一直留着：查找用的端口关早了，旧版本的对方会停止应答
-        }
+    let f = Arc::new(Finder::new(&code, last.map(|x| x.0)));
+    if let Some((s, b)) = both(&f, last, CONNECT, FIND) {
+        carry(s, b); // f 一直留着：查找用的端口关早了，旧版本的对方会停止应答
     }
     let t = Instant::now();
     let r = Command::new("ssh")
@@ -198,7 +221,7 @@ fn main() {
         .status();
     let rc = r.ok().and_then(|s| s.code()).unwrap_or(255);
     if rc != 0 && t.elapsed() < Duration::from_secs(20) {            // 没接通（ssh -W 接通前不会碰标准输入），再等等局域网里迟到的回话
-        if let Some((s, b)) = f.wait(LATE) {
+        if let Some((s, b)) = both(&f, last, LATE, LATE) {
             carry(s, b);
         }
     }

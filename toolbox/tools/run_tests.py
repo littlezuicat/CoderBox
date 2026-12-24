@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -20,11 +21,17 @@ if shutil.which("node") and os.path.isdir(os.path.join(ROOT, "web", "node_module
 def run(job):
     name, cmd, cwd = job
     t = time.time()
+    home = tempfile.mkdtemp(prefix="mjtest_")          # 每组一个临时目录：绝不能碰到用户真实的 ssh 配置和工具箱设置
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "CLAUDE_SSH_DIR": os.path.join(home, "ssh"), "APPDATA": os.path.join(home, "ad"), "LOCALAPPDATA": os.path.join(home, "lad")}
+    for k in ("CLAUDE_SSH_DIR", "APPDATA", "LOCALAPPDATA"):
+        os.makedirs(env[k])
     try:
-        r = subprocess.run(cmd, cwd=os.path.join(ROOT, cwd), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        r = subprocess.run(cmd, cwd=os.path.join(ROOT, cwd), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, env=env)
         return name, r.returncode, r.stdout + r.stderr, time.time() - t
     except subprocess.TimeoutExpired:
         return name, 1, "超过 120 秒没跑完", 120
+    finally:
+        shutil.rmtree(home, True)
 
 
 def main():

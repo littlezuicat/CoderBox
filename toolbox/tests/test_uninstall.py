@@ -40,7 +40,7 @@ class UninstallTest(unittest.TestCase):
         shutil.copyfile(os.path.join(os.environ["SystemRoot"], "System32", "PING.EXE"), self.exe)        # 顶替主程序：能一直跑着
         with open(os.path.join(self.d, "install.json"), "w") as f:
             f.write("{}")
-        for p in (mock.patch.dict(os.environ, {"LOCALAPPDATA": os.path.join(self.t, "lad"), "APPDATA": os.path.join(self.t, "ad")}),
+        for p in (mock.patch.dict(os.environ, {"LOCALAPPDATA": os.path.join(self.t, "lad"), "APPDATA": os.path.join(self.t, "ad"), "CLAUDE_SSH_DIR": os.path.join(self.t, "ssh")}),
                   mock.patch.object(installer, "UNINSTALL_KEY", r"Software\MajingToolboxTest\None"),
                   mock.patch.object(installer, "desktop_dir", lambda: os.path.join(self.t, "desk")),
                   mock.patch.object(installer, "start_menu_dir", lambda: os.path.join(self.t, "menu")),
@@ -69,9 +69,16 @@ class UninstallTest(unittest.TestCase):
         os.makedirs(os.path.join(lad, "payload", "2.0.276"))
         os.makedirs(os.path.join(self.t, "ad", "MajingToolbox"))
         p = self.run_app()
+        from majing.core import sshconf
+        cfg = os.path.join(sshconf.ssh_dir(), "config")
+        self.assertTrue(cfg.startswith(self.t))
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write('Host a\n    User 123456789\n    IdentityFile ~/.ssh/k\n    ProxyCommand "C:/x/%s" ~/.ssh/k %%r %%h %%p\n' % sshconf.LINK_NAME)
         os.chdir(self.d)                                                      # 从安装目录里双击打开的
         self.assertTrue(installer.uninstall({}, lambda *_: None)["ok"])
         self.assertIsNotNone(p.poll())
+        with open(cfg, encoding="utf-8") as f:
+            self.assertIn("_dial@%h", f.read())                               # 转接程序删了，共享主机换回只用系统 ssh 的写法
         self.assertTrue(_gone(self.d))
         self.assertFalse(os.path.exists(os.path.join(lad, "payload")))
         self.assertTrue(os.path.exists(os.path.join(self.t, "ad", "MajingToolbox")))

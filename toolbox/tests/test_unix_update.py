@@ -10,7 +10,7 @@ from majing.core import updater
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 import build_payload                                         # noqa: E402
-import mac_manifest                                          # noqa: E402
+import site_packages                                         # noqa: E402
 
 SHA = "a" * 64
 
@@ -20,29 +20,34 @@ def rel(ver, archs=("arm64", "x86_64"), **k):
         {"name": "CoderBox-%s-macos-%s.dmg" % (ver, a), "state": "uploaded", "size": 99_000_000, "digest": "sha256:" + SHA} for a in archs], **k}
 
 
+def linux(ver):
+    return {"version": ver, "assets": {k: {"size": 99_000_000, "sha256": SHA} for k in ("deb", "AppImage")}}
+
+
 def manifest(ver):
     return {"version": ver, "assets": {a: {"size": 99_000_000, "sha256": SHA} for a in ("arm64", "x86_64")}}
 
 
-class MacReleaseTest(unittest.TestCase):
-    def ask(self, cur, listed):
+class PackageTest(unittest.TestCase):
+    def ask(self, cur, listed, linux_=False):
         """listed：官网清单，None = 连不上。除了官网，问别处就算错。"""
         def get(url, **k):
-            self.assertEqual(url, updater.BASE_URL + "macos.json")
+            self.assertEqual(url, updater.BASE_URL + ("linux.json" if linux_ else "macos.json"))
             if listed is None:
                 raise updater.requests.ConnectionError("连不上")
             return mock.Mock(json=lambda: listed, raise_for_status=lambda: None)
-        with mock.patch.object(updater.requests, "get", get):
-            return updater.mac_release(cur, "arm64")
+        with mock.patch.object(updater.requests, "get", get), mock.patch.object(updater.platform, "machine", lambda: "x86_64"):
+            return updater.linux_release(cur) if linux_ else updater.mac_release(cur, "arm64")
 
     def test_from_our_site(self):
-        got = self.ask("2.0.240", manifest("2.1.19"))
-        self.assertEqual(got["version"], "2.1.19")
-        self.assertEqual(got["url"], updater.BASE_URL + "CoderBox-2.1.19-macos-arm64.dmg")
-        self.assertNotIn("github", got["url"] + got["release_url"])
+        for got, name in ((self.ask("2.0.240", manifest("2.1.19")), "macos-arm64.dmg"), (self.ask("2.0.240", linux("2.1.19"), True), "linux-x86_64.deb")):
+            self.assertEqual(got["version"], "2.1.19")
+            self.assertEqual(got["url"], updater.BASE_URL + "CoderBox-2.1.19-" + name)
+            self.assertNotIn("github", got["url"] + got["release_url"])
 
     def test_up_to_date(self):
         self.assertIsNone(self.ask("2.1.19", manifest("2.1.19")))
+        self.assertIsNone(self.ask("2.1.20", linux("2.1.19"), True))
 
     def test_down_or_broken(self):
         with self.assertRaises(updater.requests.RequestException):
@@ -52,10 +57,18 @@ class MacReleaseTest(unittest.TestCase):
 
 
 class ManifestTest(unittest.TestCase):
-    def test_newest_needs_both_archs(self):
-        got = mac_manifest.newest([rel("2.1.18", ()), rel("2.1.20", ("arm64",)), rel("2.1.9"), rel("2.1.19"), rel("2.2.0", prerelease=True)])
+    def test_newest_needs_every_package(self):
+        mac = site_packages.KINDS["macos.json"]
+        got = site_packages.newest([rel("2.1.18", ()), rel("2.1.20", ("arm64",)), rel("2.1.9"), rel("2.1.19"), rel("2.2.0", prerelease=True)], mac)
         self.assertEqual((got["version"], sorted(got["assets"])), ("2.1.19", ["arm64", "x86_64"]))
-        self.assertIsNone(mac_manifest.newest([]))
+        self.assertIsNone(site_packages.newest([], mac))
+        self.assertIsNone(site_packages.newest([rel("2.1.19")], site_packages.KINDS["linux.json"]))
+
+    def test_names_match_updater(self):
+        """放到官网的文件名要和程序去下的一样。"""
+        for key, name in site_packages.KINDS["macos.json"].items():
+            with mock.patch.object(updater.requests, "get", return_value=mock.Mock(json=lambda: manifest("9.9.9"))):
+                self.assertEqual(updater.mac_release("0", key)["url"], site_packages.SITE + name % "9.9.9")
 
 
 class RuntimeTest(unittest.TestCase):

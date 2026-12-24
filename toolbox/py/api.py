@@ -93,6 +93,7 @@ class Api:
         self._cv_jobs = set()
         self._cv_stop = False
         self._pdf_stop = False
+        self._quit_cb = None               # 真退出（不是收进托盘），main.py 给
         self.mode = "app"                  # app / installer / uninstaller，由 main.py 按启动方式决定
         self._ssh_stop = False
         self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i), on_ask=self._on_share_ask)
@@ -334,6 +335,19 @@ class Api:
             self._emit("inst:done", r)
         self._thread(run)
         return True
+
+    def fw_need(self):
+        """装好的程序还没被防火墙放行，要用户确认一次。"""
+        from majing import firewall
+        return self.mode == "app" and sys.platform == "win32" and installer.is_installed_run() and bool(firewall.need(os.path.abspath(sys.executable)))
+
+    def fw_confirm(self, yes=True):
+        """yes：弹管理员确认。不同意、或在系统弹窗里点了否，就退出。"""
+        from majing import firewall
+        r = firewall.ask(os.path.abspath(sys.executable)) if yes else "refused"
+        if r == "refused" and self._quit_cb:
+            self._thread(self._quit_cb)
+        return r
 
     def installer_launch(self, exe):
         installer.launch(exe)

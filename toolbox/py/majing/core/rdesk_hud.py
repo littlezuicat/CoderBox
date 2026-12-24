@@ -801,14 +801,14 @@ def hide_hud():
             _HUD.hide()
 
 
-LINUX_HUD_VER = "3"
+LINUX_HUD_VER = "4"
 
 # 自包含 Linux X11 被控端悬浮控制栏（GTK3 + Cairo + PangoCairo + libX11）：
 # 1) 零额外安装包依赖（直接复用 Ubuntu/Debian/Fedora 桌面自带 python3-gi / cairo / libX11.so.6）；
 # 2) 自动识别图形会话的 DISPLAY / XAUTHORITY，隐藏 RustDesk 原生 --cm 弹窗（XWithdrawWindow）；
 # 3) 在右下角绘制与 Windows 端 1:1 一致的码境控制悬浮栏（官网品牌 LOGO+工具箱+zuicat.cn + 主控圆形头像 + 用户名 + 实时计时 + 断开 + 贴边收回小耳朵 + 上下拖动）。
 LINUX_HUD_SCRIPT = r'''# -*- coding: utf-8 -*-
-# MAJING_LINUX_HUD_VER=3
+# MAJING_LINUX_HUD_VER=4
 import base64
 import ctypes
 import glob
@@ -992,6 +992,45 @@ class _X11Suppressor:
             self.dpy = None
 
 
+class _Draw:
+    """GTK 的画布要靠 python3-gi-cairo 才能交给 Python，很多电脑没装（装了 python3-gi 也不带），
+    一画就报错，桌面上只剩一块透明还挡点击的窗口。这里用 ctypes 自己接，装没装都能画。"""
+
+    def __init__(self, cairo):
+        self.gobject = ctypes.CDLL("libgobject-2.0.so.0")
+        self.cairo = ctypes.CDLL("libcairo.so.2")
+        self.pangocairo = ctypes.CDLL("libpangocairo-1.0.so.0")
+        self.cairo.cairo_reference.restype = ctypes.c_void_p
+        self.cairo.cairo_reference.argtypes = [ctypes.c_void_p]
+        self.gobject.g_signal_connect_data.restype = ctypes.c_ulong
+        self.gobject.g_signal_connect_data.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+        self.pangocairo.pango_cairo_show_layout.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        self.pangocairo.pango_cairo_show_layout.restype = None
+        get = ctypes.pythonapi.PyCapsule_GetPointer
+        get.restype, get.argtypes = ctypes.c_void_p, [ctypes.py_object, ctypes.c_char_p]
+        api = ctypes.cast(get(cairo.CAPI, b"cairo.CAPI"), ctypes.POINTER(ctypes.c_void_p))
+        self.ctx_type = api[0]                               # Pycairo_CAPI_t 开头两项：Context 类型、从 cairo_t* 造 Context
+        self.ctx_from = ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(api[1])
+        self.ptr = None
+        self.cb = None
+
+    def connect(self, widget, fn):
+        def on_draw(_w, ptr, _data):
+            self.ptr = ptr
+            try:
+                fn(self.ctx_from(self.cairo.cairo_reference(ptr), self.ctx_type, None))
+            finally:
+                self.ptr = None
+            return 0
+
+        self.cb = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(on_draw)
+        # PyGObject 对象的 hash 就是底层 GObject 的地址
+        self.gobject.g_signal_connect_data(hash(widget), b"draw", ctypes.cast(self.cb, ctypes.c_void_p), None, None, 0)
+
+    def show(self, layout):
+        self.pangocairo.pango_cairo_show_layout(self.ptr, hash(layout))
+
+
 def _round_rect(cr, x, y, w, h, r_tl, r_tr, r_br, r_bl):
     cr.new_sub_path()
     cr.arc(x + w - r_tr, y + r_tr, r_tr, -math.pi / 2.0, 0.0)
@@ -1023,9 +1062,9 @@ def _main():
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
     gi.require_version("Pango", "1.0")
-    gi.require_version("PangoCairo", "1.0")
-    from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo
+    from gi.repository import Gdk, GLib, Gtk, Pango
     import cairo
+    draw = _Draw(cairo)
 
     sup = _X11Suppressor()
 
@@ -1077,7 +1116,7 @@ def _main():
                 | Gdk.EventMask.BUTTON_PRESS_MASK
                 | Gdk.EventMask.BUTTON_RELEASE_MASK
             )
-            self.da.connect("draw", self._on_draw)
+            draw.connect(self.da, self._on_draw)
             self.da.connect("motion-notify-event", self._on_motion)
             self.da.connect("leave-notify-event", self._on_leave)
             self.da.connect("button-press-event", self._on_press)
@@ -1177,7 +1216,7 @@ def _main():
             return ""
 
         def _draw_pango(self, cr, text, x, y, max_w, size_pt, bold, rgb, align_center=False, h_box=0):
-            layout = PangoCairo.create_layout(cr)
+            layout = self.da.create_pango_layout("")
             fd = Pango.FontDescription()
             fd.set_family("Sans")
             fd.set_absolute_size(size_pt * Pango.SCALE)
@@ -1193,7 +1232,7 @@ def _main():
             dy = (h_box - ext.height) / 2.0 - ext.y if h_box > 0 else 0.0
             cr.set_source_rgb(*rgb)
             cr.move_to(x, y + dy)
-            PangoCairo.show_layout(cr, layout)
+            draw.show(layout)
 
         def _draw_avatar(self, cr, ax, ay, sz):
             cx, cy, r = ax + sz / 2.0, ay + sz / 2.0, sz / 2.0
@@ -1223,7 +1262,7 @@ def _main():
             cr.set_source_rgb(0x22 / 255.0, 0xC5 / 255.0, 0x5E / 255.0)
             cr.fill()
 
-        def _on_draw(self, _widget, cr):
+        def _on_draw(self, cr):
             w, h = self._cur_size()
             cr.set_operator(cairo.OPERATOR_SOURCE)
             cr.set_source_rgba(0, 0, 0, 0)

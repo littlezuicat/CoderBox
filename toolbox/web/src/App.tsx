@@ -34,7 +34,8 @@ const Settings = memo(SettingsPage)
 
 export default function App() {
   const [ready, setReady] = useState(false)
-  const [pref, setPref] = useState<'light' | 'dark' | 'system'>('light')
+  // 设置读回来之前先用 index.html 定好的深浅色（地址里的 ?t=）。写死浅色的话，深色用户开屏时网页会先白一下，和原生画的右上角、拖动区对不上
+  const [pref, setPref] = useState<'light' | 'dark' | 'system'>(() => document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light')
   const [sysDark, setSysDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
   const mode: 'light' | 'dark' = pref === 'system' ? (sysDark ? 'dark' : 'light') : pref
   const [panel, setPanel] = useState<'' | 'tools' | 'settings'>('')

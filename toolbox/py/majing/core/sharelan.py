@@ -26,9 +26,11 @@ MAGIC_REQ = b"MJLAN1Q "
 MAGIC_RSP = b"MJLAN1R "
 CACHE_TTL = 300.0
 MISS_TTL = 45.0
+LINGER = 10.0
 
 _LOCK = threading.Lock()
 _LAN_CACHE = {}                           # code -> {ip, port, ts, net}
+_LATE = {}                                # code -> (nonce, [socket], 到什么时候)：刚才没等到的，回话可能还在路上
 _LAN_MISS = {}                            # code -> {until, net}
 _DISK_CACHE = None                        # code -> last_ip（懒加载，仅存最近见过的一个局域网 IP）
 
@@ -110,6 +112,26 @@ def _tune_tcp(s):
         pass
 
 
+def _note_addr(code, ip, port):
+    """给外面的 ssh 用的转接程序（sshlink/）看：上次连通的地址，一行一台。"""
+    p = os.path.join(_data_dir(), "share_lan_addr.txt")
+    try:
+        with open(p, encoding="ascii", errors="replace") as f:
+            rows = f.read().splitlines()
+    except OSError:
+        rows = []
+    row = "%s %s %d" % (code, ip, port)
+    if row in rows:
+        return
+    rows = [r for r in rows if not r.startswith(code + " ")][-63:] + [row]
+    try:
+        with open(p + ".tmp", "w", encoding="ascii") as f:
+            f.write("\n".join(rows) + "\n")
+        os.replace(p + ".tmp", p)
+    except (OSError, ValueError):
+        pass
+
+
 def remember(code, ip, port):
     """记住设备在当前局域网上的最新地址（同时把 IP 落盘，方便禁广播的路由器走单播探测）。"""
     if not code or not _is_ipv4(ip) or not (1 <= int(port or 0) <= 65535):
@@ -120,6 +142,7 @@ def remember(code, ip, port):
         _LAN_MISS.pop(code, None)
         if not ip.startswith("127."):
             disk = _load_disk()
+            _note_addr(code, ip, int(port))
             if disk.get(code) != ip:
                 disk[code] = ip
                 while len(disk) > 64:
@@ -346,7 +369,9 @@ def discover(code, timeout=0.5, extra_targets=None):
     code = str(code or "").strip()
     if not ENABLED or not code:
         return []
-    nonce = secrets.token_hex(6)
+    with _LOCK:
+        late = _LATE.pop(code, None)
+    nonce = late[0] if late else secrets.token_hex(6)        # 接着上一次等：DNS 坏了的旧版本回话慢，那时才到
     pkt = MAGIC_REQ + json.dumps({"c": code, "n": nonce}, separators=(",", ":")).encode("utf-8")
     extras = list(extra_targets or ()) + list(_extra_targets() or ())
     with _LOCK:
@@ -404,6 +429,7 @@ def discover(code, timeout=0.5, extra_targets=None):
         except OSError:
             pass
 
+    socks += late[1] if late else []
     if not socks:
         return []
 
@@ -418,7 +444,7 @@ def discover(code, timeout=0.5, extra_targets=None):
     allow_loop = any(str(x).startswith("127.") for x in extras)
     deadline = time.time() + max(0.1, float(timeout))
     retry_at = time.time() + min(0.18, float(timeout) * 0.45)
-    retried = False
+    retried = found = False
     try:
         burst()
         while True:
@@ -464,10 +490,27 @@ def discover(code, timeout=0.5, extra_targets=None):
                 if cands:
                     remember(code, cands[0][0], cands[0][1])
                     log.info("局域网发现共享设备 %s：%s:%d", code, cands[0][0], cands[0][1])
+                    found = True
                     return cands
     finally:
-        for s in socks:
-            try:
-                s.close()
-            except OSError:
-                pass
+        # 晚一点再关：2.1.69 及更早的被控端回话时要是发现这边已经关了，它的应答线程就停了，重启前谁也找不到它
+        until = time.time() + LINGER
+        if not found:                                        # 找到了就不接着等：对方要是重启换了端口，迟到的那些说的还是旧端口
+            with _LOCK:
+                _LATE[code] = (nonce, socks + (_LATE[code][1] if code in _LATE else []), until)
+
+        def close():
+            gone = socks
+            if not found:
+                with _LOCK:
+                    if _LATE.get(code, (0, 0, 0))[2] != until:       # 又被接着用了，由后面那次关
+                        return
+                    gone = _LATE.pop(code)[1]
+            for s in gone:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+        t = threading.Timer(LINGER, close)
+        t.daemon = True
+        t.start()

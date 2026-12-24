@@ -197,6 +197,8 @@ def main():
         def _cli_cleanup():                                  # 静默清理旧版留下的 coderland 命令行文件与 PATH
             from majing.cli import setup as cli_setup
             cli_setup.cleanup_legacy()
+            from majing.core import sshconf
+            sshconf.setup_link()                                 # 外面的 ssh、VS Code 连共享设备也先走局域网
             installer.ensure_uninstaller()                       # 早先装的没有卸载程序，补上
         threading.Thread(target=_cli_cleanup, daemon=True).start()
     api = Api()

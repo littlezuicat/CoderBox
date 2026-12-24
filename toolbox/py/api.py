@@ -2881,7 +2881,7 @@ class Api:
         return self._share.info()
 
     def share_open(self):
-        """「开始共享」：生成临时密码，一小时内别人可以连进来，到点全部断开。"""
+        """「开始共享」：别人可以连进来，直到点「结束共享」；每个人连上后各用一小时，密码用掉一次就换。"""
         return self._share.open_share()
 
     def share_close(self):

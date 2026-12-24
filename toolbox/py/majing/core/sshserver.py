@@ -2,8 +2,8 @@
 """“共享本机 SSH”：在工具箱里开一个内置 SSH 服务，通过公网中转把本机共享给经你点击允许的码境用户（命令行、scp/sftp、VS Code/Claude 都行）。
 
 - 每台设备有固定 9 位设备 ID（若登录了工具箱账号，也同时支持用用户名连接）。
-- **连进来就能开终端，等于坐在这台电脑前**，所以只有同一个工具箱账号的设备能一直连（服务常开就是为了它们）。
-- 别人平时一律连不进来：要在界面上点「开始共享」（open_share），才有临时密码、才会弹窗询问；一小时后（SHARE_SECS）自动结束。
+- **连进来就能开终端，等于坐在这台电脑前**，所以能一直连的只有同一个工具箱账号的设备，和在这台电脑上一个个加的成员（服务常开就是为了他们）。
+- 别人平时一律连不进来：要在界面上点「开始共享」（open_share），才有密码、才会弹窗询问；开到点结束或重启工具箱为止。每个人从连上起各算一小时（GUEST_SECS），密码用掉一次就换。
   没有长期密码，也没有“一直允许”。共享状态只在内存里，重启工具箱就是关的。
 - 共享结束或撤销某个人时：断开他的全部连接、结束他跑着的命令、停掉远程桌面并换密码。他的公钥只记在内存里，不留在 ~/.ssh/authorized_keys。"""
 import getpass
@@ -149,7 +149,7 @@ def _temp_blobs():
 
 def _snapshot_auth_keys():
     """开始共享时记录原有的 authorized_keys 快照，结束/崩溃恢复时只删除共享期间新增的公钥，绝不动用户原有的密钥。
-    只在共享的那一小时里记：服务是常开的，从启动就记的话，用户自己平时加的公钥退出时会被一起删掉。"""
+    只在有临时的人在的时候记（见 _approve_locked）：一直记着的话，用户自己平时加的公钥会被一起删掉。"""
     p = _auth_keys_path()
     state = {"existed": os.path.exists(p), "base_blobs": sorted(_authorized_blobs())}
     sp = _temp_keys_state_path()
@@ -654,9 +654,9 @@ class ShareServer:
     MAX_CONNECTIONS = 64                         # 同时服务的连接总数
     MAX_PER_IP = 8                               # 同一个来源最多同时几个（VS Code Remote-SSH、Termius 这类客户端一个人会开好几条）；回环地址（中转）只算总数
     ASK_TIMEOUT = 60                             # 弹窗等待对方点击「允许」的超时秒数
-    PW_TRIES = 5                                 # 一次共享里，同一个账号最多输错几次临时密码
+    PW_TRIES = 5                                 # 一次共享里，同一个账号最多输错几次密码
     PW_TRIES_ALL = 20                            # 所有账号加起来最多错几次，到了就停用密码（换着账号猜也没用），只能点「允许」
-    SHARE_SECS = 3600                            # 点一次「开始共享」开多久，到点所有别人的连接一起断
+    GUEST_SECS = 3600                            # 每个人连上后能用多久，到点只断他自己。由这边断，不靠对方自觉
 
     def __init__(self, on_change=None, on_ask=None):
         self.on_change = on_change or (lambda info: None)
@@ -684,9 +684,10 @@ class ShareServer:
         self._desk_seen = ()
         self._relay_secret = ""
         self._temp_pw = ""          # 只在共享期间有
+        self._pw_used = set()       # 这次共享里已经用掉的密码：再输只说不行，不算试错（几个人看到同一个密码很常见）
         self._pw_bad = {}           # uid -> 这次共享里输错了几次
         self._pw_bad_all = 0
-        self.share_until = 0        # 共享到什么时候；0 = 没在共享，别人连不进来
+        self.share_on = False       # 有没有点「开始共享」；没开时别人连不进来
         self.device_code = ""
         self._limiter = _Limiter(self.MAX_CONNECTIONS, self.MAX_PER_IP)
         self.tunnel = sharetunnel.ShareTunnel(lambda: self._changed())      # 公网入口（反向隧道到 code.zuicat.cn，免登录用固定用户 ID 上线）
@@ -733,7 +734,6 @@ class ShareServer:
                 "temp_pw": self._temp_pw,
                 "pw_locked": self._sharing() and self._pw_bad_all >= self.PW_TRIES_ALL,
                 "sharing": self._sharing(),
-                "share_until": self.share_until,
                 "rdesk": rd_info,
                 "public": self.tunnel.public if self.on else None,
                 "tunnel_error": self.tunnel.error if self.on else "",
@@ -755,29 +755,27 @@ class ShareServer:
                 "log": list(self.log[-8:]),
             }
 
-    # ------------------------------------------------------------ 共享给别人（用户主动点开，一小时）
+    # ------------------------------------------------------------ 共享给别人（用户主动开关）
     def _sharing(self):
-        return time.time() < self.share_until
+        return self.share_on
 
     def open_share(self):
-        """「开始共享」：生成临时密码，一小时内别人可以凭密码或经弹窗允许连进来。已经在共享就保持原来的时间。"""
+        """「开始共享」：生成密码，别人可以凭密码或经弹窗允许连进来，直到点「结束共享」或重启工具箱。已经在共享就什么都不变。"""
         with self._lock:
             if not self.on:
                 return {"ok": False, "error": "连接服务还没启动好，请稍后再试。"}
             if not self._sharing():
-                cleanup_temp_keys()
-                _snapshot_auth_keys()
-                self._pw_bad, self._pw_bad_all = {}, 0
-                self._temp_pw = _gen_temp_pw()
-                self.share_until = time.time() + self.SHARE_SECS
+                self._pw_bad, self._pw_bad_all, self._pw_used = {}, 0, set()
+                self._new_pw()
+                self.share_on = True
                 self._note("开始共享")
         self._changed()
         return {"ok": True, **self.info()}
 
     def close_share(self, why="已停止共享"):
-        """共享结束（手动停或到点）：密码作废，临时连进来的人全部断开；成员和自己账号的设备不受影响。"""
+        """结束共享：密码作废，临时连进来的人全部断开；成员和自己账号的设备不受影响。"""
         with self._lock:
-            self.share_until = 0
+            self.share_on = False
             self._temp_pw = ""
             for r in self._pending.values():
                 r["decision"] = False
@@ -788,8 +786,6 @@ class ShareServer:
         for u in gone:
             self.revoke(u, why=why, temp_only=True)
         with self._lock:
-            if not self._sharing():
-                cleanup_temp_keys()
             self._note(why)
         self._changed()
         return {"ok": True, **self.info()}
@@ -824,17 +820,35 @@ class ShareServer:
         del self.log[:-30]
 
     def _approve_locked(self, uid, username, name, avatar, mode="temp"):
-        """记下一个授权。permanent 只给自己账号的设备；别人是 temp，随这次共享一起结束（长期成员见 add_member）。"""
+        """记下一个授权。permanent 只给自己账号的设备；别人是 temp，从现在起一小时（长期成员见 add_member）。"""
         prev = self._approved.get(uid) or {}
+        if mode == "temp" and not self._temps():
+            cleanup_temp_keys()
+            _snapshot_auth_keys()
         self._approved[uid] = {
             "uid": uid, "username": username, "name": name or username,
             "avatar": avatar or prev.get("avatar") or "",
             "ts": time.time(), "keys": list(prev.get("keys") or []), "mode": mode,
             "desk": bool(prev.get("desk")),                    # 拿到过远程桌面密码：结束时必须停掉远程桌面换密码
         }
+        if mode == "temp":
+            self._approved[uid]["until"] = time.time() + self.GUEST_SECS
+
+    def _temps(self):
+        return [v for v in self._approved.values() if v.get("mode") == "temp"]
+
+    def _new_pw(self):
+        """换一个没用过的密码；试错太多、已经停用的不再发新的。"""
+        if self._pw_bad_all >= self.PW_TRIES_ALL:
+            self._temp_pw = ""
+            return
+        if self._temp_pw:
+            self._pw_used.add(self._temp_pw)
+        while not self._temp_pw or self._temp_pw in self._pw_used:
+            self._temp_pw = _gen_temp_pw()
 
     def _grant(self, uid):
-        """这个人现在有效的授权；没有、共享已结束、或自己换了账号就返回 None。"""
+        """这个人现在有效的授权；没有、一小时到了、共享已结束、或自己换了账号就返回 None。"""
         ent = self._approved.get(uid) if uid else None
         if ent is None:
             return None
@@ -845,12 +859,15 @@ class ShareServer:
             return None
         if ent["mode"] == "member":
             return ent
-        return ent if self._sharing() else None
+        return ent if self._sharing() and time.time() < ent["until"] else None
 
     def _sweep(self):
-        """每秒一次：共享到点就结束；没有授权却还连着的别人（认证完正好赶上撤销）断开。"""
-        if self.share_until and not self._sharing():
-            self.close_share("共享满一小时，已自动结束")
+        """每秒一次：谁的一小时到了就断开谁；没有授权却还连着的别人（认证完正好赶上撤销）断开。"""
+        now = time.time()
+        with self._lock:
+            over = [v["uid"] for v in self._temps() if now >= v["until"]]
+        for u in over:
+            self.revoke(u, why="满一小时，已断开", temp_only=True, expired=True)
         with self._lock:
             stray = [v["transport"] for v in self.sessions.values() if v.get("auth_mode") in ("temp", "member") and not self._grant(v.get("uid") or "")]
         for t in stray:
@@ -888,6 +905,8 @@ class ShareServer:
                     if v.get("uid") == uid:
                         v["auth_mode"] = "member"              # 已经连着的那几条也跟着变，到点不断
                 self._note("%s 已加为成员" % (ent.get("name") or uid))
+            if not self._temps():
+                cleanup_temp_keys()
         self._changed()
         return {"ok": True, **self.info()}
 
@@ -941,7 +960,7 @@ class ShareServer:
             self.user = getpass.getuser()
             self._relay_secret = secrets.token_urlsafe(24)
             self.device_code = sharetunnel.device_id(self._hostkey)
-            self._temp_pw, self.share_until = "", 0
+            self._temp_pw, self.share_on = "", False
             self._approved.clear()
             for u, v in _load_members().items():
                 self._approved[u] = {"uid": u, "username": v["username"], "name": v.get("name") or v["username"], "avatar": v.get("avatar") or "",
@@ -968,7 +987,7 @@ class ShareServer:
                 self._approved.clear()
                 return
             self._stop.set()
-            self._temp_pw, self.share_until = "", 0
+            self._temp_pw, self.share_on = "", False
             for r in list(self._pending.values()):
                 r["decision"] = False
                 r["ev"].set()
@@ -994,7 +1013,7 @@ class ShareServer:
             self._relay_secret = ""
             try:
                 from majing.core import rdesk
-                rdesk.stop_host()                              # 关闭共享时同时停止便携远程桌面并清空临时密码
+                rdesk.stop_host()                              # 关闭共享时同时停止便携远程桌面并清空密码
             except Exception:                                  # noqa: BLE001
                 pass
             removed = cleanup_temp_keys()                      # 关闭共享后总是清理写入 authorized_keys 的临时公钥
@@ -1006,7 +1025,7 @@ class ShareServer:
         self._changed()
 
     def respond(self, req_id, allow):
-        """响应连接授权弹窗：允许（到这次共享结束为止）或拒绝某条待处理的连接请求。"""
+        """响应连接授权弹窗：允许（从现在起一小时）或拒绝某条待处理的连接请求。"""
         with self._lock:
             req = self._pending.pop(str(req_id or ""), None)
             if not req:
@@ -1022,13 +1041,15 @@ class ShareServer:
         self._changed()
         return {"ok": True, **self.info()}
 
-    def revoke(self, uid, extra_keys=None, why="已取消授权", temp_only=False):
+    def revoke(self, uid, extra_keys=None, why="已取消授权", temp_only=False, expired=False):
         """结束某个用户的授权：断开其所有连接、结束他跑着的命令、删掉公钥；他用过远程桌面就停掉并换密码。成员同时从名单里去掉。
-        temp_only：共享到点、对方自己断开时用，只收临时的授权——刚好在这一刻被加成成员的不能跟着没了。"""
+        temp_only：到点、结束共享、对方自己断开时用，只收临时的授权——刚好在这一刻被加成成员的不能跟着没了。
+        expired：因为到点来收的。刚好在这一刻又续上的不收；密码也不换，现在那个可能正要给别人。"""
         uid = str(uid or "").strip()
         extra = [str(k).strip() for k in (extra_keys or []) if isinstance(k, str) and str(k).strip()]
         with self._lock:
-            if temp_only and (self._approved.get(uid) or {}).get("mode") == "member":
+            now_ent = self._approved.get(uid) or {}
+            if (temp_only and now_ent.get("mode") == "member") or (expired and time.time() < (now_ent.get("until") or 0)):
                 return {"ok": True, **self.info()}
             ent = self._approved.pop(uid, None)
             if ent and ent.get("mode") == "member":
@@ -1054,8 +1075,11 @@ class ShareServer:
             # 远程桌面的密码所有人共用：他拿到过就必须停掉换新的，哪怕别人正连着（自己的设备重新打开即可），否则他还能直接连回来
             stop_desk = bool(ent and ent.get("desk")) or (ent is None and closed_any)
             if ent or closed_any or keys_to_remove:
-                self._temp_pw = _gen_temp_pw() if self._sharing() and self._pw_bad_all < self.PW_TRIES_ALL else ""      # 他知道现在的密码，换一个
+                if self._sharing() and not expired:
+                    self._new_pw()                             # 特意请出去的：现在的密码他可能也看到了
                 self._note("%s：%s" % ((ent or {}).get("name") or uname or "临时会话", why))
+            if ent and ent.get("mode") == "temp" and not self._temps():
+                cleanup_temp_keys()
         for p in list(procs):
             _kill_tree(p)
         if stop_desk:
@@ -1242,19 +1266,23 @@ class ShareServer:
         return bool(cur) and hmac.compare_digest(pw.encode("utf-8"), cur.encode("utf-8"))
 
     def _try_pw(self, uid, who, pw):
-        """核对临时密码并记错误次数（调用方已持锁）。中转也限流，但它按“账号”算，换个账号就能接着猜，所以真正的防线在这里。"""
+        """核对密码并记错误次数（调用方已持锁）；对了就马上换新的，一个密码只能进来一次。中转也限流，但它按“账号”算，换个账号就能接着猜，所以真正的防线在这里。"""
         if self._pw_bad.get(uid, 0) >= self.PW_TRIES or self._pw_bad_all >= self.PW_TRIES_ALL:
             self._note("拒绝码境用户 %s：密码输错次数太多" % who)
             return False
         if self._temp_pw_ok(pw):
             self._pw_bad.pop(uid, None)
+            self._new_pw()
             return True
+        if pw in self._pw_used:
+            self._note("拒绝码境用户 %s：密码已经用过了" % who)
+            return False
         self._pw_bad[uid] = self._pw_bad.get(uid, 0) + 1
         self._pw_bad_all += 1
         self._note("拒绝码境用户 %s：密码不正确" % who)
         if self._pw_bad_all >= self.PW_TRIES_ALL:
             self._temp_pw = ""
-            log.warning("临时密码被试错 %d 次，这次共享停用密码", self._pw_bad_all)
+            log.warning("共享密码被试错 %d 次，这次共享停用密码", self._pw_bad_all)
             threading.Thread(target=self._changed, daemon=True).start()      # 界面马上显示已停用；这里还拿着锁，放到外面通知
         return False
 
@@ -1273,18 +1301,19 @@ class ShareServer:
         if not uid or not uname:
             return False
         req_to_emit = None
-        pw_authed = False
+        pw_authed = renewed = False
         with self._lock:
             if not self.on or self._stop.is_set():
                 return False
             if not self._same_account(uid) and not self._sharing() and self._grant(uid) is None:
                 self._note("已拦下码境用户 %s：没有在共享" % (name or uname))
                 return False
-            # 授权还没到期：直接放行（带了密码就必须对）
+            # 授权还没到期：直接放行，剩余时间不变；带了没用过的正确密码，就重新算一小时
             ent = self._grant(uid)
             if ent is not None:
-                if unattended_pw and ent["mode"] == "temp" and not self._try_pw(uid, name or uname, unattended_pw):
-                    return False
+                if unattended_pw and ent["mode"] == "temp" and self._try_pw(uid, name or uname, unattended_pw):
+                    ent["until"] = time.time() + self.GUEST_SECS
+                    renewed = True
                 if name and ent.get("name") != name:
                     ent["name"] = name
                 if avatar and ent.get("avatar") != avatar:
@@ -1292,6 +1321,8 @@ class ShareServer:
                 if uname and ent.get("username") != uname:
                     ent["username"] = uname
                 self._pend_meta[sid] = {"uid": uid, "who": uname, "name": ent["name"], "avatar": ent["avatar"], "auth_mode": ent["mode"]}
+                if renewed:
+                    threading.Thread(target=self._changed, daemon=True).start()      # 界面换上新密码；这里还拿着锁，放到外面通知
                 return True
             # 同一个工具箱账号的另一台设备（中转已核验身份）：直接放行，不弹窗
             if self._same_account(uid):
@@ -1299,12 +1330,12 @@ class ShareServer:
                 self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar, "auth_mode": "permanent"}
                 self._note("同账号设备经公网中转连入")
                 pw_authed = True
-            # 对方带了临时密码：对了就放行（到这次共享结束为止），错了直接拒绝，都不弹窗
+            # 对方带了密码：对了就放行一小时，错了直接拒绝，都不弹窗
             elif unattended_pw:
                 if self._try_pw(uid, name or uname, unattended_pw):
                     self._approve_locked(uid, uname, name, avatar)
                     self._pend_meta[sid] = {"uid": uid, "who": uname, "name": name, "avatar": avatar, "auth_mode": "temp"}
-                    self._note("码境用户 %s 通过临时密码连入" % (name or uname))
+                    self._note("码境用户 %s 用密码连入" % (name or uname))
                     pw_authed = True
                 else:
                     return False
@@ -1635,7 +1666,7 @@ class ShareServer:
                 if auth_mode == "member":
                     d["member"] = True
                 elif auth_mode == "temp":
-                    d["left"] = max(0, int(self.share_until - time.time()))      # 给剩余秒数，不给时刻：两台电脑的钟不一定一样
+                    d["left"] = max(0, int(((self._approved.get(_uid) or {}).get("until") or 0) - time.time()))      # 给剩余秒数，不给时刻：两台电脑的钟不一定一样
                 ch.sendall((json.dumps(d, ensure_ascii=False) + "\n").encode("utf-8"))
                 ch.shutdown_write()
                 ch.send_exit_status(0)

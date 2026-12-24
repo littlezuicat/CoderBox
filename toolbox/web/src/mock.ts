@@ -514,22 +514,19 @@ export const mock: any = {
   share_device_id: () => ({ ok: true, id: '100200300' }),
   share_info: () => S.share || {
     on: true, port: 41873, user: 'demo', device_id: '100200300', device_code: '100200300',
-    enabled_pref: true, sharing: false, share_until: 0, temp_pw: '',
+    enabled_pref: true, sharing: false, temp_pw: '',
     public: { host: 'code.zuicat.cn', port: 41764, user: '100200300', code: '100200300', username: S.acct ? 'demo' : '' },
     rdesk: { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
     approved: [], pending: [], sessions: [],
   },
   share_open: () => {
-    S.share = { ...mock.share_info(), sharing: true, share_until: Date.now() / 1000 + ((window as any).__mockShareSecs || 3600), temp_pw: '483920' }
-    clearTimeout(S.shareT)
-    S.shareT = setTimeout(() => mock.share_close(), (S.share.share_until - Date.now() / 1000) * 1000)
+    S.share = { ...mock.share_info(), sharing: true, temp_pw: '483920' }
     setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },
   share_close: () => {
-    clearTimeout(S.shareT)
     const stay = (l: any[] = []) => l.filter((x: any) => x.member)
-    S.share = { ...mock.share_info(), sharing: false, share_until: 0, temp_pw: '', approved: stay(S.share?.approved), pending: [], sessions: stay(S.share?.sessions) }
+    S.share = { ...mock.share_info(), sharing: false, temp_pw: '', approved: stay(S.share?.approved), pending: [], sessions: stay(S.share?.sessions) }
     setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },

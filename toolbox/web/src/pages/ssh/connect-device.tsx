@@ -219,9 +219,9 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
         inputProps={{ spellCheck: false, autoComplete: 'off', style: { fontFamily: MONO, fontSize: 20, fontWeight: 700, height: 24, paddingTop: 12, paddingBottom: 12 } }}
         sx={(th) => ({ '& .MuiOutlinedInput-root': { borderRadius: 2, bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.1 : 0.05) }, '& .MuiInputLabel-root:not(.Mui-disabled)': { color: 'primary.main', fontWeight: 600 },
           '& .MuiOutlinedInput-root:not(.Mui-disabled) .MuiOutlinedInput-notchedOutline': { borderColor: 'primary.main' }, '& input::placeholder': { opacity: 0.22 } })} />
-      <TextField fullWidth size="small" placeholder="临时密码，可不填" value={ctlPw} disabled={locked} type={ctlPwShow ? 'text' : 'password'} autoComplete="new-password"
+      <TextField fullWidth size="small" placeholder="一次性密码，可不填" value={ctlPw} disabled={locked} type={ctlPwShow ? 'text' : 'password'} autoComplete="new-password"
         onChange={(e) => { setCtlPw(e.target.value); setPwErr('') }} onKeyDown={enter}
-        inputProps={{ spellCheck: false, 'aria-label': '临时密码，可不填' }}
+        inputProps={{ spellCheck: false, 'aria-label': '一次性密码，可不填' }}
         sx={{ mt: 1.4, '& .MuiOutlinedInput-root': { borderRadius: 2, fontSize: 14 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
         InputProps={{
           startAdornment: <InputAdornment position="start"><LockOutlined sx={{ fontSize: 18, color: 'text.disabled' }} /></InputAdornment>,
@@ -263,7 +263,7 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
           <TextField
             fullWidth
             autoFocus
-            label={asked.current ? '或者输入临时密码' : '临时密码'}
+            label={asked.current ? '或者输入一次性密码' : '一次性密码'}
             type={ctlPwShow ? 'text' : 'password'}
             autoComplete="new-password"
             value={ctlPw}

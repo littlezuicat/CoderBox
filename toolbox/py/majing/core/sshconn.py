@@ -318,7 +318,14 @@ def bind_relay_key(key_file=None):
         except Exception:                                    # noqa: BLE001
             pass
         _trust_openssh_known_host(host, port, c.get_transport().get_remote_server_key())
-        code, out, err = _run(c, "bind " + tok, timeout=12)
+        for i in range(4):
+            try:
+                code, out, err = _run(c, "bind " + tok, timeout=12)
+                break
+            except paramiko.SSHException as e:
+                # 中转办得太快，结果抢在“已接受命令”前面到，这边就报 Channel closed，其实已经登记上了；再登记一次没有副作用
+                if "Channel closed" not in str(e) or i == 3:
+                    raise
         if code != 0:
             if "invalid_token" in err:
                 raise NeedLoginError("登录已失效，请重新登录后再试。")
@@ -676,11 +683,11 @@ def _connect_try(p, timeout=10, use_password=True, use_key=True, retry_slow=True
             pass
         if allow_ask:
             if (p.get("unattended_pw") or "").strip():
-                raise AuthError("密码不对、对方没在共享，或码境设备 ID 不对。连续输错 5 次后密码就不能用了，只能等对方点「允许」。")
+                raise AuthError("密码不对或已经用过（一个密码只能用一次）、对方没在共享，或码境设备 ID 不对。连续输错 5 次后密码就不能用了，只能等对方点「允许」。")
             if ask_elapsed >= 55 or "timeout" in str(last).lower():
                 raise AuthError("等待对方点击「允许」超时（60 秒），请提醒对方确认后重试。")
             raise AuthError("连接未通过：对方没有点「开始共享」、拒绝了连接，或码境设备 ID / 用户名不对。")
-        raise AuthError("对方不在线，或共享已经结束。请让对方重新点「开始共享」，再在「添加主机」里重新连一次。")
+        raise AuthError("对方不在线、没在共享，或这次的一小时已经用完。")
     raise AuthError(_explain(last, host, port))
 
 

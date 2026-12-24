@@ -14,13 +14,11 @@ import { Reveal } from '../../components/reveal'
 import { GpuLine, type Sample, type useGpu } from '../../components/gpu-board'
 import { ActiveRdeskIcon } from '../../components/remote-desktop-pane'
 import PanelToggleButton from '../../ide/panel-toggle'
-import { OsIcon, soft, type Host } from './shared'
+import { OsIcon, RELAY, soft, type Host } from './shared'
 import { ShareLeft } from './share-left'
 import type { HostManage } from './host-manage'
 import type { Chk } from './use-host-check'
 import type { Desktop } from './use-desktop'
-
-const RELAY = 'code.zuicat.cn'          // 码境公网中转。同账号设备连上的是它才算慢；借内网里的主机转的不算
 
 // 与 macOS 原生 sidebar.left 图标等线宽、等体量的简约加号图标
 const MacPlusIcon = () => (
@@ -130,6 +128,7 @@ const HostCard = memo(function HostCard({ macGlass, h, c, sample, on, multi, act
   macGlass?: boolean; h: Host; c?: Chk; sample?: Sample; on: boolean; multi: boolean; active: boolean; preview: boolean; live: boolean; again: boolean; still: boolean; act: RefObject<Act>
 }) {
   const titleText = h.remark || h.alias
+  // 同账号设备连上的是公网中转才算慢；借内网里的主机转的不算
   const slow = c?.st === 'ok' && c.addr?.host === RELAY && !!h.auto
   return (
     <Box

@@ -15,7 +15,7 @@ import { notify } from './notice'
 import { Reveal } from './reveal'
 
 type Kind = 'phone' | 'email' | Provider
-const NAME: Record<Kind, string> = { phone: '手机号', email: '邮箱', ...PROVIDER }
+const NAME: Record<Kind, string> = { phone: '手机号', email: '邮箱', ...PROVIDER, coderland: '码境账号' }
 const soft = { ...rounded, minWidth: 0, px: 1.5, bgcolor: 'action.hover', '&:hover': { bgcolor: 'action.selected' } }
 
 function Way({ icon, label, value, open, children, act }: { icon: ReactNode; label: string; value: ReactNode; open: boolean; children?: ReactNode; act: ReactNode }) {
@@ -95,7 +95,7 @@ export function AccountDialog({ open, onClose }: { open: boolean; onClose: () =>
         act={<Box sx={{ display: 'flex', gap: 0.8 }}>
           {code && <Button size="small" color="inherit" sx={soft} onClick={() => { setBad(null); setRow(row === k ? '' : k) }}>{row === k ? '收起' : has ? '更换' : '绑定'}</Button>}
           {!code && !has && (waiting ? <Button size="small" color="inherit" sx={soft} onClick={() => { api.account_cancel(); setWait(null) }}>取消</Button> : <Button size="small" color="inherit" sx={soft} disabled={!!wait} onClick={() => void web(k as Provider)}>绑定</Button>)}
-          {has && row !== k && <Button size="small" color="inherit" sx={{ ...soft, color: 'text.secondary' }} disabled={!!busy} onClick={() => setAsk(k)}>解绑</Button>}
+          {has && row !== k && <Button size="small" color="inherit" sx={{ ...soft, '&:hover': { bgcolor: 'action.selected', color: 'error.main' } }} disabled={!!busy} onClick={() => setAsk(k)}>解绑</Button>}
         </Box>}>
         {bad?.k === k && <Typography role="alert" sx={{ fontSize: 12.5, color: 'error.main', textAlign: 'right' }}>{bad.t}</Typography>}
         {waiting && wait?.code && <Typography sx={{ textAlign: 'center', fontFamily: 'Consolas, Menlo, Monaco, monospace', fontWeight: 700, fontSize: 21, letterSpacing: 1.5, userSelect: 'text' }}>{wait.code}</Typography>}

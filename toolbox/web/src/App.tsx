@@ -407,7 +407,7 @@ export default function App() {
       {releaseDialog}
       <Paper square elevation={0} className={macGlass ? 'macos mac-glass layout' : 'windows layout'} sx={({ palette }) => ({ bgcolor: macGlass ? 'transparent' : palette.background.paper })}>
         {/* 左上角：Windows 与主机列表同底贴边；macOS Liquid Glass 通顶通左连续侧栏，预留红绿灯安全区并与 52px 顶栏同轴居中 */}
-        <Box id="mj-corner" className={macGlass ? 'lg-corner' : undefined} onMouseDown={barDown}
+        <Box id="mj-corner" data-mj-left className={macGlass ? 'lg-corner' : undefined} onMouseDown={barDown}
           sx={macGlass ? {
             position: 'absolute', left: 0, top: 0, zIndex: 4, width: 'var(--mj-left, 272px)', height: 52,
             boxSizing: 'border-box', pl: `${macTrafficW}px`, pr: '10px', display: 'flex', alignItems: 'center', gap: 0.75, overflow: 'hidden', userSelect: 'none',
@@ -430,8 +430,8 @@ export default function App() {
             flex: '0 0 46px', display: 'flex', alignItems: 'center', gap: 0.3, pl: 0, pr: fs ? 1.5 : cap ? `${cap.w}px` : showWinBtns ? 0 : 1.5, borderBottom: 1, borderColor: 'divider', userSelect: 'none', overflow: 'hidden',
             ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *:not(.btns)': { WebkitAppRegion: 'no-drag' } } : {}),
           }}>
-          {macGlass && <Box className="lg-topbar-right-bg" />}
-          <Box sx={{
+          {macGlass && <Box className="lg-topbar-right-bg" data-mj-left />}
+          <Box data-mj-left sx={{
             width: macGlass ? 'calc(var(--mj-left, 272px) + 14px)' : 'calc(var(--mj-left, 180px) + 14px)',
             flexShrink: 0, pointerEvents: 'none', position: 'relative', zIndex: 1,
             ...(macGlass ? { 'html[data-rail] &': { width: `${macTrafficW}px` } } : {}),

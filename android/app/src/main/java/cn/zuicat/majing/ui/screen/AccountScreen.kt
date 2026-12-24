@@ -102,10 +102,10 @@ fun AccountScreen() {
                     ArrowPreference(title = name, summary = a.links[k] ?: "没绑定", onClick = { if (k in a.links) unlink = k to name else code = k })
                 }
                 Provider.entries.forEach { p ->
-                    ArrowPreference(title = p.label, summary = a.links[p.id]?.ifEmpty { "已绑定" } ?: "没绑定", onClick = { if (p.id in a.links) unlink = p.id to p.label else web = p })
+                    ArrowPreference(title = if (p == Provider.CODERLAND) "码境账号" else p.label, summary = a.links[p.id]?.ifEmpty { "已绑定" } ?: "没绑定", onClick = { if (p.id in a.links) unlink = p.id to (if (p == Provider.CODERLAND) "码境账号" else p.label) else web = p })
                 }
             }
-            PlainButton("退出登录") { out = true }
+            PlainButton("退出登录", danger = true) { out = true }
         }
     }
 
@@ -128,7 +128,7 @@ fun AccountScreen() {
         CodeForm(k, "绑定", scope) { t, c -> AccountClient.bindCode(k, t, c); code = null }
     }
     BindWeb(web, scope) { web = null }
-    ConfirmDialog(unlink?.let { "解绑${if (it.first in setOf("phone", "email")) it.second else " ${it.second}"}" }, "解绑后就不能再用它登录。", "解绑", { unlink = null }) {
+    ConfirmDialog(unlink?.let { "解绑${if (it.first in setOf("phone", "email", "coderland")) it.second else " ${it.second}"}" }, "解绑后就不能再用它登录。", "解绑", { unlink = null }) {
         unlink?.let { (k, _) -> scope.attempt { AccountClient.unlink(k) } }
     }
     ConfirmDialog(if (out) "退出登录" else null, "这台手机上的主机会留着，不再同步。", "退出", { out = false }) { scope.attempt { AccountClient.logout() } }

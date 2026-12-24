@@ -10,7 +10,7 @@ import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import { Delayed } from './delayed'
 import KeyboardArrowUpRounded from '@mui/icons-material/KeyboardArrowUpRounded'
 import { Alert, Box, Button, CircularProgress, IconButton, Tooltip, Typography } from '@mui/material'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react'
 
 import { api, emitLocal } from '../bridge'
 import { getSetting, putSetting, useEvent } from '../hooks'
@@ -57,7 +57,7 @@ export type OpenReq = { path: string; n: number; line?: number; col?: number; le
 
 const base = (p: string) => p.split('/').pop() || p
 
-export default function EditorPanel({ alias, req, visible, connected, dark, compact = false, onStatus, dockOpen = true, onOpenDock, onRun }: { alias: string; req: OpenReq; visible: boolean; connected: boolean; dark: boolean; compact?: boolean; onStatus?: (s: string) => void; dockOpen?: boolean; onOpenDock?: () => void; onRun?: (line: string) => void }) {
+const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, dark, compact = false, onStatus, dockOpen = true, onOpenDock, onRun }: { alias: string; req: OpenReq; visible: boolean; connected: boolean; dark: boolean; compact?: boolean; onStatus?: (s: string) => void; dockOpen?: boolean; onOpenDock?: () => void; onRun?: (line: string) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const ed = useRef<any>(null)
   const files = useRef<Map<string, F>>(new Map())
@@ -458,4 +458,5 @@ export default function EditorPanel({ alias, req, visible, connected, dark, comp
       </Bubble>
     </Box>
   )
-}
+})
+export default EditorPanel

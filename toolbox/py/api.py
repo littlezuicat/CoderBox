@@ -155,6 +155,7 @@ class Api:
             devdisco.monitor.start(_emit_devdisco, self._share)   # 同账号设备自动发现 + 跨账号主机分享推送
         except Exception:                                    # noqa: BLE001
             pass
+        self._thread(rdesk._kill_stray_hosts)
         self._thread(rdesk.start_local_rpc)          # 本机 Session-1 回环桥（支持经 Windows OpenSSH 直接拉起远程桌面）
         self._thread(self._auto_tun_bypass)          # 启动后台静默自动绕过代理 TUN（无需用户点按钮）
         self._thread(self._warmup_rdesk)             # 首次启动后后台预解压内置远程桌面，缩短首次远控等待

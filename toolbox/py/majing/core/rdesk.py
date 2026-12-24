@@ -2308,6 +2308,30 @@ def _app_icon(name):
     return ""
 
 
+def _kill_stray_hosts():
+    """Mac：工具箱崩溃或被强行结束后，被控端会自己留着。它还认旧密码；而且 RustDesk 只许有一个，新起的会马上退出。"""
+    if sys.platform != "darwin" or _host_alive():
+        return
+    try:
+        from majing.core import rdesk_hud_mac as mac
+        find = lambda: mac.our_pids(mac.ps_text(), "--server")          # noqa: E731
+        pids = find()
+        for sig in (15, 9):
+            for pid in pids:
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+            end = time.time() + 2
+            while pids and time.time() < end:
+                time.sleep(0.1)
+                pids = find()
+            if not pids:
+                break
+    except Exception as e:                                   # noqa: BLE001
+        log.info("清理留下的被控端失败：%s", e)
+
+
 def _kill_our_cm_pids():
     if sys.platform != "win32":
         return
@@ -2560,6 +2584,7 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
                 pop_kw["start_new_session"] = True
             _hold_tray_lock()
             _kill_our_trays()
+            _kill_stray_hosts()
             _HOST_PROC = subprocess.Popen([exe, "--server"], **pop_kw)
             # 等待直连监听端口就绪并完成 hbbs 注册
             deadline = time.time() + (9.5 if sys.platform == "darwin" else 6.0)
@@ -2577,17 +2602,15 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
         elif sys.platform == "darwin":
             try:
                 from majing.core import rdesk_hud
-                rpc_port = _LOCAL_RPC_SOCK.getsockname()[1] if _LOCAL_RPC_SOCK is not None else 0
                 rdesk_hud.show_hud(
                     _LAST_CALLER.get("name") or "码境用户",
                     _LAST_CALLER.get("avatar") or "",
                     avatar_rgb=_LAST_CALLER.get("avatar_rgb"),
                     avatar_size=_LAST_CALLER.get("avatar_size") or 0,
-                    rpc_port=rpc_port,
-                    rpc_token=_LOCAL_RPC_TOKEN or "",
+                    on_disconnect=stop_host,
                 )
-            except Exception:                                # noqa: BLE001
-                pass
+            except Exception as e:                           # noqa: BLE001
+                log.warning("Mac 被控悬浮窗没开起来：%s", e)
 
         rev_started = False
         if caller_lan_ips and rev_port and rev_token:

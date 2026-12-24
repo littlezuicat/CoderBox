@@ -123,66 +123,33 @@ def plan(info, current=APP_VERSION):
 
 
 
-MAC_REPO = "littlezuicat/CoderBox"
-MAC_RELEASES = "https://github.com/" + MAC_REPO + "/releases"
+DOWNLOAD_PAGE = "https://www.zuicat.cn/download/"
+REPO = "littlezuicat/CoderBox"
+RELEASES = "https://github.com/" + REPO + "/releases"          # 只有 Linux 的安装包还在 GitHub 上下
 
 
-def mac_release(current="0", arch=None, require_digest=False):
-    """找这个架构最新的 DMG：先看我们服务器上的清单（tools/mac_manifest.py 更新），没有更新的再问 GitHub。"""
+def mac_release(current="0", arch=None):
+    """官网上有没有这个架构更新的 DMG。清单和安装包都在我们自己的服务器上（tools/mac_manifest.py 一起放上去），
+    不走 GitHub：国内的 Mac 经常一个字节都下不来（2026-12-24 用户定的）。"""
     arch = arch or platform.machine()
     if arch not in ("arm64", "x86_64"):
         raise ValueError("未识别的 macOS 架构")
-    listed = False
+    response = requests.get(BASE_URL + "macos.json", timeout=12, headers={"Cache-Control": "no-cache"})
+    response.raise_for_status()
     try:
-        response = requests.get(BASE_URL + "macos.json", timeout=6, headers={"Cache-Control": "no-cache"})
-        response.raise_for_status()
         manifest = response.json()
         version = manifest["version"]
         asset = manifest["assets"][arch]
         digest = asset["sha256"]
         size = int(asset["size"])
-        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not SHA_RE.fullmatch(digest) or size < 10_000_000:
-            raise ValueError("macOS 发布清单无效")
-    except (requests.RequestException, KeyError, TypeError, ValueError):
-        pass
-    else:
-        if parse_version(version) > parse_version(current):
-            tag = "v" + version
-            name = "CoderBox-%s-macos-%s.dmg" % (version, arch)
-            return {"version": version, "size": size, "sha256": digest,
-                    "url": MAC_RELEASES + "/download/" + tag + "/" + name,
-                    "release_url": MAC_RELEASES + "/tag/" + tag}
-        listed = True       # 清单说没有新版也要再问一次 GitHub：清单忘了更新过，旧版因此一直以为自己是最新
-
-    try:
-        response = requests.get("https://api.github.com/repos/" + MAC_REPO + "/releases",
-                                params={"per_page": 30}, timeout=12,
-                                headers={"Accept": "application/vnd.github+json", "User-Agent": "CoderBox-Updater"})
-        response.raise_for_status()
-    except requests.RequestException:
-        if listed:
-            return None                 # 连不上 GitHub 就以清单为准，不算查失败
-        raise
-    candidates = []
-    for release in response.json():
-        tag = release.get("tag_name", "")
-        match = re.fullmatch(r"v(\d+\.\d+\.\d+)(?:-macos)?", tag)
-        if release.get("draft") or not match:
-            continue
-        version = match.group(1)
-        if parse_version(version) <= parse_version(current):
-            continue
-        name = "CoderBox-%s-macos-%s.dmg" % (version, arch)
-        for asset in release.get("assets", []):
-            if asset.get("name") != name or asset.get("state") != "uploaded":
-                continue
-            digest = str(asset.get("digest") or "").removeprefix("sha256:")
-            if require_digest and not SHA_RE.fullmatch(digest):
-                continue
-            candidates.append({"version": version, "size": int(asset["size"]), "sha256": digest,
-                               "url": MAC_RELEASES + "/download/" + tag + "/" + name,
-                               "release_url": MAC_RELEASES + "/tag/" + tag})
-    return max(candidates, key=lambda item: parse_version(item["version"]), default=None)
+    except (KeyError, TypeError) as exc:
+        raise ValueError("macOS 发布清单无效") from exc
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not SHA_RE.fullmatch(digest) or size < 10_000_000:
+        raise ValueError("macOS 发布清单无效")
+    if parse_version(version) <= parse_version(current):
+        return None
+    return {"version": version, "size": size, "sha256": digest,
+            "url": "%sCoderBox-%s-macos-%s.dmg" % (BASE_URL, version, arch), "release_url": DOWNLOAD_PAGE}
 
 
 def linux_release(current="0", arch=None, require_digest=False):
@@ -195,7 +162,7 @@ def linux_release(current="0", arch=None, require_digest=False):
     else:
         raise ValueError("未识别的 Linux 架构: %s" % m)
     response = requests.get(
-        "https://api.github.com/repos/" + MAC_REPO + "/releases",
+        "https://api.github.com/repos/" + REPO + "/releases",
         params={"per_page": 30},
         timeout=12,
         headers={"Accept": "application/vnd.github+json", "User-Agent": "CoderBox-Updater"},
@@ -226,8 +193,8 @@ def linux_release(current="0", arch=None, require_digest=False):
                 "version": version,
                 "size": int(asset["size"]),
                 "sha256": digest,
-                "url": MAC_RELEASES + "/download/" + tag + "/" + name,
-                "release_url": MAC_RELEASES + "/tag/" + tag,
+                "url": RELEASES + "/download/" + tag + "/" + name,
+                "release_url": RELEASES + "/tag/" + tag,
             })
             break
     return max(candidates, key=lambda item: parse_version(item["version"]), default=None)

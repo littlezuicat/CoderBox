@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Mac / Linux 的更新：清单过期也能查到新安装包；Linux 打包的编号要和 Windows 一样，才能装同一个更新包。"""
+"""Mac / Linux 的更新：Mac 只从官网下；Linux 打包的编号要和 Windows 一样，才能装同一个更新包。"""
 import os
 import sys
 import unittest
@@ -25,29 +25,30 @@ def manifest(ver):
 
 
 class MacReleaseTest(unittest.TestCase):
-    def ask(self, cur, listed, github):
-        """listed / github：返回的 JSON，或者 None = 连不上。"""
+    def ask(self, cur, listed):
+        """listed：官网清单，None = 连不上。除了官网，问别处就算错。"""
         def get(url, **k):
-            body = listed if url.endswith("macos.json") else github
-            if body is None:
+            self.assertEqual(url, updater.BASE_URL + "macos.json")
+            if listed is None:
                 raise updater.requests.ConnectionError("连不上")
-            return mock.Mock(json=lambda: body, raise_for_status=lambda: None)
+            return mock.Mock(json=lambda: listed, raise_for_status=lambda: None)
         with mock.patch.object(updater.requests, "get", get):
-            return (updater.mac_release(cur, "arm64") or {}).get("version")
+            return updater.mac_release(cur, "arm64")
 
-    def test_stale_manifest(self):
-        self.assertEqual(self.ask("2.0.240", manifest("2.0.158"), [rel("2.1.19"), rel("2.0.240")]), "2.1.19")
-
-    def test_manifest_first(self):
-        self.assertEqual(self.ask("2.0.240", manifest("2.1.19"), None), "2.1.19")
-
-    def test_github_down(self):
-        self.assertIsNone(self.ask("2.1.19", manifest("2.1.19"), None))
-        with self.assertRaises(updater.requests.RequestException):
-            self.ask("2.1.19", None, None)
+    def test_from_our_site(self):
+        got = self.ask("2.0.240", manifest("2.1.19"))
+        self.assertEqual(got["version"], "2.1.19")
+        self.assertEqual(got["url"], updater.BASE_URL + "CoderBox-2.1.19-macos-arm64.dmg")
+        self.assertNotIn("github", got["url"] + got["release_url"])
 
     def test_up_to_date(self):
-        self.assertIsNone(self.ask("2.1.19", manifest("2.1.19"), [rel("2.1.19")]))
+        self.assertIsNone(self.ask("2.1.19", manifest("2.1.19")))
+
+    def test_down_or_broken(self):
+        with self.assertRaises(updater.requests.RequestException):
+            self.ask("2.1.19", None)
+        with self.assertRaises(ValueError):
+            self.ask("2.1.19", {"version": "2.2.0", "assets": {}})
 
 
 class ManifestTest(unittest.TestCase):

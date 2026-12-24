@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""出 Mac / Linux 安装包：给已经发布的当前版本打 v<版本> 标签 → 等 GitHub 打完两套包 → 更新服务器上的 Mac 清单。
+"""出 Mac / Linux 安装包：给已经发布的当前版本打 v<版本> 标签 → 等 GitHub 打完两套包 → 把 Mac 安装包和清单放到官网。
 平时的更新三个平台都走更新包（release.ps1），不用跑这个；打包配置、引导程序、依赖变了，或者想让新下载的人直接拿到新版时才跑。
 用法（在 toolbox 目录下）：python tools/release_packages.py        要先装好并登录 gh"""
 import json

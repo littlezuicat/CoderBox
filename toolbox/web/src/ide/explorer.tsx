@@ -379,7 +379,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const items = selItems()
   const single = items.length === 1 ? items[0] : null
   const sameParent = items.length > 0 && items.every((i) => parentOf(i.path) === parentOf(items[0].path))
-  const pasteDir = () => (single ? (single.dir ? single.path : parentOf(single.path)) : root)
+  const pasteDir = () => (single ? (single.dir ? single.path : parentOf(single.path)) : sameParent ? parentOf(items[0].path) : root)
   CUR_DIR[alias] = pasteDir() || root
   WS.roots[alias] = root
 
@@ -397,7 +397,8 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   // 按住文件/文件夹拖动：松在某个文件夹上 = 移动到那里；拖出窗口外（资源管理器、桌面）= 下载
   // （虚拟文件：拖的时候不下载，放下那一刻才从服务器读）。拖动中悬停的文件夹高亮，悬停久了会自动展开。
   // 拖动时不重画整棵树：标签和高亮框直接改位置。整个目标文件夹（连同它展开的内容）一整块亮，文件夹那一行和鼠标所在的一行更亮。
-  const [ghost, setGhost] = useState<null | { name: string; n: number; dir: boolean; paths: Set<string> }>(null)      // 跟着鼠标的“拿起来”标签
+  type DragMode = 'move' | 'copy' | 'link'
+  const [ghost, setGhost] = useState<null | { name: string; n: number; dir: boolean; paths: Set<string>; mode: DragMode }>(null)      // 跟着鼠标的“拿起来”标签
   const dragging = useRef(false)
   const [from, setFrom] = useState(0)                                          // 只画一屏时，大约从第几行开始
   const onScroll = (e: React.UIEvent<HTMLElement>) => setFrom(Math.floor(e.currentTarget.scrollTop / ROW / 10) * 10)
@@ -470,20 +471,84 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     setInfo(r.ok ? `已移动 ${pairs.length} 项到 ${baseOf(dest)}` : r.error || '移动失败')
     return !!r.ok
   }
+  const copyTo = async (all: Item[], dest0: string): Promise<boolean> => {
+    const picked = tops(all)
+    if (!picked.length) return true
+    let dest = dest0
+    if (picked.some((it) => it.dir && dest === it.path)) dest = parentOf(dest)
+    if (picked.some((it) => it.dir && dest.startsWith(it.path + '/'))) { setInfo('不能把文件夹复制到它自己里面。'); return false }
+    const groups = groupByDir(picked)
+    setWork(true); setInfo('')
+    let n = 0, e = ''
+    const made: string[] = []
+    try {
+      for (const [dir, names] of groups) {
+        const r = await api.ssh_cp(alias, dir, names, dest)
+        made.push(...(r.created || []))
+        if (!r.ok) { e = r.error || '操作失败'; break }
+        n += r.count ?? names.length
+      }
+    } catch (err: any) { e = String(err?.message || err) } finally { setWork(false) }
+    if (made.length) {
+      settle(made, openRef.current.has(dest))
+      pushUndo({ label: `复制 ${made.length} 项`, run: () => api.ssh_rm_paths(alias, made), refresh: [dest] })
+      setSel(new Set(made))
+    }
+    setInfo(e || `已复制 ${n} 项到 ${baseOf(dest)}`)
+    await reload([dest])
+    setOpen((o) => new Set(o).add(dest))
+    return !e
+  }
+  const linkTo = async (all: Item[], dest0: string): Promise<boolean> => {
+    const picked = tops(all)
+    if (!picked.length) return true
+    let dest = dest0
+    if (picked.some((it) => it.dir && dest === it.path)) dest = parentOf(dest)
+    setWork(true); setInfo('')
+    let r: any
+    try { r = await api.ssh_symlink(alias, picked.map((i) => i.path), dest) } catch (err: any) { r = { ok: false, error: String(err?.message || err) } } finally { setWork(false) }
+    const made: string[] = r?.created || []
+    if (made.length) {
+      settle(made, openRef.current.has(dest))
+      pushUndo({ label: `创建链接 ${made.length} 项`, run: () => api.ssh_rm_paths(alias, made), refresh: [dest] })
+      setSel(new Set(made))
+    }
+    setInfo(r?.ok ? `已在 ${baseOf(dest)} 创建 ${made.length} 个链接` : r?.error || '创建链接失败')
+    await reload([dest])
+    setOpen((o) => new Set(o).add(dest))
+    return !!r?.ok
+  }
   const startDrag = (e: React.MouseEvent, path: string, ent: Ent) => {
-    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || dragging.current) return
+    if (e.button !== 0 || e.shiftKey || dragging.current) return
     const x0 = e.clientX, y0 = e.clientY
-    let started = false, hover = '', hoverT = 0
+    const modeOf = (ev: { altKey: boolean; ctrlKey: boolean; metaKey: boolean }): DragMode => (ev.altKey ? 'link' : (ev.ctrlKey || ev.metaKey) ? 'copy' : 'move')
+    const cursorOf = (m: DragMode) => (m === 'link' ? 'alias' : m === 'copy' ? 'copy' : 'grabbing')
+    let started = false, hover = '', hoverT = 0, mode: DragMode = modeOf(e)
     const picked: Item[] = sel.has(path) ? selItems() : [{ path, name: ent.name, dir: ent.dir }]
-    const stop = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); clearTimeout(hoverT); paintRef.current(''); setGhost(null); document.body.style.cursor = '' }
+    const syncMode = (ev: { altKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+      const next = modeOf(ev)
+      if (next === mode) return
+      mode = next
+      if (started) {
+        document.body.style.cursor = cursorOf(mode)
+        setGhost((g) => (g ? { ...g, mode } : g))
+      }
+    }
+    const onModKey = (ev: KeyboardEvent) => { if (started && (ev.key === 'Alt' || ev.key === 'Control' || ev.key === 'Meta')) { if (ev.key === 'Alt') ev.preventDefault(); syncMode(ev) } }
+    const stop = () => {
+      window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up)
+      window.removeEventListener('keydown', onModKey); window.removeEventListener('keyup', onModKey)
+      clearTimeout(hoverT); paintRef.current(''); setGhost(null); document.body.style.cursor = ''
+    }
     const move = (m: MouseEvent) => {
+      syncMode(m)
       if (!started) {
         if (Math.hypot(m.clientX - x0, m.clientY - y0) < 6) return
         started = true; dragging.current = true
         if (!sel.has(path)) { setSel(new Set([path])); anchor.current = path }
-        document.body.style.cursor = 'grabbing'
+        document.body.style.cursor = cursorOf(mode)
         at.current = { x: m.clientX, y: m.clientY, dir: '' }
-        setGhost({ name: ent.name, n: tops(picked).length, dir: ent.dir, paths: new Set(picked.map((i) => i.path)) })
+        setGhost({ name: ent.name, n: tops(picked).length, dir: ent.dir, paths: new Set(picked.map((i) => i.path)), mode })
       }
       if (m.clientX < 0 || m.clientY < 0 || m.clientX >= window.innerWidth || m.clientY >= window.innerHeight) {
         // 拖出窗口：交给系统拖放（此时左键还按着）
@@ -500,13 +565,20 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
       hover = h; clearTimeout(hoverT)
       if (hover && hover !== root && !openRef.current.has(hover)) { const d = hover; hoverT = window.setTimeout(() => toggle(d), 700) }
     }
-    const up = () => {
+    const up = (u: MouseEvent) => {
+      syncMode(u)
+      const finalMode = mode
       stop(); dragging.current = false
       if (!started) return
       suppressClick.current = true; setTimeout(() => { suppressClick.current = false }, 0)
-      if (hover) void moveTo(picked, hover)
+      if (hover) {
+        if (finalMode === 'link') void linkTo(picked, hover)
+        else if (finalMode === 'copy') void copyTo(picked, hover)
+        else void moveTo(picked, hover)
+      }
     }
     window.addEventListener('mousemove', move); window.addEventListener('mouseup', up)
+    window.addEventListener('keydown', onModKey); window.addEventListener('keyup', onModKey)
   }
   const suppressClick = useRef(false)
   // 从 Windows 拖文件进来：pywebview 在 document 上拦了拖放事件，元素自己的 onDragOver 收不到，挂在 window 的捕获阶段；外面拖进来的坐标有时是物理像素，只认事件目标
@@ -617,22 +689,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     if (c.alias !== alias) return setInfo('暂不支持跨主机粘贴：请先“下载”，再把文件拖进这台主机。')
     const dest = pasteDir()
     if (c.cut) { if (await moveTo(c.items, dest)) { CLIP = null; setClipVer((v) => v + 1) } return }
-    const groups = groupByDir(tops(c.items))
-    setWork(true); setInfo('')
-    let n = 0, e = ''
-    const made: string[] = []
-    try {
-      for (const [dir, names] of groups) {
-        const r = await api.ssh_cp(alias, dir, names, dest)
-        made.push(...(r.created || []))
-        if (!r.ok) { e = r.error || '操作失败'; break }
-        n += r.count ?? names.length
-      }
-    } catch (err: any) { e = String(err?.message || err) } finally { setWork(false) }
-    if (made.length) pushUndo({ label: `复制 ${made.length} 项`, run: () => api.ssh_rm_paths(alias, made), refresh: [dest] })
-    setInfo(e || `已复制 ${n} 项到 ${baseOf(dest)}`)
-    await reload([dest])
-    setOpen((o) => new Set(o).add(dest))
+    await copyTo(c.items, dest)
   }
   // 没选中任何东西（在空白处右键）时，复制的是打开的这个文件夹本身
   const copyPath = (rel: boolean) => {
@@ -727,11 +784,12 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     <Box ref={box} tabIndex={0} onKeyDown={onKey} sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, userSelect: 'none', outline: 'none' }}
       onContextMenu={(e) => { e.preventDefault(); setSel(new Set()); setMenu({ x: e.clientX, y: e.clientY }) }}>
       {ghost && (
-        <Box ref={ghostEl} style={{ transform: `translate(${at.current.x + 14}px, ${at.current.y + 10}px)` }} sx={{ position: 'fixed', left: 0, top: 0, zIndex: 3000, pointerEvents: 'none', display: 'flex', alignItems: 'center', gap: 0.7, px: 1, height: 26, borderRadius: 1.5, fontSize: 13, maxWidth: 260,
-          bgcolor: 'background.paper', color: 'text.primary', border: 1, borderColor: 'primary.main', boxShadow: 4 }}>
+        <Box ref={ghostEl} style={{ transform: `translate(${at.current.x + 14}px, ${at.current.y + 10}px)` }} sx={{ position: 'fixed', left: 0, top: 0, zIndex: 3000, pointerEvents: 'none', display: 'flex', alignItems: 'center', gap: 0.7, px: 1, height: 26, borderRadius: 1.5, fontSize: 13, maxWidth: 290,
+          bgcolor: 'background.paper', color: 'text.primary', border: 1, borderColor: ghost.mode === 'link' ? 'warning.main' : ghost.mode === 'copy' ? 'success.main' : 'primary.main', boxShadow: 4 }}>
           {ghost.dir ? <FolderGlyph mr={0} /> : <FileIcon name={ghost.name} dark={dark} />}
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ghost.name}</span>
           {ghost.n > 1 && <Box component="span" sx={{ ml: 0.3, px: 0.7, minWidth: 18, textAlign: 'center', borderRadius: 9, bgcolor: 'primary.main', color: 'primary.contrastText', fontSize: 11.5, fontWeight: 700, lineHeight: '18px' }}>{ghost.n}</Box>}
+          {ghost.mode !== 'move' && <Box component="span" sx={{ ml: 0.2, px: 0.65, borderRadius: 1, bgcolor: ghost.mode === 'link' ? 'warning.main' : 'success.main', color: '#fff', fontSize: 11, fontWeight: 700, lineHeight: '18px', flexShrink: 0 }}>{ghost.mode === 'link' ? '链接' : '复制'}</Box>}
         </Box>
       )}
       <Box sx={{ display: 'flex', alignItems: 'center', px: compact ? 0.5 : 0.6, height: 32, flexShrink: 0,
@@ -775,7 +833,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
         {[zoneEl, headEl].map((r, i) => <Box key={i} ref={r} sx={{ display: 'none', position: 'absolute', left: 4, right: 4, borderRadius: '5px', pointerEvents: 'none', bgcolor: (th: any) => alpha(th.palette.primary.main, [0.12, 0.3][i]) }} />)}
         {shown.flatMap((vi, n) => { const v = view[vi]; return [...gap(vi - (n ? shown[n - 1] + 1 : 0), 'gap' + n), 'edit' in v ? editRow(v.depth, edit?.kind === 'dir', 'edit' + vi) : (edit?.kind === 'rename' && edit.dir === parentOf(v.path) && edit.old === v.ent.name) ? editRow(v.depth, v.ent.dir, v.path) : (
           <TreeRow key={v.path} path={v.path} ent={v.ent} depth={v.depth} on={sel.has(v.path)} open={v.ent.dir && open.has(v.path)} busy={busy.has(v.path)} dragging={!!ghost} dark={dark} act={rowAct}
-            dim={!!ghost?.paths.has(v.path) || moving.has(v.path) || !!(CLIP?.cut && CLIP.alias === alias && CLIP.items.some((i) => i.path === v.path))} />
+            dim={(ghost?.mode === 'move' && !!ghost.paths.has(v.path)) || moving.has(v.path) || !!(CLIP?.cut && CLIP.alias === alias && CLIP.items.some((i) => i.path === v.path))} />
         )] })}
         {gap(view.length - 1 - (shown[shown.length - 1] ?? -1), 'tail')}
         </Box>
@@ -798,7 +856,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
         [
           items.length > 0 && { icon: ContentCutRounded, label: '剪切', key: keys('Ctrl+X'), run: doCut },
           items.length > 0 && { icon: ContentCopyRounded, label: '复制', key: keys('Ctrl+C'), run: () => void doCopy() },
-          !!CLIP && (!items.length || !!single?.dir) && { icon: ContentPasteRounded, label: '粘贴', key: keys('Ctrl+V'), disabled: CLIP.alias !== alias, run: () => void doPaste() },
+          !!CLIP && { icon: ContentPasteRounded, label: '粘贴', key: keys('Ctrl+V'), disabled: CLIP.alias !== alias, run: () => void doPaste() },
           !items.length && undos.length > 0 && { icon: UndoRounded, label: `撤销${undos[undos.length - 1].label}`, key: keys('Ctrl+Z'), run: () => void doUndo() },
         ],
         [

@@ -196,6 +196,8 @@ export interface Api {
   ssh_set_pinned(alias: any, pinned?: boolean): Promise<any>
   /** 设置或清空主机的显示备注。 */
   ssh_set_remark(alias: any, remark?: string): Promise<any>
+  /** 在 dest 目录里为 paths 创建符号链接（同名自动加序号）。 */
+  ssh_symlink(alias: any, paths: any, dest: any): Promise<any>
   /** 主机的系统、CPU、内存、系统盘（型号和占用）。界面点开主机或点刷新时调用一次，不定时。 */
   ssh_sysinfo(alias: any): Promise<any>
   /** 看训练日志：第一次读末尾一段，之后带上 offset 只取新增的。只读。 */

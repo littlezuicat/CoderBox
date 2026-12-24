@@ -22,11 +22,14 @@ import urllib.request
 
 ROOT = os.environ.get("VSC_MIRROR_DIR", "/var/www/toolbox/vscode-server")
 KEEP = int(os.environ.get("VSC_MIRROR_KEEP", "4"))
-# (系统, 架构, 文件名, 微软的下载路径, 文件头)；Windows 只要 x64（arm64 的 Windows 主机极少）
+# (系统, 架构, 文件名, 微软的下载路径, 文件头, 最小字节数)；同时缓存服务端和 CLI（现代 Remote-SSH 两者都需要）
 TARGETS = [
-    ("linux", "x64", "vscode-server-linux-x64.tar.gz", "server-linux-x64", b"\x1f\x8b"),
-    ("linux", "arm64", "vscode-server-linux-arm64.tar.gz", "server-linux-arm64", b"\x1f\x8b"),
-    ("win32", "x64", "vscode-server-win32-x64.zip", "server-win32-x64", b"PK"),
+    ("linux", "x64", "vscode-server-linux-x64.tar.gz", "server-linux-x64", b"\x1f\x8b", 20_000_000),
+    ("linux", "arm64", "vscode-server-linux-arm64.tar.gz", "server-linux-arm64", b"\x1f\x8b", 20_000_000),
+    ("win32", "x64", "vscode-server-win32-x64.zip", "server-win32-x64", b"PK", 20_000_000),
+    ("linux", "x64", "vscode-cli-linux-x64.tar.gz", "cli-alpine-x64", b"\x1f\x8b", 3_000_000),
+    ("linux", "arm64", "vscode-cli-linux-arm64.tar.gz", "cli-alpine-arm64", b"\x1f\x8b", 3_000_000),
+    ("win32", "x64", "vscode-cli-win32-x64.zip", "cli-win32-x64", b"PK", 3_000_000),
 ]
 UA = "Mozilla/5.0 (majing-toolbox vsc-mirror)"
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -43,9 +46,9 @@ def latest_commit():
     return j["version"], j.get("productVersion", "")
 
 
-def valid(path, magic=b"\x1f\x8b"):
+def valid(path, magic=b"\x1f\x8b", min_size=20_000_000):
     try:
-        if os.path.getsize(path) < 20_000_000:
+        if os.path.getsize(path) < min_size:
             return False
         with open(path, "rb") as f:
             return f.read(len(magic)) == magic
@@ -54,31 +57,31 @@ def valid(path, magic=b"\x1f\x8b"):
 
 
 def fetch(commit, target):
-    osn, arch, fname, ms_path, magic = target
+    osn, arch, fname, ms_path, magic, min_size = target
     d = os.path.join(ROOT, commit)
     os.makedirs(d, exist_ok=True)
     dest = os.path.join(d, fname)
-    if valid(dest, magic):
-        log("已有", commit[:10], osn, arch)
+    if valid(dest, magic, min_size):
+        log("已有", commit[:10], osn, arch, fname)
         return True
     part = dest + ".part"
     url = "https://update.code.visualstudio.com/commit:%s/%s/stable" % (commit, ms_path)
     for attempt in range(1, 41):
-        log("下载", commit[:10], osn, arch, "第", attempt, "次（接着已有的部分下）")
+        log("下载", commit[:10], osn, arch, fname, "第", attempt, "次（接着已有的部分下）")
         # -C - 断点续传；速度低于 20KB/s 持续 2 分钟就放弃这一次重来
         rc = subprocess.run(["curl", "-fL", "-A", UA, "-C", "-", "--connect-timeout", "30", "--speed-limit", "20000", "--speed-time", "120", "-o", part, url]).returncode
         if rc == 0:
             break
-        if rc == 33 and valid(part, magic):                             # 416：已经下完
+        if rc == 33 and valid(part, magic, min_size):                    # 416：已经下完
             break
         if rc == 22:                                             # HTTP 4xx：这个提交号/架构微软那边没有，别重试了
-            log("微软没有这个版本：", commit[:10], osn, arch)
+            log("微软没有这个版本：", commit[:10], osn, arch, fname)
             return False
         time.sleep(min(10 * attempt, 60))
     else:
-        log("放弃（保留已下的部分，下次接着下）", commit[:10], osn, arch)
+        log("放弃（保留已下的部分，下次接着下）", commit[:10], osn, arch, fname)
         return False
-    if not valid(part, magic):
+    if not valid(part, magic, min_size):
         os.remove(part)
         log("下载到的文件头不对（不是有效的安装包），已删除", commit[:10], osn, arch)
         return False
@@ -108,7 +111,7 @@ def write_index(latest=""):
     for x in sorted(os.listdir(ROOT)):
         p = os.path.join(ROOT, x)
         if COMMIT_RE.match(x) and os.path.isdir(p):
-            idx["commits"][x] = {fname: os.path.getsize(os.path.join(p, fname)) for _o, _a, fname, _m, magic in TARGETS if valid(os.path.join(p, fname), magic)}
+            idx["commits"][x] = {fname: os.path.getsize(os.path.join(p, fname)) for _o, _a, fname, _m, magic, min_size in TARGETS if valid(os.path.join(p, fname), magic, min_size)}
     tmp = os.path.join(ROOT, "index.json.tmp")
     with open(tmp, "w") as f:
         json.dump(idx, f, indent=1)

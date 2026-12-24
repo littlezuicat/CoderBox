@@ -4,11 +4,16 @@ Remote-SSH 第一次连一台主机会弹“选择远程主机的系统”，写
 settings.json 是带注释的 JSONC，不能解析后重写（会丢注释），所以只做文本层面的最小改动；改之前备份一次。"""
 import os
 import re
+import sys
 
 KEY = "remote.SSH.remotePlatform"
 
 
 def settings_path():
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/Code/User/settings.json")
+    if sys.platform != "win32":
+        return os.path.expanduser("~/.config/Code/User/settings.json")
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
     return os.path.join(base, "Code", "User", "settings.json")
 

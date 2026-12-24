@@ -14,12 +14,14 @@ import requests
 
 from .. import APP_VERSION
 
-MAC_RELEASE = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/"
-MAC_BUILDS = {
-    "arm64": ("arm64", (19246198, "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa"),
+UNIX_BASE = "https://www.zuicat.cn/toolbox/ffmpeg-%s-6.1.1/"          # github.com/eugeneware/ffmpeg-static 的 b6.1.1，原样放在我们服务器上，Mac 和 Linux 各一个目录（国内的 Mac 从 GitHub 下不动）
+UNIX_BUILDS = {
+    ("darwin", "arm64"): ("darwin-arm64", (19246198, "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa"),
               (19207077, "d986a8ec7b030899fe66a8a288ed809a3543338705a3ce178cfb85869c5d80be")),
-    "x86_64": ("x64", (25296431, "929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106"),
+    ("darwin", "x86_64"): ("darwin-x64", (25296431, "929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106"),
                (25239438, "d4da574d6e2e197bd259b47d69cf262df9e312af24ad960444f6d806d3d4c186")),
+    ("linux", "x86_64"): ("linux-x64", (29354986, "bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa"),
+                          (29276839, "25d9b6ccb05e3d9de9e04e31e2506d8dd7f9f0418981965ac6df12e8d3afd067")),
 }
 
 URL = os.environ.get("MAJING_FFMPEG_URL") or "https://www.zuicat.cn/toolbox/ffmpeg-8.1-win64.tar.xz"      # 测试时可用环境变量指到本地服务器
@@ -31,7 +33,7 @@ def install_dir():
     if sys.platform == "darwin":
         return os.path.expanduser("~/Library/Application Support/MajingToolbox/ffmpeg-6.1.1-" + platform.machine())
     base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    return os.path.join(base, "MajingToolbox", "ffmpeg-8.1")
+    return os.path.join(base, "MajingToolbox", "ffmpeg-8.1" if sys.platform == "win32" else "ffmpeg-6.1.1-" + platform.machine())
 
 
 def find():
@@ -52,8 +54,8 @@ def find():
 
 
 def download(progress=lambda got, total: None, cancelled=lambda: False):
-    if sys.platform == "darwin":
-        return _download_mac(progress, cancelled)
+    if sys.platform != "win32":
+        return _download_unix(progress, cancelled)
     d = install_dir()
     os.makedirs(os.path.dirname(d), exist_ok=True)
     part = d + ".tar.xz.part"
@@ -88,10 +90,11 @@ def download(progress=lambda got, total: None, cancelled=lambda: False):
 
 
 
-def _download_mac(progress, cancelled):
-    build = MAC_BUILDS.get(platform.machine())
+def _download_unix(progress, cancelled):
+    system = "darwin" if sys.platform == "darwin" else "linux"
+    build = UNIX_BUILDS.get((system, platform.machine()))
     if not build:
-        raise OSError("该 macOS 架构没有对应的 FFmpeg 安装包")
+        raise OSError("这种处理器没有现成的转换组件，请先用系统的软件包管理器装 ffmpeg")
     arch, ffmpeg, ffprobe = build
     dest = install_dir()
     parent = os.path.dirname(dest)
@@ -102,11 +105,11 @@ def _download_mac(progress, cancelled):
         stage = os.path.join(temp, "bin")
         os.mkdir(stage)
         for name, (size, digest) in zip(("ffmpeg", "ffprobe"), (ffmpeg, ffprobe)):
-            asset = "%s-darwin-%s.gz" % (name, arch)
+            asset = "%s-%s.gz" % (name, arch)
             archive = os.path.join(temp, asset)
             sha = hashlib.sha256()
             count = 0
-            with requests.get(MAC_RELEASE + asset, stream=True, timeout=30) as response:
+            with requests.get(UNIX_BASE % ("mac" if system == "darwin" else "linux") + asset, stream=True, timeout=30) as response:
                 response.raise_for_status()
                 with open(archive, "wb") as output:
                     for block in response.iter_content(1 << 16):

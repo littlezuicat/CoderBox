@@ -470,7 +470,7 @@ class Members(Dial):
         self.assertEqual((g2, g3), ([("swap", 0), ("ready", 1)],) * 2)      # 先通知，再停，停完才叫回来
         self.assertEqual(g1, [])                               # 到点的那个人收不到
         self.assertTrue(t2.is_active() and mine.is_active())
-        self.assertFalse(t.is_active())
+        self.assertTrue(self.until(lambda: not t.is_active()))    # 这头隔一会儿才知道断了
         self.refused()                                         # 也连不回来，拿不到新密码
         self.assertTrue(self.until(lambda: not self.srv._desk_watch))
 

@@ -25,31 +25,14 @@ def _reveal(path):
     return winopen.reveal(path)
 
 
-def _system_desktop():
-    """系统的“桌面”文件夹（Windows 上可能被挪到别的盘或 OneDrive 里，所以问系统要，不拼路径）。"""
-    d = installer.desktop_dir()
-    return d if d and os.path.isdir(d) else os.path.expanduser("~")
-
-
 def _system_downloads():
-    """系统的“下载”文件夹（保留备用）。"""
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            class GUID(ctypes.Structure):
-                _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort), ("d", ctypes.c_ubyte * 8)]
-            g = GUID(0x374DE290, 0x123F, 0x4565, (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7D))
-            out = ctypes.c_wchar_p()
-            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(out)) == 0:
-                path = out.value
-                ctypes.windll.ole32.CoTaskMemFree(out)
-                if path:
-                    return path
-        except Exception:
-            pass
-    return os.path.join(os.path.expanduser("~"), "Downloads")
+    """系统的“下载”文件夹，没有就建一个；建不了用主目录。"""
+    d = installer.downloads_dir()
+    try:
+        os.makedirs(d, exist_ok=True)
+        return d
+    except OSError:
+        return os.path.expanduser("~")
 
 
 def _unique_out(src, ext, used, out_dir=""):
@@ -172,6 +155,7 @@ class Api:
             devdisco.monitor.start(_emit_devdisco, self._share)   # 同账号设备自动发现 + 跨账号主机分享推送
         except Exception:                                    # noqa: BLE001
             pass
+        self._thread(rdesk._kill_stray_hosts)
         self._thread(rdesk.start_local_rpc)          # 本机 Session-1 回环桥（支持经 Windows OpenSSH 直接拉起远程桌面）
         self._thread(self._auto_tun_bypass)          # 启动后台静默自动绕过代理 TUN（无需用户点按钮）
         self._thread(self._warmup_rdesk)             # 首次启动后后台预解压内置远程桌面，缩短首次远控等待
@@ -349,7 +333,7 @@ class Api:
 
     # ------------------------------------------------------------------ 下载位置
     def download_dir(self):
-        """所有输出（PPT 定图、格式转换、SSH 下载、导出密钥）默认存到这里：设置里改过就用设置的，否则是桌面。"""
+        """所有输出（PPT 定图、格式转换、SSH 下载、导出密钥）默认存到这里：设置里改过就用设置的，否则是系统的“下载”文件夹。"""
         d = settings.get("download_dir", "") or ""
         if d:
             try:
@@ -357,7 +341,7 @@ class Api:
                 return d
             except OSError:
                 pass
-        return _system_desktop()
+        return _system_downloads()
 
     def download_dir_info(self):
         d = self.download_dir()
@@ -2219,7 +2203,9 @@ class Api:
             hosts = sshhosts.list_hosts()
             try:
                 from majing.core import devdisco
-                devdisco.annotate_hosts(hosts)               # self_host：本机自己（不显示）；same_account：同账号设备（排最前，用线隔开）
+                devdisco.annotate_hosts(hosts)               # self_host：本机自己（不显示）；same_account：同账号设备（排最前，图标上有个小人）
+                from majing.core import hostsync
+                hostsync.annotate(hosts)                     # synced：在账号里的，和只在本机的分两组
             except Exception as e:                           # noqa: BLE001
                 logging.getLogger("majing.ssh").warning("主机列表标注失败：%s", e)
             known = sshhosts.load_os()
@@ -2395,6 +2381,7 @@ class Api:
             return [p.get(k) for k in ("addrs", "host", "port", "user", "password", "identity", "jump")]
 
         before = login(old_alias or (h or {}).get("alias") or "")
+        new = not old_alias and before is None
         try:
             saved = sshhosts.save_host(h, old_alias)
         except ValueError as e:
@@ -2415,9 +2402,9 @@ class Api:
             from majing.core import hostsync
             if not saved.get("auto"):                        # 自动发现的同账号设备不上云，也不留墓碑
                 if old_alias and old_alias != saved.get("alias"):
-                    hostsync.mark_host_deleted(old_alias)
-                if saved.get("alias"):
-                    hostsync.mark_host_updated(saved["alias"])
+                    hostsync.mark_host_renamed(old_alias, saved["alias"])
+                elif saved.get("alias"):
+                    hostsync.mark_host_updated(saved["alias"], new=new)
         except Exception:
             pass
         return {"ok": True, "host": saved, "note": note}
@@ -2522,8 +2509,9 @@ class Api:
             return
         try:
             with self._share_in_lock:
+                had = {h["alias"] for h in sshhosts.list_hosts()}
                 res = sshhosts.import_shared_hosts(offer.get("hosts") or [], from_user=str(offer.get("from_user") or ""),
-                                                    on_save=hostsync.mark_host_updated)
+                                                    on_save=lambda a: hostsync.mark_host_updated(a, new=a not in had))
         except Exception as e:                               # noqa: BLE001
             log.exception("导入分享来的主机失败")
             res = {"error": str(e)}
@@ -2700,10 +2688,16 @@ class Api:
         if sys.platform == "darwin":
             from majing.core import macfiles
             try:
-                macfiles.copy_remote(alias, items)
+                def emit(kind, d):
+                    if kind == "ssh:paste":
+                        self._ssh_stop = False
+                    self._emit(kind, d)
+                macfiles.copy_remote(alias, items, emit, lambda: self._ssh_stop)
                 return {"ok": True, "count": len(items)}
             except Exception as e:
-                return {"ok": False, "error": "复制到 Finder 失败：%s" % e}
+                return {"ok": False, "error": "复制到访达失败：%s" % e}
+        if sys.platform != "win32":                           # Linux 桌面没有“虚拟文件”剪贴板：只在工具箱里能粘贴
+            return {"ok": True, "count": len(items)}
         from majing.core import vclip
         ok, err = vclip.offer(sshhosts.ClipSource(alias, items))
         return {"ok": True, "count": len(items)} if ok else {"ok": False, "error": err}
@@ -2809,6 +2803,8 @@ class Api:
             return {"ok": False, "error": "没有选中文件。" if not items else "正在拖放。"}
         if sys.platform == "darwin":
             return self._mac_drag(alias=alias, items=items)
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Linux 上不能直接拖出去，请用右键里的「下载」。"}
         from majing.core import vclip
         self._dragging = True
 
@@ -3439,12 +3435,13 @@ class Api:
     def ssh_connect_share(self, code, alias="", password=""):
         """主控连接共享设备（coderland -ssh <ID或用户名>）：校验码境登录 → 请求对方点击允许（或并行密码直连）→ 保存备注 → 自动配置密钥。"""
         try:
+            had = {h["alias"] for h in sshhosts.list_hosts()}
             r = sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}))
             if r and r.get("ok") and not r.get("temp_share"):
                 try:
                     from majing.core import hostsync
                     if r.get("alias"):
-                        hostsync.mark_host_updated(r["alias"])
+                        hostsync.mark_host_updated(r["alias"], new=r["alias"] not in had)
                 except Exception:                            # noqa: BLE001
                     pass
             return r
@@ -3603,22 +3600,35 @@ class Api:
         if alive():
             self._acct_job = None
 
-    def account_unbind(self):
-        """退出登录。"""
-        try:
-            from majing.core import devdisco
-            devdisco.monitor.bye()                           # 退出前先下线（退出后就没有凭证了）
-        except Exception:                                    # noqa: BLE001
-            pass
-        r = account.unbind(APP_VERSION)
+    def account_unbind(self, wipe=False):
+        """退出登录。wipe：把账号里的主机从本机删掉（云端还在）。返回里 left / jumps 是没删的，keys 是免密登录没撤成的。"""
+        from majing.core import signout
+        with self._key_lock:                                 # 后台正给哪台配密钥就等它配完；排在后面的，等轮到时主机已经不在了
+            r = signout.leave(APP_VERSION, bool(wipe))
+        for a in r["gone"]:
+            self._key_auto.pop(a, None)
         if self._share.on:
             self._share.refresh_tunnel()
-        try:
-            from majing.core import hostsync
-            hostsync.monitor.on_account_unbind()
-        except Exception:                                    # noqa: BLE001
-            pass
-        return self._acct_tell(r)
+        self._emit("hosts:synced", {"gone": r["gone"]})
+        self._acct_tell(r)
+        return r
+
+    def account_leaving(self):
+        """退出登录时可以从本机删掉的主机：[{alias, name}]。"""
+        from majing.core import signout
+        return signout.summary()
+
+    def host_sync_pending(self):
+        """本机有、账号里没有、还没问过用户的主机：[{alias, name}]。"""
+        from majing.core import hostsync
+        return [{"alias": h["alias"], "name": h.get("remark") or h["alias"]} for h in hostsync.pending()]
+
+    def host_sync_choose(self, aliases, up):
+        """用户答了这几台本机主机要不要同步到云端；选了只留在本机的以后不再问。"""
+        from majing.core import hostsync
+        done = hostsync.choose(aliases, bool(up))
+        self._emit("hosts:synced", {})
+        return {"ok": True, "aliases": done}
 
     def account_detail(self):
         return account.detail(APP_VERSION)

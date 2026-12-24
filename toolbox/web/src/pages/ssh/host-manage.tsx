@@ -20,15 +20,14 @@ export function useHostManage(load: () => Promise<any>, onGone: (gone: Set<strin
   const [multiSel, setMultiSel] = useState<string[]>([])
   const [remarkDlg, setRemarkDlg] = useState<{ host: Host; value: string; busy: boolean; err: string } | null>(null)
   const [shareHostDlg, setShareHostDlg] = useState<{ aliases: string[]; target: string; busy: boolean; err: string; needLogin: boolean } | null>(null)
-  const [delBatchDlg, setDelBatchDlg] = useState<{ aliases: string[]; busy: boolean; sync: boolean } | null>(null)
+  const [delBatchDlg, setDelBatchDlg] = useState<{ aliases: string[]; busy: boolean } | null>(null)
   const askShare = (aliases: string[]) => setShareHostDlg({ aliases: [...aliases], target: '', busy: false, err: '', needLogin: false })
   const openMenu = (host: Host, left: number, top: number) => setCtxMenu({ host, left, top })
   const toggleMulti = (alias: string) => setMultiSel((prev) => (prev.includes(alias) ? prev.filter((x) => x !== alias) : [...prev, alias]))
   const exitMulti = () => { setMultiMode(false); setMultiSel([]) }
   const askDelete = (aliases: string[]) => {
     if (!aliases.length) return
-    setDelBatchDlg({ aliases, busy: false, sync: true })
-    api.account_status().then((s: any) => setDelBatchDlg((d) => (d ? { ...d, sync: !!s?.bound } : null))).catch(() => {})
+    setDelBatchDlg({ aliases, busy: false })
   }
   const confirmDeleteBatch = async () => {
     if (!delBatchDlg || delBatchDlg.busy) return
@@ -206,7 +205,7 @@ export function HostManageDialogs({ m, hosts, dark, onEdit }: { m: HostManage; h
       </AskDialog>
 
       <AskDialog open={!!delBatchDlg} onClose={() => !delBatchDlg?.busy && setDelBatchDlg(null)}
-        title={(delBatchDlg?.aliases.length || 0) > 1 ? `删除选中的 ${delBatchDlg?.aliases.length} 台主机？` : `删除 ${delBatchDlg?.aliases[0] || ''}？`} text={deleteEffect(!!delBatchDlg?.sync)}
+        title={(delBatchDlg?.aliases.length || 0) > 1 ? `删除选中的 ${delBatchDlg?.aliases.length} 台主机？` : `删除 ${delBatchDlg?.aliases[0] || ''}？`} text={deleteEffect(hosts.some((h) => h.synced && delBatchDlg?.aliases.includes(h.alias)))}
         cancelDisabled={!!delBatchDlg?.busy} ok={delBatchDlg?.busy ? '删除中…' : '删除'} okColor="error" okDisabled={!!delBatchDlg?.busy} onOk={() => void confirmDeleteBatch()} />
     </>
   )

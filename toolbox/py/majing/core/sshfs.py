@@ -161,15 +161,22 @@ def fs_find_module(alias, roots, parts):
 def fs_mkdir(alias, parent, name):
     if not name or "/" in name or "\\" in name or name in (".", ".."):
         return {"ok": False, "error": "文件夹名不合法。"}
-    try:
-        with _lease(alias) as (_c, sftp):
-            sftp.mkdir(posixpath.join(parent, name))
-    except Exception as e:
-        return {"ok": False, "error": "新建失败：%s" % e}
-    return {"ok": True}
+
+    def go(sftp, _c):
+        path = posixpath.join(parent, name)
+        try:
+            sftp.mkdir(path)
+        except (FileNotFoundError, PermissionError):
+            raise
+        except IOError:                                  # 重名时服务器只回一句 Failure
+            if _remote_exists(sftp, path):
+                raise CantShow("exists", "已经有同名的文件或文件夹了。") from None
+            raise
+    return _fs_op(alias, go)
 
 
 # ------------------------------------------------------------------ 远程文件操作（重命名 / 删除 / 复制 / 移动）
+
 def _fs_op(alias, fn):
     """跑一个文件操作；连不上就把主机状态点同步成失败。fn(sftp, client) 返回要带回前端的字段。每次借用独立的 SFTP 通道（可并发）。"""
     try:
@@ -294,8 +301,15 @@ def _mkdirs(sftp, p):
 
 
 def _trash_dirs(sftp):
-    """对方机器上的垃圾目录（~/.local/share/Trash 的 files / info，和桌面系统的回收站同一套格式）。没有就建出来。"""
+    """对方机器上的垃圾目录（~/.local/share/Trash 的 files / info，和桌面系统的回收站同一套格式）。没有就建出来。Mac 用废纸篓，info 是 None。"""
     home = sftp.normalize(".")
+    if home.startswith("/Users/"):                                # Mac：放进访达里看得到的废纸篓。SSH 里列不出它的内容，但放进去、拿出来都行
+        mac = posixpath.join(home, ".Trash")
+        try:
+            sftp.stat(mac)
+            return mac, None
+        except IOError:
+            pass
     base = posixpath.join(home, ".local", "share", "Trash")
     files, info = posixpath.join(base, "files"), posixpath.join(base, "info")
     _mkdirs(sftp, files)
@@ -335,8 +349,9 @@ def fs_trash(alias, parent, names):
                 if code != 0:
                     raise IOError("无法移到垃圾目录：%s" % (err or "").strip()[:120])
             try:
-                with sftp.open(posixpath.join(info, posixpath.basename(dst) + ".trashinfo"), "w") as f:
-                    f.write("[Trash Info]\nPath=%s\nDeletionDate=%s\n" % (_quote_path(src), stamp))
+                if info:
+                    with sftp.open(posixpath.join(info, posixpath.basename(dst) + ".trashinfo"), "w") as f:
+                        f.write("[Trash Info]\nPath=%s\nDeletionDate=%s\n" % (_quote_path(src), stamp))
             except Exception as e:                          # noqa: BLE001  信息文件写不了不影响恢复
                 log.info("写 trashinfo 失败：%s", e)
             pairs.append([src, dst])
@@ -351,6 +366,9 @@ def fs_restore(alias, pairs):
         for orig, trashed in pairs:
             dst = _unique_remote(sftp, orig)
             sftp.rename(trashed, dst)
+            if posixpath.basename(posixpath.dirname(trashed)) != "files":      # Mac 废纸篓里没有信息文件
+                out.append(dst)
+                continue
             try:
                 sftp.remove(posixpath.join(posixpath.dirname(posixpath.dirname(trashed)), "info", posixpath.basename(trashed) + ".trashinfo"))
             except Exception:                               # noqa: BLE001
@@ -664,7 +682,8 @@ def fs_arc_list(alias, path):
                 except zipfile.BadZipFile:
                     raise CantShow("view", "压缩包不完整或已损坏") from None
         if kind == "tar" and detect_os(c) != "Windows":
-            _, out, err = _run_long(c, "sh -c " + _q("export LC_ALL=C.UTF-8; timeout 12 tar -tvf %s --quoting-style=literal 2>/dev/null | head -n %d; echo MJEND" % (_q(path), ARC_ITEMS + 1)), 20, cap=4 << 20)
+            _, out, err = _run_long(c, "sh -c " + _q("export LC_ALL=C.UTF-8; T=$(command -v timeout >/dev/null 2>&1 && echo timeout 12); Q=$(tar --version 2>/dev/null | grep -q GNU && echo --quoting-style=literal); "
+                                                      "$T tar -tvf %s $Q 2>/dev/null | head -n %d; echo MJEND" % (_q(path), ARC_ITEMS + 1)), 20, cap=4 << 20)       # Mac 自带的 tar 不认 --quoting-style
             rows = _tar_rows(out)
             if rows:
                 more = len(rows) > ARC_ITEMS
@@ -1134,6 +1153,17 @@ _SEARCH_SECS = 20          # 大盘、网络盘上翻一遍要几分钟：到点
 # 优先用 ripgrep（多线程）：PATH 里的 rg，或者装过 VS Code Remote 的服务器上自带的那份。T：本机不等了，服务器上也别一直翻下去
 _PICK_RG = ('RG=$(command -v rg 2>/dev/null || ls -d "$HOME"/.vscode-server/bin/*/node_modules/@vscode/ripgrep*/bin/rg "$HOME"/.vscode-server/bin/*/node_modules/@vscode/ripgrep*/bin/linux-*/rg 2>/dev/null | head -n 1); '
             'T=$(command -v timeout >/dev/null 2>&1 && echo timeout %d)' % (_SEARCH_SECS + 5))
+
+
+def _search_run(c, cmd, **k):
+    """搜索命令固定用 sh 跑：登录 shell 是 zsh 的（Mac 默认就是），通配符没匹配到会放弃整条命令，$T 也不会拆成几个词，结果总是空的。"""
+    import shlex
+    r = _run_long(c, "sh -c " + shlex.quote(cmd), _SEARCH_SECS, cap=24 * 1024 * 1024, partial=True, **k)
+    if r[0] not in (0, -1, 9) and not r[1]:
+        raise ValueError("搜索失败：%s" % (r[2].strip()[:200] or r[0]))
+    return r
+
+
 _SEARCH_NOW = {}           # 主机 -> 最近一次内容搜索的编号
 
 
@@ -1146,7 +1176,7 @@ def fs_search_files(alias, root, limit=30000):
         skip = " ".join("-g %s" % shlex.quote("!" + d) for d in _SKIP_DIRS)
         cmd = ("cd %s || exit 9; %s; if [ -n \"$RG\" ]; then $T \"$RG\" --files --hidden --no-ignore --no-messages %s; else $T find . \\( %s \\) -prune -o -type f -print; fi 2>/dev/null | head -n %d"
                % (shlex.quote(root), _PICK_RG, skip, prune, int(limit) + 1))
-        code, out, err = _run_long(c, cmd, _SEARCH_SECS, cap=24 * 1024 * 1024, partial=True)
+        code, out, err = _search_run(c, cmd)
         if code == 9:
             raise ValueError("打不开这个文件夹。")
         files = [l[2:] if l.startswith("./") else l for l in out.split("\n") if l.strip()]
@@ -1192,7 +1222,7 @@ def fs_search_text(alias, root, pattern, regex=False, case=False, word=False, in
         rg += ["-e", q(pattern), "."]
         grep_cmd = "$T find . \( %s \) -prune -o -type f -size -2M%s -print0 2>/dev/null | LC_ALL=C $T xargs -0 -r -P 4 %s" % (prune, flt, " ".join(gp))
         cmd = "cd %s || exit 9; %s; if [ -n \"$RG\" ]; then $T %s; else %s; fi 2>/dev/null | head -n %d" % (q(root), _PICK_RG, " ".join(rg), grep_cmd, int(limit) + 1)
-        code, out, err = _run_long(c, cmd, _SEARCH_SECS, cap=24 * 1024 * 1024, partial=True, stop=lambda: _SEARCH_NOW.get(alias) is not me)
+        code, out, err = _search_run(c, cmd, stop=lambda: _SEARCH_NOW.get(alias) is not me)
         if code == 9:
             raise ValueError("打不开这个文件夹。")
         res = []

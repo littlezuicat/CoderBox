@@ -8,7 +8,7 @@ from majing import APP_VERSION
 from majing.cli.base import CliError, kv, size_h, table, time_h
 
 _SECRET_WORDS = ("key", "token", "secret", "pw", "pass", "cookie")
-_SETTABLE = {"download_dir": "文件保存位置（PPT 定图 / 格式转换 / 下载的输出目录；写空字符串恢复默认=桌面）", "log_level": "日志档位 off / debug"}
+_SETTABLE = {"download_dir": "文件保存位置（PPT 定图 / 格式转换 / 下载的输出目录；写空字符串恢复默认=系统的下载文件夹）", "log_level": "日志档位 off / debug"}
 
 
 # ---------------------------------------------------------------- doctor
@@ -57,7 +57,7 @@ def cmd_doctor(ctx, a):
     except OSError:
         n = 0
     add("log", "日志", "ok" if mlog.current_level() != "off" else "warn", "档位 %s · %s（共 %s）" % (mlog.current_level(), mlog.log_path(), size_h(n)))
-    add("outdir", "输出目录", "ok", settings.get("download_dir", "") or "桌面（默认）")
+    add("outdir", "输出目录", "ok", settings.get("download_dir", "") or "系统的下载文件夹（默认）")
     if a.online:
         ctx.note("联网检查…")
         try:
@@ -145,9 +145,9 @@ def cmd_account_login(ctx, a):
 
 
 def cmd_account_logout(ctx, a):
-    from majing.core import account
-    ctx.confirm("退出工具箱账号（本机的登录凭证会被删除）")
-    account.unbind(APP_VERSION)
+    from majing.core import signout
+    ctx.confirm("退出工具箱账号（账号里的主机会留在本机）")
+    signout.leave(APP_VERSION)
     ctx.out({"bound": False}, "已退出登录。")
 
 

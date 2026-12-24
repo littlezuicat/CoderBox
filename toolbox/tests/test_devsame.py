@@ -47,6 +47,7 @@ class MoveTest(unittest.TestCase):
         for obj, name, val in (
                 (sshconf, "_data_dir", lambda: d), (sshconf, "ssh_dir", lambda: d), (devdisco, "_data_dir", lambda: d), (hostsync, "_load_meta", lambda: {}),
                 (hostsync, "mark_host_updated", lambda a: self.synced.append("+" + a)), (hostsync, "mark_host_deleted", lambda a: self.synced.append("-" + a)),
+                (hostsync, "mark_host_renamed", lambda a, b: self.synced.append("-" + a)),
                 (sshconf, "_probe_server_key", probe), (devsame, "_key_via", via),
                 (sshpool, "exec_client", lambda a: a if a == "worker" else "PC"), (sshhosts, "_run", lambda c, cmd, timeout=0: (0, self.who + "\r\n", "")),
                 (sshhosts, "_trust_openssh_known_host", lambda *a: None), (sshhosts, "ensure_key", lambda *a: None), (devsame, "_NEXT", {}), (devsame, "_ROUTE", {}), (devdisco, "_my_lan_ips", lambda: ["10.90.50.245"]),

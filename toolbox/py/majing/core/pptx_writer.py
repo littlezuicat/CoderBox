@@ -209,11 +209,10 @@ def _fit_name(folder, name, ext):
 
 
 def fallback_dirs(*first):
-    """保存目录的候选：传进来的优先，然后依次是 桌面、文档、系统临时目录。去重、跳过空的。"""
+    """保存目录的候选：传进来的优先，然后依次是 下载、文档、系统临时目录。去重、跳过空的。"""
     out = [d for d in first if d]
-    home = os.path.expanduser("~")
-    for sub in ("Desktop", "Documents"):
-        out.append(os.path.join(home, sub))
+    from majing import installer
+    out += [installer.downloads_dir(), os.path.join(os.path.expanduser("~"), "Documents")]
     out.append(tempfile.gettempdir())
     seen, res = set(), []
     for d in out:

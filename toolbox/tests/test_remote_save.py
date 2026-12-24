@@ -52,6 +52,12 @@ class SaveTest(unittest.TestCase):
         self.assertEqual(r["rev"], self.rev())
         self.assertTrue(self.save("z", r["rev"])["ok"], "拿上次保存返回的版本号可以接着保存")
 
+    def test_mkdir_twice_says_exists(self):
+        self.assertTrue(sshfs.fs_mkdir("h", "/", "新")["ok"])
+        r = sshfs.fs_mkdir("h", "/", "新")
+        self.assertFalse(r["ok"])
+        self.assertIn("同名", r["error"])
+
     def test_disk_full_keeps_old(self):
         self.r.disk_left = 40000
         r = self.save()

@@ -91,8 +91,8 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const [sftpProg, setSftpProg] = useState<null | { pct: number; text: string }>(null)
   const [info, setInfo] = useState('')
   const [work, setWork] = useState(false)
-  const [slow, setSlow] = useState(false)                                      // 干了一秒还没完才显示顶上的进度条，一下就好的不闪
-  useEffect(() => { if (!work) { setSlow(false); return } const t = window.setTimeout(() => setSlow(true), 1000); return () => window.clearTimeout(t) }, [work])
+  const [slow, setSlow] = useState(false)                                      // 干了一秒半还没完才显示顶上的进度条，一下就好的不闪
+  useEffect(() => { if (!work) { setSlow(false); return } const t = window.setTimeout(() => setSlow(true), 1500); return () => window.clearTimeout(t) }, [work])
   const [moving, setMoving] = useState<Set<string>>(new Set())                  // 正在移走的，行变淡
   const [prog, setProg] = useState<null | { sent: number; total: number; file: string }>(null)
   const [, setClipVer] = useState(0)
@@ -130,7 +130,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const moves = useRef(new Set<{ paths: string[]; dirs: Set<string>; got: Record<string, Ent[]> }>())
   const hold = (p: string, l: Ent[]) => { let h = false; if (dirsRef.current[p]) for (const m of moves.current) if (m.dirs.has(p)) { m.got[p] = l; h = true } return h }
   const loadEx = async (p: string, silentErr = false, quiet = false, later = false) => {          // later = 只读回来，由调用的地方自己换上
-    const t = quiet ? 0 : setTimeout(() => setBusy((b) => new Set(b).add(p)), 500)           // 很快就读完的不显示转圈；等了半秒还没好才出现；quiet = 后台悄悄读，永远不转圈
+    const t = quiet ? 0 : setTimeout(() => setBusy((b) => new Set(b).add(p)), 1000)           // 很快就读完的不显示转圈；等了一秒还没好才出现（顶上的进度条也跟着它）；quiet = 后台悄悄读，永远不转圈
     let r: any
     try {
       r = await api.ssh_ls(alias, p, true)

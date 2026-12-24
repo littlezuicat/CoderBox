@@ -40,8 +40,8 @@ export function HostDialogLayout({ heading, headingAction, children, actions, pa
 }
 
 /** 小确认窗：标题和右上角的叉、一句后果、（可选）内容，底下一个整行的按钮。cancel 只给「拒绝」这种真的要做的第二件事用，这时没有叉。共享、连接请求、分享主机、删除都用这一套排版。 */
-export function AskDialog({ open, onClose, title, text, top, center, children, width = 340, ok, okColor = 'primary', okDisabled, onOk, cancel, cancelDisabled, onCancel, closeTip, paperRef }: {
-  open: boolean; onClose?: () => void; title: ReactNode; text?: ReactNode; top?: ReactNode; center?: boolean; children?: ReactNode; width?: number
+export function AskDialog({ open, onClose, title, text, top, center, children, width = 340, ok, okColor = 'primary', okDisabled, onOk, cancel, cancelDisabled, onCancel, closeTip, paperRef, className }: {
+  open: boolean; className?: string; onClose?: () => void; title: ReactNode; text?: ReactNode; top?: ReactNode; center?: boolean; children?: ReactNode; width?: number
   ok: ReactNode; okColor?: 'primary' | 'error'; okDisabled?: boolean; onOk: () => void; cancel?: ReactNode; cancelDisabled?: boolean; onCancel?: () => void; closeTip?: string; paperRef?: Ref<HTMLDivElement>
 }) {
   const titleId = useId()
@@ -50,7 +50,7 @@ export function AskDialog({ open, onClose, title, text, top, center, children, w
   const c = kept.current, close = onCancel || onClose
   const x = !cancel && close && <DialogClose onClick={close} disabled={cancelDisabled} tip={closeTip} corner={center} />
   return (
-    <Dialog open={open} onClose={onClose} aria-labelledby={titleId} PaperProps={{ ref: paperRef, sx: { borderRadius: 3, width, maxWidth: 'calc(100vw - 64px)', boxSizing: 'border-box', px: 2.5, pt: center ? 3 : 2.2, pb: 2.2, m: 2 } }}>
+    <Dialog open={open} className={className} onClose={onClose} aria-labelledby={titleId} PaperProps={{ ref: paperRef, sx: { borderRadius: 3, width, maxWidth: 'calc(100vw - 64px)', boxSizing: 'border-box', px: 2.5, pt: center ? 3 : 2.2, pb: 2.2, m: 2 } }}>
       {top}
       <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
         <Typography id={titleId} component="div" sx={{ flex: 1, minWidth: 0, fontSize: 17, fontWeight: 700, lineHeight: '30px', textAlign: center ? 'center' : 'left', overflowWrap: 'anywhere' }}>{c.title}</Typography>

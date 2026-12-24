@@ -569,7 +569,7 @@ export const mock: any = {
   share_kick: () => true,
   ssh_connect_share: async (code: string, alias = '', _pw = '') => {
     emitLocal('ssh:sharestep', { step: 'approve' }); await sleep(600)
-    if (!_pw) { emitLocal('ssh:sharestep', { step: 'approve', code: '408172' }); await sleep(2500) }
+    if (!_pw) await sleep(2500)
     if (_pw === '000000') return { ok: false, error: '密码不对，还能再试 4 次' }      // 看密码错的样子
     if (/reject/.test(location.search) && !_pw) { await sleep(6000); return { ok: false, error: '对方拒绝了连接申请' } }      // 看等待/被拒绝的样子
     emitLocal('ssh:sharestep', { step: 'save' }); await sleep(400)

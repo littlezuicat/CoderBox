@@ -164,9 +164,8 @@ def cancel_share_connect(code="", except_ev=None):
     return True
 
 
-def connect_share(code, alias="", password="", on_step=None, on_code=None):
-    """主控连一台共享设备（coderland -ssh <设备ID> 与工具箱界面共用）：填了一次性密码就核对密码，没填就等对方点「允许」。
-    等的时候 on_code(6 位核对码)：两边显示一样才说明中间没人冒充。"""
+def connect_share(code, alias="", password="", on_step=None):
+    """主控连一台共享设备（coderland -ssh <设备ID> 与工具箱界面共用）：填了一次性密码就核对密码，没填就等对方点「允许」。"""
     from majing.core import sharetunnel
 
     code = re.sub(r"\s", "", str(code or ""))
@@ -192,7 +191,7 @@ def connect_share(code, alias="", password="", on_step=None, on_code=None):
     c = None
     try:
         c, _via = connect({"alias": alias, "host": host, "port": port, "user": code, "allow_ask": True, "unattended_pw": (password or "").strip(),
-                           "_on_code": on_code, "_cancel_ev": cancel_ev, "_cancel_socks": cancel_socks}, timeout=8)
+                           "_cancel_ev": cancel_ev, "_cancel_socks": cancel_socks}, timeout=8)
         # 授权通过：串行完成收尾，并立刻取消同一目标的其它并发等待（例如密码直连打断了弹窗等待）
         with _SHARE_FINISH_LOCK:
             if cancel_ev.is_set():

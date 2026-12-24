@@ -309,13 +309,13 @@ _DIAL_WHY = {2: "对方不在线，或设备 ID 不对。", 3: "对方的工具�
 
 def _connect_share(p, timeout):
     """连共享设备：先到中转，再经它和对方电脑直接协商一条 SSH（端到端加密，见 sharelink.py）。
-    平时（没有 allow_ask）只用公钥登录，而且对方的主机公钥必须是第一次核对过的那把。返回 (client, via)。"""
+    平时（没有 allow_ask）只用公钥登录，而且对方的主机公钥必须是第一次连上时记下的那把。返回 (client, via)。"""
     host, port, code = p["host"], int(p.get("port") or 22), (p.get("user") or "").strip()
     ask, password = bool(p.get("allow_ask")), (p.get("unattended_pw") or "").strip()
     cancel_ev, socks = p.get("_cancel_ev"), p.get("_cancel_socks")
     pinned = _pinned(code)
     if pinned is None and not ask:
-        raise AuthError("还没有核对过这台电脑的身份，请用设备 ID 重新连接一次。")
+        raise AuthError("还没有连过这台电脑，请用设备 ID 重新连接一次。")
     key = _load_key(key_path())
     c, join = _ShareClient(), None
     try:
@@ -345,7 +345,7 @@ def _connect_share(p, timeout):
             via = "key"
         else:
             from majing.core import myname
-            join = sharelink.ClientJoin(t, key, myname.get(), password, pinned is not None, p.get("_on_code"))
+            join = sharelink.ClientJoin(t, key, myname.get(), password, pinned is not None)
             t.auth_timeout = 75
             t.auth_interactive(sharelink.USER, join)
             if not join.verified:

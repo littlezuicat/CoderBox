@@ -591,7 +591,7 @@ class ShareServer:
 
     def _public_req(self, r):
         return {
-            "id": r["id"], "uid": r["uid"], "name": r["name"], "code": r["code"],
+            "id": r["id"], "uid": r["uid"], "name": r["name"],
             "since": r["since"], "expires": r["expires"],
         }
 
@@ -1104,23 +1104,18 @@ class ShareServer:
             r["decision"] = False
             r["ev"].set()
 
-    def join_may_ask(self, who):
-        """能不能弹窗问：在共享，而且没有一堆弹窗排着（公钥可以随便造，不能让人刷屏）。"""
-        with self._lock:
-            if not self.on or not self._sharing():
-                self._note("已拦下 %s：没有在共享" % who["name"])
-                return False
-            return len([r for r in self._pending.values() if r["uid"] != who["uid"]]) < self.MAX_ASKS
-
-    def join_ask(self, who, code, t):
-        """弹窗问要不要放行，等到有人点、超时或对方走了。code 是两边都显示的核对码。"""
+    def join_ask(self, who, t):
+        """弹窗问要不要放行，等到有人点、超时或对方走了。"""
         uid, name = who["uid"], who["name"]
         with self._lock:
             if not self.on or not self._sharing():
+                self._note("已拦下 %s：没有在共享" % name)
                 return False
-            self._drop_asks(uid)                               # 重新连的，核对码已经变了，旧弹窗作废
+            self._drop_asks(uid)                               # 重新连的，旧弹窗作废
+            if len(self._pending) >= self.MAX_ASKS:            # 公钥可以随便造，不能让人刷屏
+                return False
             now = time.time()
-            req = {"id": secrets.token_hex(8), "uid": uid, "name": name, "code": code, "since": now, "expires": now + self.ASK_TIMEOUT,
+            req = {"id": secrets.token_hex(8), "uid": uid, "name": name, "since": now, "expires": now + self.ASK_TIMEOUT,
                    "ev": threading.Event(), "decision": None}
             self._pending[req["id"]] = req
             pub = self._public_req(req)

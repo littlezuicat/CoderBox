@@ -112,14 +112,13 @@ class Works(Base):
         with self.assertRaises(sshconn.AuthError):
             self.ping()
 
-    def test_popup_shows_the_same_code_on_both_sides(self):
+    def test_popup(self):
         self.srv.open_share()
-        mine, out = [], []
-        th = threading.Thread(target=lambda: out.append(self.join(on_code=mine.append)))
+        out = []
+        th = threading.Thread(target=lambda: out.append(self.join()))
         th.start()
         ask = until(lambda: self.asked and self.asked[0])
-        self.assertRegex(ask["code"], r"^\d{6}$")
-        self.assertEqual(mine, [ask["code"]])
+        self.assertNotIn("code", ask)
         self.assertFalse(out)
         self.srv.respond(ask["id"], True)
         th.join(10)
@@ -267,10 +266,9 @@ class EvilRelay(Base):
     def test_just_says_yes(self):
         self.fake(self.Yes())
         self.same_id()
-        for pw in ("123456", ""):
-            r = self.join(password=pw)
-            self.assertFalse(r["ok"])
-            self.assertIn("身份核对", r["error"])
+        r = self.join(password="123456")                         # 没填密码的那条路发现不了，是用户接受的
+        self.assertFalse(r["ok"])
+        self.assertIn("身份核对", r["error"])
         self.assertIsNone(sshconn._pinned(self.id))
 
     def test_known_device_replaced(self):
@@ -332,45 +330,6 @@ class EvilRelay(Base):
         self.assertEqual(seen, ["被拒"])                          # 签名绑着会话编号，递过去也不认
         self.assertEqual(self.srv.info()["temp_pw"], pw)
         self.assertEqual(self.srv.info()["approved"], [])
-
-    def test_codes_differ_when_someone_sits_in_the_middle(self):
-        """中转用自己的钥去问设备、再装成设备应付主控：两边的核对码对不上。"""
-        self.srv.open_share()
-        shown, mid = [], []
-
-        class Mid(paramiko.ServerInterface):
-            def get_allowed_auths(self, u):
-                return "keyboard-interactive"
-
-            def check_auth_interactive(self, u, s):
-                class Easy:
-                    join_may_ask = staticmethod(lambda who: True)
-                    join_ask = staticmethod(lambda who, code, t: mid.append(code) or time.sleep(1) or False)
-                self.j = sharelink.ServerJoin(Easy(), self.t, self.key)
-                return self.j.begin()
-
-            def check_auth_interactive_response(self, res):
-                return self.j.answer(res)
-        a, b = socket.socketpair()
-        self.srv.serve_channel(_Sock(b))
-        t = paramiko.Transport(a)
-        self.addCleanup(t.close)
-        t.start_client(timeout=5)
-        j = sharelink.ClientJoin(t, new_key(), "你的朋友", on_code=shown.append)
-
-        def ask():
-            try:
-                t.auth_interactive(sharelink.USER, j)
-            except Exception:                                     # noqa: BLE001
-                pass
-        threading.Thread(target=ask, daemon=True).start()
-        real = until(lambda: self.asked and self.asked[0])["code"]
-        self.fake(Mid())
-        self.same_id()
-        victim = []
-        self.assertFalse(self.join(on_code=victim.append)["ok"])
-        self.assertEqual(len(victim), 1)
-        self.assertNotEqual(victim[0], real)
 
     def test_borrowed_public_key(self):
         """知道成员的公钥（公钥不是秘密）也冒充不了他。"""

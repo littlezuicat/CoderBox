@@ -1,4 +1,4 @@
-// 用码境设备 ID 连对方的电脑（在「添加主机」里用）：设备 ID 是主角；密码可不填，不填就发申请等对方点「允许」（两边显示同一个核对码），填了就直接核对密码；连上后 SSH 和远程桌面一起就绪
+// 用码境设备 ID 连对方的电脑（在「添加主机」里用）：设备 ID 是主角；密码可不填，不填就发申请等对方点「允许」，填了就直接核对密码；连上后 SSH 和远程桌面一起就绪
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
 import LockOutlined from '@mui/icons-material/LockOutlined'
@@ -6,7 +6,6 @@ import { alpha, Alert, Box, Button, CircularProgress, Dialog, IconButton, InputA
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../bridge'
 import { DialogClose, rounded } from '../../components/common'
-import { codeText } from '../../components/my-name'
 import { useMorph } from '../../components/morph'
 import { notify } from '../../components/notice'
 import { Reveal } from '../../components/reveal'
@@ -29,7 +28,6 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
   const [pwErr, setPwErr] = useState('')
   const [ctlProg, setCtlProg] = useState<{ pct: number; text: string } | null>(null)
   const [ctlErr, setCtlErr] = useState('')
-  const [code, setCode] = useState('')                         // 核对码：和对方屏幕上的一样，才说明中间没人冒充
   const waitPhaseRef = useRef<'idle' | 'waiting' | 'connecting'>('idle'); waitPhaseRef.current = waitPhase
   const waitTargetRef = useRef(''); waitTargetRef.current = waitTarget
   const waitGenRef = useRef(0)
@@ -47,7 +45,7 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
     handledRef.current = false
     setInputId(''); setWaitTarget(''); setWaitPhase('idle'); setWaitEndedMsg('')
     setCtlPw(''); setCtlPwShow(false); setPwBusy(false); setPwErr('')
-    setCtlProg(null); setCtlErr(''); setCode('')
+    setCtlProg(null); setCtlErr('')
   }, [open])
 
   const parsedTarget = parseShareTarget(inputId)
@@ -60,7 +58,6 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
   useEvent('ssh:sharestep', (d: any) => {
     if (!open || waitPhaseRef.current === 'idle' || !d?.step) return
     const s = String(d.step)
-    if (s === 'approve') setCode(d.code || '')
     if (s !== 'approve') setWaitPhase('connecting')
     const map: Record<string, { pct: number; text: string }> = {
       approve: { pct: 12, text: '正在等待对方点击「允许」…' },
@@ -105,7 +102,6 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
     if (gen !== waitGenRef.current || handledRef.current) return
     if (r?.cancelled) return
     if (!r?.ok) {
-      setCode('')
       // 弹窗超时/被拒绝时保留等待弹窗，方便用户继续输入密码直连或重新发送申请
       setWaitEndedMsg(String(r?.error || '对方未同意或暂未响应'))
       return
@@ -118,7 +114,7 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
     if (!targetCode) { setCtlErr('请输入对方的 9 位码境设备 ID。'); return }
     const gen = ++waitGenRef.current
     handledRef.current = false
-    setCtlErr(''); setCode(''); setPwErr(''); setWaitEndedMsg('')
+    setCtlErr(''); setPwErr(''); setWaitEndedMsg('')
     setCtlPwShow(false); setPwBusy(false); asked.current = false
     setWaitTarget(targetCode)
     setWaitPhase('waiting')
@@ -196,12 +192,6 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
       </Box>
       {waiting ? (
         <Box data-morph-in>
-          <Reveal show={!!code && !waitEndedMsg}>
-            <Box sx={(th) => ({ mt: 1.8, px: 2, py: 1.4, borderRadius: 2.5, textAlign: 'center', bgcolor: alpha(th.palette.text.primary, th.palette.mode === 'dark' ? 0.06 : 0.04) })}>
-              <Typography sx={{ fontSize: 30, fontWeight: 700, lineHeight: 1.2, fontFamily: MONO }}>{codeText(code)}</Typography>
-              <Typography sx={{ mt: 0.5, fontSize: 12.5, color: 'text.secondary' }}>核对码，要和对方屏幕上的一样</Typography>
-            </Box>
-          </Reveal>
           <TextField
             fullWidth
             autoFocus

@@ -10,5 +10,3 @@ export function useMyName(): [string, (name?: string) => void] {
   useEvent('name:changed', (n: string) => setName(n))
   return [name, (n = '') => { api.my_name_set(n).then((v: string) => emitLocal('name:changed', v)) }]
 }
-/** 6 位核对码，三位一组好念。 */
-export const codeText = (c?: string) => (c || '').replace(/(\d{3})(?=\d)/g, '$1 ')

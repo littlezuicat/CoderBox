@@ -363,8 +363,7 @@ def cmd_share_ssh(ctx, a):
         "approve": "正在核对密码…" if upw else "正在连接，等待对方点击「允许」…",
         "save": "正在保存主机备注「%s」…" % alias,
     }
-    r = sshhosts.connect_share(code, alias=alias, password=upw, on_step=lambda s: ctx.note(step_msg.get(s, "")),
-                               on_code=lambda c: print("核对码 %s %s：和对方屏幕上的一样，才让对方点「允许」。" % (c[:3], c[3:]), file=sys.stderr, flush=True))
+    r = sshhosts.connect_share(code, alias=alias, password=upw, on_step=lambda s: ctx.note(step_msg.get(s, "")))
     if not r.get("ok"):
         err = r.get("error") or "连接失败。"
         ecode = "E_AUTH" if re.search("拒绝|允许|密码|身份", err) else "E_USAGE" if re.search("占用|格式|备注|设备 ID 是", err) else "E_CONNECT"
@@ -486,7 +485,7 @@ def register(sub, parent, Fmt):
     sp = sub.add_parser("ssh", help="连接共享设备（支持简写：coderland -ssh <设备 ID>）", formatter_class=Fmt, parents=[parent],
                         description="连接对方用码境工具箱「开始共享」开放的电脑。两台电脑之间直接加密，中转看不到内容。\n"
                                     "  · 带 --password：对方屏幕上的 6 位一次性密码，核对通过就连上；\n"
-                                    "  · 不带密码：对方电脑弹窗询问，两边会显示同一个 6 位核对码，一样才让对方点「允许」；\n"
+                                    "  · 不带密码：对方电脑弹窗询问，等对方点「允许」；\n"
                                     "  · 连上后保存为你填的主机备注（别名），一小时内可直接 `ssh <备注>`、`coderland exec <备注> -- ...`。",
                         epilog="示例：\n  coderland -ssh 482910374 --password 123456\n  coderland -ssh 482910374 --alias bro2 --shell\n"
                                "--json 输出：{\"ok\":true,\"alias\":\"bro2\",\"code\":\"482910374\",\"share_mode\":\"temp|member\",\"host\":{...}}\n")

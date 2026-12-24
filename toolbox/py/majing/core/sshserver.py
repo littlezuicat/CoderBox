@@ -3,8 +3,8 @@
 
 - 每台设备有固定 9 位设备 ID；没有账号，认人靠对方电脑的公钥（uid = 公钥的哈希）。
 - **连进来就能开终端，等于坐在这台电脑前**，所以能一直连的只有在这台电脑上一个个加的成员。
-- 别人平时一律连不进来：要在界面上点「开始共享」（open_share），才有密码、才会弹窗询问；开到点结束或重启工具箱为止。每个人从连上起各算一小时（GUEST_SECS），密码用掉一次就换。
-  没有长期密码，也没有“一直允许”。共享状态只在内存里，重启工具箱就是关的。
+- 别人平时一律连不进来：要在界面上点「开始共享」（open_share），才有密码、才会弹窗询问；开到点结束或退出工具箱为止。每个人从连上起各算一小时（GUEST_SECS），密码用掉一次就换。
+  没有长期密码，也没有“一直允许”。共享状态只在内存里，退出就清空；只有更新重启会接着共享、接着算（_resume）。
 - 共享结束或撤销某个人时：断开他的全部连接、结束他跑着的命令、停掉远程桌面并换密码。
 - 本机不监听任何端口：连接都是从中转那条通道里进来的。"""
 import hmac
@@ -38,6 +38,9 @@ def _gen_temp_pw():
 log = logging.getLogger("majing.share")
 _KEY_TYPES = ("ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
               "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com")
+
+
+RESUME_SECS = 300             # 更新重启最多隔这么久还接着共享
 
 
 def _approved_path():
@@ -75,6 +78,30 @@ def _save_members(d):
     with open(p + ".tmp", "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False)
     os.replace(p + ".tmp", p)
+
+
+def _resume_path():
+    return os.path.join(_data_dir(), "share_resume.json")
+
+
+def _take_resume():
+    """更新重启前存下的共享状态，读一次就删。隔太久才启动的不算：不能过了半天一打开就悄悄在共享。"""
+    try:
+        with open(_resume_path(), encoding="utf-8") as f:
+            d = json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        d = None
+    try:
+        os.remove(_resume_path())
+    except OSError as e:                                     # 删不掉就不用：不然下次启动又会恢复一遍
+        log.warning("共享状态文件删不掉，这次不恢复共享：%s", e)
+        return None
+    try:
+        return d if 0 <= time.time() - float(d["t"]) <= RESUME_SECS else None
+    except (TypeError, KeyError, ValueError):
+        return None
 
 
 def _drop_unattended_password():
@@ -657,7 +684,7 @@ class ShareServer:
         return self.share_on
 
     def open_share(self):
-        """「开始共享」：生成密码，别人可以凭密码或经弹窗允许连进来，直到点「结束共享」或重启工具箱。已经在共享就什么都不变。"""
+        """「开始共享」：生成密码，别人可以凭密码或经弹窗允许连进来，直到点「结束共享」或退出工具箱（更新重启会接着共享）。已经在共享就什么都不变。"""
         with self._lock:
             if not self.on:
                 return {"ok": False, "error": "连接服务还没启动好，请稍后再试。"}
@@ -882,6 +909,7 @@ class ShareServer:
             self._desk.clear()
             self.started = time.time()
             self.log.clear()
+            self._resume(_take_resume())
             self._stop.clear()
             self.on = True
             self._note("已开启，设备 ID %s" % self.device_code)
@@ -891,12 +919,44 @@ class ShareServer:
         self._changed()
         return {"ok": True, **self.info()}
 
-    def stop(self, why="已关闭"):
+    def _resume(self, d):
+        """更新重启后接着共享：每个人没用完的时间照旧，到点照样作废。密码换新的；试错停用的还是停用。"""
+        if not d:
+            return
+        try:
+            now, bad = time.time(), {str(k): int(v) for k, v in d["bad"].items()}
+            bad_all = int(d["bad_all"])
+            temps = [{"uid": str(v["uid"]), "name": str(v["name"]), "ts": float(v["ts"]), "mode": "temp", "until": min(float(v["until"]), now + self.GUEST_SECS), "desk": False} for v in d["temps"]]
+        except (TypeError, KeyError, ValueError, AttributeError) as e:
+            log.warning("更新前的共享状态读不懂，不恢复：%r", e)
+            return
+        temps = [v for v in temps if v["uid"].startswith("k:") and v["until"] > now and v["uid"] not in self._approved]
+        if temps:
+            _snapshot_auth_keys()
+        self._approved.update((v["uid"], v) for v in temps)
+        self._pw_bad, self._pw_bad_all, self._pw_used = bad, bad_all, set()
+        self._new_pw()
+        self.share_on = True
+        log.info("更新重启，接着共享：%d 个人的时间没用完", len(temps))
+
+    def _save_resume(self):
+        try:
+            d = {"t": time.time(), "bad": self._pw_bad, "bad_all": self._pw_bad_all, "temps": [{k: v[k] for k in ("uid", "name", "ts", "until")} for v in self._temps()]}
+            with open(_resume_path() + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(d, f, ensure_ascii=False)
+            os.replace(_resume_path() + ".tmp", _resume_path())
+        except OSError as e:
+            log.warning("共享状态没存下来，重启后要重新开始共享：%s", e)
+
+    def stop(self, why="已关闭", keep=False):
+        """keep：更新重启，正在共享的话存一下，新程序起来接着算（见 _resume）。平常退出不存。"""
         with self._lock:
             if not self.on:
                 cleanup_temp_keys()
                 self._approved.clear()
                 return
+            if keep and self._sharing():
+                self._save_resume()
             self._stop.set()
             self._temp_pw, self.share_on = "", False
             for r in list(self._pending.values()):

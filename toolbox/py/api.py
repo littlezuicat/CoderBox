@@ -190,7 +190,7 @@ class Api:
             self._mac_clear_theme_observer()
         except Exception:                                    # noqa: BLE001
             pass
-        self._share.stop("工具箱已退出")
+        self._share.stop("工具箱已退出", keep=getattr(self, "_restarting", False))
         rdesk.stop_local_rpc()
         rdesk.stop_host()
         rdesk.stop_all_bridges()
@@ -3687,6 +3687,7 @@ class Api:
             ulog.exception("更新后重启失败")
             self._inst("err", "新版已就位，下次启动生效")
             return
+        self._restarting = True                       # 正在共享的话，新程序起来接着算
         t = threading.Thread(target=self._shutdown, daemon=True)
         t.start()
         t.join(self.QUIT_WAIT)                        # 收尾有一步卡住也要退：新程序最多等旧的 20 秒，两个一起开着会互相抢共享和远控

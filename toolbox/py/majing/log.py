@@ -28,7 +28,7 @@ def log_path():
         d = os.path.abspath(os.path.join(here, "..", "..", "logs"))
         name = "debug.log"
     else:
-        d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "MajingToolbox")
+        d = os.path.join(os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config"), "MajingToolbox")
         name = "app.log"
     os.makedirs(d, exist_ok=True)
     return os.path.join(d, name)

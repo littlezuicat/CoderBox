@@ -42,7 +42,7 @@ if [ -n "$B" ]; then
 fi
 [ -n "$X" ] && echo "CUR=$(R "$X")"
 # 系统自带的 Python：把 conda 的目录从 PATH 里去掉再找
-PATH=$(printf %s "$PATH" | tr ':' '\n' | while IFS= read -r d; do case "$d/" in "${B:-//}"/*|"${X:-//}"/*) ;; *) printf '%s:' "$d";; esac; done)
+PATH=$(printf %s "$PATH" | tr ':' '\n' | while IFS= read -r d; do case "$d/" in ("${B:-//}"/*|"${X:-//}"/*) ;; (*) printf '%s:' "$d";; esac; done)
 for p in python3 python; do command -v $p >/dev/null 2>&1 && { echo "PY=$(T 5 $p --version 2>&1)"; echo "PYX=$(command -v $p)"; echo "TORCH=$(T 8 $p -c 'import importlib.metadata as m;print(m.version("torch"))' 2>/dev/null)"; break; }; done
 echo DONE=1
 """

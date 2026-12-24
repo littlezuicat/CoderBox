@@ -80,7 +80,7 @@ const mockSshStatus = (alias: string) => alias === 'cloud-hk'
 type VNode = { dir: boolean; text?: string; size?: number; mtime?: number }
 const VFS = new Map<string, VNode>()
 const vfsNorm = (p: string) => { const r = '/' + p.split('/').filter((x) => x && x !== '.').join('/'); return r }
-const vfsDel = (p: string) => { for (const k of [...VFS.keys()]) if (k === p || k.startsWith(p + '/')) VFS.delete(k) }
+const vfsDel = (p: string) => { const l = [...VFS.keys()].filter((k) => k === p || k.startsWith(p + '/')); l.forEach((k) => VFS.delete(k)); setTimeout(() => S.hosts.forEach((h: any) => emitLocal('fs:chg', { alias: h.alias, files: l.map((k) => [k, 0, -1]), gone: [] })), 300) }
 ;(() => {
   const d = (p: string) => VFS.set(p, { dir: true })
   const f = (p: string, text: string) => VFS.set(p, { dir: false, text, mtime: 1762300000 })
@@ -419,7 +419,7 @@ export const mock: any = {
   ssh_read_file: async (_a: string, path: string) => {
     await sleep(150)
     const f = VFS.get(vfsNorm(path))
-    if (!f) return { ok: false, error: '文件不存在。' }
+    if (!f) return { ok: false, error: '文件不存在', why: 'gone' }
     if (f.dir) return { ok: false, error: '这是文件夹。' }
     if (f.text === undefined) return { ok: false, error: '这种文件没法预览', why: 'bin' }
     return { ok: true, text: f.text, encoding: 'utf-8', size: f.text.length, mtime: f.mtime || 0, rev: mockRev(f.text) }
@@ -431,7 +431,7 @@ export const mock: any = {
     await sleep(200)
     const p = vfsNorm(path), ext = p.split('.').pop()!.toLowerCase()
     const f = VFS.get(p)
-    if (!f) return { ok: false, error: '文件不存在。' }
+    if (!f) return { ok: false, error: '文件不存在', why: 'gone' }
     const enc = (u: Uint8Array) => { let t = ''; for (let i = 0; i < u.length; i++) t += String.fromCharCode(u[i]); return btoa(t) }
     if (ext === 'png' || ext === 'jpg') {
       const c = document.createElement('canvas'); c.width = 640; c.height = 360

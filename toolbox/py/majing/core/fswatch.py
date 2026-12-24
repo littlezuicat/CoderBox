@@ -79,11 +79,17 @@ def _poll(alias, dirs, files, old):
         sub = {d: e for d, e in new.items() if d in dirs and d in old and old[d] != e}
         if sub:
             sshagent.on_sub(alias, sub)
+    was, lost = old.get("", set()), set()                       # 没了的文件记在 "" 下面，只在变的那一次报
     for f in files[:12]:
         d, n = posixpath.split(f)
         a, b = (next(((e["mtime"], e["size"]) for e in x.get(d, ()) if e["name"] == n), None) for x in (old, new))
-        if a and b and a != b:
+        if b and ((a and a != b) or f in was):
             chg.append([f, *b])
+        elif not b and (d in new or d in gone):              # 文件夹读到了、里面没有它，或者文件夹整个没了
+            lost.add(f)
+        elif f in was:
+            lost.add(f)
+    chg += [[f, 0, -1] for f in sorted(lost - was)]
     if (chg or gone) and sshagent.on_change:
         sshagent.on_change(alias, chg, gone)
-    return {**new, **{d: old[d] for d in dirs if d not in new and d not in gone and d in old}}
+    return {"": lost, **new, **{d: old[d] for d in dirs if d not in new and d not in gone and d in old}}

@@ -192,7 +192,7 @@ def _fs_op(alias, fn):
     except PermissionError:
         return {"ok": False, "error": "没有权限。"}
     except FileNotFoundError:
-        return {"ok": False, "error": "文件不存在（可能已被改动，刷新看看）。"}
+        return {"ok": False, "error": "文件不存在", "why": "gone"}
     except CantShow as e:
         return {"ok": False, "error": str(e), "why": e.why}
     except Exception as e:
@@ -862,6 +862,10 @@ def _read_all(sftp, path, size):
         return f.read()
 
 
+class SaveGone(SaveConflict):
+    """要保存的文件在服务器上已经没了。"""
+
+
 def _check_rev(sftp, path, st, base_rev, data=b""):
     """base_rev："" / None 不检查；"new" 要求文件还不存在；其它是打开时拿到的版本号。
     只是时间变了、内容没变，或者服务器上已经是要保存的内容（上一次存成功了但回应断在路上），都不算冲突。"""
@@ -872,7 +876,7 @@ def _check_rev(sftp, path, st, base_rev, data=b""):
             raise SaveConflict("已经有同名文件了。")
         return
     if st is None:
-        raise SaveConflict("这个文件在服务器上已经被删除或改名了。")
+        raise SaveGone("这个文件在服务器上已经被删除或改名了。")
     try:
         mtime, size, digest = base_rev.split(":")
     except ValueError:
@@ -1006,7 +1010,7 @@ def fs_write_text(alias, path, text, encoding="utf-8", base_rev=None):
         try:
             st = _safe_write(sftp, path, data, base_rev)
         except SaveConflict as e:
-            return {"ok": False, "conflict": True, "error": str(e)}
+            return {"ok": False, "conflict": True, "error": str(e), "why": "gone" if isinstance(e, SaveGone) else ""}
         return {"size": len(data), "mtime": st.st_mtime or 0, "rev": _rev(st, data)}
     with _save_lock(alias, path):
         return _save_result(_fs_op(alias, go))

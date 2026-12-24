@@ -31,13 +31,19 @@ export function useHostManage(load: () => Promise<any>, onGone: (gone: Set<strin
     const list = delBatchDlg.aliases
     setDelBatchDlg((d) => (d ? { ...d, busy: true } : null))
     try {
-      await api.ssh_delete_batch(list)
-      const gone = new Set(list)
-      onGone(gone)
+      const r: any = await api.ssh_delete_batch(list)
+      const failed: string[] = r?.failed || []
+      onGone(new Set(list.filter((a) => !failed.includes(a))))
       setDelBatchDlg(null)
-      exitMulti()
+      if (failed.length && multiMode) setMultiSel(failed)       // 没删掉的留着勾选，可以直接再删一次
+      else exitMulti()
       await load()
-      notify(list.length > 1 ? `已删除 ${list.length} 台主机` : `已删除 ${list[0]}`, 'success')
+      if (failed.length) notify(`${failed.length > 1 ? `${failed.length} 台` : failed[0]} 没删掉：${r.error || '未知错误'}`)
+      else notify(list.length > 1 ? `已删除 ${list.length} 台主机` : `已删除 ${list[0]}`, 'success')
+    } catch (e: any) {
+      setDelBatchDlg(null)
+      notify(`没删成功：${e?.message || e}`)
+      await load()
     } finally {
       setDelBatchDlg((d) => (d ? { ...d, busy: false } : null))
     }

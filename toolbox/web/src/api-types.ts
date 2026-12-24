@@ -143,7 +143,7 @@ export interface Api {
   /** 「曲线」里能选的训练：正在跑的，加上打开的文件夹里找到的 W&B 本地记录。只读。 */
   ssh_curve_runs(alias: any, root?: string): Promise<any>
   ssh_delete(alias: any): Promise<any>
-  /** 批量删除多台主机。 */
+  /** 批量删除多台主机。没删掉的放在 failed 里，error 是第一个原因。 */
   ssh_delete_batch(aliases: any): Promise<any>
   ssh_download(alias: any, items: any): Promise<any>
   /** 把服务器上选中的文件从窗口里拖出去（拖到资源管理器/桌面）：虚拟文件，拖的时候不下载，放下的那一刻系统才来读，资源管理器自己出进度框。 */

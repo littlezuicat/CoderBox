@@ -80,10 +80,24 @@ def _config_path():
 
 
 # ------------------------------------------------------------------ ssh config 读写
+def _patient(fn, secs=3):
+    """Windows 上别的线程或 VS Code 正好在读这个文件时，替换会被拒绝（反过来，替换的那一瞬间也读不了）：等一下再试。"""
+    end = time.time() + secs
+    while True:
+        try:
+            return fn()
+        except PermissionError:
+            if time.time() > end:
+                raise
+            time.sleep(0.01)
+
+
 def _read_lines():
-    try:
+    def rd():
         with open(_config_path(), "rb") as f:
-            raw = f.read()
+            return f.read()
+    try:
+        raw = _patient(rd, 1)
     except FileNotFoundError:
         return [], "\n"
     text = raw.decode("utf-8", errors="surrogateescape")
@@ -103,7 +117,7 @@ def _write_lines(lines):
     tmp = p + ".tmp-toolbox"
     with open(tmp, "wb") as f:
         f.write("".join(lines).encode("utf-8", errors="surrogateescape"))
-    os.replace(tmp, p)
+    _patient(lambda: os.replace(tmp, p))
 
 
 _HOST_RE = re.compile(r"^\s*Host\s+(.+?)\s*$", re.I)
@@ -233,7 +247,7 @@ def _save_temp_shares(d):
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False)
-        os.replace(tmp, p)
+        _patient(lambda: os.replace(tmp, p))
     except OSError:
         pass
 
@@ -297,7 +311,7 @@ def _save_host_meta(d):
             "envs": d.get("envs") or {},
             "certs": d.get("certs") or {},
         }, f, ensure_ascii=False)
-    os.replace(tmp, p)
+    _patient(lambda: os.replace(tmp, p))
 
 
 def _is_ssh_cert_file(path):
@@ -697,7 +711,7 @@ def _store_pw(d):
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, p)
+    _patient(lambda: os.replace(tmp, p))
 
 
 def get_password(alias):

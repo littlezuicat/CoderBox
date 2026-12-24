@@ -21,15 +21,15 @@ log = logging.getLogger("majing.ssh")
 def delete_host(alias):
     with _LOCK:
         lines, _ = _read_lines()
-        for s, e, pats in _blocks(lines):
-            if pats == [alias]:
-                if s > 0 and lines[s - 1].strip() == MARK:
+        mine = [b for b in _blocks(lines) if b[2] == [alias]]      # 手写的配置里同一个名字可能有好几段，要一起删，不然删完又冒出来
+        for s, e, _ in reversed(mine):
+            if s > 0 and lines[s - 1].strip() == MARK:
+                s -= 1
+                if s > 0 and not lines[s - 1].strip():
                     s -= 1
-                    if s > 0 and not lines[s - 1].strip():
-                        s -= 1
-                del lines[s:e]
-                _write_lines(lines)
-                break
+            del lines[s:e]
+        if mine:
+            _write_lines(lines)
         data = _load_pw()
         if data.pop(alias, None) is not None:
             _store_pw(data)

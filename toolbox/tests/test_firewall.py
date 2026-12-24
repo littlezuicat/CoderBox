@@ -21,6 +21,7 @@ def ask_rule(proto, *profs, action="Allow"):
     return "v2.10|Action=%s|Active=TRUE|Dir=In|Protocol=%d|%sApp=%s|Name=x|Desc=x|" % (action, proto, "".join("Profile=%s|" % p for p in profs), EXE)
 
 
+@unittest.skipUnless(sys.platform == "win32", "路径按 Windows 规则比较")
 class RuleTest(unittest.TestCase):
     def ok(self, *rules):
         return firewall.allowed(EXE, rules)
@@ -78,6 +79,7 @@ class AddTest(unittest.TestCase):
         self.assertEqual(rules[-1].Action, 1)
 
 
+@unittest.skipUnless(sys.platform == "win32", "路径按 Windows 规则比较")
 class AskTest(unittest.TestCase):
     def setUp(self):
         self.rules, self.now, self.asked, self.data = [], 0.0, [], {}

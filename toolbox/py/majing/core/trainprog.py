@@ -26,7 +26,7 @@ log = logging.getLogger("majing.trainprog")
 
 _SKIP_WIN_CMD = re.compile(
     r"ipykernel|jupyter|spyder|code-server|vscode|pylance|pyright|streamlit|gradio|tensorboard|"
-    r"multiprocessing[.-](?:spawn|fork)|background_service|serve\.py|clash|sync\.py|http\.server|\bpip\b|wandb-service",
+    r"multiprocessing[.-](?:spawn|fork)|background_service|serve\.py|clash|sync\.py|http\.server|\bpip\b|wandb-service|_inductor[\\/.]compile_worker",
     re.I,
 )
 _TRAIN_HINT = re.compile(

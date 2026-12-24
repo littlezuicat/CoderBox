@@ -25,7 +25,8 @@ sudo systemctl enable --now tb-relay
 更新：把 `relay.py`、`hardening.conf`、`deploy.sh` 传到服务器同一个目录，`sudo bash deploy.sh`（先备份，起不来自动改回；重启会让在线设备掉线，工具箱会自动重连）。
 
 ## 防攻击（2026-12-24，用户定）
-已部署（2026-12-24 17:30，用户授权），备份 `/opt/tb-relay/relay.py.bak-20261224-173019`；真实 IP 还没开（`proxy-on` 没跑），按 IP 的限制暂时不生效。
+已部署（2026-12-24 17:30，用户授权），备份 `/opt/tb-relay/relay.py.bak-20261224-173019`。真实 IP 17:36 已开：隧道 `tb_share_ssh` 的自定义设置是 `proxy_protocol_version = v2`，中转是 `PROXY_PROTOCOL=1`，按 IP 的限制都生效了。
+**这两处必须一起改**，只改一边所有设备都连不上。要退回：面板里清空隧道的自定义设置，再 `sudo bash deploy.sh proxy-off`。隧道也能用接口改（`POST https://api.natfrp.com/v4/tunnel/edit`，只传 `id` 和 `extra`），访问密钥找用户要，不写进任何文件。
 检查办法：用假凭证从公网登录，日志出现“拒绝无效码境凭证访客”，说明收紧权限后仍查得到账号服务。
 
 - **设备 ID 认完整密钥**：ID 只有 9 位数字，16 核电脑半小时左右就能撞出别人的 ID，以前撞上就能顶掉原来的电脑、把连它的人引到自己这边。现在第一次上线时把完整公钥记进 `/var/lib/tb-relay/device_keys.txt`，之后同一个 ID 只认那把。**这个文件别删**，删了又回到先到先得；读不出来时中转不启动，也是这个原因。

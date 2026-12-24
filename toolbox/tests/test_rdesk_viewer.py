@@ -57,6 +57,26 @@ class PrefsTest(unittest.TestCase):
         self.assertIn("enable-open-new-connections-in-tabs = 'Y'", t)        # 几台主机合在一个窗口里
 
 
+    def test_marks(self):
+        """标签上的图标：按 IP 直连的是内网（绿），按设备 ID 连的走公网（橙）。"""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        exe, a = os.path.join(d, "rustdesk.exe"), os.path.join(d, "data", "flutter_assets", "assets")
+        V.put_marks(exe)                                                      # 目录还没有：不报错，也不乱建
+        self.assertFalse(os.path.isdir(a))
+        os.makedirs(a)
+        with open(os.path.join(a, "secure.svg"), "w") as f:
+            f.write("<svg/>")
+        V.put_marks(exe)
+
+        def svg(n):
+            with open(os.path.join(a, n + ".svg"), encoding="utf-8") as f:
+                return f.read()
+        self.assertIn("#22A55A", svg("insecure"))
+        for n in ("secure", "secure_relay", "insecure_relay"):
+            self.assertIn("#F07C00", svg(n))
+
+
 @unittest.skipUnless(os.name == "nt", "只有 Windows 有")
 class TrayLockTest(unittest.TestCase):
     def test_hold(self):

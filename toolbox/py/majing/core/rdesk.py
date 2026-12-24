@@ -3009,6 +3009,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
         ico, png = _app_icon("app.ico"), _app_icon("app-256.png")
         if png:
             rdesk_viewer.put_logo(exe, png)
+        rdesk_viewer.put_marks(exe)
         try:
             rdesk_viewer.write_prefs(_cfg_dir(), target, label, mode == "lan")
         except OSError as e:

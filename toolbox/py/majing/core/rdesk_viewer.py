@@ -127,6 +127,35 @@ def put_logo(exe, png):
         log.info("换远控窗口里的图标失败：%s", e)
 
 
+_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="%s" d="%s"/></svg>'
+_LAN = _SVG % ("#22A55A", "M13 22h8v-7h-3v-4h-5V9h3V2H8v7h3v2H6v4H3v7h8v-7H8v-2h8v2h-3z")
+_WAN = _SVG % ("#F07C00", "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79"
+               "L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41"
+               "c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z")
+# 客户端按“加没加密 + 直连还是中转”挑图标。按 IP 连（不加密）的只有内网，按设备 ID 连（加密）的走公网打洞或中转，正好对得上
+MARKS = {"insecure": _LAN, "secure": _WAN, "secure_relay": _WAN, "insecure_relay": _WAN}
+
+
+def put_marks(exe):
+    """标签上的盾牌换成走的哪条路：绿色网络是内网，橙色地球是公网。不用盾牌的样子：内网那条没加密，绿盾牌会让人以为加密了。"""
+    d = os.path.join(os.path.dirname(exe), "data", "flutter_assets", "assets")
+    if not os.path.isdir(d):
+        return
+    for name, svg in MARKS.items():
+        p = os.path.join(d, name + ".svg")
+        try:
+            with open(p, encoding="utf-8") as f:
+                if f.read() == svg:
+                    continue
+        except OSError:
+            pass
+        try:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(svg)
+        except OSError as e:
+            log.info("换标签上的图标失败：%s", e)
+
+
 class _GUID(ctypes.Structure):
     _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
 

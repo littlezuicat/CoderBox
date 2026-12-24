@@ -21,6 +21,7 @@ import { NoticeHost } from './components/notice'
 import { AskDialog } from './components/common'
 import { useMorph } from './components/morph'
 import { Installer, Uninstaller } from './pages/installer'
+import { FirewallDialog } from './components/firewall-dialog'
 import { LoginDialog } from './components/login-dialog'
 import { PanelDialog } from './components/panel-dialog'
 import SettingsPage from './pages/settings'
@@ -527,6 +528,7 @@ export default function App() {
       <ShareToast />
       <ShareApprovalDialog />
       <HostShareNotice />
+      {!windowsPreview && <FirewallDialog />}
     </ThemeProvider>
   )
 }

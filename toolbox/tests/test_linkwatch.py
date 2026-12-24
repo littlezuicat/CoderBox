@@ -176,7 +176,7 @@ class MonitorTest(unittest.TestCase):
         m._report = report
         with mock.patch.object(devdisco.time, "sleep", lambda s: None), mock.patch.object(devdisco.account, "token", lambda: "t"), \
                 mock.patch.object(devdisco, "hostshare_req", lambda *a, **k: {}), mock.patch.object(devdisco, "_my_lan_ips", lambda: []), \
-                mock.patch.object(devdisco, "_sync_hosts", lambda peers, merged: synced.set() or True), \
+                mock.patch.object(devdisco, "_sync_hosts", lambda peers, merged, tok: synced.set() or True), mock.patch.object(devdisco, "use_account", lambda uid: False), \
                 mock.patch.object(devdisco.log, "exception", lambda *a: errs.append(a)), mock.patch("majing.core.hostsync.hidden_devices", lambda: set()):
             with self.assertRaises(SystemExit):
                 m._loop()

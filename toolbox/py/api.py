@@ -2219,7 +2219,9 @@ class Api:
             hosts = sshhosts.list_hosts()
             try:
                 from majing.core import devdisco
-                devdisco.annotate_hosts(hosts)               # self_host：本机自己（不显示）；same_account：同账号设备（排最前，用线隔开）
+                devdisco.annotate_hosts(hosts)               # self_host：本机自己（不显示）；same_account：同账号设备（排最前，图标上有个小人）
+                from majing.core import hostsync
+                hostsync.annotate(hosts)                     # synced：在账号里的，和只在本机的分两组
             except Exception as e:                           # noqa: BLE001
                 logging.getLogger("majing.ssh").warning("主机列表标注失败：%s", e)
             known = sshhosts.load_os()
@@ -2395,6 +2397,7 @@ class Api:
             return [p.get(k) for k in ("addrs", "host", "port", "user", "password", "identity", "jump")]
 
         before = login(old_alias or (h or {}).get("alias") or "")
+        new = not old_alias and before is None
         try:
             saved = sshhosts.save_host(h, old_alias)
         except ValueError as e:
@@ -2415,9 +2418,9 @@ class Api:
             from majing.core import hostsync
             if not saved.get("auto"):                        # 自动发现的同账号设备不上云，也不留墓碑
                 if old_alias and old_alias != saved.get("alias"):
-                    hostsync.mark_host_deleted(old_alias)
-                if saved.get("alias"):
-                    hostsync.mark_host_updated(saved["alias"])
+                    hostsync.mark_host_renamed(old_alias, saved["alias"])
+                elif saved.get("alias"):
+                    hostsync.mark_host_updated(saved["alias"], new=new)
         except Exception:
             pass
         return {"ok": True, "host": saved, "note": note}
@@ -2522,8 +2525,9 @@ class Api:
             return
         try:
             with self._share_in_lock:
+                had = {h["alias"] for h in sshhosts.list_hosts()}
                 res = sshhosts.import_shared_hosts(offer.get("hosts") or [], from_user=str(offer.get("from_user") or ""),
-                                                    on_save=hostsync.mark_host_updated)
+                                                    on_save=lambda a: hostsync.mark_host_updated(a, new=a not in had))
         except Exception as e:                               # noqa: BLE001
             log.exception("导入分享来的主机失败")
             res = {"error": str(e)}
@@ -3439,12 +3443,13 @@ class Api:
     def ssh_connect_share(self, code, alias="", password=""):
         """主控连接共享设备（coderland -ssh <ID或用户名>）：校验码境登录 → 请求对方点击允许（或并行密码直连）→ 保存备注 → 自动配置密钥。"""
         try:
+            had = {h["alias"] for h in sshhosts.list_hosts()}
             r = sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}))
             if r and r.get("ok") and not r.get("temp_share"):
                 try:
                     from majing.core import hostsync
                     if r.get("alias"):
-                        hostsync.mark_host_updated(r["alias"])
+                        hostsync.mark_host_updated(r["alias"], new=r["alias"] not in had)
                 except Exception:                            # noqa: BLE001
                     pass
             return r
@@ -3603,22 +3608,32 @@ class Api:
         if alive():
             self._acct_job = None
 
-    def account_unbind(self):
-        """退出登录。"""
-        try:
-            from majing.core import devdisco
-            devdisco.monitor.bye()                           # 退出前先下线（退出后就没有凭证了）
-        except Exception:                                    # noqa: BLE001
-            pass
-        r = account.unbind(APP_VERSION)
+    def account_unbind(self, wipe=False):
+        """退出登录。wipe：把账号里的主机从本机删掉（云端还在）。返回里 left / jumps 是没删的，keys 是免密登录没撤成的。"""
+        from majing.core import signout
+        r = signout.leave(APP_VERSION, bool(wipe))
         if self._share.on:
             self._share.refresh_tunnel()
-        try:
-            from majing.core import hostsync
-            hostsync.monitor.on_account_unbind()
-        except Exception:                                    # noqa: BLE001
-            pass
-        return self._acct_tell(r)
+        self._emit("hosts:synced", {"gone": r["gone"]})
+        self._acct_tell(r)
+        return r
+
+    def account_leaving(self):
+        """退出登录时可以从本机删掉的主机：[{alias, name}]。"""
+        from majing.core import signout
+        return signout.summary()
+
+    def host_sync_pending(self):
+        """本机有、账号里没有、还没问过用户的主机：[{alias, name}]。"""
+        from majing.core import hostsync
+        return [{"alias": h["alias"], "name": h.get("remark") or h["alias"]} for h in hostsync.pending()]
+
+    def host_sync_choose(self, aliases, up):
+        """用户答了这几台本机主机要不要同步到云端；选了只留在本机的以后不再问。"""
+        from majing.core import hostsync
+        done = hostsync.choose(aliases, bool(up))
+        self._emit("hosts:synced", {})
+        return {"ok": True, "aliases": done}
 
     def account_detail(self):
         return account.detail(APP_VERSION)

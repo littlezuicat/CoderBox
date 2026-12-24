@@ -163,6 +163,28 @@ class LanDirectTest(unittest.TestCase):
             u.sendto(pkt, ("127.0.0.1", port))
             self.assertTrue(u.recv(256).startswith(sharelan.MAGIC_RSP))
 
+    def test_late_answer_does_not_hit_closed_port(self):
+        """对方回话慢（旧版本 DNS 坏了会卡几秒）：先走的人要晚点关端口，不然旧版本的应答线程会停。"""
+        port, seen = free_udp_port(), []
+        srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(srv.close)
+        srv.bind(("127.0.0.1", port))
+        srv.settimeout(2)
+        with mock.patch.object(sharelan, "DISCOVER_PORT", port), mock.patch.object(sharelan, "LINGER", 2.0):
+            self.assertEqual(sharelan.discover("123456789", timeout=0.2, extra_targets=["127.0.0.1"]), [])
+            while True:
+                try:
+                    _, addr = srv.recvfrom(512)
+                except socket.timeout:                       # 收完了；端口要是已经关了，这里会是 10054
+                    break
+                seen.append(addr)
+                srv.sendto(b"late", addr)
+        self.assertTrue(seen)
+
+    def test_own_ips_without_name_lookup(self):
+        with mock.patch.object(socket, "getaddrinfo", side_effect=AssertionError("查了 DNS")):
+            self.assertTrue(sshserver.local_ips())
+
     def test_wrong_id_gets_no_reply_and_spoofed_hostkey_is_rejected(self):
         """查别的设备 ID 不会收到回复；局域网内冒充设备 ID 但主机密钥不对会被拒绝。"""
         self.assertEqual(sharelan.discover("999999999", timeout=0.25), [])

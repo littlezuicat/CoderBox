@@ -681,6 +681,9 @@ class ShareServer:
         self._approved = {}         # uid -> {uid, username, name, avatar, ts, keys, mode, desk}，见 _approve_locked
         self._pending = {}          # req_id -> {id, uid, username, name, avatar, since, expires, ev, decision}
         self._desk = {}             # uid -> {name, ts}：打开了远程桌面的人，见 _desk_now
+        self._desk_watch = {}       # 通道 -> (uid, 收到回话的事件)：开着桌面的主控在这上面等“要换密码了”，见 _swap_desk
+        self._desk_gen = int(time.time() * 1000)      # 桌面密码的编号，换一次加一；重启后也不会和以前的重
+        self._swap_lock = threading.Lock()
         self._desk_seen = ()
         self._relay_secret = ""
         self._temp_pw = ""          # 只在共享期间有
@@ -929,6 +932,65 @@ class ShareServer:
                     self._desk.pop(u, None)
             return {u: d["name"] for u, d in self._desk.items()}
 
+    def _swap_desk(self, uid):
+        """收回 uid 手里的桌面密码：只能重启桌面。先跟别的在用桌面的人说一声，换好了再叫他们回来（他们凭自己的授权拿新密码）。"""
+        from majing.core import rdesk
+        with self._swap_lock:
+            with self._lock:
+                self._desk_gen += 1
+                chans = [(c, ev) for c, (u, ev) in self._desk_watch.items() if u != uid]
+                had = [v for v in self._approved.values() if v.get("desk")]
+                for v in had:
+                    v["desk"] = False                          # 他们手里的密码马上也作废了，轮到他们到点时不用再停一次
+            told = []
+            for c, ev in chans:
+                ev.clear()
+                try:
+                    c.sendall(b"swap\n")
+                    told.append((c, ev))
+                except Exception:                              # noqa: BLE001
+                    pass
+            end = time.time() + 1.2                            # 等他们先收好窗口，免得当成“对方断开了”；不回话的不等
+            for _c, ev in told:
+                ev.wait(max(0.0, end - time.time()))
+            try:
+                rdesk.stop_host()
+            except Exception:                                  # noqa: BLE001
+                log.exception("换桌面密码时停止远程桌面失败")
+                with self._lock:
+                    for v in had:
+                        v["desk"] = True
+            for c, _ev in told:
+                try:
+                    c.sendall(b"ready\n")
+                except Exception:                              # noqa: BLE001
+                    pass
+
+    def _watch_desk(self, ch, uid, gen):
+        """主控开着桌面期间一直占着这条通道。编号对不上：断网那会儿换过密码，补一次通知。"""
+        ev = threading.Event()
+        with self._lock:
+            self._desk_watch[ch] = (uid, ev)
+            late = gen != self._desk_gen
+        try:
+            if late:
+                ch.sendall(b"swap\n")
+                with self._swap_lock:                          # 正在换的话等它换完
+                    pass
+                ch.sendall(b"ready\n")
+            while ch.recv(64):
+                ev.set()
+        except Exception:                                      # noqa: BLE001
+            pass
+        finally:
+            ev.set()
+            with self._lock:
+                self._desk_watch.pop(ch, None)
+            try:
+                ch.close()
+            except Exception:                                  # noqa: BLE001
+                pass
+
     # ------------------------------------------------------------ 开关与授权管理
     def start(self, seconds=0):
         with self._lock:
@@ -1072,7 +1134,7 @@ class ShareServer:
                     except Exception:
                         pass
             procs = self._procs.pop(uid, None) or []
-            # 远程桌面的密码所有人共用：他拿到过就必须停掉换新的，哪怕别人正连着（自己的设备重新打开即可），否则他还能直接连回来
+            # 远程桌面的密码所有人共用：他拿到过就必须停掉换新的，否则他还能直接连回来；别人会自动重连
             stop_desk = bool(ent and ent.get("desk")) or (ent is None and closed_any)
             if ent or closed_any or keys_to_remove:
                 if self._sharing() and not expired:
@@ -1083,11 +1145,7 @@ class ShareServer:
         for p in list(procs):
             _kill_tree(p)
         if stop_desk:
-            try:
-                from majing.core import rdesk
-                rdesk.stop_host()
-            except Exception:                                  # noqa: BLE001
-                log.exception("授权结束时停止远程桌面失败")
+            self._swap_desk(uid)
         self._changed()
         return {"ok": True, **self.info()}
 
@@ -1686,6 +1744,9 @@ class ShareServer:
             if gone:
                 self._changed()
             return
+        if stripped.startswith("__MAJING_DESK_WATCH__"):
+            gen = stripped[len("__MAJING_DESK_WATCH__"):].strip()
+            return self._watch_desk(ch, self._session_auth_info(sid)[0], int(gen) if gen.isdigit() else 0)
         if stripped.startswith("__MAJING_SHARE_DISCONNECT__"):
             arg_str = stripped[len("__MAJING_SHARE_DISCONNECT__"):].strip()
             pub_blob = ""
@@ -1739,6 +1800,7 @@ class ShareServer:
                 caller_ip = arg_str.split()[0]
             try:
                 from majing.core import rdesk
+                gen = self._desk_gen                           # 在拿密码之前记：拿的时候正好在换，他来等通知时编号对不上，会补通知
                 res = rdesk.prepare_host(
                     caller_public_ip=caller_ip,
                     caller_lan_ips=caller_lans,
@@ -1753,10 +1815,15 @@ class ShareServer:
                 )
                 if isinstance(res, dict) and res.get("ok"):
                     res["auth_mode"] = "permanent" if auth_mode == "member" else auth_mode
-                    if not is_self and uid not in self._approved:      # 准备的几秒里授权正好结束了
-                        rdesk.stop_host()
+                    with self._lock:
+                        ent = self._approved.get(uid)
+                        if ent and not is_self:
+                            ent["desk"] = True                 # 再记一遍：准备的时候可能正好被 _swap_desk 清掉
+                    if not is_self and not ent:                # 准备的几秒里授权正好结束了
+                        self._swap_desk(uid)
                         res = {"ok": False, "error": "对方的共享已经结束，请让对方重新开始共享。"}
                     else:
+                        res["desk_swap"] = gen
                         res["desk_users"] = [n for u, n in self._desk_now().items() if u != uid]
                         with self._lock:
                             meta = self.sessions.get(sid) or {}

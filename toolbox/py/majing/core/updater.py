@@ -66,11 +66,13 @@ def payload_store():
 
 
 class UpdateInfo:
-    def __init__(self, version, exe, sha256, size, notes, url, exe_version=None, payload=None, runtime="", exe_sig=""):
+    def __init__(self, version, exe, sha256, size, notes, url, exe_version=None, payload=None, runtime="", exe_sig="", min_version="", min_message=""):
         self.version, self.exe, self.sha256, self.size, self.notes, self.url = version, exe, sha256, size, notes, url
         self.exe_version = exe_version or version         # 整包里内置的版本（没写就当和 version 一样）
         self.payload = payload                             # {file, size, sha256, runtime, sig, url} 或 None
         self.runtime, self.exe_sig = runtime, exe_sig      # 整包的运行时 id 和签名
+        self.min_version = min_version or ""               # 最低允许版本（低于此版本触发不可关闭的强制更新弹窗）
+        self.min_message = min_message or ""               # 强制更新自定义文案（留空用客户端内置文案）
 
     def verify(self, mode):
         """核对要装的那个包的签名；不对就抛 BadSignature。下载前验一次就够：下载完还会按签过名的大小和 SHA-256 核对。"""
@@ -97,8 +99,13 @@ def check(current=APP_VERSION):
                      headers={"User-Agent": "MajingToolbox/" + current, "Cache-Control": "no-cache"})
     r.raise_for_status()
     d = json.loads(r.content[:16384].decode("utf-8"))
+    min_v = str(d.get("min_version") or "").strip()
+    if min_v and not re.fullmatch(r"\d+\.\d+\.\d+", min_v):
+        min_v = ""
+    min_m = str(d.get("min_message") or "").strip()[:300]
     info = UpdateInfo(d["version"], str(d["exe"]), str(d["sha256"]).lower(), int(d["size"]), str(d.get("notes", ""))[:300], BASE_URL + str(d["exe"]),
-                      str(d["exe_version"]) if d.get("exe_version") else None, runtime=str(d.get("runtime", "")), exe_sig=str(d.get("exe_sig", "")))
+                      str(d["exe_version"]) if d.get("exe_version") else None, runtime=str(d.get("runtime", "")), exe_sig=str(d.get("exe_sig", "")),
+                      min_version=min_v, min_message=min_m)
     if not EXE_RE.match(info.exe) or not SHA_RE.match(info.sha256) or not (100000 <= info.size <= 500 << 20):
         raise ValueError("更新信息格式不对")
     pl = d.get("payload")
@@ -107,7 +114,14 @@ def check(current=APP_VERSION):
         if PAYLOAD_RE.match(p["file"]) and SHA_RE.match(p["sha256"]) and 1000 <= p["size"] <= 100 << 20 and p["runtime"]:
             p["url"] = BASE_URL + "payload/" + p["file"]
             info.payload = p
-    return info if parse_version(info.version) > parse_version(current) else None
+    need = parse_version(info.version) > parse_version(current) or (bool(min_v) and parse_version(min_v) > parse_version(current))
+    return info if need else None
+
+
+def is_forced(info, current=APP_VERSION):
+    """当前版本低于线上要求的最低版本 min_version 时返回 True。"""
+    mv = getattr(info, "min_version", "") if info else ""
+    return bool(mv and parse_version(current) < parse_version(mv))
 
 
 def plan(info, current=APP_VERSION):

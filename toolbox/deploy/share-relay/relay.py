@@ -56,6 +56,12 @@ IDLE_NEW, IDLE_TRIED = 20, 60          # 连上后这么久没有登录动作就
 RATE_LOCK_SECS = 60                 # 连续失败限流时长（秒）
 ID_LIKE = re.compile(r"^(\d{9}|d[0-9a-f]{8})$")      # 长得像设备 ID 的用户名不登记成别名，否则能顶掉别人的电脑
 PROXY = os.environ.get("PROXY_PROTOCOL") == "1"
+REJECT_LEGACY = os.environ.get("REJECT_LEGACY", "1") != "0"      # 拦截 v1 旧版客户端：中转提示去官网更新（更新后即支持自动更新）
+OLD_CLIENT_MSG = (
+    "你的码境工具箱版本太旧啦，已经跟不上新中转的步伐了～"
+    "求求你去官网 https://www.zuicat.cn/download/ 更新一下吧🥺 "
+    "这次更新之后就自带自动更新啦，以后点一下就行，再也不用手动折腾重装了！"
+)
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 log = logging.getLogger("tb-relay")
 
@@ -504,12 +510,20 @@ class Iface(paramiko.ServerInterface):
                 self.fp = hashlib.sha256(key.asbytes()).hexdigest()
                 return paramiko.AUTH_SUCCESSFUL
             if username in ("_bindkey", "_unbindkey"):
+                if REJECT_LEGACY:
+                    self._send_banner(OLD_CLIENT_MSG)
+                    log.info("拒绝旧版公钥绑定请求（提示更新）：%s", self.ip or "未知 IP")
+                    return paramiko.AUTH_FAILED
                 self.role = "bindkey"
                 self.bind_key_str = key_blob_str(key)
                 return paramiko.AUTH_SUCCESSFUL
             if username == "_dial":
                 self.role, self.uid = "dial", hashlib.sha256(key.asbytes()).hexdigest()[:16]
                 return paramiko.AUTH_SUCCESSFUL
+            if REJECT_LEGACY:
+                self._send_banner(OLD_CLIENT_MSG)
+                log.info("拒绝旧版访客公钥连接（提示更新）：%s -> %s", self.ip or "未知 IP", username)
+                return paramiko.AUTH_FAILED
             return self._auth_visitor_key(username.lower(), key)
         except Exception as e:                          # noqa: BLE001
             log.warning("公钥认证出错：%s: %s", type(e).__name__, e)
@@ -519,8 +533,16 @@ class Iface(paramiko.ServerInterface):
         username = (username or "").strip()
         try:
             if username == "_device":
+                if REJECT_LEGACY:
+                    self._send_banner(OLD_CLIENT_MSG)
+                    log.info("拒绝旧版密码被控端（提示更新）：%s", self.ip or "未知 IP")
+                    return paramiko.AUTH_FAILED
                 return self._auth_device_legacy(password)
             if username in ("_bindkey", "_unbindkey", "_dial"):
+                return paramiko.AUTH_FAILED
+            if REJECT_LEGACY:
+                self._send_banner(OLD_CLIENT_MSG)
+                log.info("拒绝旧版密码访客（提示更新）：%s -> %s", self.ip or "未知 IP", username)
                 return paramiko.AUTH_FAILED
             return self._auth_visitor_password(username.lower(), password)
         except Exception as e:                          # noqa: BLE001
@@ -776,6 +798,9 @@ class Iface(paramiko.ServerInterface):
                     pass
             elif address.startswith("s:"):
                 secret = address[2:]
+        if REJECT_LEGACY and ver != 2:
+            log.info("拒绝旧版 v1 被控端上线（需更新到最新版）：%s（%s）", self.cuser, self.ip or "未知 IP")
+            return False
         cl_uname = ""
         if cl_tok:
             try:

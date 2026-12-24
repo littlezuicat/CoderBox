@@ -152,10 +152,15 @@ class GuestName(unittest.TestCase):
             with mock.patch("majing.settings.settings", Settings()) as s:
                 s.data = {}
                 n = ac.guest_name()
-                self.assertIn("的", n)
+                self.assertRegex(n, r"^[a-z]{6,20}[1-9][0-9]{1,2}$")
                 self.assertEqual(ac.guest_name(), n)
                 self.assertEqual(ac.set_guest_name("  小  明 "), "小 明")
                 self.assertEqual(ac.set_guest_name(""), "小 明")
+                s.data["nickname"] = "贪睡的松饼"                       # 以前随机起的中文名，换成英文并记住
+                n = ac.guest_name()
+                self.assertTrue(n.isascii() and ac.guest_name() == n, n)
+                s.data["nickname"] = "小明的土豆"                       # 自己起的不动
+                self.assertEqual(ac.guest_name(), "小明的土豆")
 
 
 del T.Password, T.Codes, T.Coderland, T.OAuth, T.Misc      # 只借它的假服务器，用例在那边已经跑过

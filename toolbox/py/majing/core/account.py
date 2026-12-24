@@ -99,19 +99,23 @@ def _forget(tok=None):
 
 
 # ---------------------------------------------------------------- 没登录时的名字
-_ADJ = "快乐 机灵 慵懒 勇敢 安静 好奇 淡定 认真 迷糊 热心 害羞 神气 贪睡 灵巧 乐观 温柔 调皮 沉稳 爱笑 发光 圆滚滚 蹦跳 吃饱 早起 熬夜 晒太阳 会飞 戴帽子 爱唱歌 不困".split()
-_NOUN = "土豆 番茄 南瓜 豆包 年糕 汤圆 蘑菇 玉米 柚子 荔枝 芒果 栗子 花卷 布丁 曲奇 松饼 刺猬 水獭 企鹅 海豹 树懒 柯基 橘猫 仓鼠 熊猫 考拉 鲸鱼 河马 狐狸 小鹿".split()
+_ADJ = "happy lucky sunny sleepy brave gentle clever cozy merry jolly fluffy quiet witty nimble cheery mellow".split()      # 和服务端自动建账号用的是同一套（happypotato27）
+_NOUN = "potato panda otter mango kitten koala peach penguin pumpkin rabbit hedgehog dumpling walnut squirrel lemon cookie".split()
+# 2.1.50 以前随机起的是中文名（快乐的土豆），只留着用来认出它们、换成英文；用户自己起的中文名不动
+_OLD_ADJ = "快乐 机灵 慵懒 勇敢 安静 好奇 淡定 认真 迷糊 热心 害羞 神气 贪睡 灵巧 乐观 温柔 调皮 沉稳 爱笑 发光 圆滚滚 蹦跳 吃饱 早起 熬夜 晒太阳 会飞 戴帽子 爱唱歌 不困".split()
+_OLD_NOUN = "土豆 番茄 南瓜 豆包 年糕 汤圆 蘑菇 玉米 柚子 荔枝 芒果 栗子 花卷 布丁 曲奇 松饼 刺猬 水獭 企鹅 海豹 树懒 柯基 橘猫 仓鼠 熊猫 考拉 鲸鱼 河马 狐狸 小鹿".split()
 
 
 def guest_name():
     from majing.settings import settings
     n = str(settings.get("nickname") or "").strip()
-    return n or roll_guest_name()
+    a, _, b = n.partition("的")
+    return roll_guest_name() if not n or (a in _OLD_ADJ and b in _OLD_NOUN) else n
 
 
 def roll_guest_name():
     from majing.settings import settings
-    n = random.choice(_ADJ) + "的" + random.choice(_NOUN)
+    n = "%s%s%d" % (random.choice(_ADJ), random.choice(_NOUN), random.randint(10, 999))
     settings.set("nickname", n)
     return n
 

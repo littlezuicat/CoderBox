@@ -13,7 +13,7 @@ import { Splitter } from './splitter'
 import type { OpenReq } from './editor-panel'
 import LogPane from './log-pane'
 import CurvesPane from './curves-pane'
-import { useEvent } from '../hooks'
+import { useEvent, useStable } from '../hooks'
 import { emitLocal } from '../bridge'
 import SearchPanel from './search-panel'
 import type { TermReq } from '../pages/ssh/term-pane'
@@ -29,7 +29,7 @@ const MIN_EX = 160, MAX_EX = 520, COLLAPSE_PULL = 70      // 文件栏最窄 160
 
 export default function IdePane({ alias, active, connected, dark, info, preview = false, initialFile, renderTerm, onResult }: {
   alias: string; active: boolean; connected: boolean; dark: boolean; info?: SysInfo | null; preview?: boolean; initialFile?: string
-  renderTerm: (visible: boolean, collapse: () => void, tabsSlot: HTMLElement | null, req: TermReq) => React.ReactNode; onResult?: (alias: string, ok: boolean, conn: boolean, err?: string) => void
+  renderTerm: (shown: boolean, active: boolean, collapse: () => void, tabsSlot: HTMLElement | null, req: TermReq) => React.ReactNode; onResult?: (alias: string, ok: boolean, conn: boolean, err?: string) => void
 }) {
   const [exW, setExW] = useState(preview ? 164 : 250)
   const [exOpen, setExOpen] = useState(true)
@@ -107,10 +107,12 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
   }, [active, preview])
 
   const startFolder = initialFile?.slice(0, initialFile.lastIndexOf('/'))
-  const termVisible = active && (dockOpen || dockAnim)          // 收起途中内容跟着一起滑下去，滑完再藏
+  const showTerm = useStable((d: string) => { setDockOpen(true); setTermReq({ dir: d, n: ++nt.current }) }), runLine = useStable((line: string) => { setDockOpen(true); setTermReq({ run: line, n: ++nt.current }) })
+  const openFile = useStable(openAt), findIn = useStable(openSearch), openDock = useStable(() => setDockOpen(true)), told = useStable((ok: boolean, conn: boolean, err?: string) => onResult?.(alias, ok, conn, err))
+  const termVisible = dockOpen || dockAnim          // 收起途中内容跟着一起滑下去，滑完再藏
 
   return (
-    <Box ref={wrap} sx={{ position: 'absolute', inset: 0, display: active ? 'flex' : 'none', minHeight: 0 }}>
+    <Box ref={wrap} sx={{ position: 'absolute', inset: 0, display: 'flex', minHeight: 0 }}>
       {!exOpen && (
         <Box sx={{ flex: '0 0 40px', zoom, minWidth: 0, borderRight: 1, borderColor: 'divider', bgcolor: 'background.paper', display: 'flex', flexDirection: 'column', alignItems: 'center', pt: 0.6 }}>
           <PanelToggleButton open={false} onClick={() => setExOpen(true)} label="文件栏" placement="right" />
@@ -118,7 +120,7 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
       )}
       <Box ref={exBox} style={{ flex: exFlex(liveEx.current || exW) }} sx={{ minWidth: 0, borderRight: 0, bgcolor: 'background.paper', display: exOpen ? 'block' : 'none', overflow: 'hidden' }}>
         <Box sx={{ height: '100%', zoom, display: searching ? 'none' : 'block' }}>
-          <Explorer alias={alias} compact={preview} startFolder={startFolder} cloudPath={info?.cloudPath} active={active && exOpen} onOpen={openAt} onSearch={preview ? undefined : openSearch} onTerm={(d) => { setDockOpen(true); setTermReq({ dir: d, n: ++nt.current }) }} onResult={(ok, conn, err) => onResult?.(alias, ok, conn, err)} />
+          <Explorer alias={alias} compact={preview} startFolder={startFolder} cloudPath={info?.cloudPath} active={active && exOpen} onOpen={openFile} onSearch={preview ? undefined : findIn} onTerm={showTerm} onResult={told} />
         </Box>
         {searching > 0 && <Box sx={{ height: '100%', zoom }}><SearchPanel alias={alias} dark={dark} focusKey={searching} onOpen={openAt} onClose={() => setSearching(0)} /></Box>}
       </Box>
@@ -126,7 +128,7 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' }}>
         <Box sx={{ flex: 1, minHeight: 80, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
           <ErrorBoundary name="编辑器"><Suspense fallback={<Box sx={{ p: 3, display: 'flex', gap: 1, alignItems: 'center', color: 'text.secondary' }}><CircularProgress size={16} />正在加载编辑器…</Box>}>
-            <EditorPanel alias={alias} compact={preview} req={req} visible={active} connected={connected} dark={dark} dockOpen={dockOpen} onOpenDock={() => setDockOpen(true)} onRun={preview ? undefined : (line) => { setDockOpen(true); setTermReq({ run: line, n: ++nt.current }) }} />
+            <EditorPanel alias={alias} compact={preview} req={req} visible={active} connected={connected} dark={dark} dockOpen={dockOpen} onOpenDock={openDock} onRun={preview ? undefined : runLine} />
           </Suspense></ErrorBoundary>
           {log && <Box sx={{ position: 'absolute', inset: 0, zoom }}><LogPane alias={alias} path={log.path} name={log.name} active={active} onClose={() => setLog(null)} /></Box>}
           {curves && <Box sx={{ position: 'absolute', inset: 0, zoom }}><ErrorBoundary name="曲线"><CurvesPane alias={alias} path={curves.path} active={active} onClose={() => setCurves(null)} /></ErrorBoundary></Box>}
@@ -141,7 +143,7 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
             <Tooltip title={dockOpen ? '收起面板' : '展开面板'}><IconButton size="small" onClick={() => setDockOpen((o) => !o)}>{dockOpen ? <KeyboardArrowDownRounded fontSize="small" /> : <KeyboardArrowUpRounded fontSize="small" />}</IconButton></Tooltip>
           </Box>
           <Box sx={{ flex: 1, minHeight: 0, position: 'relative', display: dockOpen || dockAnim ? 'block' : 'none' }}>
-            <Box sx={{ position: 'absolute', inset: 0 }}><ErrorBoundary name="终端">{renderTerm(termVisible, () => setDockOpen(false), tabsEl, termReq)}</ErrorBoundary></Box>
+            <Box sx={{ position: 'absolute', inset: 0 }}><ErrorBoundary name="终端">{renderTerm(termVisible, active && termVisible, () => setDockOpen(false), tabsEl, termReq)}</ErrorBoundary></Box>
           </Box>
         </Box>
       </Box>

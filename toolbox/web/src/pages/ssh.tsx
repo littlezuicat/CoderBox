@@ -1,6 +1,6 @@
 // 主机页：左边主机列表和头像菜单，顶栏是当前主机的图标（host-bar.tsx），右边每台主机一个工作区（文件树、编辑器、终端）或远程桌面。各部分在 ./ssh/ 下
 import { Alert, Box, LinearProgress, Typography, useTheme } from '@mui/material'
-import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { memo, startTransition, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { api, emitLocal } from '../bridge'
 import { useGpu } from '../components/gpu-board'
 import { EASE, MOVE, quiet, still } from '../components/motion'
@@ -30,10 +30,16 @@ const RAIL_W = 56                      // 主机列表收起后的窄边
 const MAC_RAIL_W = 58                  // macOS 通透窄轨宽（紧贴窗口左沿，无外框边距）
 
 // 一台主机的工作区（文件树、编辑器、终端）。单独 memo：别的主机来了显卡数据、主机列表变了，都不用重算它
-const Workspace = memo(function Workspace({ alias, active, connected, dark, info, preview, initialFile, result }: { alias: string; active: boolean; connected: boolean; dark: boolean; info: SysInfo | null; preview: boolean; initialFile?: string; result: RefObject<PaneResult> }) {
+type WorkProps = { alias: string; active: boolean; connected: boolean; dark: boolean; info: SysInfo | null; preview: boolean; initialFile?: string; result: RefObject<PaneResult> }
+const WorkBody = memo(function WorkBody({ alias, active, connected, dark, info, preview, initialFile, result }: WorkProps) {
   const onResult: PaneResult = (...a) => result.current(...a)
   return <IdePane alias={alias} active={active} connected={connected} dark={dark} info={info} preview={preview} initialFile={initialFile} onResult={(al, ok, conn, e) => onResult(al, ok, conn, e)}
-    renderTerm={(v, collapse, tabsSlot, req) => <TermPane alias={alias} active={v} onResult={onResult} onEmpty={collapse} tabsSlot={tabsSlot} req={req} />} />
+    renderTerm={(shown, on, collapse, tabsSlot, req) => <TermPane alias={alias} shown={shown} active={on} onResult={onResult} onEmpty={collapse} tabsSlot={tabsSlot} req={req} />} />
+})
+// 切主机时先把整块显示出来 / 藏起来（只改一个 display），里面的重算排到后面分段做，点下去马上有反应
+const Workspace = memo(function Workspace({ active, connected, info, ...rest }: WorkProps) {
+  const on = useDeferredValue(active), conn = useDeferredValue(connected), sys = useDeferredValue(info)
+  return <div style={{ position: 'absolute', inset: 0, display: active ? 'block' : 'none' }}><WorkBody {...rest} active={on} connected={conn} info={sys} /></div>
 })
 
 export default function SshPage({ active, initialHost = '', initialFile, macGlass = false }: { active?: boolean; initialHost?: string; initialFile?: string; macGlass?: boolean }) {
@@ -77,7 +83,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
   // 后台自动配好通用密钥后静默刷新主机与密钥徽标
   useEvent('ssh:keyauto', (e: any) => { if (e?.ok && e?.alias) { load().then(() => checkOne(e.alias)) } })
   useEffect(() => { api.share_info().then(setShare) }, [])
-  useEffect(() => { if (sel) setIdeHosts((l) => (l.includes(sel) ? l : [...l, sel])) }, [sel])
+  useEffect(() => { if (sel) startTransition(() => setIdeHosts((l) => (l.includes(sel) ? l : [...l, sel]))) }, [sel])
   useEffect(() => { if (sel && !preview) putSetting('ide.last_host', sel) }, [sel])
   // ---- 用 VS Code 打开
   const [vscProg, setVscProg] = useState<Record<string, { pct: number; text: string }>>({})      // 点“在 VSCode 打开”后的进度（含需要时安装 VSCode Server）
@@ -161,13 +167,14 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
   const hostRoot = useRef<HTMLDivElement>(null)
   const hostOpenRef = useRef(hostListOpen); hostOpenRef.current = hostListOpen
   const listBox = useRef<HTMLDivElement>(null), liveW = useRef(0)
+  // 左栏宽度只写给用到它的几个元素（顶栏里带 data-mj-left 的）：写在 <html> 上，一改就要把整页几百个元素的样式都重算一遍
+  const setLeft = (v: number) => document.querySelectorAll<HTMLElement>('[data-mj-left]').forEach((e) => e.style.setProperty('--mj-left', `${v}px`))
   // 拖着的时候直接改这几个元素的宽度，松手才交给 React：每移动一像素都让整页重算一遍的话会跟不上鼠标
-  const LEFT = '--mj-left', leftEls = () => document.querySelectorAll<HTMLElement>('[data-mj-left]')
   const showW = (v: number) => {
     if (liveW.current === v) return
     liveW.current = v
     if (listBox.current) listBox.current.style.width = `${v}px`
-    leftEls().forEach((e) => e.style.setProperty(LEFT, `${v}px`))
+    setLeft(v)
   }
   const hostDragEnd = () => {
     const v = liveW.current
@@ -207,7 +214,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
   const choose = (alias: string) => { setSel(alias); if (chk[alias]?.st === 'bad') void checkOne(alias) }        // 点了没连上的那台：顺手再试一次
   const listW = hostListOpen ? hostW : railW
   // 顶栏左上角和主机列表一样宽；要在下面的动画之前设好
-  useLayoutEffect(() => { const d = document.documentElement; d.style.setProperty(LEFT, `${listW}px`); if (!liveW.current) leftEls().forEach((e) => e.style.removeProperty(LEFT)); if (hostListOpen) delete d.dataset.rail; else d.dataset.rail = '1' }, [listW, hostListOpen, hostDragging])
+  useLayoutEffect(() => { const d = document.documentElement; setLeft(liveW.current || listW); if (hostListOpen) delete d.dataset.rail; else d.dataset.rail = '1' }, [listW, hostListOpen, hostDragging, macGlass])
   // 收起 / 展开时右边整块平移过去，宽度只改一次：收起是先改好再滑到位，展开是滑到位再改。一帧帧改宽度的话编辑器和终端每帧都要重排，会卡
   const right = useRef<HTMLDivElement>(null), wasOpen = useRef(hostListOpen)
   useLayoutEffect(() => {

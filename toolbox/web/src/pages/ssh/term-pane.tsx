@@ -47,7 +47,7 @@ function typeTo(id: string, data: string) {
 type Runner = { idle: () => boolean; run: (line: string) => void; envOut: () => { id: string; sure: boolean } | null; envIn: () => void }
 export type TermReq = { n: number; dir?: string; run?: string } | null      // dir = 新开一个会话并进这个目录；run = 跑这行命令
 
-function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: { alias: string; visible: boolean; onResult?: PaneResult; initCd?: string; initRun?: string; runners: Map<number, Runner>; k: number }) {
+function TermSession({ alias, shown, visible, onResult, initCd, initRun, runners, k }: { alias: string; shown: boolean; visible: boolean; onResult?: PaneResult; initCd?: string; initRun?: string; runners: Map<number, Runner>; k: number }) {
   const R = useRef({ typed: false, half: false, stale: false, last: '', queue: initRun || '' })      // typed 用户敲过字；half 敲了一半还没回车；stale 开着之后又换了环境；last 上次运行的命令；queue 等连上再送
   const box = useRef<HTMLDivElement>(null)
   const S = useRef<{ term?: Terminal; fit?: FitAddon; id: string | null; buf: { id: string; data: string }[]; alive: boolean; started: boolean; lastCols: number; lastRows: number; retry?: { n: number; until: number; timer?: number } }>({ id: null, buf: [], alive: true, started: false, lastCols: 0, lastRows: 0 })
@@ -189,7 +189,7 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
   })
 
   return (
-    <Box sx={{ position: 'absolute', inset: 0, display: visible ? 'flex' : 'none', flexDirection: 'column', minHeight: 0 }}>
+    <Box sx={{ position: 'absolute', inset: 0, display: shown ? 'flex' : 'none', flexDirection: 'column', minHeight: 0 }}>
       <Box sx={{ flex: 1, minHeight: 0, bgcolor: TERM_THEME[termDark ? 'dark' : 'light'].background, borderRadius: 2, p: 1, overflow: 'hidden', position: 'relative' }}>
         <div ref={box} style={{ width: '100%', height: '100%' }} />
         {status === 'connecting' && <Typography variant="caption" sx={{ position: 'absolute', top: 12, left: 16, color: termDark ? '#9aa0ad' : '#6e7781' }}>正在连接…</Typography>}
@@ -205,7 +205,7 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
 }
 
 const MAX_SESSIONS = 8
-export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req }: { alias: string; active: boolean; onResult?: PaneResult; slot?: HTMLElement | null; onEmpty?: () => void; tabsSlot?: HTMLElement | null; req?: TermReq }) {
+export function TermPane({ alias, active, shown = active, onResult, slot, onEmpty, tabsSlot, req }: { alias: string; active: boolean; shown?: boolean; onResult?: PaneResult; slot?: HTMLElement | null; onEmpty?: () => void; tabsSlot?: HTMLElement | null; req?: TermReq }) {
   const [list, setList] = useState<number[]>([1])
   const [cur, setCur] = useState(1)
   const next = useRef(2)
@@ -242,13 +242,13 @@ export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req
   if (slot !== undefined) {
     // 新布局：“+”放在面板右上角，多个会话缩成右侧一列小图标（只有一个会话时不显示这一列）
     return (
-      <Box sx={{ display: active ? 'flex' : 'none', height: '100%', minHeight: 0 }}>
+      <Box sx={{ display: shown ? 'flex' : 'none', height: '100%', minHeight: 0 }}>
         {slot && createPortal(<>
           {list.length > 1 && <Tooltip title="关闭当前会话"><IconButton size="small" onClick={() => close(cur)}><DeleteOutline fontSize="small" /></IconButton></Tooltip>}
           {addBtn}
         </>, slot)}
         <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
-          {list.map((k) => <TermSession key={k} k={k} runners={runners} alias={alias} visible={active && k === cur} onResult={onResult} initRun={runs.current.get(k)} />)}
+          {list.map((k) => <TermSession key={k} k={k} runners={runners} alias={alias} shown={shown && k === cur} visible={active && k === cur} onResult={onResult} initRun={runs.current.get(k)} />)}
         </Box>
         {list.length > 1 && (
           <Box sx={{ flex: '0 0 32px', zoom: 'var(--mj-zoom, 1)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.3, pt: 0.5, overflowY: 'auto' }}>
@@ -274,10 +274,10 @@ export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req
     </>
   )
   return (
-    <Box sx={{ display: active ? 'flex' : 'none', height: '100%', minHeight: 0 }}>
-      {tabsSlot && active && createPortal(actions, tabsSlot)}
+    <Box sx={{ display: shown ? 'flex' : 'none', height: '100%', minHeight: 0 }}>
+      {tabsSlot && shown && createPortal(actions, tabsSlot)}
       <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
-        {list.map((k) => <TermSession key={k} alias={alias} visible={active && k === cur} onResult={onResult} initCd={cds.current.get(k)} initRun={runs.current.get(k)} k={k} runners={runners} />)}
+        {list.map((k) => <TermSession key={k} alias={alias} shown={shown && k === cur} visible={active && k === cur} onResult={onResult} initCd={cds.current.get(k)} initRun={runs.current.get(k)} k={k} runners={runners} />)}
       </Box>
       <Box sx={{ flex: '0 0 34px', zoom: 'var(--mj-zoom, 1)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.3, pt: 0.6, overflowY: 'auto' }}>
         {!tabsSlot && actions}

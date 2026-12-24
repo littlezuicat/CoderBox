@@ -61,6 +61,10 @@ export interface Api {
   ff_status(): Promise<any>
   /** 把路径变成 [{path,name,size,kind}]；文件夹展开一层（快传里递归）。kind: ppt / media / any */
   file_info(paths: any, kind?: string): Promise<any>
+  /** yes：弹管理员确认。不同意、或在系统弹窗里点了否，就退出。 */
+  fw_confirm(yes?: boolean): Promise<any>
+  /** 装好的程序还没被防火墙放行，要用户确认一次。 */
+  fw_need(): Promise<any>
   /** 采样一次所有已连接的主机，结果走 gpu:sample 事件推给界面。同一时间只跑一轮；窗口缩到托盘或最小化时不采。 */
   gpu_sample_now(): Promise<any>
   /** 拿最近一次的采样结果（各主机）。 */

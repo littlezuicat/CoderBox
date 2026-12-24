@@ -334,6 +334,8 @@ def main():
         except Exception:                                    # noqa: BLE001
             os._exit(0)
 
+    api._quit_cb = really_quit
+
     def on_closing():
         if state["quit"]:
             return True

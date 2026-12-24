@@ -192,6 +192,23 @@ try {
     if ((Test-Path $lch) -and -not (Test-Path $ver)) { Remove-Item $lch -Force -ErrorAction SilentlyContinue }
   }
 
+  # 防火墙放行（和 majing\firewall.py 一样的规则）：SSH 登录的管理员本来就有权限，不用那边的人确认；不是管理员的，打开工具箱时会要求确认
+  try {
+    if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+      $fw = (New-Object -ComObject HNetCfg.FwPolicy2).Rules
+      $fwExe = @{ $exePath = '码境工具箱'; (Join-Path $env:LOCALAPPDATA 'MajingToolbox\rustdesk_home\AppData\Local\rustdesk\rustdesk.exe') = '码境工具箱远程桌面' }
+      $n = 0
+      foreach ($r in @($fw | Where-Object { $_.Direction -eq 1 -and $_.ApplicationName -and $fwExe.ContainsKey($_.ApplicationName) -and ($_.Action -eq 0 -or $_.Name -eq $fwExe[$_.ApplicationName]) })) {
+        $r.Name = "majing-old-$PID-$n"; $fw.Remove($r.Name); $n++
+      }
+      foreach ($p in $fwExe.Keys) {
+        $r = New-Object -ComObject HNetCfg.FWRule
+        $r.Name = $fwExe[$p]; $r.ApplicationName = $p; $r.Protocol = 256; $r.Direction = 1; $r.Action = 1; $r.Profiles = 0x7FFFFFFF; $r.Enabled = $true
+        $fw.Add($r)
+      }
+    }
+  } catch {}
+
   # 确保重启为最新版并清理旧回环桥文件
   Stop-Toolbox
   Start-Sleep -Milliseconds 400

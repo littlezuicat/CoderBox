@@ -1540,20 +1540,38 @@ def _set_tcp_fast(sock):
             pass
 
 
-def _splice_pair(a, b, on_done=None, on_hangup=None):
+def _rd_close_frame(why):
+    """RustDesk 的“关闭连接”消息（Message.misc.close_reason）。按 IP 直连不加密，桥可以自己发一条。why 是英文原文，客户端会翻译。"""
+    s = why.encode("ascii")
+    misc = b"\x4a" + bytes([len(s)]) + s
+    msg = b"\x9a\x01" + bytes([len(misc)]) + misc
+    return bytes([len(msg) << 2]) + msg
+
+
+RD_BYE = _rd_close_frame("")                                 # 关标签时客户端最后说的一句
+RD_KICK = _rd_close_frame("Closed manually by the peer")     # 收到带 manually 的，客户端停在提示上，不再自动重连
+
+
+def _splice_pair(a, b, on_done=None, on_hangup=None, on_leave=None):
     """双向零拷贝感 TCP 转发（64KB 块 + TCP_NODELAY），任一端关闭（或 a 设了超时、到点没动静）就两头一起收尾。
     a 是原版客户端时也要正常关：给它 RST 的话它弹一个要人选的框（10054，再试 / 中继连接），不会自己重连。
-    on_hangup：b 先干净地挂断时叫一声（对方点了断开；断网是超时或报错，不算）。"""
+    on_hangup：b 先干净地挂断时叫一声（对方点了断开；断网是超时或报错，不算）。
+    on_leave：a 说完再见才挂断时叫一声（用户关了标签，或者点了重连）。"""
     ended = []
 
     def _pipe(src, dst):
+        tail = b""
         try:
             while True:
                 data = src.recv(65536)
                 if not data:
                     if src is b and not ended and on_hangup:
                         on_hangup()
+                    if src is a and on_leave and tail == RD_BYE:
+                        on_leave()
                     break
+                if src is a and on_leave:
+                    tail = (tail + data[-len(RD_BYE):])[-len(RD_BYE):]
                 dst.sendall(data)
         except OSError:
             pass
@@ -1612,6 +1630,7 @@ class RevBridge:
         self.viewer = None       # 用原版客户端看时是它的 ViewerSession：窗口开着桥就不收
         self.redial = None       # 让对方重新连回来；原版客户端掉线后自己重连，得有人给它接线
         self._redialing = False
+        self._locs = set()       # 正接着的客户端连接
 
         self.lan_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.lan_sock.bind(("0.0.0.0", 0))
@@ -1711,6 +1730,17 @@ class RevBridge:
 
     def _pair_loc(self, lsock):
         _set_tcp_fast(lsock)
+        if self.viewer is not None and self.viewer.kicked:
+            try:                                             # 这台已经断开了，窗口里还有别的主机：告诉客户端别再重连
+                lsock.sendall(RD_KICK)
+                lsock.shutdown(socket.SHUT_WR)
+                lsock.settimeout(3)
+                while lsock.recv(4096):
+                    pass
+            except OSError:
+                pass
+            lsock.close()
+            return
         rsock, t0 = None, time.time()
         while rsock is None and not self.closed and time.time() < t0 + (15.0 if self.redial else 5.0):
             try:
@@ -1747,6 +1777,7 @@ class RevBridge:
             return
         with self._lock:
             self._active += 1
+            self._locs.add(lsock)
             self._ever_used = True
             self._last_ts = time.time()
 
@@ -1759,20 +1790,43 @@ class RevBridge:
         def _done():
             with self._lock:
                 self._active = max(0, self._active - 1)
+                self._locs.discard(lsock)
                 self._last_ts = time.time()
 
+        def _left():
+            if self.viewer is not None:
+                self.viewer.leave()
+
+        if self.viewer is not None:
+            self.viewer.link()
         if self.viewer is not None:                          # 对方每秒都有心跳；一直没动静就是网断了，原版客户端自己不会发现，画面会一直定住
             rsock.settimeout(VIEWER_IDLE)
-        _splice_pair(lsock, rsock, on_done=_done, on_hangup=_hung if self.viewer is not None else None)
+        _splice_pair(lsock, rsock, on_done=_done, on_hangup=_hung if self.viewer is not None else None, on_leave=_left)
 
     def _hangup(self):
         """对方点了断开：原版客户端会自己重连，不收掉的话对方的断开等于没用。"""
         if self.closed or self.viewer.poll() is not None:
             return
-        log.info("对方断开了远控，关掉窗口：%s", self.target)
+        log.info("对方断开了远控：%s", self.target)
         self.viewer.by_peer = True
-        self.close()
         self.viewer.terminate()
+        if not self.viewer.kicked:                           # 窗口里还有别的主机时桥先留着，等客户端来重连时回绝它
+            self.close()
+
+    def watch(self, viewer):
+        """开关都跟着原版窗口里的这个标签走。"""
+        self.viewer, viewer.on_kick = viewer, self._cut
+        if self._active:                                     # 客户端比我们快，已经连上了
+            viewer.link()
+
+    def _cut(self):
+        with self._lock:
+            socks = list(self._locs)
+        for s in socks:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def _ask_redial(self):
         with self._lock:
@@ -1800,6 +1854,8 @@ class RevBridge:
                 ever = self._ever_used
             if self.viewer is not None:
                 if self.viewer.poll() is not None:
+                    if time.time() - self.viewer.kicked < 60:
+                        continue
                     self.close()
                     return
                 continue
@@ -2976,7 +3032,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     subprocess.Popen(argv, **pop_kw)
     if native:
         with _LOCK:
-            sess = _EMBED_PROCS[skey] = rdesk_viewer.ViewerSession(exe, target, label)
+            sess = _EMBED_PROCS[skey] = rdesk_viewer.ViewerSession(exe, target, label, select=lambda: subprocess.Popen([exe, "--connect", target], **pop_kw))
         if ico:
             rdesk_viewer.dress(sess, ico)
         rec = dict(target_meta or {})

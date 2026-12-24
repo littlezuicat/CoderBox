@@ -262,7 +262,9 @@ def _keep_bridge(alias, bridge, again, lan_ips, port):
                 log.info("重新接 %s 的桌面，第 %d 次没成：%s", alias, i + 1, e)
                 drop_exec(alias)                             # 断网后留下的旧连接，换一条再试
         _lan_way(alias, bridge, lan_ips, port)
-    bridge.redial, bridge.viewer = redial, s
+    bridge.redial = redial
+    if s is not None:
+        bridge.watch(s)
 
 
 def _lan_way(alias, bridge, lan_ips, port, wait=1.5):

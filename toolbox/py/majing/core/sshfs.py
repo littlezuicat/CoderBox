@@ -161,15 +161,22 @@ def fs_find_module(alias, roots, parts):
 def fs_mkdir(alias, parent, name):
     if not name or "/" in name or "\\" in name or name in (".", ".."):
         return {"ok": False, "error": "文件夹名不合法。"}
-    try:
-        with _lease(alias) as (_c, sftp):
-            sftp.mkdir(posixpath.join(parent, name))
-    except Exception as e:
-        return {"ok": False, "error": "新建失败：%s" % e}
-    return {"ok": True}
+
+    def go(sftp, _c):
+        path = posixpath.join(parent, name)
+        try:
+            sftp.mkdir(path)
+        except (FileNotFoundError, PermissionError):
+            raise
+        except IOError:                                  # 重名时服务器只回一句 Failure
+            if _remote_exists(sftp, path):
+                raise CantShow("exists", "已经有同名的文件或文件夹了。") from None
+            raise
+    return _fs_op(alias, go)
 
 
 # ------------------------------------------------------------------ 远程文件操作（重命名 / 删除 / 复制 / 移动）
+
 def _fs_op(alias, fn):
     """跑一个文件操作；连不上就把主机状态点同步成失败。fn(sftp, client) 返回要带回前端的字段。每次借用独立的 SFTP 通道（可并发）。"""
     try:

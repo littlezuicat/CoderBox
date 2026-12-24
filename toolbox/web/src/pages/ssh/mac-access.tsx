@@ -34,7 +34,7 @@ export function MacAccess({ on }: { on: boolean }) {
   if (!p || !next) return null
   const ax = p.ax_name || '辅助功能', scr = p.screen_name || '屏幕录制'
   // 系统设置打开后会盖住这句话，所以要自己点「+」的那种，点按钮之前就把步骤写出来
-  const text = next === 'accessibility' && p.ax_add ? `在「${ax}」里点「+」添加 MajingToolbox，选「绕过系统保护」`
+  const text = next === 'accessibility' && p.ax_add ? `在「${ax}」里点「+」添加 MajingToolbox，选「绕过系统保护」，别选「选取 App」`
     : step === next ? `在「${next === 'screen' ? scr : ax}」里打开 MajingToolbox`
     : `远程桌面还差${!p.accessibility ? `「${ax}」` : ''}${!p.screen ? `「${scr}」` : ''}授权`
   return (

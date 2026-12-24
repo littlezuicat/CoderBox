@@ -53,6 +53,23 @@ def desktop_dir():
     return _known_folder((0xB4BFCC3A, 0xDB2C, 0x424C, (0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41)), os.path.join(os.path.expanduser("~"), "Desktop"))
 
 
+def downloads_dir():
+    """系统的“下载”文件夹。Windows 上可能被挪到别的盘；Linux 中文系统里叫“下载”，名字写在 user-dirs.dirs 里。"""
+    home = os.path.expanduser("~")
+    d = os.path.join(home, "Downloads")
+    if sys.platform.startswith("linux"):
+        try:
+            with open(os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "user-dirs.dirs"), encoding="utf-8") as f:
+                for line in f:
+                    k, _, v = line.strip().partition("=")
+                    v = v.strip('"').replace("$HOME", home).rstrip("/")
+                    if k == "XDG_DOWNLOAD_DIR" and os.path.isabs(v) and v != home:          # 等于主目录 = 用户没设这一项
+                        d = v
+        except (OSError, UnicodeDecodeError):
+            pass
+    return _known_folder((0x374DE290, 0x123F, 0x4565, (0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7D)), d)
+
+
 def start_menu_dir():
     return _known_folder((0xA77F5D77, 0x2E2B, 0x44C3, (0xA6, 0xA2, 0xAB, 0xA6, 0x01, 0x05, 0x4A, 0x51)),
                          os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Microsoft", "Windows", "Start Menu", "Programs"))

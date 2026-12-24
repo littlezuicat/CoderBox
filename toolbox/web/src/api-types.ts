@@ -52,7 +52,7 @@ export interface Api {
   devsec_fix(kind: any): Promise<any>
   devsec_geoip(ip: any): Promise<any>
   devsec_risk(ip: any): Promise<any>
-  /** 所有输出（PPT 定图、格式转换、SSH 下载、导出密钥）默认存到这里：设置里改过就用设置的，否则是桌面。 */
+  /** 所有输出（PPT 定图、格式转换、SSH 下载、导出密钥）默认存到这里：设置里改过就用设置的，否则是系统的“下载”文件夹。 */
   download_dir(): Promise<any>
   download_dir_info(): Promise<any>
   download_dir_pick(): Promise<any>

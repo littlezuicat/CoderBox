@@ -25,31 +25,14 @@ def _reveal(path):
     return winopen.reveal(path)
 
 
-def _system_desktop():
-    """系统的“桌面”文件夹（Windows 上可能被挪到别的盘或 OneDrive 里，所以问系统要，不拼路径）。"""
-    d = installer.desktop_dir()
-    return d if d and os.path.isdir(d) else os.path.expanduser("~")
-
-
 def _system_downloads():
-    """系统的“下载”文件夹（保留备用）。"""
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            class GUID(ctypes.Structure):
-                _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort), ("d", ctypes.c_ubyte * 8)]
-            g = GUID(0x374DE290, 0x123F, 0x4565, (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7D))
-            out = ctypes.c_wchar_p()
-            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(out)) == 0:
-                path = out.value
-                ctypes.windll.ole32.CoTaskMemFree(out)
-                if path:
-                    return path
-        except Exception:
-            pass
-    return os.path.join(os.path.expanduser("~"), "Downloads")
+    """系统的“下载”文件夹，没有就建一个；建不了用主目录。"""
+    d = installer.downloads_dir()
+    try:
+        os.makedirs(d, exist_ok=True)
+        return d
+    except OSError:
+        return os.path.expanduser("~")
 
 
 def _unique_out(src, ext, used, out_dir=""):
@@ -349,7 +332,7 @@ class Api:
 
     # ------------------------------------------------------------------ 下载位置
     def download_dir(self):
-        """所有输出（PPT 定图、格式转换、SSH 下载、导出密钥）默认存到这里：设置里改过就用设置的，否则是桌面。"""
+        """所有输出（PPT 定图、格式转换、SSH 下载、导出密钥）默认存到这里：设置里改过就用设置的，否则是系统的“下载”文件夹。"""
         d = settings.get("download_dir", "") or ""
         if d:
             try:
@@ -357,7 +340,7 @@ class Api:
                 return d
             except OSError:
                 pass
-        return _system_desktop()
+        return _system_downloads()
 
     def download_dir_info(self):
         d = self.download_dir()

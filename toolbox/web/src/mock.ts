@@ -228,7 +228,7 @@ export const mock: any = {
   installer_launch: () => true, installer_exit: () => true,
   settings_set: (k: string, v: any) => { S.settings[k] = v; return true },
   pick_files: () => [],
-  pick_folder: () => 'C:\\Users\\demo\\Desktop',
+  pick_folder: () => 'C:\\Users\\demo\\Downloads',
   history_list: (kind: string) => (S.history || (S.history = [
     { id: 'a1', kind: 'ppt', name: '期末答辩.pptx', output: 'C:\\Users\\demo\\Downloads\\期末答辩_定图.pptx', ok: true, detail: '32 页 · 3840×2160', size: 48_300_000, time: 1795270000, exists: true },
     { id: 'a2', kind: 'ppt', name: '损坏的文件.pptx', output: '', ok: false, detail: '无法打开演示文稿', size: 0, time: 1795260000, exists: false },
@@ -327,9 +327,9 @@ export const mock: any = {
   },
   ssh_key_info: () => ({ exists: true, path: 'C:\\Users\\demo\\.ssh\\claude_toolbox_ed25519', fingerprint: 'SHA256:demo' }),
   ssh_key_export: () => ({ ok: true }),
-  download_dir_info: () => ({ path: S.dl || 'C:\\Users\\demo\\Desktop', custom: !!S.dl }),
+  download_dir_info: () => ({ path: S.dl || 'C:\\Users\\demo\\Downloads', custom: !!S.dl }),
   download_dir_pick: () => { S.dl = 'D:\\文件\\下载'; return { path: S.dl, custom: true } },
-  download_dir_reset: () => { S.dl = ''; return { path: 'C:\\Users\\demo\\Desktop', custom: false } },
+  download_dir_reset: () => { S.dl = ''; return { path: 'C:\\Users\\demo\\Downloads', custom: false } },
   open_path: () => true,
   ssh_auto_key: (on: boolean) => { S.autoKey = on; return true },
   // 虚拟文件系统（所有主机共用一份，浏览器里调界面用）
@@ -510,7 +510,7 @@ export const mock: any = {
   ssh_drag: async () => ({ ok: true }),
   ssh_clip_copy: async (_alias: string, items?: any[]) => ({ ok: true, count: items?.length || 0 }),
   ssh_upload: async (alias: string, paths: string[] = [], dir = '') => { const names = paths.map((p) => p.split(/[\\/]/).pop()!); ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'up', sent: k * 4e6, total: 32e6, speed: 16e6, file: names[0] || 'demo.mp4' }) } if (dir) names.forEach((n) => VFS.set(vfsNorm(dir + '/' + n), { dir: false, size: 32e6, mtime: Math.floor(Date.now() / 1000) })); emitLocal('ssh:done', { ok: true, kind: 'up', alias, count: names.length || 1, secs: 2 }) })(); return { ok: true } },
-  ssh_download: async (alias: string, _items?: any) => { ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'down', sent: k * 4e6, total: 32e6, speed: 16e6, file: 'notes.txt' }) } emitLocal('ssh:done', { ok: true, kind: 'down', alias, count: 1, secs: 2, dest: 'C:\\Users\\demo\\Desktop' }) })(); return { ok: true } },
+  ssh_download: async (alias: string, _items?: any) => { ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'down', sent: k * 4e6, total: 32e6, speed: 16e6, file: 'notes.txt' }) } emitLocal('ssh:done', { ok: true, kind: 'down', alias, count: 1, secs: 2, dest: 'C:\\Users\\demo\\Downloads' }) })(); return { ok: true } },
   share_device_id: () => ({ ok: true, id: '100200300' }),
   share_info: () => S.share || {
     on: true, port: 41873, user: 'demo', device_id: '100200300', device_code: '100200300',

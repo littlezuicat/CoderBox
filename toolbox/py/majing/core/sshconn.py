@@ -607,6 +607,7 @@ def _connect_try(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                 tr = c.get_transport()
                 linkwatch.watch(tr, "%s:%s" % (host, port))
                 if relay:
+                    _one_by_one(tr)
                     _trust_openssh_known_host(host, port, tr.get_remote_server_key())
                 if jump:
                     c.tb_jump = jump                                   # _tag / probe_all 据此不把“跳板的 IP”当成这台主机的对端 IP
@@ -728,6 +729,62 @@ def _with_path_fix(c, cmd, once):
     c.tb_bad_path = True
     log.info("这台 Windows 主机的 PATH 不完整，已自动补上系统目录")
     return r2
+
+
+class _RelayChannel(paramiko.Channel):
+    """开好之后，第一个请求（跑命令 / 开终端 / 开文件通道）有了结果，才轮到下一条。"""
+
+    def _pass_on(self):
+        gate = self.__dict__.pop("_tb_gate", None)
+        if gate is not None:
+            gate.release()
+
+    def exec_command(self, *a, **k):
+        try:
+            return super().exec_command(*a, **k)
+        finally:
+            self._pass_on()
+
+    def invoke_shell(self, *a, **k):
+        try:
+            return super().invoke_shell(*a, **k)
+        finally:
+            self._pass_on()
+
+    def invoke_subsystem(self, *a, **k):
+        try:
+            return super().invoke_subsystem(*a, **k)
+        finally:
+            self._pass_on()
+
+    def close(self):
+        self._pass_on()
+        super().close()
+
+
+class _RelayTransport(paramiko.Transport):
+    """走公网中转的连接：通道一条一条开。旧版中转在上一条命令还没转过去时，会把后面排队的通道当成没人要的关掉，
+    同时开几条大多会失败（2026-12-24 实测 36 次成功 7 次）。"""
+
+    def open_channel(self, kind, *a, **k):
+        if kind != "session":
+            return super().open_channel(kind, *a, **k)
+        got = self._tb_gate.acquire(timeout=20)              # 有人开了不用也不能一直堵着
+        try:
+            ch = super().open_channel(kind, *a, **k)
+        except BaseException:
+            if got:
+                self._tb_gate.release()
+            raise
+        ch.__class__ = _RelayChannel
+        if got:
+            ch._tb_gate = self._tb_gate
+        return ch
+
+
+def _one_by_one(t):
+    t._tb_gate = threading.Semaphore(1)
+    t.__class__ = _RelayTransport
 
 
 def _transport(c):

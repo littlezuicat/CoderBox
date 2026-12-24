@@ -113,7 +113,7 @@ def fs_list(alias, path="", deep=False):
         except (OSError, EOFError, paramiko.SSHException) as e:
             if not _link_lost(e):                                # 没权限、不存在：连接是好的；刚去连就没连上：再连一遍只会多一次失败登录
                 raise
-            _drop(alias, cli)
+            _drop(alias, cli, soft=True)
             with _lease(alias) as (cli, sftp):
                 cwd = path if path.startswith("/") else sftp.normalize(path or ".")
                 items = _listdir(sftp, cwd)
@@ -182,7 +182,7 @@ def _fs_op(alias, fn):
             except (EOFError, paramiko.SSHException, OSError) as e:            # 长连接断了：重连再试一次
                 if attempt or isinstance(e, TimeoutError) or not _link_lost(e):
                     raise
-                _drop(alias, c)
+                _drop(alias, c, soft=True)
         return {"ok": True, **(extra or {})}
     except NoSftp as e:
         return {"ok": False, "error": str(e), "nosftp": True}

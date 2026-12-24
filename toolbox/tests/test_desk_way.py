@@ -281,7 +281,8 @@ class CoreLogTest(unittest.TestCase):
             before = set(threading.enumerate())
             rdesk._watch_core("a", proc, "lan")
             for t in set(threading.enumerate()) - before:
-                t.join(3)
+                if t.ident:                                      # 别的测试留下、刚要启动的线程不管
+                    t.join(3)
             self.assertEqual(rdesk._LAST_RATE, {("a", "lan"): 8033})
             self.assertIn("a", rdesk._CORE_OFFLINE)
 

@@ -183,6 +183,32 @@ def _pipe(src_recv, dst_send, on_eof=None):
                 pass
 
 
+class Transport(paramiko.Transport):
+    """先把“命令已接受”发出去，再开始干活。命令太快的话，结果和关通道会抢在前面到，对方就报 Channel closed（2026-12-24 抓到）。"""
+
+    def after_reply(self, fn):
+        """只在处理请求的回调里用：等这个请求的答复发出去后，另起线程跑 fn。"""
+        todo = [fn]
+
+        def go():
+            try:
+                f = todo.pop()
+            except IndexError:
+                return
+            threading.Thread(target=f, daemon=True).start()
+        self._tb_next = go
+        t = threading.Timer(0.5, go)                         # 对方没要答复的话，不会有“发出去”这一步
+        t.daemon = True
+        t.start()
+
+    def _send_user_message(self, data):
+        super()._send_user_message(data)
+        if threading.current_thread() is self:
+            go = self.__dict__.pop("_tb_next", None)
+            if go:
+                go()
+
+
 class Session:
     """一个访客 session 通道 ↔ 设备上对应的 session 通道。"""
 
@@ -202,6 +228,9 @@ class Session:
         """how: 对上游通道做的启动动作（invoke_shell / exec_command / invoke_subsystem），然后开始双向搬运。"""
         how(self.up)
         self.started = True
+        self.chan.get_transport().after_reply(self._carry)
+
+    def _carry(self):
         up, chan = self.up, self.chan
         threading.Thread(target=_pipe, args=(chan.recv, up.sendall, lambda: up.shutdown_write()), daemon=True).start()
         err = threading.Thread(target=_pipe, args=(up.recv_stderr, chan.sendall_stderr), daemon=True)
@@ -573,7 +602,7 @@ class Iface(paramiko.ServerInterface):
     def _sess(self, channel):
         s = self.sessions.get(channel.get_id())
         if s is None:
-            s = self.sessions[channel.get_id()] = Session(channel, self.up_tr)
+            s = self.sessions.setdefault(channel.get_id(), Session(channel, self.up_tr))      # 两个线程会同时来，用同一份
         return s
 
     def check_channel_pty_request(self, channel, term, width, height, pixelwidth, pixelheight, modes):
@@ -661,7 +690,9 @@ def _direct_loop(iface, t):
             continue
         dest = iface.direct.pop(chan.get_id(), None)
         if dest is None:
-            continue                                    # session 通道在 check_channel_*_request 里自己处理
+            iface._sess(chan)                           # paramiko 只弱引用通道：这里不留着，排队等处理的会被回收关掉（同时开几条就大多失败）
+            del chan
+            continue                                    # 之后在 check_channel_*_request 里处理
 
         def run(chan=chan, dest=dest):
             try:
@@ -675,7 +706,7 @@ def _direct_loop(iface, t):
 
 
 def serve(cl, addr, hostkey):
-    t = paramiko.Transport(cl)
+    t = Transport(cl)
     t.add_server_key(hostkey)
     t.set_keepalive(20)
     iface = Iface(addr)

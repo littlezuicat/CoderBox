@@ -121,7 +121,7 @@ class Monitor:
                 return self._no_gpu(alias)
         except Exception as e:                               # noqa: BLE001
             log.warning("采样 %s 失败：%s", alias, e)
-            sshhosts.drop_exec(alias)
+            sshhosts.drop_exec(alias, soft=True)
             with self._lock:
                 self.samples[alias] = {"t": int(time.time()), "state": "error", "error": str(e)[:200], "gpus": []}
             self.emit("gpu:sample", {"alias": alias, "sample": self.samples[alias]})

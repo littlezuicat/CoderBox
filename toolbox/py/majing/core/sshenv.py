@@ -133,7 +133,7 @@ def env_info(alias):
     try:
         r, err = steady(alias, lambda: _probe(alias))
     except Exception as e:                                        # noqa: BLE001
-        drop_exec(alias)
+        drop_exec(alias, soft=True)
         return {"ok": False, "error": err_text(e, "没读到环境信息")}
     if not r:
         return {"ok": False, "error": (err or "没读到环境信息").strip()[:200]}

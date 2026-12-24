@@ -214,5 +214,5 @@ def sysinfo(alias):
                 "mem": {"total": _num_or(mem_t), "used": _num_or(mem_u)},
                 "disks": disks, "cloudPath": cloud}
     except Exception as e:                                # noqa: BLE001
-        drop_exec(alias)
+        drop_exec(alias, soft=True)
         return {"ok": False, "error": err_text(e, "没读到系统信息")}

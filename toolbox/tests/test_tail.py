@@ -14,7 +14,7 @@ class TailTest(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.dir.cleanup)
         r = Remote(self.dir.name)
-        for name, val in (("_lease", r.lease), ("_drop", lambda *a: None), ("_put_status", lambda *a: None)):
+        for name, val in (("_lease", r.lease), ("_drop", lambda *a, **k: None), ("_put_status", lambda *a: None)):
             p = mock.patch.object(sshhosts, name, val)
             p.start()
             self.addCleanup(p.stop)

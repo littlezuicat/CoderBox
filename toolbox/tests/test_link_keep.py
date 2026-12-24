@@ -56,9 +56,12 @@ class LinkKeepTest(unittest.TestCase):
 
     def test_lost_link_reconnects(self):
         for e in (EOFError(), paramiko.SSHException("Server connection dropped: "), OSError("Socket is closed"), ConnectionResetError(10054, "reset")):
-            old = sshpool._POOL["h"][0]
-            self.assertTrue(self.ls(e)["ok"], repr(e))
-            self.assertTrue(old.closed)
+            old, put = sshpool._POOL["h"][0], []
+            with mock.patch.object(sshpool, "_retire", lambda c, _s=None: put.append(c)):
+                self.assertTrue(self.ls(e)["ok"], repr(e))
+            self.assertIsNot(sshpool._POOL["h"][0], old, "要换一条新连接再试")
+            self.assertEqual(put, [old], "连接本身还活着：等别的操作做完再关，不能当场掐断")
+            self.assertFalse(old.closed)
 
     def test_retire_waits_for_work(self):
         """换下来的旧连接：还有通道在用就不能关，常开的 SFTP 通道（哪怕已经被回收）不能抵掉它。"""

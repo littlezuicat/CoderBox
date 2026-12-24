@@ -335,7 +335,7 @@ def list_runs(alias, root="", known=()):
     try:
         return sshhosts.steady(alias, go)
     except Exception as e:                                        # noqa: BLE001
-        sshhosts.drop_exec(alias)
+        sshhosts.drop_exec(alias, soft=True)
         return {"ok": False, "error": sshhosts.err_text(e, "没读到训练记录")}
 
 
@@ -452,5 +452,5 @@ def read_run(alias, path, rev="", view=None, budget=2.0):
     except FileNotFoundError as e:
         return {"ok": False, "error": str(e) if str(e).startswith("这条") else "这条训练记录已经不在了"}
     except Exception as e:                                        # noqa: BLE001
-        sshhosts.drop_exec(alias)
+        sshhosts.drop_exec(alias, soft=True)
         return {"ok": False, "error": sshhosts.err_text(e, "读取失败")}

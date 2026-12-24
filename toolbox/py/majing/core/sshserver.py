@@ -576,7 +576,7 @@ class _Iface(paramiko.ServerInterface):
 
     def check_channel_exec_request(self, channel, command):
         self.srv._tag(self.sid, "命令")
-        threading.Thread(target=self.srv._exec, args=(channel, command.decode("utf-8", "replace"), self.sid), daemon=True).start()
+        channel.get_transport().after_reply(lambda: self.srv._exec(channel, command.decode("utf-8", "replace"), self.sid))
         return True
 
     def check_channel_env_request(self, channel, name, value):
@@ -585,6 +585,32 @@ class _Iface(paramiko.ServerInterface):
     def check_channel_subsystem_request(self, channel, name):
         self.srv._tag(self.sid, "SFTP" if name == "sftp" else name)
         return super().check_channel_subsystem_request(channel, name)
+
+
+class _Transport(paramiko.Transport):
+    """先把“命令已接受”发出去，再开始干活。命令太快的话，结果和关通道会抢在前面到，对方就报 Channel closed（2026-12-24 抓到）。"""
+
+    def after_reply(self, fn):
+        """只在处理请求的回调里用：等这个请求的答复发出去后，另起线程跑 fn。"""
+        todo = [fn]
+
+        def go():
+            try:
+                f = todo.pop()
+            except IndexError:
+                return
+            threading.Thread(target=f, daemon=True).start()
+        self._tb_next = go
+        t = threading.Timer(0.5, go)                         # 对方没要答复的话，不会有“发出去”这一步
+        t.daemon = True
+        t.start()
+
+    def _send_user_message(self, data):
+        super()._send_user_message(data)
+        if threading.current_thread() is self:
+            go = self.__dict__.pop("_tb_next", None)
+            if go:
+                go()
 
 
 class ShareServer:
@@ -989,7 +1015,7 @@ class ShareServer:
         with self._lock:
             self._sid += 1
             sid = self._sid
-        t = paramiko.Transport(cl)
+        t = _Transport(cl)
         try:
             t.add_server_key(self._hostkey)
             t.set_subsystem_handler("sftp", paramiko.SFTPServer, _SFTP)

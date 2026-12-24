@@ -324,6 +324,73 @@ class Live(Dial):
         self.refused()
         self.refused(pw=pw)
 
+    def restart(self, keep):
+        self.srv.stop(keep=keep)
+        self.srv = sshserver.ShareServer()
+        self.srv.on_ask = self.asked.append
+        self.assertTrue(self.srv.start()["ok"])
+        self.addCleanup(self.srv.stop)
+
+    def test_update_restart_keeps_the_rest_of_the_hour(self):
+        old = self.srv.open_share()["temp_pw"]
+        self.enter()
+        self.enter(TWO)
+        self.srv._approved[GUEST]["desk"] = True
+        end = self.srv._approved[GUEST]["until"] = time.time() + 600
+        self.srv._approved[TWO]["until"] = time.time() - 0.01            # 重启那一下正好到点
+        with mock.patch.object(self.srv, "_sweep"):
+            self.srv.stop(keep=True)
+        with open(sshserver._resume_path(), encoding="utf-8") as f:
+            saved = f.read()
+        self.assertNotIn(old, saved)
+        self.restart(False)
+        self.assertFalse(os.path.exists(sshserver._resume_path()))
+        i = self.srv.info()
+        self.assertTrue(i["sharing"])
+        self.assertRegex(i["temp_pw"], r"^\d{6}$")
+        self.assertEqual((self.srv._approved[GUEST]["until"], self.srv._approved[GUEST]["desk"]), (end, False))
+        t = self.dial()
+        self.refused(TWO)
+        with open(AK, "w") as f:
+            f.write("ssh-ed25519 AAAASNEAKY x\n")
+        self.hour_is_up()
+        self.assertTrue(self.until(lambda: not t.is_active()))
+        self.assertTrue(self.until(lambda: not os.path.exists(AK)))       # 重启后写进来的公钥，到点也一起删
+        self.refused()
+
+    def test_other_restarts_do_not_keep_it(self):
+        self.srv.open_share()
+        self.enter()
+        self.restart(False)                                    # 自己退出
+        self.assertFalse(self.srv.info()["sharing"])
+        self.refused()
+        self.restart(True)                                     # 更新时没在共享
+        self.assertFalse(self.srv.info()["sharing"])
+        self.srv.open_share()
+        self.enter()
+        self.srv.stop(keep=True)
+        with mock.patch.object(sshserver, "RESUME_SECS", -1):  # 隔太久才打开
+            self.restart(False)
+        self.assertFalse(self.srv.info()["sharing"])
+        self.assertFalse(os.path.exists(sshserver._resume_path()))
+        self.refused()
+
+    def test_restart_does_not_unlock_guessing(self):
+        self.srv.open_share()
+        for n in range(20):
+            self.guess("k:%d" % n, False)
+        self.restart(True)
+        i = self.srv.info()
+        self.assertEqual((i["sharing"], i["temp_pw"], i["pw_locked"]), (True, "", True))
+
+    def test_broken_resume_file(self):
+        for x in ("", "[]", '{"t": 1}', json.dumps({"t": time.time()}), json.dumps({"t": time.time(), "bad": {}, "bad_all": 0, "temps": [{"uid": "k:1"}]})):
+            self.srv.stop()
+            with open(sshserver._resume_path(), "w", encoding="utf-8") as f:
+                f.write(x)
+            self.restart(False)
+            self.assertEqual((self.srv.info()["sharing"], self.srv.info()["approved"]), (False, []))
+
     def test_reconnect_within_the_hour(self):
         pw = self.srv.open_share()["temp_pw"]
         self.dial(pw=pw).close()

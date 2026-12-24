@@ -44,6 +44,8 @@ AGENT_VERSION = "1.1.2"
 DIRECT_PORT = 21118
 RELAY_PORT = 21117
 REND_PORT = 21116
+FIRST_WORD = 5.0        # 接到对方桌面后，这么多秒没开口就换一条
+SETTLED = 4.0           # 接上不到这么多秒就断的，不当成对方点了断开
 VIEWER_IDLE = 10.0      # 原版客户端看着时，对方这么多秒没动静就断开让它重连
 
 
@@ -1709,28 +1711,30 @@ class RevBridge:
 
     def _pair_loc(self, lsock):
         _set_tcp_fast(lsock)
-        rsock = None
-        try:
-            rsock = self._ready.get_nowait()
-        except queue.Empty:
-            pass
-        deadline = time.time() + (15.0 if self.redial else 5.0)
-        while rsock is None and not self.closed and time.time() < deadline:
+        rsock, t0 = None, time.time()
+        while rsock is None and not self.closed and time.time() < t0 + (15.0 if self.redial else 5.0):
             try:
-                rsock = self._ready.get_nowait()
-                break
+                cand, go = self._ready.get_nowait(), b""
             except queue.Empty:
-                pass
+                try:
+                    cand, go = self._standby.get(timeout=0.3), b"\x01"
+                except queue.Empty:
+                    self._ask_redial()
+                    continue
             try:
-                cand = self._standby.get(timeout=0.3)
-            except queue.Empty:
-                self._ask_redial()
-                continue
-            try:
-                cand.sendall(b"\x01")
+                # 连上后总是被控端先说话。一句没说就断的是它的 RustDesk 正在重启（Linux 上每次远控结束都会重启一遍），换一条再等等，
+                # 别把空连接交给客户端：那边会当成对方断开了
+                cand.settimeout(FIRST_WORD)
+                if go:
+                    cand.sendall(go)
+                first = cand.recv(65536)
+                if not first:
+                    raise ConnectionError("对方马上断开了")
+                cand.settimeout(None)
+                lsock.sendall(first)
                 rsock = cand
-                break
-            except OSError:
+            except OSError as e:
+                log.info("内网桥 %s 换一条连接：%s", self.target, e)
                 try:
                     cand.close()
                 except OSError:
@@ -1746,6 +1750,12 @@ class RevBridge:
             self._ever_used = True
             self._last_ts = time.time()
 
+        t_on = time.time()
+
+        def _hung():
+            if time.time() - t_on > SETTLED:                       # 刚接上就断的不是人点的：让客户端自己重连
+                self._hangup()
+
         def _done():
             with self._lock:
                 self._active = max(0, self._active - 1)
@@ -1753,7 +1763,7 @@ class RevBridge:
 
         if self.viewer is not None:                          # 对方每秒都有心跳；一直没动静就是网断了，原版客户端自己不会发现，画面会一直定住
             rsock.settimeout(VIEWER_IDLE)
-        _splice_pair(lsock, rsock, on_done=_done, on_hangup=self._hangup if self.viewer is not None else None)
+        _splice_pair(lsock, rsock, on_done=_done, on_hangup=_hung if self.viewer is not None else None)
 
     def _hangup(self):
         """对方点了断开：原版客户端会自己重连，不收掉的话对方的断开等于没用。"""

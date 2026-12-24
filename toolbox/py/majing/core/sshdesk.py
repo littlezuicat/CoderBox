@@ -16,10 +16,10 @@ import sys
 import threading
 import time
 
-from majing.core import account
+from majing.core import account, linkwatch
 from majing.core.sshconf import _LOCK, list_hosts
 from majing.core.sshconn import _run, _run_stdin, _win_cmd, detect_os
-from majing.core.sshpool import _EXEC, _POOL, _drop, drop_exec, exec_client
+from majing.core.sshpool import _EXEC, _POOL, _drop, _link_lost, drop_exec, err_text, exec_client
 
 log = logging.getLogger("majing.rdesk")
 
@@ -31,7 +31,7 @@ REV_IDLE = 12
 _REV_TAG = "mjrd-" + secrets.token_hex(8)
 
 _LINUX_REV_PY = (
-    "import os,signal,socket,sys,threading\n"
+    "import os,signal,socket,sys,threading,time\n"
     "ips=sys.argv[1].split(',');port=int(sys.argv[2]);tok=sys.argv[3].encode();dp=int(sys.argv[4]);idle=float(sys.argv[5]);tag=sys.argv[6]\n"
     "for p in (os.listdir('/proc') if os.path.isdir('/proc') else []):\n"
     " try:\n"
@@ -69,7 +69,12 @@ _LINUX_REV_PY = (
     "  cur.settimeout(95.0);g=cur.recv(1)\n"
     "  if g!=b'\\x01': cur.close();break\n"
     "  cur.settimeout(idle);rs=cur;cur=None\n"
-    "  ls=socket.create_connection(('127.0.0.1',dp),3.0);ls.settimeout(None);tf(ls);sp(rs,ls)\n"
+    "  for i in range(16):\n"
+    "   try: ls=socket.create_connection(('127.0.0.1',dp),3.0);break\n"
+    "   except ConnectionRefusedError:\n"                          # 正在重启，端口还没开
+    "    if i==15: raise\n"
+    "    time.sleep(.25)\n"
+    "  ls.settimeout(None);tf(ls);sp(rs,ls)\n"
     "  cur=socket.create_connection((hit,port),1.5);tf(cur);cur.sendall(tok)\n"
     " except:\n"
     "  try: cur.close()\n"
@@ -247,8 +252,6 @@ def _keep_bridge(alias, bridge, again, lan_ips, port):
     """画面开在原版窗口里：它掉线会自己重连，这时让对方也重新连回来（对方那头的备用连接只留一分半）。"""
     from majing.core import rdesk
     s = rdesk.viewer_session(alias)
-    if s is None:
-        return
 
     def redial():
         for i in range(2):
@@ -279,6 +282,20 @@ def _lan_way(alias, bridge, lan_ips, port, wait=1.5):
         if bridge.wait_ready(0.05):
             return True
     return bridge.wait_ready(0)
+
+
+# 每台 Linux 主机这次运行里一直用同一个随机密码：它的 RustDesk 每次远控结束都重启，新下发的密码还没落盘就会被旧的盖掉，
+# 每次都换的话，关了马上再开会报“密码错误”
+_LINUX_PW = {}
+
+
+def _linux_set_pw(pw):
+    """下发会话密码的命令。RustDesk 正在重启时设不进去，但退出码照样是 0，只能看它有没有说 Done。"""
+    return (
+        "PWOK=0; S=''; [ \"$(id -u)\" = 0 ] || ! sudo -n true 2>/dev/null || S='sudo -n'; "
+        "for i in 1 2 3 4 5; do O=$($S rustdesk --password %s 2>&1); "
+        "case \"$O\" in *Done*) PWOK=1; break;; *rivilege*) break;; esac; sleep 0.4; done; "
+    ) % pw
 
 
 _ID_FIX = {}             # alias -> (对方报的旧 ID, 实际在用的 ID)
@@ -879,7 +896,7 @@ if ($ready) { Write-Output 'AGENT_OK' } else { Write-Output 'AGENT_TIMEOUT' }
     return {"ok": True}
 
 
-def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_wake=True, reconnect=False):
+def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_wake=True, reconnect=False, _again=True):
     """通过已连接/已授权的 SSH 主机一键拉起内置远程桌面：
     · 自动尝试双向内网直连（含跨路由器反向内网桥，60+ Mbps / 2-3ms，0 消耗 jing 带宽），不通时无缝回退公网 P2P / jing 中转。
     · 若对端是运行码境工具箱共享通道的电脑：直接触发 __MAJING_RDESK_PREP__ 拿到隔离 ID + 临时会话密码 + 内网/公网 IP，零二次密码直连。
@@ -966,9 +983,8 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     if _cur_c is not None:
                         try:
                             _tr = _cur_c.get_transport()
-                            if not _tr or not _tr.is_active():
+                            if not linkwatch.alive(_tr):     # 要等到回音才算；只管发的话，开着代理时死连接也发得出去
                                 raise EOFError("ssh transport inactive")
-                            _tr.send_ignore()
                         except Exception:                    # noqa: BLE001
                             drop_exec(alias)
                             _drop(alias)
@@ -1335,7 +1351,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
             return {"ok": False, "error": "本机未找到内置远程桌面组件"}
         _prog(35, "正在检测 %s 的图形桌面并建立连接…" % alias)
         srv_ip = rdesk.resolve_server_ip()
-        sess_pw = secrets.token_urlsafe(14).replace("-", "a").replace("_", "b")
+        sess_pw = _LINUX_PW.setdefault(alias, secrets.token_urlsafe(14).replace("-", "a").replace("_", "b"))
         rev_snippet = ""
         if bridge and my_lan_ips:
             py_b64 = base64.b64encode(_LINUX_REV_PY.encode("utf-8")).decode("ascii")
@@ -1355,13 +1371,10 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
             "done; "
             "[ -z \"$RDID\" ] && RDID=$(rustdesk --get-id 2>/dev/null | tr -dc '0-9'); "
             "LANS=$(hostname -I 2>/dev/null || true); "
-            "PWOK=0; "
-            "if [ \"$(id -u)\" = \"0\" ]; then rustdesk --password %s >/dev/null 2>&1 && PWOK=1; "
-            "elif sudo -n rustdesk --password %s >/dev/null 2>&1; then PWOK=1; "
-            "elif rustdesk --password %s >/dev/null 2>&1; then PWOK=1; fi; "
+            "%s"
             "PUB=$(curl -fsS --max-time 0.7 http://%s:%d/myip 2>/dev/null || true); "
             "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\""
-        ) % (rev_snippet, sess_pw, sess_pw, sess_pw, srv_ip, rdesk.RELAY_PORT)
+        ) % (rev_snippet, _linux_set_pw(sess_pw), srv_ip, rdesk.RELAY_PORT)
         _c2, out2, _e2 = _run(c, probe_cmd, timeout=14)
         s2 = (out2 or "").strip()
         if "NO_DESKTOP" in s2:
@@ -1400,7 +1413,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
-                    _keep_bridge(alias, bridge, lambda c2: _run(c2, rev_snippet, timeout=5), lan_ips, rdesk.DIRECT_PORT)
+                    _keep_bridge(alias, bridge, lambda c2: _run(c2, _linux_set_pw(sess_pw) + rev_snippet, timeout=10), lan_ips, rdesk.DIRECT_PORT)
                 if not r.get("ok"):
                     return r
                 _prog(100, "远程桌面已启动")
@@ -1410,7 +1423,10 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
         drop_exec(alias)
         _drop(alias)
         _WIN_AGENT_CACHE.pop(alias, None)
-        return {"ok": False, "error": "连接主机“%s”失败：%s" % (alias, e)}
+        if _again and _link_lost(e):                         # 开到一半 SSH 断了：换一条连接从头再来，只一次
+            log.info("打开 %s 的远程桌面时连接断了（%r），重来一次", alias, e)
+            return open_remote_desktop(alias, force_relay, on_progress, _allow_auto_wake, reconnect, False)
+        return {"ok": False, "error": "连接主机“%s”失败：%s" % (alias, err_text(e))}
     finally:
         if bridge is not None and not used_bridge:
             bridge.close()

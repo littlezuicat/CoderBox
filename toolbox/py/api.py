@@ -2464,8 +2464,8 @@ class Api:
         return True
 
     def ssh_delete_batch(self, aliases):
-        """批量删除多台主机。"""
-        done = []
+        """批量删除多台主机。没删掉的放在 failed 里，error 是第一个原因。"""
+        done, failed, err = [], [], ""
         for al in (aliases or []):
             s = str(al or "").strip()
             if not s:
@@ -2473,9 +2473,11 @@ class Api:
             try:
                 self.ssh_delete(s)
                 done.append(s)
-            except Exception:                                # noqa: BLE001
-                pass
-        return {"ok": True, "deleted": done}
+            except Exception as e:                           # noqa: BLE001
+                logging.getLogger("majing.api").exception("删除主机 %s 失败", s)
+                failed.append(s)
+                err = err or ("ssh 配置文件正被别的程序占用" if isinstance(e, PermissionError) else str(e))
+        return {"ok": not failed, "deleted": done, "failed": failed, "error": err}
 
     def ssh_set_remark(self, alias, remark=""):
         """设置或清空主机的显示备注。"""

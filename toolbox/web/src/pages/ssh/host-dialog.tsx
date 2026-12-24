@@ -99,7 +99,8 @@ export function HostDialog({ open, host, disconnected = false, startWay = 'devic
   const [f, setF] = useState({ alias: '', host: '', port: '22', user: '', password: '', identity: '' })
   const [jump, setJump] = useState('')                       // 跳板主机的别名（空 = 直连）
   const jumpOpts = hosts.filter((h) => h.alias !== host?.alias)
-  const jumpValid = !jump || jumpOpts.some((h) => h.alias === jump)       // ssh config 里手写的 ProxyJump 不是别名时（如 user@host:port），不在这里改它
+  const known = (a: string) => !a || jumpOpts.some((h) => h.alias === a)
+  const rawJump = known(host?.jump || '') ? '' : host!.jump!              // ssh config 里写的跳板不在列表里（那台删了，或手写的 user@host:port）：多给一个选项，不选别的就原样留着
   const [adv, setAdv] = useState(false)
   const [show, setShow] = useState(false)
   const [savedPw, setSavedPw] = useState('')                 // 已保存的密码（明文保存，打开编辑框时读出来，点小眼睛能看到）
@@ -167,7 +168,7 @@ export function HostDialog({ open, host, disconnected = false, startWay = 'devic
       addrs: [{ host: f.host.trim(), port: Number(f.port) || 22 }],
       old_alias: host?.alias,
       clear_password: !!savedPw && !f.password,
-      ...(jumpValid ? { jump } : { jump: host?.jump || '', keep_jump: true }),
+      jump, ...(rawJump && jump === rawJump && { keep_jump: true }),
     }
   }
 
@@ -284,10 +285,11 @@ export function HostDialog({ open, host, disconnected = false, startWay = 'devic
                   </Box>
                 </Box>
                 <Box sx={{ display: 'flex', alignItems: 'flex-start', mb: 1.2 }}>
-                  <TextField {...field} sx={{ ...field.sx, mb: 0 }} select label="跳板主机（可选）" value={jumpValid ? jump : '__raw'} disabled={!jumpValid}
-                    onChange={(e) => { setJump(e.target.value); setRes(null) }}
-                    helperText={jumpValid ? undefined : `ssh config 里写的是“${host?.jump}”，在配置文件里改。`}>
-                    {jumpValid ? [<MenuItem key="" value="">不用，直接连</MenuItem>, ...jumpOpts.map((h) => <MenuItem key={h.alias} value={h.alias}>{h.alias}</MenuItem>)] : [<MenuItem key="__raw" value="__raw">{host?.jump}</MenuItem>]}
+                  <TextField {...field} sx={{ ...field.sx, mb: 0 }} select label="跳板主机（可选）" value={jump}
+                    onChange={(e) => { setJump(e.target.value); setRes(null) }}>
+                    <MenuItem value="">不用，直接连</MenuItem>
+                    {!!rawJump && <MenuItem value={rawJump}>{rawJump}（不在列表里）</MenuItem>}
+                    {jumpOpts.map((h) => <MenuItem key={h.alias} value={h.alias}>{h.alias}</MenuItem>)}
                   </TextField>
                   <Box sx={{ height: 40, display: 'flex', alignItems: 'center', flexShrink: 0, ml: 0.3 }}>
                     <InfoTip text="无法直连目标主机时，先经这台主机转发连接。" />

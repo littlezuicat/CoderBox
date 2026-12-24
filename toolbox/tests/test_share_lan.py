@@ -144,6 +144,25 @@ class LanDirectTest(unittest.TestCase):
         sharelan.remember(self.id, "127.0.0.1", old_port if old_port != new_port else 9)
         self.assertEqual(self.ping(), ("key", "hi"))
 
+    def test_keeps_answering_after_asker_left(self):
+        """问的人没等回话就关了（每次找到就关，补发的那次总会撞上）：以后还得应答。"""
+        port = free_udp_port()
+        with mock.patch.object(sharelan, "DISCOVER_PORT", port):
+            srv = sharelan.LanShareServer()
+            self.assertTrue(srv.start("123456789", lambda c, ip: c.close()))
+            self.addCleanup(srv.stop)
+            pkt = sharelan.MAGIC_REQ + json.dumps({"c": "123456789", "n": "x"}).encode()
+            for _ in range(5):
+                u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                u.sendto(pkt, ("127.0.0.1", port))
+                u.close()
+            time.sleep(0.5)
+            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.addCleanup(u.close)
+            u.settimeout(2)
+            u.sendto(pkt, ("127.0.0.1", port))
+            self.assertTrue(u.recv(256).startswith(sharelan.MAGIC_RSP))
+
     def test_wrong_id_gets_no_reply_and_spoofed_hostkey_is_rejected(self):
         """查别的设备 ID 不会收到回复；局域网内冒充设备 ID 但主机密钥不对会被拒绝。"""
         self.assertEqual(sharelan.discover("999999999", timeout=0.25), [])

@@ -233,7 +233,7 @@ export default function App() {
   const notes = String(updatePrompt?.notes || '修复已知问题。').split(/[；\n]/).map((x) => x.trim()).filter(Boolean)
   const updMorph = useMorph(`${updBusy}${updErr}${updatePrompt?.version}`)
   const updateDialog = (
-    <AskDialog open={!!updatePrompt} paperRef={updMorph} width={400} center onClose={() => { if (!updBusy) setUpdatePrompt(null) }}
+    <AskDialog open={!!updatePrompt} className="lg-clear-dialog" paperRef={updMorph} width={400} center onClose={() => { if (!updBusy) setUpdatePrompt(null) }}
       top={<Box sx={({ palette }) => ({ width: 60, height: 60, borderRadius: '50%', mx: 'auto', mb: 1.6, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(palette.primary.main, 0.12) })}><SystemUpdateAltRounded sx={{ fontSize: 28 }} /></Box>}
       title={`新版本 v${updatePrompt?.version}`}
       text={[updatePrompt?.current && `现在是 v${updatePrompt.current}`, updatePrompt && updatePrompt.size > 0 && `下载 ${fmtUpdSize(updatePrompt.size)}`].filter(Boolean).join(' · ')}
@@ -259,7 +259,7 @@ export default function App() {
       {updatePrompt && !updatePrompt.can_install && <Typography sx={{ fontSize: 12.5, color: 'warning.main', textAlign: 'center', mt: 1.2 }}>源码版不能自动更新</Typography>}
     </AskDialog>
   )
-  const releaseDialog = <AskDialog open={!!macRelease} onClose={() => setMacRelease(null)} width={380} title={macRelease?.text}
+  const releaseDialog = <AskDialog open={!!macRelease} className="lg-clear-dialog" onClose={() => setMacRelease(null)} width={380} title={macRelease?.text}
     text={platform.startsWith('linux') ? '下载最新的 .deb 或 .AppImage 安装。' : '下载后替换「应用程序」里的工具箱。'}
     ok="打开下载页" onOk={() => { if (macRelease) void api.open_url(macRelease.url); setMacRelease(null) }} />
 
@@ -476,30 +476,29 @@ export default function App() {
           {/* 有新版本或正在更新时才出现；平时版本号和检查更新在头像菜单里 */}
           {(upd.state === 'available' || upd.state === 'download') && upd.version ? (
             <Box
+              className={macGlass ? 'lg-pill-group lg-upd-pill' : undefined}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={openUpdate}
               title={`当前 v${version} · 点击查看并更新到 v${upd.version}`}
               sx={({ palette }) => ({
                 position: 'relative', zIndex: 1,
-                display: 'flex', alignItems: 'center', gap: 0.55, px: macGlass ? 1.6 : 1, height: macGlass ? 38 : 25, borderRadius: 999,
+                display: 'flex', alignItems: 'center', gap: 0.55, px: 1, height: macGlass ? 38 : 25, borderRadius: 999,
                 cursor: 'pointer', flexShrink: 0, mr: showWinBtns ? 1.2 : macGlass ? 0 : 0.6, fontSize: macGlass ? 12.5 : 12, fontWeight: 600,
-                color: macGlass ? '#fff' : palette.primary.main,
-                background: macGlass ? 'var(--lg-prominent-bg)' : alpha(palette.primary.main, mode === 'dark' ? 0.18 : 0.1),
-                boxShadow: macGlass ? 'var(--lg-prominent-shadow)' : undefined,
-                '&:hover': macGlass ? { background: 'var(--lg-prominent-hover)' } : { bgcolor: alpha(palette.primary.main, mode === 'dark' ? 0.28 : 0.16) },
+                color: palette.primary.main,
+                ...(macGlass ? {} : { background: alpha(palette.primary.main, mode === 'dark' ? 0.18 : 0.1), '&:hover': { bgcolor: alpha(palette.primary.main, mode === 'dark' ? 0.28 : 0.16) } }),
                 ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
               })}
             >
-              <span>新版 v{upd.version}</span>
+              <span>新版本 v{upd.version}</span>
             </Box>
           ) : upd.state === 'busy' ? (
             <Box
-              className={macGlass ? 'lg-pill-group' : undefined}
+              className={macGlass ? 'lg-pill-group lg-upd-pill' : undefined}
               onMouseDown={(e) => e.stopPropagation()}
               title={upd.text}
               sx={{
                 position: 'relative', zIndex: 1,
-                display: 'flex', alignItems: 'center', gap: 0.6, px: macGlass ? 1.5 : 1, height: macGlass ? 38 : 25, borderRadius: 999,
+                display: 'flex', alignItems: 'center', gap: 0.6, px: 1, height: macGlass ? 38 : 25, borderRadius: 999,
                 color: 'primary.main', bgcolor: macGlass ? undefined : 'action.hover', fontSize: macGlass ? 12.5 : 12, fontWeight: 600, flexShrink: 0,
                 mr: showWinBtns ? 1.2 : macGlass ? 0 : 0.6,
                 ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),

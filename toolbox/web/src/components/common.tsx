@@ -1,7 +1,7 @@
 // 通用小件：拖放高亮、分段选择、设置行。样式沿用 Clash Verge 的 MUI 主题。
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import InfoRounded from '@mui/icons-material/InfoRounded'
-import { Alert, Box, Button, ButtonBase, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Snackbar, Tooltip, Typography, type DialogProps } from '@mui/material'
+import { Alert, alpha, Box, Button, ButtonBase, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Snackbar, Tooltip, Typography, type DialogProps } from '@mui/material'
 import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
 
 import { Glide } from './glide'
@@ -61,6 +61,38 @@ export function AskDialog({ open, onClose, title, text, top, center, children, w
       <Box sx={{ display: 'grid', gridAutoFlow: 'column', gridAutoColumns: '1fr', gap: 1.2, mt: 2.2 }}>
         {cancel && <Button variant="outlined" color="inherit" disabled={cancelDisabled} onClick={close} sx={{ ...rounded, py: 0.8 }}>{cancel}</Button>}
         <Button variant="contained" color={okColor} disabled={okDisabled} onClick={onOk} sx={{ ...rounded, py: 0.8 }}>{ok}</Button>
+      </Box>
+    </Dialog>
+  )
+}
+
+/** 二选一的确认窗：每个选项是一张卡，下面一行写选了会怎样。第一个是默认的，蓝底，回车就是它（用户定的：两个别同一个颜色）。右上角的叉 = 先不动。 */
+export function PickDialog({ open, onClose, title, text, busy, picks }: {
+  open: boolean; onClose: () => void; title: string; text?: string; busy?: boolean; picks: { title: string; sub: string; danger?: boolean; onClick: () => void }[]
+}) {
+  const titleId = useId()
+  const kept = useRef({ title, text, picks })
+  if (open) kept.current = { title, text, picks }
+  const c = kept.current
+  return (
+    <Dialog open={open} onClose={onClose} aria-labelledby={titleId} PaperProps={{ sx: { borderRadius: 3, width: 360, maxWidth: 'calc(100vw - 64px)', boxSizing: 'border-box', px: 2.5, pt: 2.2, pb: 2.4, m: 2 } }}>
+      <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+        <Typography id={titleId} component="div" sx={{ flex: 1, minWidth: 0, fontSize: 17, fontWeight: 700, lineHeight: '30px' }}>{c.title}</Typography>
+        <DialogClose onClick={onClose} disabled={busy} />
+      </Box>
+      {c.text && <Typography variant="body2" component="div" sx={{ mt: 0.3, lineHeight: 1.75, opacity: 0.8, overflowWrap: 'anywhere' }}>{c.text}</Typography>}
+      <Box sx={{ display: 'grid', gap: 1.1, mt: 1.8 }}>
+        {c.picks.map((x, i) => (
+          <ButtonBase key={x.title} autoFocus={!i} disabled={busy} onClick={x.onClick} sx={(th) => {
+            const main = x.danger ? th.palette.error.main : th.palette.primary.main
+            const box = { display: 'block', textAlign: 'left', fontFamily: 'inherit', px: 1.8, py: 1.25, borderRadius: 2.5, border: '1.5px solid', '&.Mui-disabled': { opacity: 0.6 } }
+            if (!i) return { ...box, bgcolor: main, borderColor: main, color: 'primary.contrastText', '&:hover, &:focus-visible': { bgcolor: 'primary.dark', borderColor: 'primary.dark' } }
+            return { ...box, borderColor: 'divider', '&:hover, &:focus-visible': { borderColor: main, bgcolor: alpha(main, th.palette.mode === 'dark' ? 0.14 : 0.06) } }
+          }}>
+            <Box sx={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.5, color: !i ? 'inherit' : x.danger ? (th) => th.palette.mode === 'dark' ? th.palette.error.light : th.palette.error.main : 'text.primary' }}>{x.title}</Box>
+            <Box sx={{ fontSize: 12.5, lineHeight: 1.5, ...(i ? { color: 'text.secondary' } : { opacity: 0.85 }) }}>{x.sub}</Box>
+          </ButtonBase>
+        ))}
       </Box>
     </Dialog>
   )

@@ -21,6 +21,7 @@ import { NoticeHost } from './components/notice'
 import { AskDialog } from './components/common'
 import { useMorph } from './components/morph'
 import { Installer, Uninstaller } from './pages/installer'
+import { SyncAskDialog } from './components/account-hosts'
 import { LoginDialog } from './components/login-dialog'
 import { PanelDialog } from './components/panel-dialog'
 import SettingsPage from './pages/settings'
@@ -541,6 +542,7 @@ export default function App() {
         </PanelDialog>
       </>}
       {!windowsPreview && <LoginDialog />}
+      {!windowsPreview && <SyncAskDialog />}
       <NoticeHost />
       <ShareToast />
       <ShareApprovalDialog />

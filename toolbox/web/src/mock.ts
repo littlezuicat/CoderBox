@@ -211,7 +211,7 @@ const maskTo = (k: string, t: string) => (k === 'phone' ? `${t.slice(0, 3)}****$
 const acctStatus = () => (S.acct ? { bound: true, name: A.username, username: A.username, avatar: '' } : { bound: false, name: S.nick })
 const acctView = () => ({ ok: true, ...acctStatus(), bio: A.bio, has_password: A.pw, need_old: A.pw, links: A.links })
 const tellAcct = () => emitLocal('account:event', { state: 'ok', status: acctStatus(), skipped: [] })
-const enter = (a: any) => { if (a) A = { bio: '', ...a }; S.acct = true; tellAcct(); return { ok: true, status: acctStatus() } }
+const enter = (a: any) => { if (a) A = { bio: '', ...a }; S.acct = true; tellAcct(); emitLocal('hosts:synced', {}); setTimeout(() => emitLocal('hostsync:ask', {}), 900); return { ok: true, status: acctStatus() } }
 
 export const mock: any = {
   autostart_get: () => ({ enabled: !!S.autostart, supported: true, exe: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox\\ClaudeToolbox.exe' }),
@@ -292,7 +292,7 @@ export const mock: any = {
     return true
   },
   pdf_fix_stop: () => true,
-  ssh_hosts: () => ({ ok: true, hosts: S.hosts, key: S.key, auto_key: !!S.autoKey, status: windowsPreview ? Object.fromEntries(S.hosts.map(({ alias }: { alias: string }) => [alias, mockSshStatus(alias)])) : undefined, config: 'C:\\Users\\demo\\.ssh\\config' }),
+  ssh_hosts: () => ({ ok: true, hosts: S.hosts.map((h: any) => ({ ...h, same_account: !!S.acct && !!h.same_account, synced: !!S.acct && (h.synced || !!h.same_account) })), key: S.key, auto_key: !!S.autoKey, status: windowsPreview ? Object.fromEntries(S.hosts.map(({ alias }: { alias: string }) => [alias, mockSshStatus(alias)])) : undefined, config: 'C:\\Users\\demo\\.ssh\\config' }),
   ssh_extract: async (_a: string, parent: string, names: string[], here: boolean) => { await sleep(1200); return { ok: true, count: names.length, created: here ? [] : names.map((n) => parent + '/' + n.replace(/\.(zip|tar\.gz|tgz|7z|rar)$/i, '')) } },
   ssh_archive: async (_a: string, parent: string, names: string[], kind: string) => { await sleep(1200); VFS.set(vfsNorm(parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')), { dir: false, size: 12345 }); return { ok: true, count: names.length, created: [parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')] } },
   ssh_check: async (alias: string) => { await sleep(300 + Math.random() * 900); return mockSshStatus(alias) },
@@ -310,7 +310,7 @@ export const mock: any = {
   ssh_test: async (h: any) => { await sleep(500); return h.password === 'bad' ? { ok: false, error: '认证失败：密码或密钥不对。' } : { ok: true, via: h.password ? 'password' : 'key', os: 'Linux' } },
   ssh_save: (h: any, old?: string) => {
     const i = S.hosts.findIndex((x: any) => x.alias === (old || h.alias))
-    const n = { alias: h.alias, host: h.addrs?.[0]?.host || h.host, user: h.user, port: h.addrs?.[0]?.port || h.port || 22, identity: h.identity || '', has_password: !!h.password || (i >= 0 && S.hosts[i].has_password), managed: true, ...(i >= 0 ? {} : { added: true, os: { family: 'linux', name: 'Ubuntu 24.04' } }) }
+    const n = { alias: h.alias, host: h.addrs?.[0]?.host || h.host, user: h.user, port: h.addrs?.[0]?.port || h.port || 22, identity: h.identity || '', has_password: !!h.password || (i >= 0 && S.hosts[i].has_password), managed: true, ...(i >= 0 ? {} : { added: true, synced: !!S.acct, os: { family: 'linux', name: 'Ubuntu 24.04' } }) }
     if (i >= 0) S.hosts[i] = { ...S.hosts[i], ...n }; else { S.hosts.push(n); void mock.gpu_sample_now() }
     return { ok: true, host: n, note: S.autoKey ? '已自动配置密钥。' : '' }
   },
@@ -657,6 +657,9 @@ export const mock: any = {
   account_link: async (k: string, t: string, c: string) => { await sleep(300); if (c !== '123456') return { ok: false, error: '验证码不对，还能试 4 次。' }; A.links = { ...A.links, [k]: maskTo(k, t) }; return acctView() },
   account_unlink: async (k: string) => { const { [k]: _, ...rest } = A.links; if (!A.pw && !Object.keys(rest).length) return { ok: false, error: '这是唯一的登录方式，先设个密码再解绑。' }; A.links = rest; return acctView() },
   account_avatar_pick: async () => acctView(),
-  account_unbind: () => { S.acct = false; tellAcct(); return { ok: true } },
+  account_leaving: () => S.hosts.filter((h: any) => h.synced).map((h: any) => ({ alias: h.alias, name: h.remark || h.alias })),
+  account_unbind: async (wipe?: boolean) => { await sleep(wipe ? 1200 : 200); if (wipe) S.hosts = S.hosts.filter((h: any) => !h.synced); S.acct = false; S.localOnly = []; tellAcct(); emitLocal('hosts:synced', {}); return { ok: true, left: [], jumps: [], keys: [] } },
+  host_sync_pending: () => (S.acct ? S.hosts.filter((h: any) => !h.synced && !h.same_account && !(S.localOnly || []).includes(h.alias)).map((h: any) => ({ alias: h.alias, name: h.remark || h.alias })) : []),
+  host_sync_choose: (aliases: string[], up: boolean) => { if (up) S.hosts = S.hosts.map((h: any) => (aliases.includes(h.alias) ? { ...h, synced: true } : h)); else S.localOnly = [...(S.localOnly || []), ...aliases]; emitLocal('hosts:synced', {}); return { ok: true, aliases } },
 }
 setTimeout(() => emitLocal('remote:event', remoteState), 500)

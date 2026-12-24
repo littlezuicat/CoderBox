@@ -18,7 +18,7 @@ def summary():
 
 
 def _spots(h):
-    return {str(a["host"]).lower() for a in h.get("addrs") or [h] if a.get("host")}
+    return {(str(a["host"]).lower(), int(a.get("port") or 22)) for a in h.get("addrs") or [h] if a.get("host")}      # 同一个 IP 不同端口多半是几个容器，不算一台
 
 
 def _revoke(going, staying):

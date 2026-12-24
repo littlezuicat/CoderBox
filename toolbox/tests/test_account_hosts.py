@@ -463,6 +463,27 @@ class SignOut(Base):
         devdisco.use_account("A")
         self.assertEqual(devdisco._load_state()["hidden"], ["333"])
 
+    def test_own_devices_come_back(self):
+        """退出又登录同一个账号，在线的设备和上次一模一样，也要重新加回列表。"""
+        class Stop(BaseException):
+            pass
+        toks, seen = ["t1", "t1", "t2", "t2"], []
+        m = type(devdisco.monitor)()
+        m._share = mock.Mock(device_id=lambda: "me")
+        cur = [None]
+
+        def report(tok, dev, wait):
+            if not toks:
+                raise Stop
+            cur[0] = toks.pop(0)
+            return {"ok": True, "user": "A", "peers": [{"device_id": "111", "name": "laptop"}]}
+        with mock.patch.object(m, "_report", report), mock.patch.object(devdisco.time, "sleep", lambda s: None), \
+                mock.patch.object(account, "token", lambda: toks[0] if toks else "t2"), mock.patch.object(devdisco, "hostshare_req", lambda *a, **k: {}), \
+                mock.patch.object(devdisco, "_my_lan_ips", lambda: []), mock.patch.object(devdisco, "use_account", lambda u: False), \
+                mock.patch.object(devdisco, "_sync_hosts", lambda peers, merged, tok=None: seen.append(tok)):
+            self.assertRaises(Stop, m._loop)
+        self.assertEqual(seen, ["t1", "t2"])
+
 
 class Revoke(unittest.TestCase):
     """从服务器的 authorized_keys 里只去掉本机那一行。"""
@@ -495,7 +516,7 @@ class Revoke(unittest.TestCase):
                 h.write("\r\n".join(left + [self.MINE]) + "\r\n")
 
             def run(c, cmd, t=0):
-                r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "USERPROFILE": self.d}, timeout=60)
+                r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env={**os.environ, "USERPROFILE": self.d}, timeout=60)
                 return r.returncode, r.stdout, r.stderr
             with mock.patch.object(sshkeys, "_run", run):
                 sshkeys._remove_pub(None, "AAAAmine", "Windows")

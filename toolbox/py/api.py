@@ -3611,7 +3611,10 @@ class Api:
     def account_unbind(self, wipe=False):
         """退出登录。wipe：把账号里的主机从本机删掉（云端还在）。返回里 left / jumps 是没删的，keys 是免密登录没撤成的。"""
         from majing.core import signout
-        r = signout.leave(APP_VERSION, bool(wipe))
+        with self._key_lock:                                 # 后台正给哪台配密钥就等它配完；排在后面的，等轮到时主机已经不在了
+            r = signout.leave(APP_VERSION, bool(wipe))
+        for a in r["gone"]:
+            self._key_auto.pop(a, None)
         if self._share.on:
             self._share.refresh_tunnel()
         self._emit("hosts:synced", {"gone": r["gone"]})

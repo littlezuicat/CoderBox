@@ -79,7 +79,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
   // 多端云同步拉到远端变更后自动无感刷新主机列表
   useEvent('hosts:merged', (d: any) => setSel((c) => (c === d?.from ? d.to : c)))
   useEvent('hosts:os', (d: any) => setHosts((l) => l.map((h) => (h.alias === d.alias ? { ...h, os: d.os } : h))))      // 采样时认出了操作系统
-  useEvent('hosts:synced', () => { load().then((l) => { if (l && active) checkAll(l) }) })
+  useEvent('hosts:synced', (d: any) => { if (d?.gone?.length) setIdeHosts((l) => l.filter((x) => !d.gone.includes(x))); load().then((l) => { if (l && active) checkAll(l) }) })
   // 后台自动配好通用密钥后静默刷新主机与密钥徽标
   useEvent('ssh:keyauto', (e: any) => { if (e?.ok && e?.alias) { load().then(() => checkOne(e.alias)) } })
   useEffect(() => { api.share_info().then(setShare) }, [])
@@ -200,9 +200,10 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
     forget([...gone])
     if (gone.has(sel)) setSel('')
   })
-  // 同账号设备永远在最上面（列表里用一条线和其余主机隔开），然后是置顶的（按置顶时间倒序）、测通的，再按总显存与字母
+  // 账号里的在前、只在本机的在后；每组里同账号设备在最上面，然后是置顶的（按置顶时间倒序）、测通的，再按总显存与字母
   const vram = (al: string) => { const s = gpuSamples[al]; return s?.state === 'ok' ? s.gpus.reduce((t, g) => t + g.mem_total, 0) : 0 }
-  const sorted = [...hosts].sort((a, b) => ((b.same_account ? 1 : 0) - (a.same_account ? 1 : 0))
+  const sorted = [...hosts].sort((a, b) => ((b.synced ? 1 : 0) - (a.synced ? 1 : 0))
+      || ((b.same_account ? 1 : 0) - (a.same_account ? 1 : 0))
       || ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0))
       || ((b.pinned_at || 0) - (a.pinned_at || 0))
       || ((chk[a.alias]?.st === 'ok' ? 0 : 1) - (chk[b.alias]?.st === 'ok' ? 0 : 1))

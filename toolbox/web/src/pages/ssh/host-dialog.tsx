@@ -245,8 +245,6 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
   }
   const del = async () => { setDelAsk(false); await api.ssh_delete(host!.alias); onSaved({ ...host!, alias: '' }, '已删除。'); onClose() }
   const [delAsk, setDelAsk] = useState(false)
-  const [delSync, setDelSync] = useState(true)                // 登录了工具箱账号 = 删除会经云同步传到所有同账号设备
-  const askDel = () => { setDelSync(true); setDelAsk(true); api.account_status().then((s: any) => setDelSync(!!s?.bound)).catch(() => {}) }
 
   const paperRef = useMorph(way)
   const advSwitch = (
@@ -261,7 +259,7 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
       actions={byId ? <>
         <Button variant="contained" onClick={dev.connect} disabled={!dev.canConnect}>连接</Button>
       </> : <>
-        {edit && <Button variant="outlined" color="error" onClick={askDel}>删除</Button>}
+        {edit && <Button variant="outlined" color="error" onClick={() => setDelAsk(true)}>删除</Button>}
         {!edit && !shareCode && res && !res.ok && <Button className="mj-fade" variant="outlined" onClick={save} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
         <Button variant="contained" onClick={edit ? save : connectSave} disabled={!!busy || loginBusy || (!shareCode && filled.length === 0)}>
           {busy ? (busy === 'share' ? (shareStep === 'key' ? '配置密钥中…' : shareStep === 'save' ? '保存备注…' : '等待对方授权…') : busy === 'test' ? '连接中…' : '保存中…')
@@ -355,7 +353,7 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
           </Reveal>
           <Reveal show={!needLogin && !!err}><Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert></Reveal>
         </Box>
-        <AskDialog open={delAsk} onClose={() => setDelAsk(false)} title={`删除 ${host?.alias || ''}？`} text={deleteEffect(delSync)} ok="删除" okColor="error" onOk={del} />
+        <AskDialog open={delAsk} onClose={() => setDelAsk(false)} title={`删除 ${host?.alias || ''}？`} text={deleteEffect(!!host?.synced)} ok="删除" okColor="error" onOk={del} />
     </HostDialogLayout>
   )
 }

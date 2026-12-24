@@ -883,7 +883,7 @@ class Monitor:
                 except Exception:                            # noqa: BLE001
                     gone = []
                 sig = json.dumps([sorted((d, p.get("lan_ips"), p.get("lan_port"), p.get("name"), p.get("sshd")) for d, p in peers.items()),
-                                  _my_lan_ips(), gone], sort_keys=True)   # 本机换了网络、别的设备删了某台，也重新整理
+                                  _my_lan_ips(), gone, tok], sort_keys=True)   # 本机换了网络、别的设备删了某台、退出又登录（设备刚被收走），也重新整理
                 recheck = (any((p.get("sshd") or {}).get("key") for p in peers.values()) or devsame.want_retry(peers)) and time.time() - self._native_t > NATIVE_RECHECK
                 if sig != self._last_sig or recheck or any(ev.get("type") == "peers" for ev in j.get("events") or []):
                     self._last_sig = sig

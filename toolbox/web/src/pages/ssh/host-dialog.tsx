@@ -93,7 +93,7 @@ export function FirstHost({ onPick }: { onPick: (w: 'ssh' | 'device') => void })
 
 const groupId = (v: string) => (/^[\d\s]+$/.test(v) ? v.replace(/\s/g, '').replace(/(\d{3})(?=\d)/g, '$1 ') : v)
 
-export function HostDialog({ open, host, startWay = 'device', startCode = '', hosts, onClose, onSaved, onDevice }: { open: boolean; host: Host | null; startWay?: 'ssh' | 'device'; startCode?: string; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
+export function HostDialog({ open, host, disconnected = false, startWay = 'device', startCode = '', hosts, onClose, onSaved, onDevice }: { open: boolean; host: Host | null; disconnected?: boolean; startWay?: 'ssh' | 'device'; startCode?: string; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
   const edit = !!host
   const isToolbox = edit && isShared(host!)
   const [f, setF] = useState({ alias: '', host: '', port: '22', user: '', password: '', identity: '' })
@@ -133,12 +133,6 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
     }
   }, [open, host])
   const set = (k: keyof typeof f) => (e: any) => { setF({ ...f, [k]: e.target.value }); setRes(null); setErr('') }
-  const onDevIdChange = (e: any) => {
-    const v: string = e.target.value, nine = v.replace(/\D/g, '').slice(0, 9)
-    const editing = e.target.selectionStart !== v.length && /^[\d\s]*$/.test(v) && v.replace(/\s/g, '').length <= 9
-    setF((o) => ({ ...o, user: editing ? v : groupId(parseShareTarget(v) || nine) }))
-    setRes(null); setErr('')
-  }
   const pickKey = async () => {
     const p = await api.pick_ssh_file('key', f.identity)
     if (p) { setF((o) => ({ ...o, identity: p })); setRes(null); setErr('') }
@@ -158,7 +152,7 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
     setRes(null)
     setCmdHint('')
   }
-  const devCode = f.user.replace(/\s/g, '')
+  const devCode = isToolbox ? (host?.user || '').replace(/\s/g, '') : ''
   const canSubmit = isToolbox ? /^\d{9}$/.test(devCode) : !!f.host.trim()
   const defAlias = () => { const h = f.host.trim(); const pt = Number(f.port) || 22; return (pt === 22 ? h : `${h}-${pt}`).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64) }      // 别名没填就用主机地址（非 22 端口加上端口号）
   const payload = () => {
@@ -197,7 +191,7 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
   const save = async () => {
     if (isToolbox) {
       if (!/^\d{9}$/.test(devCode)) { setErr('码境设备 ID 是 9 位数字，请核对。'); return }
-      const tempPw = f.password.replace(/\s/g, '')
+      const tempPw = disconnected ? f.password.replace(/\s/g, '') : ''
       if (tempPw) {
         setBusy('test'); setErr(''); setRes(null)
         const r = await api.ssh_connect_share(devCode, f.alias.trim() || devCode, tempPw, host?.alias || '')
@@ -218,7 +212,7 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
   const del = async () => { setDelAsk(false); await api.ssh_delete(host!.alias); onSaved({ ...host!, alias: '' }, '已删除。'); onClose() }
   const [delAsk, setDelAsk] = useState(false)
 
-  const paperRef = useMorph(`${way}-${isToolbox}`)
+  const paperRef = useMorph(`${way}-${isToolbox}-${disconnected}`)
   const advSwitch = (
     <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 0.8, cursor: 'pointer', fontSize: 13, fontWeight: 500, color: 'text.secondary', userSelect: 'none' }}>
       高级模式<Switch size="small" checked={adv} onChange={(_, v) => setAdv(v)} />
@@ -262,10 +256,12 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
           )}
           {isToolbox ? (
             <>
-              <TextField {...field} label="码境设备 ID" placeholder="000 000 000" value={f.user} onChange={onDevIdChange}
-                inputProps={{ inputMode: 'numeric', spellCheck: false, autoComplete: 'off' }} />
-              <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="临时密码" placeholder="对方被控端的临时密码，可不填" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
-                InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
+              <TextField {...field} label="码境设备 ID" value={f.user} disabled
+                inputProps={{ readOnly: true, spellCheck: false, autoComplete: 'off' }} />
+              {disconnected && (
+                <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="临时密码" placeholder="对方被控端的临时密码，可不填" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
+                  InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
+              )}
             </>
           ) : (
             <>

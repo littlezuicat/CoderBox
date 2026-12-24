@@ -331,7 +331,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
         )}
       </Box>
       </Box>
-      <HostDialog open={!!dlg} host={dlg?.host || null} startWay={dlg?.way} startCode={dlg?.code} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
+      <HostDialog open={!!dlg} host={dlg?.host || null} disconnected={!!dlg?.host && chk[dlg.host.alias]?.st === 'bad'} startWay={dlg?.way} startCode={dlg?.code} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
       <ShareDialog open={shareOpen} st={share} onClose={() => setShareOpen(false)} />
       <DesktopSetupDialog {...desk} />
       <HostManageDialogs m={manage} dark={dark} onEdit={(h) => setDlg({ host: h })} />

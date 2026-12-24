@@ -120,7 +120,7 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
       )}
       <Box ref={exBox} style={{ flex: exFlex(liveEx.current || exW) }} sx={{ minWidth: 0, borderRight: 0, bgcolor: 'background.paper', display: exOpen ? 'block' : 'none', overflow: 'hidden' }}>
         <Box sx={{ height: '100%', zoom, display: searching ? 'none' : 'block' }}>
-          <Explorer alias={alias} compact={preview} startFolder={startFolder} cloudPath={info?.cloudPath} active={active && exOpen} onOpen={openFile} onSearch={preview ? undefined : findIn} onTerm={showTerm} onResult={told} />
+          <Explorer alias={alias} compact={preview} startFolder={startFolder} cloudPath={info?.cloudPath} active={active && exOpen} connected={connected} onOpen={openFile} onSearch={preview ? undefined : findIn} onTerm={showTerm} onResult={told} />
         </Box>
         {searching > 0 && <Box sx={{ height: '100%', zoom }}><SearchPanel alias={alias} dark={dark} focusKey={searching} onOpen={openAt} onClose={() => setSearching(0)} /></Box>}
       </Box>

@@ -81,7 +81,7 @@ const TreeRow = memo(function TreeRow({ path, ent, depth, on, open, busy, draggi
   )
 }, (a, b) => a.path === b.path && a.depth === b.depth && a.on === b.on && a.open === b.open && a.busy === b.busy && a.dragging === b.dragging && a.dim === b.dim && a.dark === b.dark && a.act === b.act && sameEnt(a.ent, b.ent))
 
-const Explorer = memo(function Explorer({ alias, active, compact = false, cloudPath, startFolder, onOpen, onSearch, onTerm, onResult }: { alias: string; active?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onSearch?: () => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void }) {
+const Explorer = memo(function Explorer({ alias, active, connected = true, compact = false, cloudPath, startFolder, onOpen, onSearch, onTerm, onResult }: { alias: string; active?: boolean; connected?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onSearch?: () => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void }) {
   const dark = useTheme().palette.mode === 'dark'
   const [root, setRoot] = useState('')
   const [dirs, setDirs] = useState<Record<string, Ent[]>>({})
@@ -89,7 +89,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const [busy, setBusy] = useState<Set<string>>(new Set())
   const [sel, setSel] = useState<Set<string>>(new Set())
   const [err, setErr] = useState('')
-  const [initBusy, setInitBusy] = useState(true)
+  const [initBusy, setInitBusy] = useState(false)
   const [sftpProg, setSftpProg] = useState<null | { pct: number; text: string }>(null)
   const [info, setInfo] = useState('')
   const [work, setWork] = useState(false)
@@ -111,11 +111,13 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const mine = useRef(false)                  // 这个面板自己发起的传输（别的主机面板收到同样的事件要忽略）
 
   const aliveRef = useRef(true)
+  const connRef = useRef(connected); connRef.current = connected
+  const loadedRef = useRef(false)
   const runSeq = useRef(0)
   const progAt = useRef(0)                       // 最近一次收到传输进度的时间（用来兜底：太久没动静就撤掉卡住的进度条）
   const workAt = useRef(0)                       // 最近一次开始“操作中”的时间
   useEvent('sftp:progress', (d: any) => {
-    if (d?.alias !== alias) return
+    if (d?.alias !== alias || !connRef.current) return
     setSftpProg(d.done ? null : { pct: Number(d.pct) || 0, text: d.text || '正在配置 SFTP 文件服务…' })
   })
 
@@ -132,7 +134,8 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const moves = useRef(new Set<{ paths: string[]; dirs: Set<string>; got: Record<string, Ent[]> }>())
   const hold = (p: string, l: Ent[]) => { let h = false; if (dirsRef.current[p]) for (const m of moves.current) if (m.dirs.has(p)) { m.got[p] = l; h = true } return h }
   const loadEx = async (p: string, silentErr = false, quiet = false, later = false) => {          // later = 只读回来，由调用的地方自己换上
-    const t = quiet ? 0 : setTimeout(() => setBusy((b) => new Set(b).add(p)), 1000)           // 很快就读完的不显示转圈；等了一秒还没好才出现（顶上的进度条也跟着它）；quiet = 后台悄悄读，永远不转圈
+    if (!connRef.current) return { ok: false as const, r: { ok: false, conn: true } }
+    const t = quiet ? 0 : setTimeout(() => setBusy((b) => (connRef.current ? new Set(b).add(p) : b)), 1000)           // 很快就读完的不显示转圈；等了一秒还没好才出现（顶上的进度条也跟着它）；quiet = 后台悄悄读，永远不转圈
     let r: any
     try {
       r = await api.ssh_ls(alias, p, true)
@@ -144,7 +147,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     }
     if (!quiet && (!silentErr || r.ok)) onResult?.(!!r.ok, !!r.conn, r.error)
     if (!r.ok) {
-      if (!silentErr) setErr(r.error || '读取失败')
+      if (!silentErr && connRef.current) setErr(r.error || '读取失败')
       return { ok: false as const, r }
     }
     if (!quiet) { setErr(''); setSftpProg(null) }
@@ -157,27 +160,28 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     return res.ok ? res.path : null
   }
   const loadRoot = async () => {
+    if (!connRef.current) return
     const seq = ++runSeq.current
     setInitBusy(true); setErr(''); setSftpProg(null)
     const saved = getSetting('ide.folder.' + alias, startFolder ?? '') as string
     const snap = readSnap(alias, saved)
     let shown = ''                                // 先显示的是上次的哪个根目录
     if (snap) { shown = snap.root; setDirs(snap.dirs); setRoot(shown); setOpen(new Set([shown])) }
-    const opened = (p: string) => { if (p !== shown) { setRoot(p); setOpen(new Set([p])) } setInitBusy(false) }          // 根目录没变就别动，用户可能已经点开了几个文件夹
+    const opened = (p: string) => { loadedRef.current = true; if (p !== shown) { setRoot(p); setOpen(new Set([p])) } setInitBusy(false) }          // 根目录没变就别动，用户可能已经点开了几个文件夹
     defaultRoot.current = !saved; switched.current = false
     let lastErr = ''
     const t0 = Date.now()
     for (let round = 0; round < 3; round++) {
       // 偶发的断连一两秒就能重试成功，值得自动再试；等了 8 秒以上还没连上的（超时、关机）直接把原因告诉用户
       if (round > 0 && Date.now() - t0 > 8000) break
-      if (!aliveRef.current || seq !== runSeq.current) return
+      if (!aliveRef.current || !connRef.current || seq !== runSeq.current) return
       if (round > 0) {
         setSftpProg((cur) => cur || { pct: round === 1 ? 55 : 80, text: '正在准备文件服务并重试连接…' })
         await new Promise((res) => setTimeout(res, 1500))
-        if (!aliveRef.current || seq !== runSeq.current) return
+        if (!aliveRef.current || !connRef.current || seq !== runSeq.current) return
       }
       const trySaved = saved ? await loadEx(saved, true) : null
-      if (!aliveRef.current || seq !== runSeq.current) return              // 期间改了密码/地址，已经重新开始连了
+      if (!aliveRef.current || !connRef.current || seq !== runSeq.current) return              // 期间改了密码/地址或断连，不再继续
       if (trySaved && !trySaved.ok && trySaved.r?.stop) { lastErr = trySaved.r.error; break }      // 密码不对、被对方挡住：再试只会让对方挡得更久
       if (trySaved?.ok) {
         opened(trySaved.path); return
@@ -185,6 +189,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
       // 仅当 saved 不存在/无权限时立刻退回主目录；若因连接或 SFTP 尚未就绪，走静默等待重试
       if (trySaved && !trySaved.r?.nosftp && !trySaved.r?.conn) {
         const home = await loadEx('', true)
+        if (!aliveRef.current || !connRef.current || seq !== runSeq.current) return
         if (home.ok) { opened(home.path); return }
         lastErr = home.r?.error || '读取失败'
         if (!home.r?.nosftp && !home.r?.conn) break
@@ -192,7 +197,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
       }
       if (!saved) {
         const home = await loadEx('', true)
-        if (!aliveRef.current || seq !== runSeq.current) return
+        if (!aliveRef.current || !connRef.current || seq !== runSeq.current) return
         if (!home.ok && home.r?.stop) { lastErr = home.r.error; break }
         if (home.ok) { opened(home.path); return }
         lastErr = home.r?.error || '读取失败'
@@ -201,21 +206,34 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
         lastErr = trySaved?.r?.error || '读取失败'
       }
     }
-    if (!aliveRef.current || seq !== runSeq.current) return
+    if (!aliveRef.current || !connRef.current || seq !== runSeq.current) return
     setInitBusy(false); setSftpProg(null)
     if (shown) { setRoot(''); setDirs({}); setOpen(new Set()) }
     if (lastErr) { setErr(lastErr); onResult?.(false, true, lastErr) }
   }
   useEffect(() => {
     aliveRef.current = true
+    loadedRef.current = false
+    runSeq.current++
     setRoot(''); setUndos([]); setEdit(null); setSel(new Set()); setDirs({}); setSftpProg(null)
     setBusy(new Set()); setWork(false); setMoving(new Set()); moves.current.clear(); setProg(null); mine.current = false
-    loadRoot()
-    return () => { aliveRef.current = false }
+    setErr(''); setInitBusy(false)
+    return () => { aliveRef.current = false; runSeq.current++ }
   }, [alias, startFolder])
 
-  // 改了这台主机的密码/地址：还没连上的话马上用新的重新连，不用等旧的那轮试完
-  useEvent('host:saved', (d: any) => { if (d?.alias === alias && !root) void loadRoot() })
+  // 只有主机已连接时才加载文件树；未连接或断连时不显示加载，也不发列目录请求
+  useEffect(() => {
+    if (!connected) {
+      runSeq.current++
+      setInitBusy(false); setSftpProg(null); setBusy(new Set())
+      if (!loadedRef.current) { setRoot(''); setDirs({}); setOpen(new Set()); setErr('') }
+      return
+    }
+    if (!loadedRef.current) void loadRoot()
+  }, [alias, startFolder, connected])
+
+  // 改了这台主机的密码/地址：已连接且还没读出文件树时马上重新读
+  useEvent('host:saved', (d: any) => { if (d?.alias === alias && connRef.current && !loadedRef.current) void loadRoot() })
 
   // 兜底：顶部那条进度条只表示“正在干活”。后端一直没回话（断网、掉线、事件丢了）时不能一直转下去：
   // 读目录/文件操作超过 40 秒、传输 90 秒没有任何进度，就撤掉进度条（不影响真正在传的任务，它有进度就会续命）
@@ -233,10 +251,10 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   // 识别到云盘就默认打开云盘目录（只在没手动选过文件夹、也还没动过树的时候；不写进设置，以后换了云盘位置会跟着变）
   const defaultRoot = useRef(false), switched = useRef(false)
   useEffect(() => {
-    if (!cloudPath || !defaultRoot.current || switched.current || !root || root === cloudPath || sel.size || edit) return
+    if (!connected || !cloudPath || !defaultRoot.current || switched.current || !root || root === cloudPath || sel.size || edit) return
     switched.current = true
     load(cloudPath).then((q) => { if (q) { setRoot(q); setOpen(new Set([q])) } })
-  }, [cloudPath, root])
+  }, [connected, cloudPath, root])
   const openFolder = (p: string) => {
     putSetting('ide.folder.' + alias, p)
     setPicker(false); setUndos([]); setSel(new Set()); setEdit(null); setDirs({})
@@ -246,6 +264,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const toggle = async (p: string) => {
     if (open.has(p)) { setOpen((o) => { const n = new Set(o); n.delete(p); return n }); return }
     setOpen((o) => new Set(o).add(p))                       // 马上展开，内容到了再填进去
+    if (!connRef.current) return
     if (!dirsRef.current[p]) await load(p)
     else if (Date.now() - (stamp.current[p] || 0) > (deep.current ? 1500 : 20000)) loadEx(p, true, true)      // 已经读好的直接用，后台悄悄核对一次（不显示加载标）
     else if (deep.current) loadEx(p, true, true)             // 刚送来的：内容不用核对，但要它的下一层
@@ -254,8 +273,8 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const restT = useRef(0)
   const rest = (path: string, ent: Ent) => {
     window.clearTimeout(restT.current)
-    if (dragging.current) return
-    restT.current = window.setTimeout(() => { if (!ent.dir) readAhead(alias, path, ent.size); else if (!dirsRef.current[path] && !preSeen.current.has(path)) { preSeen.current.add(path); void loadEx(path, true, true) } }, 50)
+    if (dragging.current || !connRef.current) return
+    restT.current = window.setTimeout(() => { if (!connRef.current) return; if (!ent.dir) readAhead(alias, path, ent.size); else if (!dirsRef.current[path] && !preSeen.current.has(path)) { preSeen.current.add(path); void loadEx(path, true, true) } }, 50)
   }
   useEffect(() => () => window.clearTimeout(restT.current), [])
   // 根目录和下一层存一份在本机，下次打开先显示
@@ -304,7 +323,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   })
   const [seen, setSeen] = useState(!document.hidden)
   useEffect(() => { const f = () => setSeen(!document.hidden); document.addEventListener('visibilitychange', f); return () => document.removeEventListener('visibilitychange', f) }, [])
-  const eyes = active && seen && root && !initBusy ? [...open].filter((p) => dirs[p]).sort().join('\n') : ''
+  const eyes = active && connected && seen && root && !initBusy ? [...open].filter((p) => dirs[p]).sort().join('\n') : ''
   useEffect(() => {
     if (!eyes) return
     const go = () => { void api.ssh_watch(alias, eyes.split('\n')).catch(() => {}) }
@@ -321,7 +340,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const SKIP_PRE = /^(node_modules|\.git|__pycache__|\.cache|\.venv|venv|\.npm|\.conda|site-packages)$/
   useEffect(() => { preSeen.current = new Set(); preQueue.current = [] }, [alias, root])
   useEffect(() => {
-    if (!root || initBusy || deep.current) return
+    if (!connected || !root || initBusy || deep.current) return
     for (const p of open) {
       for (const e of dirs[p] || []) {
         if (!e.dir || SKIP_PRE.test(e.name)) continue
@@ -332,16 +351,16 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     }
     const seq = runSeq.current
     const pump = () => {
-      while (preRun.current < 2 && preQueue.current.length) {
+      while (preRun.current < 2 && preQueue.current.length && connRef.current) {
         const q = preQueue.current.shift()!
         preRun.current++
         api.ssh_ls(alias, q).then((r: any) => {
-          if (r?.ok && aliveRef.current && seq === runSeq.current) { stamp.current[r.path] = Date.now(); setDirs((d) => (d[r.path] ? d : { ...d, [r.path]: r.entries })) }
+          if (r?.ok && aliveRef.current && connRef.current && seq === runSeq.current) { stamp.current[r.path] = Date.now(); setDirs((d) => (d[r.path] ? d : { ...d, [r.path]: r.entries })) }
         }).catch(() => {}).finally(() => { preRun.current--; pump() })
       }
     }
     pump()
-  }, [dirs, open, root, alias, initBusy])
+  }, [connected, dirs, open, root, alias, initBusy])
 
   // ---- 传输事件（复制到 Windows 剪贴板 / 下载）
   // Mac：在访达里按了 ⌘V，这时才开始从服务器下
@@ -807,23 +826,23 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
           <Tooltip title="新建文件"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('file')}><NewFileIcon sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
           <Tooltip title="新建文件夹"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('dir')}><NewFolderIcon sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
         </>}
-        <Tooltip title="刷新"><span><IconButton size="small" disabled={initBusy} onClick={() => void (root ? refreshAll() : loadRoot())}><RefreshRounded sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>
+        <Tooltip title="刷新"><span><IconButton size="small" disabled={!connected || initBusy} onClick={() => void (root ? refreshAll() : loadRoot())}><RefreshRounded sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>
       </Box>
       {root && <Box ref={rootEl} data-exrow={root} data-dir="1" onClick={() => toggle(root)} sx={{ '&[data-drop]': { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.3) }, display: 'flex', alignItems: 'center', px: 0.8, height: 25, flexShrink: 0, cursor: 'pointer', fontSize: 12, fontWeight: 700, '&:hover': { bgcolor: 'action.hover' } }}>
         <ChevronRightRounded sx={{ fontSize: 16, transition: 'transform .16s ease', transform: open.has(root) ? 'rotate(90deg)' : 'none' }} /><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{baseOf(root).toUpperCase()}</span>
       </Box>}
       <Box sx={{ position: 'relative', height: 0, flexShrink: 0, zIndex: 2, '& > *': { position: 'absolute', top: 0, left: 0, right: 0, height: 2 } }}>   {/* 盖在列表上面，不占高度：出现、消失时列表不能跟着上下跳 */}
-        {prog ? <LinearProgress variant={prog.total ? 'determinate' : 'indeterminate'} value={pct} /> : (root && (busy.size > 0 || slow)) && <LinearProgress />}
+        {prog ? <LinearProgress variant={prog.total ? 'determinate' : 'indeterminate'} value={pct} /> : (connected && root && (busy.size > 0 || slow)) && <LinearProgress />}
       </Box>
       <Box ref={listEl} data-exblank="1" onScroll={onScroll} onClick={(e) => { if (e.target === e.currentTarget) { setSel(new Set()); anchor.current = ''; box.current?.focus() } }} sx={{ flex: 1, minHeight: 0, overflow: 'auto', pb: 1, '&[data-drop]': { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.1) } }}>   {/* 点空白处 = 取消选中，新建/粘贴就落在最外层 */}
-        {!root && (initBusy || sftpProg) ? (
+        {!root && connected && (initBusy || sftpProg) ? (
           <Box sx={{ px: 2, py: 4, display: 'flex', flexDirection: 'column', gap: 1 }}>
             <LinearProgress variant={sftpProg?.pct ? 'determinate' : 'indeterminate'} value={sftpProg?.pct || 0} sx={{ borderRadius: 1, height: 5 }} />
             <Typography variant="caption" color="text.secondary" sx={{ textAlign: 'center' }}>
               {sftpProg?.text || '正在连接文件服务…'}{sftpProg?.pct ? ` ${sftpProg.pct}%` : ''}
             </Typography>
           </Box>
-        ) : err && (
+        ) : err && connected && (
           <Box sx={{ m: 1.5, display: 'flex', flexDirection: 'column', gap: 0.8 }}>
             <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>{err}</Typography>
             {!root && <Typography onClick={loadRoot} sx={{ fontSize: 12.5, color: 'primary.main', cursor: 'pointer', fontWeight: 600, width: 'fit-content' }}>重试连接</Typography>}

@@ -4,6 +4,9 @@
 
 
 def _never_called():
+    import argparse  # noqa: F401
+    import msvcrt  # noqa: F401
+    from zoneinfo import ZoneInfo  # noqa: F401
     from cryptography.exceptions import InvalidTag  # noqa: F401
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: F401
     from cryptography.hazmat.primitives.kdf.argon2 import Argon2id  # noqa: F401

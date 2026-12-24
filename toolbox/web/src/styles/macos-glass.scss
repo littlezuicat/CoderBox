@@ -84,6 +84,12 @@ html[data-mac-glass='1'] {
     0 4px 14px rgba(15, 23, 42, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.95);
 
+  // 更透的一档：更新弹窗用，内容少，后面的界面要能透出来
+  --lg-clear-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.58) 0%, rgba(244, 248, 255, 0.36) 100%);
+  --lg-clear-backdrop: blur(22px) saturate(210%) brightness(1.04);
+  --lg-clear-scrim: rgba(15, 23, 42, 0.16);
+  --lg-clear-inset: rgba(15, 23, 42, 0.05);
+
   --lg-divider: rgba(15, 23, 42, 0.08);
   --lg-seg-track: rgba(15, 23, 42, 0.065);
   --lg-scroll-thumb: rgba(15, 23, 42, 0.2);
@@ -156,6 +162,11 @@ html[data-mac-glass='1'][data-theme='dark'] {
     0 6px 16px rgba(0, 0, 0, 0.36),
     inset 0 1px 0 rgba(255, 255, 255, 0.18);
 
+  --lg-clear-bg: linear-gradient(180deg, rgba(66, 70, 88, 0.54) 0%, rgba(34, 36, 48, 0.5) 100%);
+  --lg-clear-backdrop: blur(24px) saturate(190%) brightness(1.08);
+  --lg-clear-scrim: rgba(0, 0, 0, 0.34);
+  --lg-clear-inset: rgba(255, 255, 255, 0.08);
+
   --lg-divider: rgba(255, 255, 255, 0.085);
   --lg-seg-track: rgba(255, 255, 255, 0.085);
   --lg-scroll-thumb: rgba(255, 255, 255, 0.2);
@@ -169,6 +180,8 @@ html[data-mac-glass='1'][data-theme='dark'] {
     --lg-glass-bg: #ffffff;
     --lg-popover-bg: #ffffff;
     --lg-dialog-bg: #f5f6f9;
+    --lg-clear-bg: #f5f6f9;
+    --lg-clear-backdrop: none;
     --lg-glass-backdrop: none;
     --lg-popover-backdrop: none;
     --lg-dialog-backdrop: none;
@@ -179,6 +192,7 @@ html[data-mac-glass='1'][data-theme='dark'] {
     --lg-glass-bg: #383b4a;
     --lg-popover-bg: #2a2d3a;
     --lg-dialog-bg: #222430;
+    --lg-clear-bg: #222430;
   }
 }
 
@@ -333,6 +347,16 @@ html[data-mac-glass='1'] .lg-pill-group {
   }
 }
 
+// 顶栏的「新版 / 正在更新」：里面是文字不是按钮，两边留白要宽些
+html[data-mac-glass='1'] .lg-upd-pill {
+  gap: 5px;
+  padding: 0 14px;
+
+  &:hover {
+    filter: brightness(1.08);
+  }
+}
+
 // 当 macOS 26+ 原生 AppKit.NSGlassEffectView 在 WKWebView 正下方接管顶栏胶囊时，
 // 顶栏 DOM 胶囊壳彻底透明、关闭假 CSS 玻璃与描边（严格遵循 Apple HIG 禁止 Glass-on-Glass），仅呈现锐利图标与交互态
 html[data-mac-glass='1'][data-mac-native-pills='1'] #mj-corner .lg-pill-group,
@@ -461,6 +485,46 @@ html[data-mac-glass='1'] .MuiDialog-paper {
   border: 0.5px solid var(--lg-dialog-border) !important;
   border-radius: var(--lg-r-dialog) !important;
   box-shadow: var(--lg-dialog-shadow) !important;
+}
+
+// 更新弹窗：更透的玻璃，边上一圈高光和胶囊一致；遮罩也淡一些，不然玻璃后面只剩一片灰
+html[data-mac-glass='1'] .lg-clear-dialog {
+  .MuiBackdrop-root {
+    background-color: var(--lg-clear-scrim);
+  }
+
+  .MuiDialog-paper {
+    background: var(--lg-clear-bg) !important;
+    -webkit-backdrop-filter: var(--lg-clear-backdrop);
+    backdrop-filter: var(--lg-clear-backdrop);
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      padding: 1px;
+      background: var(--lg-glass-rim);
+      -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      -webkit-mask-composite: xor;
+      mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      mask-composite: exclude;
+      pointer-events: none;
+    }
+  }
+
+  [data-morph-scroll] {
+    background-color: var(--lg-clear-inset);
+  }
+
+  .MuiButton-containedPrimary:not(.Mui-disabled) {
+    background: var(--lg-prominent-bg);
+    box-shadow: var(--lg-prominent-shadow) !important;
+
+    &:hover {
+      background: var(--lg-prominent-hover);
+    }
+  }
 }
 
 html[data-mac-glass='1'] .lg-panel-dialog .base-container,

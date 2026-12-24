@@ -160,7 +160,7 @@ class RestartingPeerTest(unittest.TestCase):
 
     def test_quick_hangup_keeps_window(self):
         b, addr = self._bridge()
-        b.viewer = mock.Mock(poll=lambda: None)
+        b.viewer = mock.Mock(kicked=0, poll=lambda: None)
         near, far = self._peer(b"hi")
         b.put_ready(near, "10.0.0.1")
         c = self._open(addr)

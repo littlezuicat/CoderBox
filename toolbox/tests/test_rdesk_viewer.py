@@ -52,7 +52,9 @@ class PrefsTest(unittest.TestCase):
             self.assertIn("platform = 'Linux'", t)                            # 缺了会被客户端当成无效记录删掉
             self.assertIn("alias = '实验室'", t)                              # 引号去掉，不会把文件写坏
         with open(os.path.join(d, "RustDesk_local.toml"), encoding="utf-8") as f:
-            self.assertIn("enable-confirm-closing-tabs = 'N'", f.read())
+            t = f.read()
+        self.assertIn("enable-confirm-closing-tabs = 'N'", t)
+        self.assertIn("enable-open-new-connections-in-tabs = 'Y'", t)        # 几台主机合在一个窗口里
 
 
 @unittest.skipUnless(os.name == "nt", "只有 Windows 有")
@@ -83,21 +85,71 @@ class WindowTest(unittest.TestCase):
         p = mock.patch.object(V, "_scan", lambda exe, fresh=False: list(self.wins))
         p.start()
         self.addCleanup(p.stop)
-        V._CLAIMED.clear()
+        V._OPEN.clear()
 
-    def test_two_hosts(self):
+    def test_two_tabs(self):
+        """两台主机合在一个窗口里：标题切到谁都算开着；关一个标签只算那一台关了。"""
         a, b = V.ViewerSession("x", "127.0.10.2", "worker"), V.ViewerSession("x", "127.0.10.3", "worker2")
         self.wins = [(1, 9, "worker2 - Remote Desktop - RustDesk")]
         self.assertIsNone(a.poll())
-        self.assertEqual(a.hwnd, 0)                                           # worker 不能认走 worker2 的窗口
-        self.assertIsNone(b.poll())
-        self.assertEqual(b.hwnd, 1)
-        self.wins.append((2, 9, "worker@pc - Remote Desktop - RustDesk"))
-        a.poll()
-        self.assertEqual(a.hwnd, 2)
-        self.wins.pop(0)
-        self.assertEqual(b.poll(), 0)
+        self.assertEqual(a.hwnd, 0)                                           # worker 不能把 worker2 的标题认成自己
+        a.link()
+        b.link()
         self.assertIsNone(a.poll())
+        self.assertIsNone(b.poll())
+        self.assertEqual((a.hwnd, b.hwnd), (1, 1))
+        with mock.patch.object(V, "LEFT", 0.2):
+            a.leave()
+            self.assertIsNone(a.poll())
+            a.link()                                                          # 手动点重连：马上又连回来
+            time.sleep(0.3)
+            self.assertIsNone(a.poll())
+            a.leave()
+            time.sleep(0.3)
+            self.assertEqual(a.poll(), 0)
+        self.assertIsNone(b.poll())
+        self.wins = []
+        self.assertEqual(b.poll(), 0)
+
+    def test_torn_off(self):
+        """标签拖出去成了单独的窗口，跟着走；原来的窗口关了不算它关了。"""
+        a = V.ViewerSession("x", "127.0.10.2", "worker")
+        self.wins = [(1, 9, "worker - Remote Desktop - RustDesk")]
+        self.assertIsNone(a.poll())
+        self.wins = [(2, 9, "worker - 码境远控")]
+        self.assertIsNone(a.poll())
+        self.assertEqual(a.hwnd, 2)
+
+    def test_kick_one(self):
+        """断开一台不能把窗口关了，别的主机还在用。"""
+        a, b = V.ViewerSession("x", "127.0.10.2", "a"), V.ViewerSession("x", "123456789", "b")
+        self.wins = [(1, 9, "a - Remote Desktop - RustDesk")]
+        for s in (a, b):
+            s.poll()
+        b.hwnd = 1
+        cut = []
+        a.on_kick = lambda: cut.append(1)
+        b.terminate()                                                         # 不走桥的断不了单个标签：留着，不能装作关了
+        self.assertIsNone(b.poll())
+        a.terminate()
+        self.assertEqual((cut, a.poll(), b.poll()), ([1], 0, None))
+        self.assertTrue(a.kicked)
+
+    def test_left_in_log(self):
+        def ln(sec, s):
+            return "[2026-12-24 09:00:%02d.123456 +08:00] INFO [src\\client\\io_loop.rs:1] %s" % (sec, s)
+        t = time.mktime((2026, 12, 24, 9, 0, 0, 0, 0, -1))
+        bye = ln(10, "Exit io_loop of id=123456789")
+
+        def left(*lines, since=t, now=t + 30):
+            return V.left_in_log("\n".join(lines), "123456789", since, now)
+        self.assertTrue(left(ln(9, "Set fps to 60"), bye))
+        self.assertFalse(left(ln(9, "Set fps to 60"), bye, now=t + 11))       # 刚退出，再看看它重不重连
+        self.assertFalse(left(ln(10, "Reset by the peer"), bye))              # 断线
+        self.assertFalse(left(bye, ln(11, "rendezvous server: x")))           # 超时：自己在重连
+        self.assertTrue(left(bye, ln(25, "rendezvous server: x")))            # 后来开的是别的主机
+        self.assertFalse(left(bye, since=t + 20))                             # 上一次的记录
+        self.assertFalse(left(ln(10, "Exit io_loop of id=1234567890")))
 
     def test_dress(self):
         """窗口还藏着就先换图标，每个窗口只换一次；认到以后改标题。"""
@@ -125,13 +177,17 @@ class WindowTest(unittest.TestCase):
 
 class _Viewer:
     def __init__(self):
-        self.code, self.by_peer = None, False
+        self.code, self.by_peer, self.kicked, self.others, self.log = None, False, 0.0, False, []
+        self.link, self.leave = lambda: self.log.append("link"), lambda: self.log.append("leave")
 
     def poll(self):
         return self.code
 
     def terminate(self):
         self.code = 0
+        if self.others:
+            self.kicked = time.time()
+            self.on_kick()
 
 
 class BridgeTest(unittest.TestCase):
@@ -140,7 +196,7 @@ class BridgeTest(unittest.TestCase):
     def setUp(self):
         self.b = rdesk.RevBridge()
         self.addCleanup(self.b.close)
-        self.b.viewer = _Viewer()
+        self.b.watch(_Viewer())
         self.dials = 0
         self.far = []
         self.b.redial = self._dial
@@ -186,6 +242,37 @@ class BridgeTest(unittest.TestCase):
         self.assertTrue(self.b.viewer.by_peer)
         self.assertTrue(self.b.closed)
         c.close()
+
+    def test_bye(self):
+        """关标签时客户端先说再见再挂断；网断了不说，不能算关了。"""
+        c, _far = self._client()
+        c.sendall(b"x" * 9 + rdesk.RD_BYE)
+        c.close()
+        self.assertTrue(_wait(lambda: "leave" in self.b.viewer.log))
+        self.far.clear()
+        time.sleep(1.1)
+        self.b.viewer.log.clear()
+        c, _far = self._client()
+        c.close()
+        time.sleep(0.4)
+        self.assertEqual(self.b.viewer.log, ["link"])
+
+    def test_kick_keeps_others(self):
+        """窗口里还有别的主机：断这一台，客户端再来重连就告诉它是对方关的。"""
+        self.b.viewer.others = True
+        c, far = self._client()
+        with mock.patch.object(rdesk, "SETTLED", 0.3):
+            time.sleep(0.4)
+            far.close()
+            self.assertEqual(c.recv(1), b"")
+        self.assertTrue(_wait(lambda: self.b.viewer.poll() == 0))
+        self.assertFalse(self.b.closed)
+        host, _, port = self.b.target.partition(":")
+        c = socket.create_connection((host, int(port or rdesk.DIRECT_PORT)), 3)
+        self.addCleanup(c.close)
+        c.settimeout(5)
+        self.assertEqual(c.recv(200), rdesk.RD_KICK)
+        self.assertEqual(self.dials, 1)
 
     def test_user_close_is_not_peer(self):
         c, _far = self._client()

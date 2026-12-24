@@ -48,7 +48,7 @@ function typeTo(id: string, data: string) {
 type Runner = { idle: () => boolean; run: (line: string) => void; envOut: () => { id: string; sure: boolean } | null; envIn: () => void }
 export type TermReq = { n: number; dir?: string; run?: string } | null      // dir = 新开一个会话并进这个目录；run = 跑这行命令
 
-function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: { alias: string; visible: boolean; onResult?: PaneResult; initCd?: string; initRun?: string; runners: Map<number, Runner>; k: number }) {
+function TermSession({ alias, shown, visible, onResult, initCd, initRun, runners, k }: { alias: string; shown: boolean; visible: boolean; onResult?: PaneResult; initCd?: string; initRun?: string; runners: Map<number, Runner>; k: number }) {
   const R = useRef({ typed: false, half: false, stale: false, last: '', queue: initRun || '' })      // typed 用户敲过字；half 敲了一半还没回车；stale 开着之后又换了环境；last 上次运行的命令；queue 等连上再送
   const box = useRef<HTMLDivElement>(null)
   const S = useRef<{ term?: Terminal; fit?: FitAddon; id: string | null; buf: { id: string; data: string }[]; alive: boolean; started: boolean; lastCols: number; lastRows: number; had?: boolean; hush?: Hush; retry?: { n: number; until: number; timer?: number } }>({ id: null, buf: [], alive: true, started: false, lastCols: 0, lastRows: 0 })
@@ -129,21 +129,31 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
     const fit = new FitAddon(); term.loadAddon(fit); term.open(box.current!)
     S.current.term = term; S.current.fit = fit; S.current.started = false; S.current.lastCols = 0; S.current.lastRows = 0
     term.onData((d) => { if (!/^\x1b(\[[\d;?>]*[cRnIO]|[\]P])/.test(d)) { R.current.typed = true; R.current.half = !/[\r\x03\x04\x15]$/.test(d) } if (S.current.id) typeTo(S.current.id, d) })
+    let tell = 0
     term.onResize(({ cols, rows }) => {
       const s = S.current
       if (!s.id || (cols === s.lastCols && rows === s.lastRows)) return
       s.lastCols = cols; s.lastRows = rows; s.hush?.resize(cols, rows)
-      api.term_resize(s.id, cols, rows)
+      window.clearTimeout(tell); tell = window.setTimeout(() => { if (s.id) api.term_resize(s.id, s.lastCols, s.lastRows) }, 60)      // 拖动途中每变一行都通知服务器的话，对面会反复重画
     })
     term.attachCustomKeyEventHandler((e) => {      // 选中文字时 Ctrl+C 是复制；Ctrl+Shift+C/V 也可用；Cmd+/-/0 留给工作区缩放不发往远端 shell
       if (e.type === 'keydown' && e.metaKey && !e.ctrlKey && !e.altKey && (e.code === 'Equal' || e.code === 'Minus' || e.code === 'Digit0' || e.code === 'NumpadAdd' || e.code === 'NumpadSubtract' || e.code === 'Numpad0' || e.key === '+' || e.key === '=' || e.key === '-' || e.key === '0')) { return false }
       if (e.type === 'keydown' && e.ctrlKey && (e.key === 'c' || e.key === 'C') && (term.hasSelection() || e.shiftKey)) { navigator.clipboard?.writeText(term.getSelection()); return false }
       return true
     })
-    const ro = new ResizeObserver(() => { if (box.current && box.current.offsetParent) { try { fit.fit() } catch { /* 隐藏时忽略 */ } } })
+    // 拖着改大小：行数跟着变；列数一变所有历史输出都要重新折行，内容多时等手停 80 毫秒再变（VS Code 也这么做）
+    let late = 0
+    const refit = () => { if (box.current && box.current.offsetParent) { try { fit.fit() } catch { /* 隐藏时忽略 */ } } }
+    const ro = new ResizeObserver(() => {
+      if (!box.current?.offsetParent) return
+      window.clearTimeout(late)
+      if (term.buffer.normal.length < 200) { refit(); return }
+      try { const d = fit.proposeDimensions(); if (d?.rows && d.rows !== term.rows) term.resize(term.cols, d.rows) } catch { /* 隐藏时忽略 */ }
+      late = window.setTimeout(refit, 80)
+    })
     ro.observe(box.current!)
     S.current.alive = true
-    return () => { S.current.alive = false; S.current.started = false; stopRetry(); S.current.hush?.dispose(); S.current.hush = undefined; ro.disconnect(); if (S.current.id) api.term_close(S.current.id); S.current.id = null; term.dispose() }
+    return () => { S.current.alive = false; S.current.started = false; stopRetry(); S.current.hush?.dispose(); S.current.hush = undefined; ro.disconnect(); window.clearTimeout(late); window.clearTimeout(tell); if (S.current.id) api.term_close(S.current.id); S.current.id = null; term.dispose() }
   }, [alias])
   useEffect(() => { darkRef.current = termDark; if (S.current.term) S.current.term.options.theme = TERM_THEME[termDark ? 'dark' : 'light'] }, [termDark])      // 切换主题时终端跟着换
   useEffect(() => {
@@ -182,7 +192,7 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
   })
 
   return (
-    <Box sx={{ position: 'absolute', inset: 0, display: visible ? 'flex' : 'none', flexDirection: 'column', minHeight: 0 }}>
+    <Box sx={{ position: 'absolute', inset: 0, display: shown ? 'flex' : 'none', flexDirection: 'column', minHeight: 0 }}>
       <Box sx={{ flex: 1, minHeight: 0, bgcolor: TERM_THEME[termDark ? 'dark' : 'light'].background, borderRadius: 2, p: 1, overflow: 'hidden', position: 'relative' }}>
         <div ref={box} style={{ width: '100%', height: '100%' }} />
         {status === 'connecting' && <Typography variant="caption" sx={{ position: 'absolute', top: 12, left: 16, color: termDark ? '#9aa0ad' : '#6e7781' }}>正在连接…</Typography>}
@@ -198,7 +208,7 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
 }
 
 const MAX_SESSIONS = 8
-export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req }: { alias: string; active: boolean; onResult?: PaneResult; slot?: HTMLElement | null; onEmpty?: () => void; tabsSlot?: HTMLElement | null; req?: TermReq }) {
+export function TermPane({ alias, active, shown = active, onResult, slot, onEmpty, tabsSlot, req }: { alias: string; active: boolean; shown?: boolean; onResult?: PaneResult; slot?: HTMLElement | null; onEmpty?: () => void; tabsSlot?: HTMLElement | null; req?: TermReq }) {
   const [list, setList] = useState<number[]>([1])
   const [cur, setCur] = useState(1)
   const next = useRef(2)
@@ -235,13 +245,13 @@ export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req
   if (slot !== undefined) {
     // 新布局：“+”放在面板右上角，多个会话缩成右侧一列小图标（只有一个会话时不显示这一列）
     return (
-      <Box sx={{ display: active ? 'flex' : 'none', height: '100%', minHeight: 0 }}>
+      <Box sx={{ display: shown ? 'flex' : 'none', height: '100%', minHeight: 0 }}>
         {slot && createPortal(<>
           {list.length > 1 && <Tooltip title="关闭当前会话"><IconButton size="small" onClick={() => close(cur)}><DeleteOutline fontSize="small" /></IconButton></Tooltip>}
           {addBtn}
         </>, slot)}
         <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
-          {list.map((k) => <TermSession key={k} k={k} runners={runners} alias={alias} visible={active && k === cur} onResult={onResult} initRun={runs.current.get(k)} />)}
+          {list.map((k) => <TermSession key={k} k={k} runners={runners} alias={alias} shown={shown && k === cur} visible={active && k === cur} onResult={onResult} initRun={runs.current.get(k)} />)}
         </Box>
         {list.length > 1 && (
           <Box sx={{ flex: '0 0 32px', zoom: 'var(--mj-zoom, 1)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.3, pt: 0.5, overflowY: 'auto' }}>
@@ -267,10 +277,10 @@ export function TermPane({ alias, active, onResult, slot, onEmpty, tabsSlot, req
     </>
   )
   return (
-    <Box sx={{ display: active ? 'flex' : 'none', height: '100%', minHeight: 0 }}>
-      {tabsSlot && active && createPortal(actions, tabsSlot)}
+    <Box sx={{ display: shown ? 'flex' : 'none', height: '100%', minHeight: 0 }}>
+      {tabsSlot && shown && createPortal(actions, tabsSlot)}
       <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
-        {list.map((k) => <TermSession key={k} alias={alias} visible={active && k === cur} onResult={onResult} initCd={cds.current.get(k)} initRun={runs.current.get(k)} k={k} runners={runners} />)}
+        {list.map((k) => <TermSession key={k} alias={alias} shown={shown && k === cur} visible={active && k === cur} onResult={onResult} initCd={cds.current.get(k)} initRun={runs.current.get(k)} k={k} runners={runners} />)}
       </Box>
       <Box sx={{ flex: '0 0 34px', zoom: 'var(--mj-zoom, 1)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.3, pt: 0.6, overflowY: 'auto' }}>
         {!tabsSlot && actions}

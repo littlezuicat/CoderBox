@@ -47,12 +47,12 @@ export function HostRail({ macGlass = false, hosts, sel, chk, gpuSamples, desk, 
 
 type Act = { onChoose: (alias: string) => void; onOpen: (alias: string) => void; onMenu: HostManage['openMenu'] }
 const bar = (v: number) => (
-  <Box sx={{ width: 26, height: 3, borderRadius: 2, bgcolor: 'action.selected', overflow: 'hidden' }}><Box sx={{ width: `${v}%`, height: '100%', bgcolor: barColor(v), transition: 'width .5s ease' }} /></Box>
+  <Box sx={{ width: 26, height: 3, borderRadius: 2, bgcolor: 'action.selected', overflow: 'hidden' }}><Box style={{ transform: `translateX(${v - 100}%)` }} sx={{ height: '100%', bgcolor: barColor(v), transition: 'transform .5s ease' }} /></Box>
 )
 const RailItem = memo(function RailItem({ macGlass, h, c, sample, on, act }: { macGlass?: boolean; h: Host; c?: Chk; sample?: Sample; on: boolean; act: RefObject<Act> }) {
   const load = c?.st === 'bad' ? null : gpuLoad(sample), g = sample?.gpus
   return (
-    <Tooltip placement="right" title={<Box sx={{ lineHeight: 1.6 }}><b>{h.remark || h.alias}</b>{c?.st === 'bad' ? <div>没连上</div> : load && <><div>{modelSummary(g!)}</div><div>负载 {load.util}% · 显存 {load.mem}%</div></>}</Box>}>
+    <Tooltip placement="right" disableInteractive title={<Box sx={{ lineHeight: 1.6 }}><b>{h.remark || h.alias}</b>{c?.st === 'bad' ? <div>没连上</div> : load && <><div>{modelSummary(g!)}</div><div>负载 {load.util}% · 显存 {load.mem}%</div></>}</Box>}>
       <ButtonBase aria-label={h.remark || h.alias} aria-current={on || undefined} onClick={() => act.current.onChoose(h.alias)} onDoubleClick={() => act.current.onOpen(h.alias)}
         onContextMenu={(e) => { e.preventDefault(); act.current.onMenu(h, e.clientX, e.clientY) }}
         sx={(th) => ({ display: 'flex', flexDirection: 'column', gap: '4px', width: 44, minHeight: 44, py: '7px', mx: 'auto', mb: macGlass ? 0.4 : 0.6, borderRadius: macGlass ? '9px' : 2, color: on ? 'primary.main' : 'text.secondary',

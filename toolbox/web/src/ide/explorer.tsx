@@ -18,7 +18,7 @@ import UnarchiveOutlined from '@mui/icons-material/UnarchiveOutlined'
 import UndoRounded from '@mui/icons-material/UndoRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 import { alpha, Box, Button, IconButton, InputBase, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { api } from '../bridge'
 import { getSetting, putSetting, useEvent } from '../hooks'
@@ -61,7 +61,25 @@ type Undo = { label: string; run: () => Promise<any>; refresh: string[] }
 export const CUR_DIR: Record<string, string> = {}      // 每台主机文件树里“当前所在的目录”（选中的文件夹，没选就是打开的根目录），给“在系统终端打开”用
 let CLIP: null | { alias: string; items: Item[]; cut: boolean } = null      // 树里的剪切/复制板（跨主机不通用）
 
-export default function Explorer({ alias, active, compact = false, cloudPath, startFolder, onOpen, onSearch, onTerm, onResult }: { alias: string; active?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onSearch?: () => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void }) {
+type RowAct = { click: (e: React.MouseEvent, path: string, ent: Ent) => void; rest: (path: string, ent: Ent) => void; leave: () => void; drag: (e: React.MouseEvent, path: string, ent: Ent) => void; menu: (e: React.MouseEvent, path: string) => void }
+type RowProps = { path: string; ent: Ent; depth: number; on: boolean; open: boolean; busy: boolean; dragging: boolean; dim: boolean; dark: boolean; act: RefObject<RowAct> }
+const sameEnt = (a: Ent, b: Ent) => a === b || (a.name === b.name && a.dir === b.dir && a.size === b.size && a.mtime === b.mtime)
+// 文件树的一行。单独缓存：点一下、滚一下、来了后台数据，只重算真的变了的那几行，几百行的树也不卡
+const TreeRow = memo(function TreeRow({ path, ent, depth, on, open, busy, dragging, dim, dark, act }: RowProps) {
+  return (
+    <Box data-exrow={path} data-dir={ent.dir ? '1' : '0'} onClick={(e) => act.current.click(e, path, ent)} onMouseEnter={() => act.current.rest(path, ent)} onMouseLeave={() => act.current.leave()} onMouseDown={(e) => act.current.drag(e, path, ent)}
+      onContextMenu={(e) => act.current.menu(e, path)}
+      sx={{ display: 'flex', alignItems: 'center', height: ROW, position: 'relative', mx: 0.5, borderRadius: '5px', pl: `${4 + depth * 11}px`, pr: 0.8, cursor: 'pointer', userSelect: 'none', fontSize: 12.5, transition: 'background-color .1s', bgcolor: on && !dragging ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'transparent', '&:hover': dragging ? {} : { bgcolor: on ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'action.hover' },
+        opacity: dim ? 0.5 : 1 }}>
+      <span style={{ width: 16, flexShrink: 0, display: 'flex' }}>{ent.dir ? <ChevronRightRounded sx={{ fontSize: 16, transition: 'transform .16s ease', transform: open ? 'rotate(90deg)' : 'none' }} /> : null}</span>
+      {ent.dir ? <FolderGlyph size={20} mr={0.5} /> : <FileIcon name={ent.name} dark={dark} size={20} mr={0.5} />}
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ent.name}</span>
+      {busy && <Box sx={{ ml: 'auto', width: 10, height: 10, borderRadius: '50%', border: 2, borderColor: 'primary.main', borderTopColor: 'transparent', animation: 'spin 0.8s linear infinite', '@keyframes spin': { to: { transform: 'rotate(360deg)' } } }} />}
+    </Box>
+  )
+}, (a, b) => a.path === b.path && a.depth === b.depth && a.on === b.on && a.open === b.open && a.busy === b.busy && a.dragging === b.dragging && a.dim === b.dim && a.dark === b.dark && a.act === b.act && sameEnt(a.ent, b.ent))
+
+const Explorer = memo(function Explorer({ alias, active, compact = false, cloudPath, startFolder, onOpen, onSearch, onTerm, onResult }: { alias: string; active?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onSearch?: () => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void }) {
   const dark = useTheme().palette.mode === 'dark'
   const [root, setRoot] = useState('')
   const [dirs, setDirs] = useState<Record<string, Ent[]>>({})
@@ -648,6 +666,11 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
     else if (e.key === 'Delete') { e.preventDefault(); doDelete() }
   }
 
+  const rowAct = useRef<RowAct>(null as any)
+  rowAct.current = {
+    click: clickRow, rest, leave: () => window.clearTimeout(restT.current), drag: startDrag,
+    menu: (e, path) => { e.preventDefault(); e.stopPropagation(); box.current?.focus(); if (!sel.has(path)) { setSel(new Set([path])); anchor.current = path } setMenu({ x: e.clientX, y: e.clientY }) },
+  }
   const pct = prog && prog.total ? Math.min(100, (prog.sent / prog.total) * 100) : 0
   const hasMenu = !!root
 
@@ -700,17 +723,10 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
         )}
         <Box sx={{ position: 'relative' }}>
         {[zoneEl, headEl, spotEl].map((r, i) => <Box key={i} ref={r} sx={{ display: 'none', position: 'absolute', left: 4, right: 4, borderRadius: '5px', pointerEvents: 'none', bgcolor: (th: any) => alpha(th.palette.primary.main, [0.12, 0.3, 0.2][i]) }} />)}
-        {shown.flatMap((vi, n) => { const v = view[vi]; return [...gap(vi - (n ? shown[n - 1] + 1 : 0), 'gap' + n), 'edit' in v ? editRow(v.depth, edit?.kind === 'dir', 'edit' + vi) : (edit?.kind === 'rename' && edit.dir === parentOf(v.path) && edit.old === v.ent.name) ? editRow(v.depth, v.ent.dir, v.path) : (({ path, ent, depth }) => (
-          <Box key={path} data-exrow={path} data-dir={ent.dir ? '1' : '0'} onClick={(e) => clickRow(e, path, ent)} onMouseEnter={() => rest(path, ent)} onMouseLeave={() => window.clearTimeout(restT.current)} onMouseDown={(e) => startDrag(e, path, ent)}
-            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); box.current?.focus(); if (!sel.has(path)) { setSel(new Set([path])); anchor.current = path } setMenu({ x: e.clientX, y: e.clientY }) }}
-            sx={{ display: 'flex', alignItems: 'center', height: ROW, position: 'relative', mx: 0.5, borderRadius: '5px', pl: `${4 + depth * 11}px`, pr: 0.8, cursor: 'pointer', userSelect: 'none', fontSize: 12.5, transition: 'background-color .1s', bgcolor: sel.has(path) && !ghost ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'transparent', '&:hover': ghost ? {} : { bgcolor: sel.has(path) ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'action.hover' },
-              opacity: ghost?.paths.has(path) || (CLIP?.cut && CLIP.alias === alias && CLIP.items.some((i) => i.path === path)) ? 0.5 : 1 }}>
-            <Box sx={{ width: 16, flexShrink: 0, display: 'flex' }}>{ent.dir ? <ChevronRightRounded sx={{ fontSize: 16, transition: 'transform .16s ease', transform: open.has(path) ? 'rotate(90deg)' : 'none' }} /> : null}</Box>
-            {ent.dir ? <FolderGlyph size={20} mr={0.5} /> : <FileIcon name={ent.name} dark={dark} size={20} mr={0.5} />}
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ent.name}</span>
-            {busy.has(path) && <Box sx={{ ml: 'auto', width: 10, height: 10, borderRadius: '50%', border: 2, borderColor: 'primary.main', borderTopColor: 'transparent', animation: 'spin 0.8s linear infinite', '@keyframes spin': { to: { transform: 'rotate(360deg)' } } }} />}
-          </Box>
-        ))(v)] })}
+        {shown.flatMap((vi, n) => { const v = view[vi]; return [...gap(vi - (n ? shown[n - 1] + 1 : 0), 'gap' + n), 'edit' in v ? editRow(v.depth, edit?.kind === 'dir', 'edit' + vi) : (edit?.kind === 'rename' && edit.dir === parentOf(v.path) && edit.old === v.ent.name) ? editRow(v.depth, v.ent.dir, v.path) : (
+          <TreeRow key={v.path} path={v.path} ent={v.ent} depth={v.depth} on={sel.has(v.path)} open={v.ent.dir && open.has(v.path)} busy={busy.has(v.path)} dragging={!!ghost} dark={dark} act={rowAct}
+            dim={!!ghost?.paths.has(v.path) || !!(CLIP?.cut && CLIP.alias === alias && CLIP.items.some((i) => i.path === v.path))} />
+        )] })}
         {gap(view.length - 1 - (shown[shown.length - 1] ?? -1), 'tail')}
         </Box>
       </Box>
@@ -752,4 +768,5 @@ export default function Explorer({ alias, active, compact = false, cloudPath, st
       <FolderPicker alias={alias} open={picker} initial={root} onClose={() => setPicker(false)} onPick={openFolder} />
     </Box>
   )
-}
+})
+export default Explorer

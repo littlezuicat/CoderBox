@@ -13,6 +13,7 @@ from unittest import mock
 
 import paramiko
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
+import majing
 from majing.core import devdisco, devsame, hostsync, sharetunnel, sshconf, sshconn, sshhosts, sshpool
 
 
@@ -225,6 +226,13 @@ class DialBackTest(unittest.TestCase):
         for p in self.procs:
             p.kill()
             p.wait()
+
+    def test_cli_never_listens(self):
+        """命令行进程不许开对外端口，Windows 会弹防火墙提示。"""
+        with mock.patch.object(majing, "IN_CLI", True), mock.patch.object(socket.socket, "listen", side_effect=AssertionError("开了端口")):
+            self.assertIsNone(devsame.dial_back(self, "worker", *self.srv.getsockname()))
+            self.assertRaises(ConnectionError, devdisco.open_rev, "x")
+        self.assertEqual((self.procs, devsame._NO_BACK), ([], {}))
 
 
 if __name__ == "__main__":

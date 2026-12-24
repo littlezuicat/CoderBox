@@ -640,9 +640,14 @@ def _expand(p):
 
 
 def _key_candidates(p):
-    """按顺序尝试的私钥文件：主机自己写的 IdentityFile，其次通用密钥。"""
+    """按顺序尝试的私钥文件：主机明确配了 IdentityFile 就只用它；没配时依次试通用密钥和本机默认 OpenSSH 密钥。"""
+    ident = _expand(p.get("identity"))
+    if ident:
+        return [ident] if os.path.isfile(ident) else []
+    sd = ssh_dir()
+    cands = (key_path(), os.path.join(sd, "id_ed25519"), os.path.join(sd, "id_rsa"), os.path.join(sd, "id_ecdsa"))
     out, seen = [], set()
-    for c in (_expand(p.get("identity")), key_path()):
+    for c in cands:
         # “~/.ssh/x” 展开出来是正斜杠、通用密钥路径是反斜杠：按规范化路径去重，否则同一把钥会试两遍（多一次失败登录）
         k = os.path.normcase(os.path.abspath(c)) if c else ""
         if c and os.path.isfile(c) and k not in seen:

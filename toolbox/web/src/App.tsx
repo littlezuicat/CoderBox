@@ -260,7 +260,7 @@ export default function App() {
     </AskDialog>
   )
   const releaseDialog = <AskDialog open={!!macRelease} className="lg-clear-dialog" onClose={() => setMacRelease(null)} width={380} title={macRelease?.text}
-    text={platform.startsWith('linux') ? '在发布页下载最新的 .deb 或 .AppImage 安装。' : '在发布页下载 Apple 芯片或 Intel 的安装包，替换「应用程序」里的工具箱。'}
+    text={platform.startsWith('linux') ? '下载最新的 .deb 或 .AppImage 安装。' : '下载后替换「应用程序」里的工具箱。'}
     ok="打开下载页" onOk={() => { if (macRelease) void api.open_url(macRelease.url); setMacRelease(null) }} />
 
   // 拖进窗口的文件：小工具开着就给它（按类型换到对应的那一页），否则上传到当前主机

@@ -1377,7 +1377,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
             "PUB=$(curl -fsS --max-time 0.7 http://%s:%d/myip 2>/dev/null || true); "
             "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\""
         ) % (rev_snippet, _linux_set_pw(sess_pw), srv_ip, rdesk.RELAY_PORT)
-        _c2, out2, _e2 = _run(c, probe_cmd, timeout=14)
+        _c2, out2, _e2 = _run(c, "sh -c " + shlex.quote(probe_cmd), timeout=14)
         s2 = (out2 or "").strip()
         if "NO_DESKTOP" in s2:
             return {"ok": False, "no_desktop": True, "error": "未检测到远程桌面"}
@@ -1415,7 +1415,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
-                    _keep_bridge(alias, bridge, lambda c2: _run(c2, _linux_set_pw(sess_pw) + rev_snippet, timeout=10), lan_ips, rdesk.DIRECT_PORT)
+                    _keep_bridge(alias, bridge, lambda c2: _run(c2, "sh -c " + shlex.quote(_linux_set_pw(sess_pw) + rev_snippet), timeout=10), lan_ips, rdesk.DIRECT_PORT)
                 if not r.get("ok"):
                     return r
                 _prog(100, "远程桌面已启动")
@@ -1486,7 +1486,7 @@ def _setup_remote_mac(c, alias, emit):
             rc, arch, err = _run(c, "/usr/bin/uname -m", timeout=8)
             if rc or arch.strip() not in ("arm64", "x86_64"):
                 return {"ok": False, "error": "无法识别远端 Mac 的架构。"}
-            release = updater.mac_release(arch=arch.strip(), require_digest=True)
+            release = updater.mac_release(arch=arch.strip())
             if not release:
                 return {"ok": False, "error": "当前架构的 macOS 安装包尚未发布。"}
             emit(30, "正在远端 Mac 下载并校验安装包…")

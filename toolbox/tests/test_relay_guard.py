@@ -36,6 +36,36 @@ class Conn:
         self.closed = True
 
 
+class DialLimitTest(unittest.TestCase):
+    def setUp(self):
+        relay.DIALS.clear()
+
+    def test_refused_dial_uses_up_nobodys_share(self):
+        self.assertEqual([relay._allow({"a": 2, "dev": 9}) for _ in range(5)], [True, True, False, False, False])
+        self.assertEqual(len(relay.DIALS["dev"]), 2)
+        self.assertTrue(relay._allow({"b": 2, "dev": 9}))
+        for ts in relay.DIALS.values():                          # 过一分钟又能拨
+            ts[:] = [x - 61 for x in ts]
+        self.assertTrue(relay._allow({"a": 2, "dev": 9}))
+
+    def dial(self, ip, uid, dev="123456789"):
+        i = relay.Iface(ip)
+        i.uid = uid
+        t = mock.Mock()
+        with mock.patch.dict(relay.DEVICES, {dev: {"t": t, "ver": 2}}):
+            return i._dial(dev) is t.open_channel.return_value
+
+    def test_ip_total_across_devices(self):
+        ok = sum(self.dial("6.6.6.6", "k%d" % n, "%09d" % (n % 10)) for n in range(relay.DIAL_IP + 50))
+        self.assertEqual(ok, relay.DIAL_IP)
+        self.assertTrue(self.dial("5.5.5.5", "me", "000000001"))
+
+    def test_unknown_ip_is_not_one_family(self):
+        ok = sum(self.dial("", "k%d" % n) for n in range(relay.DIAL_IP + 50))
+        self.assertEqual(ok, relay.DIAL_IP + 50)
+        self.assertFalse(any(k[0] in ("ip", "ipdev") for k in relay.DIALS))
+
+
 class GateTest(unittest.TestCase):
     def setUp(self):
         self.g = relay.Gate()

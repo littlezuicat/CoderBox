@@ -65,19 +65,23 @@ CACHE = {}                    # 凭证哈希 -> (过期时间, uid, username, na
 FAILS = {}                    # (访客uid或目标) -> (次数, 解锁时间)
 BOUND_KEYS = {}               # "<key_type> <base64>" -> {"uid": uid, "username": uname, "name": display_name, "avatar": avatar_url, "ts": 时间}
 KLOCK = threading.Lock()
-DIAL_KEY, DIAL_DEV = 60, 240  # v2：一分钟里同一把公钥最多拨几次、同一台设备最多被拨几次
-DIALS = {}                    # ("key"/"dev", 标识) -> 最近一分钟的拨号时间
+# v2 拨号，一分钟里最多几次。公钥谁都能随手造，所以真正管用的是按来源 IP 算的那两个；共享网络的一个出口后面有很多人，别调太小。
+# DIAL_DEV 是整台设备的合计，只当保险：要远大于 DIAL_IP_DEV，不然一个人就能把别人的份用光，正常的人连不进来（2026-12-24 查到）
+DIAL_KEY, DIAL_IP_DEV, DIAL_IP, DIAL_DEV = 60, 240, 600, 3000
+DIALS = {}                    # ("key", 公钥) / ("ipdev", IP, 设备) / ("ip", IP) / ("dev", 设备) -> 最近一分钟的拨号时间
 
 
-def _allow(k, limit):
+def _allow(limits):
+    """limits：{名目: 上限}。都没满才放行，各记一次；有一个满了就都不记，被拒的不占别人的份。"""
     now = time.time()
     with KLOCK:
         for old in [x for x, ts in DIALS.items() if now - ts[-1] > 60]:
             DIALS.pop(old)
-        ts = [x for x in DIALS.get(k, []) if now - x < 60]
-        if len(ts) >= limit:
+        got = {k: [x for x in DIALS.get(k, []) if now - x < 60] for k in limits}
+        if any(len(got[k]) >= n for k, n in limits.items()):
             return False
-        DIALS[k] = ts + [now]
+        for k, ts in got.items():
+            DIALS[k] = ts + [now]
         return True
 
 
@@ -836,8 +840,11 @@ class Iface(paramiko.ServerInterface):
             dev = DEVICES.get(target)
         if not dev or dev.get("ver") != 2 or not dev["t"].is_active():
             return paramiko.OPEN_FAILED_CONNECT_FAILED if not dev else paramiko.OPEN_FAILED_UNKNOWN_CHANNEL_TYPE
-        if not _allow(("key", self.uid), DIAL_KEY) or not _allow(("dev", target), DIAL_DEV):
-            log.info("拨号太频繁：%s -> %s", self.uid, target)
+        limits = {("key", self.uid): DIAL_KEY, ("dev", target): DIAL_DEV}
+        if self.ip:                                     # 不知道 IP 时（没开 PROXY_PROTOCOL）不能把所有人算成一家，只看上面两个
+            limits.update({("ipdev", self.ip, target): DIAL_IP_DEV, ("ip", self.ip): DIAL_IP})
+        if not _allow(limits):
+            log.info("拨号太频繁：%s（%s）-> %s", self.uid, self.ip or "未知 IP", target)
             return paramiko.OPEN_FAILED_RESOURCE_SHORTAGE
         try:
             up = dev["t"].open_channel("forwarded-tcpip", ("127.0.0.1", 0), ("127.0.0.1", 0), timeout=10)

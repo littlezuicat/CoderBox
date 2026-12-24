@@ -489,7 +489,7 @@ export default function App() {
                 ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
               })}
             >
-              <span>新版 v{upd.version}</span>
+              <span>新版本 v{upd.version}</span>
             </Box>
           ) : upd.state === 'busy' ? (
             <Box

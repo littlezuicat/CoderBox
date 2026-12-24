@@ -56,12 +56,10 @@ export function ShareToast() {
 export function ShareApprovalDialog() {
   const [reqs, setReqs] = useState<ShareAskReq[]>([])
   const [busy, setBusy] = useState(false)
-  const [end, setEnd] = useState(0)                          // 这次共享到什么时候结束
   const [now, setNow] = useState(() => Date.now() / 1000)
 
   useEffect(() => {
     api.share_info().then((d: any) => {
-      setEnd(d?.share_until || 0)
       if (d?.on && Array.isArray(d.pending) && d.pending.length) setReqs(d.pending)
     }).catch(() => { /* */ })
   }, [])
@@ -74,7 +72,6 @@ export function ShareApprovalDialog() {
 
   useEvent('share:state', (d: any) => {
     if (!d?.on) { setReqs([]); setBusy(false); return }
-    setEnd(d.share_until || 0)
     if (Array.isArray(d.pending)) {
       setReqs(d.pending)
       if (!d.pending.length) setBusy(false)
@@ -90,7 +87,6 @@ export function ShareApprovalDialog() {
 
   if (!cur) return null
   const left = Math.max(0, Math.ceil((cur.expires || (cur.since + 60)) - now))
-  const until = end ? `，${new Date(end * 1000).toTimeString().slice(0, 5)} 自动断开` : ''
   const displayName = cur.name || cur.username || '码境用户'
 
   const reply = async (allow: boolean) => {
@@ -112,7 +108,7 @@ export function ShareApprovalDialog() {
         {cur.username && cur.username !== displayName && <Typography noWrap variant="body2" color="text.secondary">@{cur.username}</Typography>}
         <Box sx={{ mt: 1, fontSize: 15, fontWeight: 600 }}>想连接这台电脑</Box>
       </>}
-      text={`允许后对方能看到屏幕、操作电脑、修改文件${until}。`}
+      text="允许后对方能看到屏幕、操作电脑、修改文件，一小时后自动断开。"
       cancel={`拒绝（${left}）`} cancelDisabled={busy} onCancel={() => reply(false)}
       ok="允许" okDisabled={busy} onOk={() => reply(true)}>
       {reqs.length > 1 && <Typography variant="caption" color="text.secondary" component="div" sx={{ textAlign: 'center' }}>还有 {reqs.length - 1} 个人在等</Typography>}

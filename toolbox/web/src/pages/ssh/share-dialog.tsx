@@ -1,4 +1,4 @@
-// 头像菜单「让别人连这台电脑」的对话框：让别人连这台电脑。先是一个小确认窗，点「开始共享」后变形展开成面板，这时才有临时密码，一小时后密码作废、临时连进来的人断开；加成「成员」的人不受影响，随时能连。去连别人在「添加主机」里（connect-device.tsx）
+// 头像菜单「让别人连这台电脑」的对话框：让别人连这台电脑。先是一个小确认窗，点「开始共享」后变形展开成面板，这时才有密码，开到点「结束共享」为止。每个人连上后各用一小时（倒计时在对方那边看），密码用掉一次就换；加成「成员」的人不限时，随时能连。去连别人在「添加主机」里（connect-device.tsx）
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
@@ -121,15 +121,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
   const copyTimerRef = useRef<number | null>(null)
   const [macPerms, setMacPerms] = useState<{ supported: boolean; screen: boolean; accessibility: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [now, setNow] = useState(() => Date.now() / 1000)
   const sharing = !!st?.sharing
-  useEffect(() => {
-    if (!open || !sharing) return
-    setNow(Date.now() / 1000)
-    const t = window.setInterval(() => setNow(Date.now() / 1000), 1000)
-    return () => window.clearInterval(t)
-  }, [open, sharing])
-  const left = Math.max(0, Math.round((st?.share_until || 0) - now))
   const toggle = async () => {
     setBusy(true)
     try {
@@ -173,9 +165,6 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
       <Box data-morph-in sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2.4 }}>
         <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'success.main', flexShrink: 0 }} />
         <Typography id="share-title" sx={{ fontSize: 18, fontWeight: 700, flex: 1 }}>正在共享这台电脑</Typography>
-        <Typography variant="body2" color="text.secondary">
-          <Box component="span" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: left < 300 ? 'warning.main' : 'text.primary' }}>{String(Math.floor(left / 60)).padStart(2, '0')}:{String(left % 60).padStart(2, '0')}</Box> 后断开
-        </Typography>
         <DialogClose onClick={onClose} />
       </Box>
 
@@ -184,9 +173,9 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
           {uidCode && <CopyButton done={copiedKey === 'id'} what="码境设备 ID" onClick={() => copyText('id', uidCode)} />}
         </Cell>
         {st.pw_locked ? (
-          <Cell label="临时密码" value="" empty="试错太多，已停用" warn />
+          <Cell label="一次性密码" value="" empty="试错太多，已停用" warn />
         ) : (
-          <Cell label="临时密码" value={tempPw} hidden={!showHostPw} empty="------">
+          <Cell label="一次性密码" value={tempPw} hidden={!showHostPw} empty="------">
             <Tooltip title={showHostPw ? '隐藏密码' : '显示密码'}>
               <IconButton size="small" onClick={() => setShowHostPw((v) => !v)} sx={{ color: 'text.secondary', p: 0.5 }}>
                 {showHostPw ? <VisibilityRounded sx={{ fontSize: 17 }} /> : <VisibilityOffRounded sx={{ fontSize: 17 }} />}

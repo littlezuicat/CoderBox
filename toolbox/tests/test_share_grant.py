@@ -63,7 +63,7 @@ class Base(unittest.TestCase):
         self.addCleanup(self.srv.stop)
 
     def approve(self):
-        self.srv._pending["r"] = {"id": "r", "uid": GUEST, "name": "G", "code": "123456", "since": 0, "expires": 0, "ev": mock.Mock(), "decision": None}
+        self.srv._pending["r"] = {"id": "r", "uid": GUEST, "name": "G", "since": 0, "expires": 0, "ev": mock.Mock(), "decision": None}
         return self.srv.respond("r", True)
 
     def member(self, uid):

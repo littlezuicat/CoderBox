@@ -4,11 +4,11 @@
 主控 ── 外层 SSH ──> 中转 ── 设备自己连上去的通道 ──> 被控
 主控 ════════════ 里层 SSH（两台电脑直接协商，中转只搬字节）════════════ 被控
 
-里层 SSH 防偷看，但防不了中转冒充对方：设备 ID 只有 9 位，造得出 ID 相同的密钥。所以第一次连要确认“里层对面真是那台电脑”：
+里层 SSH 防偷看，但防不了中转冒充对方：设备 ID 只有 9 位，造得出 ID 相同的密钥。第一次连有两种办法：
 · 填了一次性密码：CPace 那一类的密码核对（生成元由密码算出来，在 2048 位安全素数群里做 DH）。双方证明自己知道密码，而且说的是同一条里层 SSH。
   中转夹在中间时两边的会话编号不一样，核对必然不过；它每冒充一次只能猜一个密码，截下来的东西不能拿回去慢慢猜。
-· 没填密码：两边显示同一个 6 位核对码，人对过了再点允许。被控先交承诺再亮随机数，中转没法凑出一样的码。
-确认过就记下对方的主机公钥（pin），以后只认它，靠公钥登录。
+· 没填密码：等对方点「允许」。这条路第一次连时发现不了中转冒充对方（2026-12-24 用户定：不做核对码）。
+连上后记下对方的主机公钥（pin），以后只认它，靠公钥登录。
 
 身份就是公钥（uid = 公钥的哈希），没有账号；名字是对方自己报的，只用来显示。
 消息走 SSH 的 keyboard-interactive，每条是一个 JSON。改协议要改 V，并同时想好旧版怎么提示。"""
@@ -72,16 +72,6 @@ class Pake:
         return hmac.new(m, b"client", hashlib.sha256).hexdigest(), hmac.new(m, b"server", hashlib.sha256).hexdigest()
 
 
-def _commit(nonce):
-    return hashlib.sha256(_join(_LBL, b"commit", nonce)).hexdigest()
-
-
-def check_code(ctx, nc, ns):
-    """两边屏幕上的 6 位核对码。"""
-    n = int.from_bytes(hashlib.sha256(_join(_LBL, b"code", ctx, nc, ns)).digest()[:8], "big") % 1000000
-    return "%06d" % n
-
-
 def _ctx(sid, server_key, client_key):
     return _join(sid, server_key.asbytes(), client_key.asbytes())
 
@@ -102,23 +92,16 @@ def _num(v):
     return int(v, 16)
 
 
-def _nonce(v):
-    if not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}", v):
-        raise Refused("对方发来的内容看不懂，可能两边工具箱的版本不一样。")
-    return bytes.fromhex(v)
-
-
 # ------------------------------------------------------------------ 主控
 class ClientJoin:
     """第一次连（或带新密码续时间）时用：t.auth_interactive(USER, join)。
-    成功后还要看 verified：假的对方可以直接说“登录成功”，那不算数。"""
+    填了密码的，成功后还要看 verified：假的对方可以直接说“登录成功”，那不算数。"""
 
-    def __init__(self, t, key, name, password="", pinned=False, on_code=None):
+    def __init__(self, t, key, name, password="", pinned=False):
         self.t, self.key, self.name, self.password = t, key, name, password
-        self.on_code = on_code or (lambda code: None)
-        self.pinned, self.verified = pinned, bool(pinned)
+        self.verified = bool(pinned) or not password             # 没填密码就没有东西可核对，由对方点允许
         self.error = None
-        self._step, self._nc = 0, secrets.token_bytes(32)
+        self._step = 0
 
     def __call__(self, title, instructions, prompts):
         try:
@@ -135,8 +118,8 @@ class ClientJoin:
             if d.get("v") != V:
                 raise Refused("两边工具箱的版本不一样，请都更新到最新版。")
             sid, sk = self.t.session_id, self.t.get_remote_server_key()
-            self._c, self._ctx = d.get("c"), _ctx(sid, sk, self.key)
-            out = {"v": V, "key": "%s %s" % (self.key.get_name(), self.key.get_base64()), "name": self.name, "n": self._nc.hex(), "pinned": self.pinned,
+            self._ctx = _ctx(sid, sk, self.key)
+            out = {"v": V, "key": "%s %s" % (self.key.get_name(), self.key.get_base64()), "name": self.name,
                    "sig": base64.b64encode(self.key.sign_ssh_data(_join(_LBL, b"join", self._ctx)).asbytes()).decode()}
             if self.password:
                 self._pake = Pake(self.password, sid, self._ctx)
@@ -149,28 +132,21 @@ class ClientJoin:
             if self._step == 3 and hmac.compare_digest(str(d.get("m") or "").encode(), self._ms.encode()):
                 self.verified = True
                 return {}
-        elif self._step == 2:
-            ns = _nonce(d.get("n"))
-            if _commit(ns) != self._c:
-                raise Refused("对方电脑的身份核对没通过，连接可能被人动了手脚。")
-            self.on_code(check_code(self._ctx, self._nc, ns))
-            self.verified = True                             # 码对不对由两边的人看，被控那边点了允许才会登录成功
-            return {}
         raise Refused("对方电脑的身份核对没通过，连接可能被人动了手脚。")
 
 
 # ------------------------------------------------------------------ 被控
 class ServerJoin:
     """一条连接的加入过程。srv 提供三件事（都可能堵住或拒绝）：
-    join_known(who) 已经有授权、直接放行；join_pw() 现在的密码；join_pw_done(who, pw, ok) 密码核对完；join_ask(who, code, t) 等人点允许。
+    join_known(who) 已经有授权、直接放行；join_pw() 现在的密码；join_pw_done(who, pw, ok) 密码核对完；join_ask(who, t) 等人点允许。
     who = {uid, name, key}。"""
 
     def __init__(self, srv, t, server_key):
         self.srv, self.t, self.server_key = srv, t, server_key
-        self._step, self._ns = 0, secrets.token_bytes(32)
+        self._step = 0
 
     def begin(self):
-        return self._ask({"v": V, "c": _commit(self._ns)})
+        return self._ask({"v": V})
 
     @staticmethod
     def _ask(d):
@@ -193,9 +169,6 @@ class ServerJoin:
             return self._ask({"m": self._ms}) if self._ok else paramiko.AUTH_FAILED
         if self._step == 3 and self._pw is not None and self._ok:
             return paramiko.AUTH_SUCCESSFUL if self.srv.join_enter(self.who, self.t) else paramiko.AUTH_FAILED
-        if self._step == 2 and self._pw is None:
-            ok = self.srv.join_ask(self.who, check_code(self._ctx, self._nc, self._ns), self.t)
-            return paramiko.AUTH_SUCCESSFUL if ok and self.srv.join_enter(self.who, self.t) else paramiko.AUTH_FAILED
         return paramiko.AUTH_FAILED
 
     def _hello(self, d):
@@ -215,14 +188,11 @@ class ServerJoin:
         if not good:                                         # 公钥谁都能抄一份来报，签名对上才算是他
             raise Refused("签名不对")
         self.who = {"uid": uid_of(key), "name": clean_name(d.get("name")), "key": "%s %s" % (key.get_name(), key.get_base64())}
-        self._nc, self._pw = _nonce(d.get("n")), None
+        self._pw = None
         if d.get("y"):
             self._pw = self.srv.join_pw(self.who)            # 没在共享、已停用就是空的：照样走完一遍再说不对，不告诉对方是哪种
             p = Pake(self._pw or secrets.token_hex(16), self.t.session_id, self._ctx)
             self._mc, self._ms = p.keys(_num(d["y"]), False)
             return self._ask({"y": "%x" % p.y})
-        if d.get("pinned") is True and self.srv.join_known(self.who):
-            return paramiko.AUTH_SUCCESSFUL if self.srv.join_enter(self.who, self.t) else paramiko.AUTH_FAILED
-        if not self.srv.join_may_ask(self.who):
-            return paramiko.AUTH_FAILED
-        return self._ask({"n": self._ns.hex()})
+        ok = self.srv.join_known(self.who) or self.srv.join_ask(self.who, self.t)
+        return paramiko.AUTH_SUCCESSFUL if ok and self.srv.join_enter(self.who, self.t) else paramiko.AUTH_FAILED

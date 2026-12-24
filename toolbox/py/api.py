@@ -3321,10 +3321,9 @@ class Api:
         return {**r, "rdesk": rd}
 
     def ssh_connect_share(self, code, alias="", password=""):
-        """主控连接共享设备（coderland -ssh <设备 ID>）：核对一次性密码，或等对方点允许 → 保存备注。等的时候把 6 位核对码推给界面。"""
+        """主控连接共享设备（coderland -ssh <设备 ID>）：核对一次性密码，或等对方点允许 → 保存备注。"""
         try:
-            return sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}),
-                                          on_code=lambda c: self._emit("ssh:sharestep", {"step": "approve", "code": c}))
+            return sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}))
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": "连接失败：%s" % e}
 

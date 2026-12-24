@@ -4,13 +4,11 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../bridge'
 import { AskDialog, CornerNotice } from './common'
 import { useEvent } from '../hooks'
-import { codeText } from './my-name'
 
 export type ShareAskReq = {
   id: string
   uid: string
   name: string
-  code: string
   since: number
   expires: number
 }
@@ -48,7 +46,7 @@ export function ShareToast() {
   )
 }
 
-// 有人尝试连接共享电脑时全局弹出授权询问框（名字是对方自己填的，认人靠两边一样的核对码；挂在 App 最外层）
+// 有人尝试连接共享电脑时全局弹出授权询问框（名字是对方自己填的；挂在 App 最外层）
 export function ShareApprovalDialog() {
   const [reqs, setReqs] = useState<ShareAskReq[]>([])
   const [busy, setBusy] = useState(false)
@@ -102,9 +100,8 @@ export function ShareApprovalDialog() {
       title={<>
         <Box sx={{ fontSize: 20 }}>{displayName}</Box>
         <Box sx={{ mt: 1, fontSize: 15, fontWeight: 600 }}>想连接这台电脑</Box>
-        <Box sx={{ mt: 1.6, fontSize: 32, fontWeight: 700, lineHeight: 1.2, fontFamily: 'Consolas, Menlo, Monaco, monospace' }}>{codeText(cur.code)}</Box>
       </>}
-      text="核对码和对方屏幕上的不一样，就是有人冒充，不要允许。允许后对方能看到屏幕、操作电脑、修改文件，一小时后自动断开。"
+      text="允许后对方能看到屏幕、操作电脑、修改文件，一小时后自动断开。"
       cancel={`拒绝（${left}）`} cancelDisabled={busy} onCancel={() => reply(false)}
       ok="允许" okDisabled={busy} onOk={() => reply(true)}>
       {reqs.length > 1 && <Typography variant="caption" color="text.secondary" component="div" sx={{ textAlign: 'center' }}>还有 {reqs.length - 1} 个人在等</Typography>}

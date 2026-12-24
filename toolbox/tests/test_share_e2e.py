@@ -52,7 +52,44 @@ def until(fn, secs=8):
     raise AssertionError("等不到")
 
 
+def tunnel(ip, port):
+    """假的公网隧道：和线上一样，在每条连接最前面写上来源 IP 再转给中转。返回新端口。"""
+    ls = socket.create_server(("127.0.0.1", 0))
+    a = socket.inet_aton(ip)
+    head = b"\r\n\r\n\x00\r\nQUIT\n\x21\x11\x00\x0c" + a + a + b"\x00\x01\x00\x02"
+
+    def pipe(x, y):
+        try:
+            while True:
+                d = x.recv(65536)
+                if not d:
+                    break
+                y.sendall(d)
+        except OSError:
+            pass
+        for s in (x, y):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def loop():
+        while True:
+            try:
+                c, _ = ls.accept()
+            except OSError:
+                return
+            u = socket.create_connection(("127.0.0.1", port), 5)
+            u.sendall(head)
+            for x, y in ((c, u), (u, c)):
+                threading.Thread(target=pipe, args=(x, y), daemon=True).start()
+    threading.Thread(target=loop, daemon=True).start()
+    return ls
+
+
 class Base(unittest.TestCase):
+    IP = ""                                                      # 被控和主控从哪个 IP 来；空的就是中转不知道 IP
+
     def setUp(self):
         for f in os.listdir(os.environ["CLAUDE_SSH_DIR"]):
             os.remove(os.path.join(os.environ["CLAUDE_SSH_DIR"], f))
@@ -76,7 +113,12 @@ class Base(unittest.TestCase):
                     return
                 threading.Thread(target=relay.serve, args=(c, a, hk), daemon=True).start()
         threading.Thread(target=loop, daemon=True).start()
-        for p in (mock.patch.dict(sharetunnel.CFG, {"host": "127.0.0.1", "port": ls.getsockname()[1]}),
+        self.port = port = ls.getsockname()[1]
+        if self.IP:
+            tun = tunnel(self.IP, port)
+            self.addCleanup(tun.close)
+            port = tun.getsockname()[1]
+        for p in (mock.patch.dict(sharetunnel.CFG, {"host": "127.0.0.1", "port": port}), mock.patch.object(relay, "PROXY", bool(self.IP)),
                   mock.patch.object(rdesk, "stop_host", mock.Mock()), mock.patch.object(rdesk, "host_status", lambda: {})):
             p.start()
             self.addCleanup(p.stop)
@@ -97,6 +139,40 @@ class Base(unittest.TestCase):
             return via, sshconn._run(c, "echo hi")[1].strip()
         finally:
             c.close()
+
+
+class Flood(Base):
+    """陌生人只知道设备 ID：换着公钥猛拨，不能让正常的人连不进来。"""
+    IP = "10.1.1.1"
+
+    def setUp(self):
+        super().setUp()
+        self.assertTrue(self.join(password=self.srv.open_share()["temp_pw"])["ok"])
+        self.assertTrue(self.srv.add_member(next(iter(self.srv._approved)))["ok"])
+        self.srv.close_share()
+
+    def flood(self, ip, keys, each):
+        """从 ip 用 keys 把新公钥各拨 each 次就挂断，返回拨成几次。"""
+        tun, n = tunnel(ip, self.port), 0
+        self.addCleanup(tun.close)
+        for _ in range(keys):
+            t = paramiko.Transport(socket.create_connection(tun.getsockname(), 5))
+            self.addCleanup(t.close)
+            t.start_client(timeout=8)
+            t.auth_publickey("_dial", new_key())
+            for _ in range(each):
+                try:
+                    t.open_channel("direct-tcpip", (self.id, 1), ("127.0.0.1", 0), timeout=8).close()
+                    n += 1
+                except paramiko.ChannelException as e:
+                    self.assertEqual(e.code, 4)                  # 只能是“太频繁”
+        return n
+
+    def test_one_ip_cannot_lock_others_out(self):
+        self.assertEqual(self.flood("6.6.6.6", 6, 50), relay.DIAL_IP_DEV)      # 换公钥绕不过去
+        self.assertEqual(self.ping(), ("key", "hi"))
+        self.assertEqual(self.flood("7.7.7.7", 1, 70), relay.DIAL_KEY)         # 同一把公钥还是有自己的上限
+        self.assertEqual(self.ping(), ("key", "hi"))
 
 
 class Works(Base):

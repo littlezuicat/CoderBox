@@ -12,6 +12,7 @@ import { api } from '../../bridge'
 import { rounded } from '../../components/common'
 import { useEvent } from '../../hooks'
 import { atPrompt } from '../../ide/term-idle'
+import { Hush } from './term-hush'
 import { useWorkspaceZoom } from '../../ide/workspace-zoom'
 import { notify } from '../../components/notice'
 import { softMsg, type PaneResult } from './shared'
@@ -50,7 +51,7 @@ export type TermReq = { n: number; dir?: string; run?: string } | null      // d
 function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: { alias: string; visible: boolean; onResult?: PaneResult; initCd?: string; initRun?: string; runners: Map<number, Runner>; k: number }) {
   const R = useRef({ typed: false, half: false, stale: false, last: '', queue: initRun || '' })      // typed 用户敲过字；half 敲了一半还没回车；stale 开着之后又换了环境；last 上次运行的命令；queue 等连上再送
   const box = useRef<HTMLDivElement>(null)
-  const S = useRef<{ term?: Terminal; fit?: FitAddon; id: string | null; buf: { id: string; data: string }[]; alive: boolean; started: boolean; lastCols: number; lastRows: number; retry?: { n: number; until: number; timer?: number } }>({ id: null, buf: [], alive: true, started: false, lastCols: 0, lastRows: 0 })
+  const S = useRef<{ term?: Terminal; fit?: FitAddon; id: string | null; buf: { id: string; data: string }[]; alive: boolean; started: boolean; lastCols: number; lastRows: number; had?: boolean; hush?: Hush; retry?: { n: number; until: number; timer?: number } }>({ id: null, buf: [], alive: true, started: false, lastCols: 0, lastRows: 0 })
   const [status, setStatus] = useState<'connecting' | 'on' | 'closed' | 'retry'>('connecting')
   const [msg, setMsg] = useState('')
   const termDark = useTheme().palette.mode === 'dark'
@@ -64,9 +65,9 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
     const s = S.current
     if (!s.alive) return
     const r = s.retry || (s.retry = { n: 0, until: Date.now() + 5 * 60_000 })
-    if (Date.now() > r.until) { stopRetry(); setStatus('closed'); s.term?.write('\x1b[90m[重连超过 5 分钟没成功，已停止]\x1b[0m\r\n'); return }
+    if (Date.now() > r.until) { stopRetry(); setStatus('closed'); setMsg(''); return }
     const wait = [1000, 2000, 3000][r.n] ?? 5000
-    r.n++; setStatus('retry'); setMsg(`第 ${r.n} 次重连`)
+    r.n++; setStatus('retry')
     r.timer = window.setTimeout(() => { if (S.current.alive && S.current.retry === r) connect(true) }, wait)
   }
   const send = (line: string) => { const s = S.current; if (!s.id) { R.current.queue = line; return } const clear = R.current.typed || R.current.last ? (/^cd \/d |; & '/.test(line) ? '\x1b' : '\x15') : ''; R.current.queue = ''; R.current.last = line; typeTo(s.id, clear + line + '\r');      // 提示符上有没敲完的字先清掉
@@ -105,10 +106,12 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
       stopRetry()
       setStatus('closed'); setMsg(r.error || '连接失败'); return
     }
-    if (auto && term.buffer.active.cursorX > 0) term.write('\r\n')
     stopRetry(); s.id = r.id; setStatus('on')
-    const early = s.buf.filter((x) => x.id === r.id); early.forEach((x) => term.write(x.data)); s.buf = []
-    if (initCd && !/^\/[A-Za-z]:/.test(initCd)) { const dir = initCd; typeTo(r.id, "cd '" + dir.replace(/'/g, "'\\''") + "' && clear\n") }      // 从文件树“在此打开终端”来的：进到那个目录（Windows 主机暂不处理）
+    const cd = !!initCd && !/^\/[A-Za-z]:/.test(initCd)
+    const quietly = !!s.had && !R.current.queue; s.had = true
+    if (quietly) s.hush = new Hush(term, (r.clears || 0) + (cd ? 1 : 0), (d) => typeTo(r.id, d), () => { s.hush = undefined })
+    const early = s.buf.filter((x) => x.id === r.id); early.forEach((x) => (s.hush || term).write(x.data)); s.buf = []
+    if (cd) { const dir = initCd!; typeTo(r.id, "cd '" + dir.replace(/'/g, "'\\''") + "' && clear\n") }      // 从文件树“在此打开终端”来的：进到那个目录（Windows 主机暂不处理）
     if (R.current.queue) {      // 等欢迎语和提示符出完（安静 0.35 秒）再送，不然命令会在前面多回显一遍；最多等 5 秒
       const id = r.id, t0 = Date.now(); quiet.current = early.length ? t0 : 0
       const t = window.setInterval(() => {
@@ -116,7 +119,7 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
         if ((quiet.current && Date.now() - quiet.current > 350) || Date.now() - t0 > 5000) { clearInterval(t); if (R.current.queue) send(R.current.queue) }
       }, 60)
     }
-    term.focus()
+    if (!auto) term.focus()      // 自动重连时你可能正在写代码，别把光标抢过来
   }
   useEffect(() => {
     const term = new Terminal({
@@ -129,7 +132,7 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
     term.onResize(({ cols, rows }) => {
       const s = S.current
       if (!s.id || (cols === s.lastCols && rows === s.lastRows)) return
-      s.lastCols = cols; s.lastRows = rows
+      s.lastCols = cols; s.lastRows = rows; s.hush?.resize(cols, rows)
       api.term_resize(s.id, cols, rows)
     })
     term.attachCustomKeyEventHandler((e) => {      // 选中文字时 Ctrl+C 是复制；Ctrl+Shift+C/V 也可用；Cmd+/-/0 留给工作区缩放不发往远端 shell
@@ -140,7 +143,7 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
     const ro = new ResizeObserver(() => { if (box.current && box.current.offsetParent) { try { fit.fit() } catch { /* 隐藏时忽略 */ } } })
     ro.observe(box.current!)
     S.current.alive = true
-    return () => { S.current.alive = false; S.current.started = false; stopRetry(); ro.disconnect(); if (S.current.id) api.term_close(S.current.id); S.current.id = null; term.dispose() }
+    return () => { S.current.alive = false; S.current.started = false; stopRetry(); S.current.hush?.dispose(); S.current.hush = undefined; ro.disconnect(); if (S.current.id) api.term_close(S.current.id); S.current.id = null; term.dispose() }
   }, [alias])
   useEffect(() => { darkRef.current = termDark; if (S.current.term) S.current.term.options.theme = TERM_THEME[termDark ? 'dark' : 'light'] }, [termDark])      // 切换主题时终端跟着换
   useEffect(() => {
@@ -166,11 +169,11 @@ function TermSession({ alias, visible, onResult, initCd, initRun, runners, k }: 
 
   // 改了这台主机的密码/地址：没连上的终端马上用新的重新连
   useEvent('host:saved', (d: any) => { const s = S.current; if (d?.alias === alias && s.alive && s.started && !s.id) void connect() })
-  useEvent('term:data', (d: any) => { const s = S.current; if (s.id === d.id) { quiet.current = Date.now(); s.term?.write(d.data) } else if (!s.id) s.buf.push(d) })
+  useEvent('term:data', (d: any) => { const s = S.current; if (s.id === d.id) { quiet.current = Date.now(); (s.hush || s.term)?.write(d.data) } else if (!s.id) s.buf.push(d) })
   useEvent('term:close', (d: any) => {
     const s = S.current
     if (s.id !== d.id) return
-    s.id = null
+    s.id = null; s.hush?.dispose(); s.hush = undefined
     if (!d.exited && s.alive) {          // 掉线：静默自动重连，不刷提示
       autoRetry(); return
     }

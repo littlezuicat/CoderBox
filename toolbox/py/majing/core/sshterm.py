@@ -143,10 +143,13 @@ def term_open(alias, cols, rows, on_data, on_close):
             chan.exec_command("cmd.exe /k prompt $P$G")
         else:
             chan.invoke_shell()
+        clears = 0                                                    # 替用户敲了几条带清屏的命令：界面重连时等它们跑完再显示
         if force_utf8 and not env_ok:
+            clears += 1
             chan.send(b" export LANG=C.UTF-8 2>/dev/null; clear\r")
         line = enter_line(alias)                                      # 用户在「环境」里选过：新终端先进那个环境，掉线重连也一样
         if line:
+            clears += 1
             chan.send(line.encode(enc, "replace") + b"\r")
     except ConnectionError as e:
         _put_status(alias, {"ok": False, "error": str(e)})
@@ -199,7 +202,7 @@ def term_open(alias, cols, rows, on_data, on_close):
             on_close(tid, reason, exited)
 
     threading.Thread(target=pump, daemon=True).start()
-    return {"ok": True, "id": tid, "via": via}
+    return {"ok": True, "id": tid, "via": via, "clears": clears}
 
 
 def term_input(tid, data):

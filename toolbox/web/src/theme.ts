@@ -82,6 +82,7 @@ export function buildTheme(mode: 'light' | 'dark', macGlass = false) {
     .mj-tick { transform-origin: 50% 50%; }
     .mj-tick path { stroke-dasharray: 1; animation: mj-tick-draw .26s .16s ease-out both; }      /* 完成的勾：画出来 */
     .mj-morphing, .mj-morphing .MuiDialogContent-root, .mj-morphing [data-morph-scroll] { overflow: hidden !important; }        /* 变形途中（components/morph.ts）不出滚动条 */
+    .mj-unfolding .base-container > section, .mj-unfolding .MuiDialogContent-root { overflow: hidden !important; }              /* 对话框展开途中不出瞬闪滚动条 */
     .MuiAlert-root { animation: mj-pop-in .24s ${EASE} both; }
     .MuiButton-root, .MuiIconButton-root, .MuiButtonBase-root { transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .12s ease, opacity .15s ease; }
     .MuiButton-root:active:not(.Mui-disabled), .MuiIconButton-root:active:not(.Mui-disabled) { transform: scale(.95); }   /* 按下去有个小回弹 */

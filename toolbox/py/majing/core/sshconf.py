@@ -280,18 +280,39 @@ def _load_host_meta():
                 "remarks": d.get("remarks") if isinstance(d.get("remarks"), dict) else {},
                 "pinned": d.get("pinned") if isinstance(d.get("pinned"), dict) else {},
                 "envs": d.get("envs") if isinstance(d.get("envs"), dict) else {},
+                "certs": d.get("certs") if isinstance(d.get("certs"), dict) else {},
             }
     except Exception:                                        # noqa: BLE001
         pass
-    return {"remarks": {}, "pinned": {}, "envs": {}}
+    return {"remarks": {}, "pinned": {}, "envs": {}, "certs": {}}
 
 
 def _save_host_meta(d):
     p = _host_meta_path()
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"remarks": d.get("remarks") or {}, "pinned": d.get("pinned") or {}, "envs": d.get("envs") or {}}, f, ensure_ascii=False)
+        json.dump({
+            "remarks": d.get("remarks") or {},
+            "pinned": d.get("pinned") or {},
+            "envs": d.get("envs") or {},
+            "certs": d.get("certs") or {},
+        }, f, ensure_ascii=False)
     os.replace(tmp, p)
+
+
+def _is_ssh_cert_file(path):
+    """是不是 OpenSSH 证书（*-cert-v01@openssh.com）；普通 .pub 公钥不能写进 ssh config 的 CertificateFile。"""
+    p = _expand((path or "").strip())
+    if not p:
+        return False
+    try:
+        with open(p, "r", encoding="utf-8", errors="ignore") as f:
+            head = (f.readline() or "").strip().split()
+        if head:
+            return "-cert-v01@openssh.com" in head[0]
+    except OSError:
+        pass
+    return p.lower().endswith("-cert.pub")
 
 
 def set_remark(alias, remark):
@@ -332,6 +353,7 @@ def list_hosts():
     hmeta = _load_host_meta()
     remarks_map = hmeta["remarks"]
     pinned_map = hmeta["pinned"]
+    certs_map = hmeta["certs"]
     hosts = []
     for s, e, pats in _blocks(lines):
         if len(pats) != 1 or any(c in pats[0] for c in "*?!") or _hidden(pats[0]):
@@ -341,6 +363,7 @@ def list_hosts():
         host, port = f.get("hostname", alias), int(f["port"]) if f.get("port", "").isdigit() else 22
         addrs = _addrs_for(alias, host, port)
         ident = f.get("identityfile", "")
+        cert = f.get("certificatefile", "") or str(certs_map.get(alias) or "")
         common = bool(ident) and os.path.normcase(os.path.normpath(_expand(ident))) == os.path.normcase(os.path.normpath(key_path()))      # 这台主机的 IdentityFile 是不是通用密钥
         jump = f.get("proxyjump", "").strip()
         if jump.lower() == "none":
@@ -349,7 +372,7 @@ def list_hosts():
         hosts.append({
             "alias": alias, "host": host, "user": f.get("user", ""), "port": port, "jump": jump,
             "addrs": [{**a, "internal": is_internal(a["host"])} for a in addrs],
-            "identity": ident, "has_password": alias in pw, "common_key": common,
+            "identity": ident, "cert": cert, "has_password": alias in pw, "common_key": common,
             "managed": s > 0 and lines[s - 1].strip() == MARK,
             "temp_share": alias in temp_map,                                          # 经临时密码/弹窗授权建立的临时共享会话（断开即清除）
             "remark": str(remarks_map.get(alias) or ""),
@@ -377,7 +400,10 @@ def _check(h):
     ident = (h.get("identity") or "").strip()
     if re.search(r"['\"#]", ident):
         raise ValueError("私钥路径里不能有引号。")
-    return alias, host, user, port, ident, addrs
+    cert = (h.get("cert") or "").strip()
+    if re.search(r"['\"#]", cert):
+        raise ValueError("公钥或证书路径里不能有引号。")
+    return alias, host, user, port, ident, cert, addrs
 
 
 SHARE_PROXY = "ssh -q -i %s -p %%p -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -W %%r:1 _dial@%%h"
@@ -411,7 +437,7 @@ def _set_key(blk, key, val, nl, only_if_missing=False):
 
 def save_host(h, old_alias=None):
     """新增或更新一个主机（同步到 ssh config），密码若给了就加密保存。返回 list_hosts() 里这一项。"""
-    alias, host, user, port, ident, addrs = _check(h)
+    alias, host, user, port, ident, cert, addrs = _check(h)
     old = (old_alias or alias).strip()
     with _LOCK:
         lines, nl = _read_lines()
@@ -423,6 +449,10 @@ def save_host(h, old_alias=None):
             target = next(b for b in blocks if b[2] == [alias])
             old = alias
         want = [("HostName", host), ("User", user), ("Port", str(port) if port != 22 else ""), ("IdentityFile", ident)]
+        has_cert_field = "cert" in h
+        cert_in_cfg = bool(cert) and _is_ssh_cert_file(cert)
+        if has_cert_field:
+            want.append(("CertificateFile", cert if cert_in_cfg else ""))
         if "jump" in h and not h.get("keep_jump"):               # 没带这一项（旧界面/别处调用）就不动 ssh config 里原有的 ProxyJump
             jump = (h.get("jump") or "").strip()
             if jump:
@@ -493,6 +523,15 @@ def save_host(h, old_alias=None):
                 hm_changed = True
             if old in hm["envs"]:
                 hm["envs"][alias] = hm["envs"].pop(old)
+                hm_changed = True
+            if old in hm["certs"]:
+                hm["certs"][alias] = hm["certs"].pop(old)
+                hm_changed = True
+        if has_cert_field:
+            if cert and not cert_in_cfg:
+                hm["certs"][alias] = cert
+                hm_changed = True
+            elif hm["certs"].pop(alias, None) is not None:
                 hm_changed = True
         if "remark" in h:
             rv = str(h.get("remark") or "").strip()[:80]

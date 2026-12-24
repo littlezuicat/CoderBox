@@ -164,7 +164,7 @@ def cancel_share_connect(code="", except_ev=None):
     return True
 
 
-def connect_share(code, alias="", password="", on_step=None):
+def connect_share(code, alias="", password="", on_step=None, old_alias=""):
     """主控连一台共享设备（coderland -ssh <设备ID> 与工具箱界面共用）：填了一次性密码就核对密码，没填就等对方点「允许」。"""
     from majing.core import sharetunnel
 
@@ -172,13 +172,14 @@ def connect_share(code, alias="", password="", on_step=None):
     if not sharetunnel.ID_RE.match(code):
         return {"ok": False, "error": "设备 ID 是 9 位数字，请核对。"}
     alias = (alias or "").strip() or code
+    old_alias = (old_alias or "").strip()
     if not _ALIAS.match(alias):
         return {"ok": False, "error": "主机备注（别名）只能用字母、数字、点、横线和下划线（最长 64 位），方便直接 ssh <备注>。"}
 
     host, port = sharetunnel.CFG["host"], int(sharetunnel.CFG["port"])
     existing = find_share_host(code)
     for h in list_hosts():
-        if h["alias"] == alias and not (is_share_relay(h.get("host"), h.get("port")) and (h.get("user") or "").partition("+")[0].lower() == code):
+        if h["alias"] == alias and h["alias"] != old_alias and not (is_share_relay(h.get("host"), h.get("port")) and (h.get("user") or "").partition("+")[0].lower() == code):
             return {"ok": False, "error": "备注“%s”已被另一台主机占用，请换一个备注。" % alias}
     ensure_key()                                             # 这把钥就是本机的身份
 
@@ -200,13 +201,13 @@ def connect_share(code, alias="", password="", on_step=None):
             if on_step:
                 on_step("save")
             mode = _query_share_mode(c) or "temp"
-            old_alias = existing["alias"] if existing else None
+            save_old = old_alias or (existing["alias"] if existing else None)
             try:
-                saved = save_host({"alias": alias, "host": host, "port": port, "user": code, "identity": "~/.ssh/" + KEY_NAME}, old_alias)
+                saved = save_host({"alias": alias, "host": host, "port": port, "user": code, "identity": "~/.ssh/" + KEY_NAME}, save_old)
                 clear_password(alias)
             except Exception as e:                           # noqa: BLE001
                 return {"ok": False, "error": "保存主机配置失败：%s" % e}
-            for a in {alias, old_alias} - {None}:
+            for a in {alias, save_old} - {None}:
                 unmark_temp_share(a)                         # 连接过的设备保留在主机列表
             return {"ok": True, "host": saved, "alias": alias, "code": code, "share_mode": mode, "temp_share": False}
     except (ConnectionError, ValueError) as e:

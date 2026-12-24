@@ -1,20 +1,17 @@
 // 添加 / 编辑主机的对话框
-import AddRounded from '@mui/icons-material/AddRounded'
-import CloseRounded from '@mui/icons-material/CloseRounded'
-import DragIndicatorRounded from '@mui/icons-material/DragIndicatorRounded'
+import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
 import ComputerRounded from '@mui/icons-material/ComputerRounded'
 import DnsRounded from '@mui/icons-material/DnsRounded'
 import { alpha, Alert, Box, Button, ButtonBase, Divider, Fade, IconButton, InputAdornment, MenuItem, TextField, Typography } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../../bridge'
 import { Switch } from '../../components/base-switch'
-import { AskDialog, HostDialogLayout, InfoTip } from '../../components/common'
-import { useFlip } from '../../components/glide'
+import { AskDialog, HostDialogLayout } from '../../components/common'
 import { useMorph } from '../../components/morph'
 import { Reveal } from '../../components/reveal'
-import { DELETE_EFFECT, type Host, isPrivate, field, OsIcon } from './shared'
+import { DELETE_EFFECT, type Host, isShared, field, OsIcon } from './shared'
 import { parseSshCmd, parseShareTarget, isTypingCoderland } from './parse'
 import { useConnectDevice } from './connect-device'
 
@@ -94,27 +91,19 @@ export function FirstHost({ onPick }: { onPick: (w: 'ssh' | 'device') => void })
   )
 }
 
-// IP 池里的一行；id 只在界面上用，删行、拖动时动画要认得是哪一行
-let addrSeq = 0
-const newAddr = (host: string, port: string) => ({ id: `a${++addrSeq}`, host, port })
+const groupId = (v: string) => (/^[\d\s]+$/.test(v) ? v.replace(/\s/g, '').replace(/(\d{3})(?=\d)/g, '$1 ') : v)
 
 export function HostDialog({ open, host, startWay = 'device', startCode = '', hosts, onClose, onSaved, onDevice }: { open: boolean; host: Host | null; startWay?: 'ssh' | 'device'; startCode?: string; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
   const edit = !!host
-  const [f, setF] = useState({ alias: '', user: '', password: '', identity: '' })
+  const isToolbox = edit && isShared(host!)
+  const [f, setF] = useState({ alias: '', host: '', port: '22', user: '', password: '', identity: '', cert: '' })
   const [jump, setJump] = useState('')                       // 跳板主机的别名（空 = 直连）
   const jumpOpts = hosts.filter((h) => h.alias !== host?.alias)
   const jumpValid = !jump || jumpOpts.some((h) => h.alias === jump)       // ssh config 里手写的 ProxyJump 不是别名时（如 user@host:port），不在这里改它
-  const [addrs, setAddrs] = useState(() => [newAddr('', '22')])
-  const [leaving, setLeaving] = useState<string[]>([])       // 正在收起、马上删掉的行
-  const fresh = useRef('')                                   // 刚点「添加地址」加的那一行：展开着进来
-  const addrList = useFlip(addrs.map((a) => a.id).join())
   const [adv, setAdv] = useState(false)
-  const [over, setOver] = useState(-1)
-  const overRef = useRef(-1)
-  const rowRefs = useRef<(HTMLElement | null)[]>([])
   const [show, setShow] = useState(false)
   const [savedPw, setSavedPw] = useState('')                 // 已保存的密码（明文保存，打开编辑框时读出来，点小眼睛能看到）
-  const [res, setRes] = useState<null | { ok: boolean; text: string; via?: string; rows?: any[] }>(null)
+  const [res, setRes] = useState<null | { ok: boolean; text: string; via?: string }>(null)
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
   const [cmd, setCmd] = useState('')
@@ -129,19 +118,31 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
     setWay(startWay)
     if (startCode) dev.fill(startCode)
     setCmd(''); setCmdHint('')
-    setJump(host?.jump || '')
-    setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
-    const list = host ? (host.addrs?.length ? host.addrs : [{ host: host.host, port: host.port }]) : [{ host: '', port: 22 }]
-    setLeaving([]); setAddrs(list.map((a) => newAddr(a.host, String(a.port)))); setAdv(list.length > 1 || !!host?.jump)
+    const tb = !!host && isShared(host)
+    const first = host ? (host.addrs?.[0] || { host: host.host, port: host.port }) : { host: '', port: 22 }
+    setJump(tb ? '' : (host?.jump || ''))
+    setF(host
+      ? { alias: host.alias, host: first.host, port: String(first.port || 22), user: tb ? groupId(host.user) : host.user, password: '', identity: host.identity || '', cert: host.cert || '' }
+      : { alias: '', host: '', port: '22', user: '', password: '', identity: '', cert: '' })
+    setAdv(!tb && (!!host?.jump || !!host?.cert || (!!host?.identity && !host?.common_key)))
     setRes(null); setErr(''); setShow(false); setSavedPw('')
-    if (host?.has_password) {
+    if (!tb && host?.has_password) {
       let live = true
       api.ssh_password(host.alias).then((r: any) => { if (!live || !r?.password) return; setSavedPw(r.password); setF((o) => (o.password ? o : { ...o, password: r.password })) })
       return () => { live = false }
     }
   }, [open, host])
-  const set = (k: string) => (e: any) => { setF({ ...f, [k]: e.target.value }); setRes(null); setErr('') }
-  const setAddr = (i: number, k: 'host' | 'port') => (e: any) => { setAddrs((l) => l.map((a, j) => (j === i ? { ...a, [k]: e.target.value } : a))); setRes(null) }
+  const set = (k: keyof typeof f) => (e: any) => { setF({ ...f, [k]: e.target.value }); setRes(null); setErr('') }
+  const onDevIdChange = (e: any) => {
+    const v: string = e.target.value, nine = v.replace(/\D/g, '').slice(0, 9)
+    const editing = e.target.selectionStart !== v.length && /^[\d\s]*$/.test(v) && v.replace(/\s/g, '').length <= 9
+    setF((o) => ({ ...o, user: editing ? v : groupId(parseShareTarget(v) || nine) }))
+    setRes(null); setErr('')
+  }
+  const pickKey = async (kind: 'key' | 'pub') => {
+    const p = await api.pick_ssh_file(kind, kind === 'key' ? f.identity : f.cert)
+    if (p) { setF((o) => ({ ...o, [kind === 'key' ? 'identity' : 'cert']: p })); setRes(null); setErr('') }
+  }
   // 使用命令添加：粘贴 ssh -p 端口 用户@主机；贴进来的是码境设备 ID 就换到「用工具箱连」
   const onCmd = (v: string) => {
     const id = parseShareTarget(v)
@@ -152,30 +153,30 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
     if (isTypingCoderland(v)) { setCmdHint(''); return }
     const r = parseSshCmd(v)
     if (!r) { setCmdHint('没认出主机，格式像：ssh -p 2222 用户名@主机'); return }
-    setF((o) => ({ ...o, user: r.user || o.user, identity: r.identity || o.identity }))
-    setAddrs((l) => [{ ...l[0], host: r.host, port: String(r.port) }, ...l.slice(1)])
+    setF((o) => ({ ...o, host: r.host, port: String(r.port), user: r.user || o.user, identity: r.identity || o.identity }))
+    if (r.identity) setAdv(true)
     setRes(null)
     setCmdHint('')
   }
-  const moveAddr = (from: number, to: number) => { if (from < 0 || from === to) return; setAddrs((l) => { const x = [...l]; const [it] = x.splice(from, 1); x.splice(to, 0, it); return x }); setRes(null) }
-  const startDrag = (i: number) => (e: React.MouseEvent) => {
-    e.preventDefault(); overRef.current = i; setOver(i)
-    document.body.style.cursor = 'grabbing'; document.body.style.userSelect = 'none'
-    const move = (ev: MouseEvent) => {
-      const mids = rowRefs.current.map((r) => { if (!r) return Infinity; const b = r.getBoundingClientRect(); return b.top + b.height / 2 })
-      let idx = mids.findIndex((m) => ev.clientY < m); if (idx < 0) idx = Math.max(0, rowRefs.current.length - 1)
-      if (idx !== overRef.current) { overRef.current = idx; setOver(idx) }
+  const devCode = f.user.replace(/\s/g, '')
+  const canSubmit = isToolbox ? /^\d{9}$/.test(devCode) : !!f.host.trim()
+  const defAlias = () => { const h = f.host.trim(); const pt = Number(f.port) || 22; return (pt === 22 ? h : `${h}-${pt}`).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64) }      // 别名没填就用主机地址（非 22 端口加上端口号）
+  const payload = () => {
+    if (isToolbox) {
+      return { alias: f.alias.trim() || devCode, user: devCode, identity: f.identity, addrs: [{ host: host!.host, port: host!.port }], old_alias: host?.alias, clear_password: true }
     }
-    const up = () => {
-      document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up)
-      document.body.style.cursor = ''; document.body.style.userSelect = ''
-      moveAddr(i, overRef.current); setOver(-1)
+    return {
+      alias: f.alias.trim() || defAlias(),
+      user: f.user.trim() || 'root',
+      password: f.password,
+      identity: f.identity.trim(),
+      cert: f.cert.trim(),
+      addrs: [{ host: f.host.trim(), port: Number(f.port) || 22 }],
+      old_alias: host?.alias,
+      clear_password: !!savedPw && !f.password,
+      ...(jumpValid ? { jump } : { jump: host?.jump || '', keep_jump: true }),
     }
-    document.addEventListener('mousemove', move); document.addEventListener('mouseup', up)
   }
-  const filled = addrs.filter((a) => a.host.trim() && !leaving.includes(a.id))
-  const defAlias = () => { const h = filled[0]?.host.trim() || ''; const pt = Number(filled[0]?.port) || 22; return (pt === 22 ? h : `${h}-${pt}`).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64) }      // 别名没填就用主机地址（非 22 端口加上端口号）
-  const payload = () => ({ ...f, user: f.user.trim() || 'root', alias: f.alias.trim() || defAlias(), addrs: filled.map((a) => ({ host: a.host.trim(), port: Number(a.port) || 22 })), old_alias: host?.alias, clear_password: !!savedPw && !f.password, ...(jumpValid ? { jump } : { jump: host?.jump || '', keep_jump: true }) })
 
   // 添加主机的主按钮：先连接，连上了才保存；连不上留在这里显示原因（想存个暂时不在线的主机，点“仍然保存”）
   const connectSave = async () => {
@@ -184,8 +185,7 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
     const r = await api.ssh_test(payload())
     if (!r.ok) {
       setBusy('')
-      const rows: any[] = r.rows || []
-      setRes({ ok: false, rows, text: rows.length > 1 ? '所有地址都没连上，看每一行右边的原因。' : r.error })
+      setRes({ ok: false, text: r.error })
       return
     }
     setBusy('save')
@@ -196,6 +196,19 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
     onClose()
   }
   const save = async () => {
+    if (isToolbox) {
+      if (!/^\d{9}$/.test(devCode)) { setErr('码境设备 ID 是 9 位数字，请核对。'); return }
+      const tempPw = f.password.replace(/\s/g, '')
+      if (tempPw) {
+        setBusy('test'); setErr(''); setRes(null)
+        const r = await api.ssh_connect_share(devCode, f.alias.trim() || devCode, tempPw, host?.alias || '')
+        setBusy('')
+        if (!r?.ok) return setErr(r?.error || '连接失败，请核对对方临时密码。')
+        onSaved(r.host, '')
+        onClose()
+        return
+      }
+    }
     setBusy('save'); setErr('')
     const r = await api.ssh_save(payload(), host?.alias)
     setBusy('')
@@ -206,7 +219,7 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
   const del = async () => { setDelAsk(false); await api.ssh_delete(host!.alias); onSaved({ ...host!, alias: '' }, '已删除。'); onClose() }
   const [delAsk, setDelAsk] = useState(false)
 
-  const paperRef = useMorph(way)
+  const paperRef = useMorph(`${way}-${isToolbox}`)
   const advSwitch = (
     <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 0.8, cursor: 'pointer', fontSize: 13, fontWeight: 500, color: 'text.secondary', userSelect: 'none' }}>
       高级模式<Switch size="small" checked={adv} onChange={(_, v) => setAdv(v)} />
@@ -215,13 +228,13 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
 
   return (
     <HostDialogLayout open={open} paperRef={paperRef} onClose={() => { if (!busy && !dev.busy) onClose() }} closeDisabled={!!busy || dev.busy} heading={edit ? '编辑主机' : startCode ? '重新连接' : '添加主机'}
-      headingAction={<Fade in={!byId} timeout={180}>{advSwitch}</Fade>}
+      headingAction={<Fade in={!byId && !isToolbox} timeout={180}>{advSwitch}</Fade>}
       actions={byId ? <>
         <Button variant="contained" onClick={dev.connect} disabled={!dev.canConnect}>连接</Button>
       </> : <>
         {edit && <Button variant="outlined" color="error" onClick={() => setDelAsk(true)}>删除</Button>}
-        {!edit && res && !res.ok && <Button className="mj-fade" variant="outlined" onClick={save} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
-        <Button variant="contained" onClick={edit ? save : connectSave} disabled={!!busy || filled.length === 0}>
+        {!edit && res && !res.ok && <Button className="mj-fade" variant="outlined" onClick={save} disabled={!!busy || !canSubmit}>仍然保存</Button>}
+        <Button variant="contained" onClick={edit ? save : connectSave} disabled={!!busy || !canSubmit}>
           {busy ? (busy === 'test' ? '连接中…' : '保存中…')
             : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
         </Button>
@@ -233,7 +246,7 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
           {!edit && !byId && (
             <>
               <TextField {...field} label="SSH 命令" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={(e) => onCmd(e.target.value)} autoFocus disabled={!!busy}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && filled.length) { e.preventDefault(); connectSave() } }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && canSubmit) { e.preventDefault(); connectSave() } }}
                 inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13 } }} />
               <Reveal show={!!cmdHint}><Typography variant="caption" color="error" component="div" sx={{ mt: -0.7, mb: 1.2, ml: 0.5 }}>{cmdHint}</Typography></Reveal>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1.6, color: 'text.disabled', fontSize: 12, userSelect: 'none' }}>
@@ -241,55 +254,40 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
               </Box>
             </>
           )}
-          {edit && <TextField {...field} label="别名" placeholder="比如 nas、公司服务器" value={f.alias} onChange={set('alias')} />}
-          <Reveal show={!(adv && edit)}>
+          {edit && <TextField {...field} label="别名" placeholder={isToolbox ? '比如 我的电脑' : '比如 nas、公司服务器'} value={f.alias} onChange={set('alias')} />}
+          {!isToolbox && (
             <Box sx={{ display: 'flex', gap: 1.5 }}>
-              <TextField {...field} label="IP / 域名" value={addrs[0].host} onChange={setAddr(0, 'host')} />
-              <TextField {...field} label="端口" value={addrs[0].port} onChange={setAddr(0, 'port')} sx={{ ...field.sx, width: 110 }} />
+              <TextField {...field} label="IP / 域名" value={f.host} onChange={set('host')} />
+              <TextField {...field} label="端口" value={f.port} onChange={set('port')} sx={{ ...field.sx, width: 110 }} />
             </Box>
-          </Reveal>
-          <Reveal show={adv && edit}>
-            <Box sx={{ mb: 1.2 }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', mb: 0.8 }}><Typography variant="body2" color="text.secondary">IP 池</Typography><InfoTip text="先试内网，不通再走公网；同类的从上到下试。" /></Box>
-              <Box ref={addrList} sx={{ position: 'relative' }}>
-                {addrs.map((a, i) => (
-                  <Box key={a.id} data-flip={a.id}>
-                    <Reveal show={!leaving.includes(a.id)} appear={a.id === fresh.current} onGone={() => { setAddrs((l) => l.filter((x) => x.id !== a.id)); setLeaving((l) => l.filter((x) => x !== a.id)) }}>
-                      <Box ref={(el: HTMLElement | null) => { rowRefs.current[i] = el }}
-                        sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.8, p: 0.4, borderRadius: 2, border: 1, borderColor: over === i ? 'primary.main' : 'transparent', bgcolor: over === i ? 'action.hover' : 'transparent', transition: 'background-color .15s, border-color .15s' }}>
-                        <Box title="按住拖动调整顺序" onMouseDown={startDrag(i)}
-                          sx={{ cursor: 'grab', display: 'flex', color: 'text.disabled', '&:hover': { color: 'text.primary' } }}><DragIndicatorRounded fontSize="small" /></Box>
-                        <TextField size="small" fullWidth placeholder="IP / 域名" value={a.host} onChange={setAddr(i, 'host')} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
-                        <TextField size="small" value={a.port} onChange={setAddr(i, 'port')} sx={{ width: 84, flexShrink: 0, '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
-                        <Box sx={{ width: 40, flexShrink: 0, textAlign: 'center' }}>{isPrivate(a.host) && <Typography variant="caption" sx={{ fontWeight: 700, color: 'success.main' }}>内网</Typography>}</Box>
-                        <IconButton size="small" disabled={addrs.length - leaving.length <= 1} onClick={() => { setLeaving((l) => [...l, a.id]); setRes(null) }}><CloseRounded fontSize="small" /></IconButton>
-                      </Box>
-                    </Reveal>
-                  </Box>
-                ))}
-              </Box>
-              <Reveal show={(res?.rows?.length || 0) > 1}>
-                <Box sx={{ mb: 0.8, display: 'flex', flexDirection: 'column', gap: 0.3 }}>
-                  {(res?.rows || []).map((x: any, i: number) => (
-                    <Typography key={i} variant="caption" color={x.ok ? 'success.main' : 'error.main'} sx={{ wordBreak: 'break-all' }}>
-                      {x.ok ? '✓' : '✗'} {x.host}:{x.port} · {x.ok ? `${x.via === 'key' ? '密钥' : '密码'}登录 · ${x.ms} ms${x.internal ? ' · 内网' : ''}` : x.error}
-                    </Typography>
-                  ))}
-                </Box>
+          )}
+          {isToolbox ? (
+            <>
+              <TextField {...field} label="码境设备 ID" placeholder="000 000 000" value={f.user} onChange={onDevIdChange}
+                inputProps={{ inputMode: 'numeric', spellCheck: false, autoComplete: 'off' }} />
+              <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="临时密码" placeholder="对方被控端的临时密码，可不填" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
+                InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
+            </>
+          ) : (
+            <>
+              <TextField {...field} label="用户名" placeholder="留空默认 root" value={f.user} onChange={set('user')} />
+              <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="密码" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
+                InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
+              <Reveal show={adv}>
+                <TextField {...field} label="私钥地址（可选）" placeholder="如 ~/.ssh/id_ed25519" value={f.identity} onChange={set('identity')}
+                  inputProps={{ spellCheck: false }}
+                  InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title="选择私钥文件" onClick={() => void pickKey('key')}><FolderOpenOutlined fontSize="small" /></IconButton></InputAdornment> }} />
+                <TextField {...field} label="公钥地址（可选）" placeholder="如 ~/.ssh/id_ed25519.pub 或 *-cert.pub" value={f.cert} onChange={set('cert')}
+                  inputProps={{ spellCheck: false }}
+                  InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title="选择公钥或证书文件" onClick={() => void pickKey('pub')}><FolderOpenOutlined fontSize="small" /></IconButton></InputAdornment> }} />
+                <TextField {...field} select label="跳板主机（可选）" value={jumpValid ? jump : '__raw'} disabled={!jumpValid}
+                  onChange={(e) => { setJump(e.target.value); setRes(null) }}
+                  helperText={jumpValid ? undefined : `ssh config 里写的是“${host?.jump}”，在配置文件里改。`}>
+                  {jumpValid ? [<MenuItem key="" value="">不用，直接连</MenuItem>, ...jumpOpts.map((h) => <MenuItem key={h.alias} value={h.alias}>{h.alias}</MenuItem>)] : [<MenuItem key="__raw" value="__raw">{host?.jump}</MenuItem>]}
+                </TextField>
               </Reveal>
-              <Button size="small" startIcon={<AddRounded />} onClick={() => { const a = newAddr('', '22'); fresh.current = a.id; setAddrs((l) => [...l, a]) }}>添加地址</Button>
-            </Box>
-          </Reveal>
-          <TextField {...field} label="用户名" placeholder="留空默认 root" value={f.user} onChange={set('user')} />
-          <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="密码" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
-            InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
-          <Reveal show={adv}>
-            <TextField {...field} select label="跳板主机（可选）" value={jumpValid ? jump : '__raw'} disabled={!jumpValid}
-              onChange={(e) => { setJump(e.target.value); setRes(null) }}
-              helperText={jumpValid ? undefined : `ssh config 里写的是“${host?.jump}”，在配置文件里改。`}>
-              {jumpValid ? [<MenuItem key="" value="">不用，直接连</MenuItem>, ...jumpOpts.map((h) => <MenuItem key={h.alias} value={h.alias}>{h.alias}</MenuItem>)] : [<MenuItem key="__raw" value="__raw">{host?.jump}</MenuItem>]}
-            </TextField>
-          </Reveal>
+            </>
+          )}
           <Reveal show={!!res}><Alert severity={res?.ok ? 'success' : 'error'} sx={{ borderRadius: 2, mb: 1 }}>{res?.text}</Alert></Reveal>
           <Reveal show={!!err}><Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert></Reveal>
         </Box>

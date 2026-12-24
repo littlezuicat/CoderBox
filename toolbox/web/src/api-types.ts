@@ -84,6 +84,8 @@ export interface Api {
   pdf_inspect(paths: any): Promise<any>
   pick_files(kind?: string): Promise<any>
   pick_folder(): Promise<any>
+  /** 选择 SSH 私钥或公钥/证书文件，默认打开 ~/.ssh 目录。 */
+  pick_ssh_file(kind?: string, current?: string): Promise<any>
   ppt_detect(): Promise<any>
   ppt_start(files: any, opts: any): Promise<any>
   ppt_stop(): Promise<any>
@@ -136,7 +138,7 @@ export interface Api {
   /** “复制”服务器上的文件到 Windows 剪贴板：只在剪贴板上放一份“虚拟文件”清单（vclip），本机什么都不下载； */
   ssh_clip_copy(alias: any, items: any): Promise<any>
   /** 主控连接共享设备（coderland -ssh <设备 ID>）：核对一次性密码，或等对方点允许 → 保存备注。 */
-  ssh_connect_share(code: any, alias?: string, password?: string): Promise<any>
+  ssh_connect_share(code: any, alias?: string, password?: string, old_alias?: string): Promise<any>
   ssh_cp(alias: any, parent: any, names: any, dest: any): Promise<any>
   /** 读一次训练记下的全部数值；more=True 表示还没读完，接着再调；rev 没变只回 same。view = 横轴、分多少段、只要哪个指标、放大的范围。 */
   ssh_curve_read(alias: any, path: any, rev?: string, view?: any): Promise<any>

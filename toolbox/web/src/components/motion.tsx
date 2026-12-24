@@ -48,9 +48,11 @@ function unfold(n: HTMLElement, open: boolean, shut: number, oy: number) {
   // 动画途中页面一刷新，MUI 就会按 offsetHeight 重新摆位置，量到展开一半的高度就会摆错（往上开的菜单会掉到窗口外）：这段时间固定报完整高度
   const real = n.offsetHeight                              // 上一次的动画已取消，此刻就是完整高度
   Object.defineProperty(n, 'offsetHeight', { configurable: true, get: () => real })
+  n.classList.add('mj-unfolding')
   const a = n.animate([at(start), at(open ? full : full * shut)], { duration: open ? POP.enter : POP.exit, easing: EASE, fill: open ? 'none' : 'forwards' })
   runs.set(n, a)
-  a.finished.then(() => { if (runs.get(n) === a) delete (n as any).offsetHeight }).catch(() => { /* 被下一次打断 */ })
+  const done = () => { if (runs.get(n) === a) { delete (n as any).offsetHeight; n.classList.remove('mj-unfolding') } }
+  a.finished.then(done, done)
 }
 
 // 顶栏有一块是从网页上挖掉的（系统画的窗口按钮和拖动区），阴影画不进去，会切出一道直边：菜单离顶栏近时，阴影只画到顶栏下沿。

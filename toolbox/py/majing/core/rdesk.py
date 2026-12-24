@@ -2199,23 +2199,6 @@ def _app_icon(name):
     return ""
 
 
-def _screen_size():
-    """本机主屏的真实像素，连进来的那头用它决定要不要缩放。"""
-    if sys.platform != "win32":
-        return None
-    try:
-        gdi, u = ctypes.WinDLL("gdi32"), ctypes.WinDLL("user32")
-        u.GetDC.restype = ctypes.c_void_p
-        u.GetDC.argtypes = u.ReleaseDC.argtypes = None
-        dc = ctypes.c_void_p(u.GetDC(None))
-        try:
-            return [gdi.GetDeviceCaps(dc, 118), gdi.GetDeviceCaps(dc, 117)]                    # DESKTOPHORZRES / DESKTOPVERTRES，不受缩放影响
-        finally:
-            u.ReleaseDC(None, dc)
-    except Exception:                                        # noqa: BLE001
-        return None
-
-
 def _kill_our_cm_pids():
     if sys.platform != "win32":
         return
@@ -2519,7 +2502,6 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
             "rev_started": rev_started,
             "tun_active": probe["tun_active"],
             "tun_bypassed": probe["server_bypassed"],
-            "screen": _screen_size(),
         }
         if sys.platform == "darwin":
             res["mac_perms"] = mac_permissions()
@@ -2971,11 +2953,8 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
         ico, png = _app_icon("app.ico"), _app_icon("app-256.png")
         if png:
             rdesk_viewer.put_logo(exe, png)
-        remote = (target_meta or {}).get("screen") or rdesk_viewer.known_size(home_dir(), skey)
-        view = rdesk_viewer.pick_view(remote, rdesk_viewer.room())
-        log.info("远控画面：对方 %s，显示方式 %s", remote, view)
         try:
-            rdesk_viewer.write_prefs(_cfg_dir(), target, label, mode == "lan", view)
+            rdesk_viewer.write_prefs(_cfg_dir(), target, label, mode == "lan")
         except OSError as e:
             log.warning("写原版远控窗口的设置失败：%s", e)
     _emit(95, "正在打开远程桌面窗口（%s）…" % mode_zh)
@@ -2999,7 +2978,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
         with _LOCK:
             sess = _EMBED_PROCS[skey] = rdesk_viewer.ViewerSession(exe, target, label)
         if ico:
-            rdesk_viewer.dress(sess, home_dir(), skey, target, ico)
+            rdesk_viewer.dress(sess, ico)
         rec = dict(target_meta or {})
         rec.setdefault("alias", skey)
         rec.setdefault("rd_id", rd_id)

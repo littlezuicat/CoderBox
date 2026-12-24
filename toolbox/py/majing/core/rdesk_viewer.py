@@ -6,7 +6,6 @@ ViewerSession 的 poll / terminate / wait / kill 和 Popen 一样，rdesk 里可
 """
 import base64
 import ctypes
-import json
 import logging
 import os
 import re
@@ -82,8 +81,8 @@ def peer_files(target):
     return [("base64_" + base64.b64encode(x.encode()).decode() if re.search(r'[<>:/\\|?*]', x) else x) + ".toml" for x in out]
 
 
-def write_prefs(cfg_dir, target, label, lan, view="original"):
-    """打开前写好设置：不问要不要关、不提示新版本、每台一个窗口、标题显示主机名。view 见 pick_view。"""
+def write_prefs(cfg_dir, target, label, lan):
+    """打开前写好设置：不问要不要关、不提示新版本、每台一个窗口、标题显示主机名。"""
     _edit(os.path.join(cfg_dir, "RustDesk_local.toml"), [
         ("options", "enable-confirm-closing-tabs", "'N'"),
         ("options", "enable-open-new-connections-in-tabs", "'N'"),
@@ -93,17 +92,17 @@ def write_prefs(cfg_dir, target, label, lan, view="original"):
     peers = os.path.join(cfg_dir, "peers")
     os.makedirs(peers, exist_ok=True)
     for name in peer_files(target):
-        _write_peer(os.path.join(peers, name), label, lan, view)
+        _write_peer(os.path.join(peers, name), label, lan)
 
 
-def _write_peer(path, label, lan, view):
+def _write_peer(path, label, lan):
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             seen = re.search(r"^platform = ['\"]\w", f.read(), re.M)
     except OSError:
         seen = None
     _edit(path, [
-        ("", "view_style", _q(view)),
+        ("", "view_style", "'adaptive'"),
         # 内网要清楚、要 60 帧：帧率只有“自定义”画质才会带过去；公网交给它自己按网速调
         ("", "image_quality", "'custom'" if lan else "'balanced'"),
         ("", "custom_image_quality", "[150]" if lan else "[50]"),
@@ -114,82 +113,6 @@ def _write_peer(path, label, lan, view):
         ("info", "username", "''"), ("info", "hostname", "''"),
         # 没有系统名的记录会被客户端一启动就删掉（hbb_common config.rs），上面这些全白写；连上后它会改成真的
     ] + ([] if seen else [("info", "platform", "'Linux'")]))
-
-
-def _size(v):
-    try:
-        w, h = int(v[0]), int(v[1])
-        return (w, h) if w > 0 and h > 0 else None
-    except (TypeError, ValueError, IndexError, KeyError):
-        return None
-
-
-def pick_view(remote, room):
-    """对方画面放得下就一比一显示，一点不糊；放不下才缩小到窗口里。不知道对方多大时先按一比一。"""
-    r, m = _size(remote), _size(room)
-    return "adaptive" if r and m and (r[0] > m[0] or r[1] > m[1]) else "original"
-
-
-def room():
-    """主屏最大化窗口里能放画面的地方，按真实像素算（去掉任务栏和客户端 28 高的标签栏）。"""
-    try:
-        from ctypes import wintypes as W
-        u = ctypes.WinDLL("user32")
-        u.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
-        u.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-        old = u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
-        try:
-            r = W.RECT()
-            u.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0)                       # SPI_GETWORKAREA
-            bar = int(28 * u.GetDpiForSystem() / 96 + 0.5)
-        finally:
-            if old:
-                u.SetThreadDpiAwarenessContext(old)
-        return r.right - r.left, r.bottom - r.top - bar
-    except (OSError, AttributeError) as e:
-        log.info("读本机屏幕大小失败：%s", e)
-        return None
-
-
-def _sizes_path(home):
-    return os.path.join(home, "screens.json")
-
-
-def known_size(home, key):
-    """上次连这台时它的分辨率。"""
-    try:
-        with open(_sizes_path(home), encoding="utf-8") as f:
-            return _size(json.load(f).get(key))
-    except (OSError, ValueError, AttributeError):
-        return None
-
-
-def _learn_size(home, key, size):
-    with _LOCK:
-        try:
-            with open(_sizes_path(home), encoding="utf-8") as f:
-                d = json.load(f)
-        except (OSError, ValueError):
-            d = {}
-        if not isinstance(d, dict):
-            d = {}
-        if d.get(key) == list(size):
-            return
-        d[key] = list(size)
-        tmp = _sizes_path(home) + ".mjtmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False)
-        os.replace(tmp, _sizes_path(home))
-
-
-def size_in_log(txt, target):
-    """客户端日志里这个目标最近一次连上时报的分辨率。日志不写是哪台的，只能认它自己那次开始之后、别台开始之前的。"""
-    i = txt.rfind("Session %s start" % target)
-    if i < 0:
-        return None
-    part = re.split(r"Session \S+ start", txt[i + 8 + len(str(target)):], maxsplit=1)[0]
-    m = re.search(r"handle_peer_info.*?displays: \[DisplayInfo \{ x: -?\d+, y: -?\d+, width: (\d+), height: (\d+)", part)
-    return _size(m.groups()) if m else None
 
 
 def put_logo(exe, png):
@@ -258,12 +181,11 @@ def _brand_window(hwnd, ico):
     _set_app_id(hwnd, ico)
 
 
-def dress(sess, home, key, target, ico, stop=20.0):
-    """窗口一建好（还没显示）就换上码境的图标，免得任务栏先闪一下 RustDesk；再把标题里的 RustDesk 换掉，记下对方分辨率。"""
-    log_path = os.path.join(home, "AppData", "Roaming", "RustDesk", "log", "flutter_ffi", "rustdesk_rCURRENT.log")
+def dress(sess, ico, stop=20.0):
+    """窗口一建好（还没显示）就换上码境的图标，免得任务栏先闪一下 RustDesk；再把标题里的 RustDesk 换掉。"""
 
     def run():
-        done, learned, named, end = set(), False, 0.0, time.time() + stop
+        done, named, end = set(), 0.0, time.time() + stop
         while time.time() < end and sess.code is None:
             for hwnd in _scan(sess.exe, fresh=True, hidden=True):
                 if hwnd[0] not in done:
@@ -275,16 +197,7 @@ def dress(sess, home, key, target, ico, stop=20.0):
             if sess.poll() is None and sess.hwnd:
                 named = named or time.time()
                 sess.rename()
-                if not learned:
-                    try:
-                        with open(log_path, encoding="utf-8", errors="replace") as f:
-                            size = size_in_log(f.read(), target)
-                        if size:
-                            learned = True
-                            _learn_size(home, key, size)
-                    except OSError:
-                        pass
-                if learned and time.time() - named > 5:      # 刚连上那几秒客户端还会改几次标题
+                if time.time() - named > 5:      # 刚连上那几秒客户端还会改几次标题
                     return
             time.sleep(0.05 if not sess.hwnd else 0.3)
     t = threading.Thread(target=run, daemon=True, name="rdesk-dress")

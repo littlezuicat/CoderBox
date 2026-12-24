@@ -16,7 +16,7 @@ echo '@@MJ#GPU'
 nvidia-smi --query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu --format=csv,noheader,nounits 2>/dev/null || { echo '@@MJ#NOGPU'; exit 0; }
 echo '@@MJ#APPS'
 nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader,nounits 2>/dev/null
-pids=$( { nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null; find /proc/[0-9]*/fd -maxdepth 1 -lname '/dev/nvidia[0-9]*' 2>/dev/null | cut -d/ -f3; } | tr -d ' ' | grep -E '^[0-9]+$' | sort -un | head -80)
+pids=$( { nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null; find /proc/[0-9]*/fd -maxdepth 1 -lname '/dev/nvidia[0-9]*' 2>/dev/null | cut -d/ -f3; } | tr -d ' ' | grep -E '^[0-9]+$' | sort -un | grep -vxF "$(pgrep -f '_inductor[/.]compile_worker' 2>/dev/null)" | head -80)
 echo '@@MJ#PROCS'
 for p in $pids; do
   [ -r /proc/$p/cmdline ] || continue
@@ -35,7 +35,9 @@ done
 echo '@@MJ#END'
 """
 
-_SKIP_CMD = re.compile(r"ipykernel|jupyter|spyder|code-server|vscode|pylance|pyright|streamlit|gradio|tensorboard|-m\s+http\.server|\bpython[\d.]*\s+-c\b|gpustat|nvitop|nvidia-smi|ray::|wandb-service|\bpip\b", re.I)
+_SKIP_CMD = re.compile(r"ipykernel|jupyter|spyder|code-server|vscode|pylance|pyright|streamlit|gradio|tensorboard|-m\s+http\.server|\bpython[\d.]*\s+-c\b|gpustat|nvitop|nvidia-smi|ray::|wandb-service|\bpip\b|_inductor[/.]compile_worker", re.I)      # 最后这个是 torch.compile 的编译进程，也开着显卡
+# 直接跑库里自带的脚本（.../site-packages/xxx/worker.py）
+_LIB_CMD = re.compile(r"^\S*python[\d.]*(?:\s+-[^\s-]\S*)*\s+\S*/(?:site|dist)-packages/\S+\.py\b")
 _PY_CMD = re.compile(r"python|torchrun|deepspeed|accelerate|colossalai|horovodrun", re.I)
 _DIR_ARGS = re.compile(r"--?(?:save[_-]?dir|log[_-]?dir|logdir|output[_-]?dir|outdir|out[_-]?dir|exp[_-]?dir|work[_-]?dir|result[_-]?dir|results[_-]?dir|ckpt[_-]?dir|checkpoints?[_-]?dir|model[_-]?dir|save[_-]?path|log[_-]?path|exp[_-]?path|save[_-]?folder)[=\s]+(\S+)", re.I)
 _CFG_ARGS = re.compile(r"(?:(?:^|\s)-(?:opt|c)|--?(?:config|cfg|cfg[_-]?file|yaml|opt|option|conf|config[_-]?file))[=\s]+(\S+\.(?:ya?ml|json|py|cfg|toml))", re.I)
@@ -154,7 +156,8 @@ def parse_round1(out):
 def build_groups(info, now):
     """把进程合成实验：同一用户 + 目录 + 命令（去掉 local_rank）= 一个实验。只留深度学习训练进程。"""
     uuid2idx = {g["uuid"]: g["index"] for g in info["gpus"]}
-    groups = {}
+    age = {}
+    groups, home = {}, {}                                     # home：进程号 -> 它在哪一组
     for p in info["procs"]:
         cmd = p["cmd"]
         if not cmd or not _PY_CMD.search(cmd) or _SKIP_CMD.search(cmd):
@@ -162,8 +165,11 @@ def build_groups(info, now):
         key = (p["user"], p["cwd"], _norm_cmd(cmd))
         g = groups.get(key)
         if not g:
-            g = groups[key] = {"user": p["user"], "cwd": p["cwd"], "cmd": _norm_cmd(cmd), "pids": [], "etimes": 0, "gpus": set(), "mem": 0, "pcmd": p["pcmd"], "outs": [], "raw_fds": []}
+            g = groups[key] = {"user": p["user"], "cwd": p["cwd"], "cmd": _norm_cmd(cmd), "pids": [], "etimes": 0, "gpus": set(), "mem": 0, "pcmd": p["pcmd"], "outs": [], "raw_fds": [], "ppids": set()}
         g["pids"].append(p["pid"])
+        g["ppids"].add(p["ppid"])
+        home[p["pid"]] = key
+        age[p["pid"]] = p["etimes"]
         if p["etimes"] >= g["etimes"]:
             g["etimes"] = p["etimes"]
             g["pcmd"] = p["pcmd"]
@@ -187,12 +193,15 @@ def build_groups(info, now):
                         g["gpus"].add(hit[0])
     helpers = []                                             # W&B 自己的后台进程（wandb-core、gpu_stats），路径里带 python3.x，别当成训练
     out = []
-    for g in groups.values():
+    for key, g in groups.items():
+        parents = {home[x] for x in g.pop("ppids") if x in home} - {key}
         g["gpus"] = sorted(g["gpus"])
         g["start"] = now - g["etimes"]
-        g["pid"] = min(g["pids"])
+        g["pid"] = min(g["pids"], key=lambda x: (-age[x], x))          # 最早启动的是主进程；只看编号会认到每轮重启的数据加载进程（编号用完会从头数）
         if "/wandb/bin/" in g["cmd"] or re.search(r"\bwandb-(?:core|symon)\b", g["cmd"]):
             helpers.append(g)
+            continue
+        if parents and _LIB_CMD.search(g["cmd"]):              # 训练拉起来的、跑的又是库里自带的脚本：是它的后台进程，不是另一次训练
             continue
         # 命令展示：如果是 torchrun / accelerate 之类拉起来的，带上启动器的整条命令更完整
         if re.search(r"torchrun|torch\.distributed|accelerate|deepspeed|horovodrun|mpirun", g["pcmd"] or "") and "train" in (g["pcmd"] or "").lower() + g["cmd"].lower():

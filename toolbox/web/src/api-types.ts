@@ -9,6 +9,8 @@ export interface Api {
   /** 验证码登录；没有账号就自动建一个。 */
   account_code_signin(kind: any, target: any, code: any): Promise<any>
   account_detail(): Promise<any>
+  /** 退出登录时可以从本机删掉的主机：[{alias, name}]。 */
+  account_leaving(): Promise<any>
   /** 把手机号或邮箱绑到当前账号（已有的会换掉）。 */
   account_link(kind: any, target: any, code: any): Promise<any>
   /** 没登录时的名字：给了 name 就改成它，没给就随机换一个。 */
@@ -21,8 +23,8 @@ export interface Api {
   account_set_username(name: any): Promise<any>
   account_signin(username: any, password: any): Promise<any>
   account_status(): Promise<any>
-  /** 退出登录。 */
-  account_unbind(): Promise<any>
+  /** 退出登录。wipe：把账号里的主机从本机删掉（云端还在）。返回里 left / jumps 是没删的，keys 是免密登录没撤成的。 */
+  account_unbind(wipe?: boolean): Promise<any>
   account_unlink(kind: any): Promise<any>
   /** 在浏览器里授权：provider 是 coderland / github / google，bind 表示绑到当前账号。结果通过 account:event 推给前端。 */
   account_web(provider: any, bind?: boolean): Promise<any>
@@ -50,7 +52,7 @@ export interface Api {
   devsec_fix(kind: any): Promise<any>
   devsec_geoip(ip: any): Promise<any>
   devsec_risk(ip: any): Promise<any>
-  /** 所有输出（PPT 定图、格式转换、SSH 下载、导出密钥）默认存到这里：设置里改过就用设置的，否则是桌面。 */
+  /** 所有输出（PPT 定图、格式转换、SSH 下载、导出密钥）默认存到这里：设置里改过就用设置的，否则是系统的“下载”文件夹。 */
   download_dir(): Promise<any>
   download_dir_info(): Promise<any>
   download_dir_pick(): Promise<any>
@@ -67,7 +69,11 @@ export interface Api {
   gpu_state(): Promise<any>
   /** 刷新正在查看的主机的 W&B 训练进度。 */
   gpu_training_now(alias: any): Promise<any>
+  /** 用户答了这几台本机主机要不要同步到云端；选了只留在本机的以后不再问。 */
+  host_sync_choose(aliases: any, up: any): Promise<any>
   host_sync_now(): Promise<any>
+  /** 本机有、账号里没有、还没问过用户的主机：[{alias, name}]。 */
+  host_sync_pending(): Promise<any>
   installer_exit(): Promise<any>
   installer_launch(exe: any): Promise<any>
   installer_pick_dir(cur?: string): Promise<any>

@@ -205,13 +205,13 @@ if __name__ == "__main__":
 
 const mockRev = (t: string) => `${t.length}:${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}`
 // 工具箱账号：登录前是随机名，登录后是演示账号
-S.nick = '快乐的土豆'
+S.nick = 'happypotato27'
 let A: any = { username: 'demo', bio: '', pw: true, links: { phone: '138****0000', coderland: 'demo' } }
 const maskTo = (k: string, t: string) => (k === 'phone' ? `${t.slice(0, 3)}****${t.slice(-4)}` : t.replace(/^(..).*(@.*)$/, '$1****$2'))
 const acctStatus = () => (S.acct ? { bound: true, name: A.username, username: A.username, avatar: '' } : { bound: false, name: S.nick })
 const acctView = () => ({ ok: true, ...acctStatus(), bio: A.bio, has_password: A.pw, need_old: A.pw, links: A.links })
 const tellAcct = () => emitLocal('account:event', { state: 'ok', status: acctStatus(), skipped: [] })
-const enter = (a: any) => { if (a) A = { bio: '', ...a }; S.acct = true; tellAcct(); return { ok: true, status: acctStatus() } }
+const enter = (a: any) => { if (a) A = { bio: '', ...a }; S.acct = true; tellAcct(); emitLocal('hosts:synced', {}); setTimeout(() => emitLocal('hostsync:ask', {}), 900); return { ok: true, status: acctStatus() } }
 
 export const mock: any = {
   autostart_get: () => ({ enabled: !!S.autostart, supported: true, exe: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox\\ClaudeToolbox.exe' }),
@@ -228,7 +228,7 @@ export const mock: any = {
   installer_launch: () => true, installer_exit: () => true,
   settings_set: (k: string, v: any) => { S.settings[k] = v; return true },
   pick_files: () => [],
-  pick_folder: () => 'C:\\Users\\demo\\Desktop',
+  pick_folder: () => 'C:\\Users\\demo\\Downloads',
   history_list: (kind: string) => (S.history || (S.history = [
     { id: 'a1', kind: 'ppt', name: '期末答辩.pptx', output: 'C:\\Users\\demo\\Downloads\\期末答辩_定图.pptx', ok: true, detail: '32 页 · 3840×2160', size: 48_300_000, time: 1795270000, exists: true },
     { id: 'a2', kind: 'ppt', name: '损坏的文件.pptx', output: '', ok: false, detail: '无法打开演示文稿', size: 0, time: 1795260000, exists: false },
@@ -292,7 +292,7 @@ export const mock: any = {
     return true
   },
   pdf_fix_stop: () => true,
-  ssh_hosts: () => ({ ok: true, hosts: S.hosts, key: S.key, auto_key: !!S.autoKey, status: windowsPreview ? Object.fromEntries(S.hosts.map(({ alias }: { alias: string }) => [alias, mockSshStatus(alias)])) : undefined, config: 'C:\\Users\\demo\\.ssh\\config' }),
+  ssh_hosts: () => ({ ok: true, hosts: S.hosts.map((h: any) => ({ ...h, same_account: !!S.acct && !!h.same_account, synced: !!S.acct && (h.synced || !!h.same_account) })), key: S.key, auto_key: !!S.autoKey, status: windowsPreview ? Object.fromEntries(S.hosts.map(({ alias }: { alias: string }) => [alias, mockSshStatus(alias)])) : undefined, config: 'C:\\Users\\demo\\.ssh\\config' }),
   ssh_extract: async (_a: string, parent: string, names: string[], here: boolean) => { await sleep(1200); return { ok: true, count: names.length, created: here ? [] : names.map((n) => parent + '/' + n.replace(/\.(zip|tar\.gz|tgz|7z|rar)$/i, '')) } },
   ssh_archive: async (_a: string, parent: string, names: string[], kind: string) => { await sleep(1200); VFS.set(vfsNorm(parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')), { dir: false, size: 12345 }); return { ok: true, count: names.length, created: [parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')] } },
   ssh_check: async (alias: string) => { await sleep(300 + Math.random() * 900); return mockSshStatus(alias) },
@@ -310,7 +310,7 @@ export const mock: any = {
   ssh_test: async (h: any) => { await sleep(500); return h.password === 'bad' ? { ok: false, error: '认证失败：密码或密钥不对。' } : { ok: true, via: h.password ? 'password' : 'key', os: 'Linux' } },
   ssh_save: (h: any, old?: string) => {
     const i = S.hosts.findIndex((x: any) => x.alias === (old || h.alias))
-    const n = { alias: h.alias, host: h.addrs?.[0]?.host || h.host, user: h.user, port: h.addrs?.[0]?.port || h.port || 22, identity: h.identity || '', has_password: !!h.password || (i >= 0 && S.hosts[i].has_password), managed: true, ...(i >= 0 ? {} : { added: true, os: { family: 'linux', name: 'Ubuntu 24.04' } }) }
+    const n = { alias: h.alias, host: h.addrs?.[0]?.host || h.host, user: h.user, port: h.addrs?.[0]?.port || h.port || 22, identity: h.identity || '', has_password: !!h.password || (i >= 0 && S.hosts[i].has_password), managed: true, ...(i >= 0 ? {} : { added: true, synced: !!S.acct, os: { family: 'linux', name: 'Ubuntu 24.04' } }) }
     if (i >= 0) S.hosts[i] = { ...S.hosts[i], ...n }; else { S.hosts.push(n); void mock.gpu_sample_now() }
     return { ok: true, host: n, note: S.autoKey ? '已自动配置密钥。' : '' }
   },
@@ -327,9 +327,9 @@ export const mock: any = {
   },
   ssh_key_info: () => ({ exists: true, path: 'C:\\Users\\demo\\.ssh\\claude_toolbox_ed25519', fingerprint: 'SHA256:demo' }),
   ssh_key_export: () => ({ ok: true }),
-  download_dir_info: () => ({ path: S.dl || 'C:\\Users\\demo\\Desktop', custom: !!S.dl }),
+  download_dir_info: () => ({ path: S.dl || 'C:\\Users\\demo\\Downloads', custom: !!S.dl }),
   download_dir_pick: () => { S.dl = 'D:\\文件\\下载'; return { path: S.dl, custom: true } },
-  download_dir_reset: () => { S.dl = ''; return { path: 'C:\\Users\\demo\\Desktop', custom: false } },
+  download_dir_reset: () => { S.dl = ''; return { path: 'C:\\Users\\demo\\Downloads', custom: false } },
   open_path: () => true,
   ssh_auto_key: (on: boolean) => { S.autoKey = on; return true },
   // 虚拟文件系统（所有主机共用一份，浏览器里调界面用）
@@ -510,7 +510,7 @@ export const mock: any = {
   ssh_drag: async () => ({ ok: true }),
   ssh_clip_copy: async (_alias: string, items?: any[]) => ({ ok: true, count: items?.length || 0 }),
   ssh_upload: async (alias: string, paths: string[] = [], dir = '') => { const names = paths.map((p) => p.split(/[\\/]/).pop()!); ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'up', sent: k * 4e6, total: 32e6, speed: 16e6, file: names[0] || 'demo.mp4' }) } if (dir) names.forEach((n) => VFS.set(vfsNorm(dir + '/' + n), { dir: false, size: 32e6, mtime: Math.floor(Date.now() / 1000) })); emitLocal('ssh:done', { ok: true, kind: 'up', alias, count: names.length || 1, secs: 2 }) })(); return { ok: true } },
-  ssh_download: async (alias: string, _items?: any) => { ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'down', sent: k * 4e6, total: 32e6, speed: 16e6, file: 'notes.txt' }) } emitLocal('ssh:done', { ok: true, kind: 'down', alias, count: 1, secs: 2, dest: 'C:\\Users\\demo\\Desktop' }) })(); return { ok: true } },
+  ssh_download: async (alias: string, _items?: any) => { ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'down', sent: k * 4e6, total: 32e6, speed: 16e6, file: 'notes.txt' }) } emitLocal('ssh:done', { ok: true, kind: 'down', alias, count: 1, secs: 2, dest: 'C:\\Users\\demo\\Downloads' }) })(); return { ok: true } },
   share_device_id: () => ({ ok: true, id: '100200300' }),
   share_info: () => S.share || {
     on: true, port: 41873, user: 'demo', device_id: '100200300', device_code: '100200300',
@@ -650,13 +650,16 @@ export const mock: any = {
   },
   account_cancel: () => { window.clearTimeout(S.webJob); return true },
   account_detail: async () => { await sleep(250); return acctView() },
-  account_nickname: async (n?: string) => { S.nick = n || ['快乐的土豆', '机灵的水獭', '贪睡的橘猫', '爱笑的汤圆'].filter((x) => x !== S.nick)[Math.floor(Math.random() * 3)]; tellAcct(); return { ok: true } },
+  account_nickname: async (n?: string) => { S.nick = n || ['happypotato27', 'cleverotter58', 'sleepycat316', 'jollypanda42'].filter((x) => x !== S.nick)[Math.floor(Math.random() * 3)]; tellAcct(); return { ok: true } },
   account_set_username: async (n: string) => { A.username = n.trim(); tellAcct(); return acctView() },
   account_set_bio: async (b: string) => { A.bio = b.trim(); return acctView() },
   account_set_password: async (old: string, _p: string) => { if (A.pw && old === 'wrong') return { ok: false, error: '旧密码不对。' }; A.pw = true; return acctView() },
   account_link: async (k: string, t: string, c: string) => { await sleep(300); if (c !== '123456') return { ok: false, error: '验证码不对，还能试 4 次。' }; A.links = { ...A.links, [k]: maskTo(k, t) }; return acctView() },
   account_unlink: async (k: string) => { const { [k]: _, ...rest } = A.links; if (!A.pw && !Object.keys(rest).length) return { ok: false, error: '这是唯一的登录方式，先设个密码再解绑。' }; A.links = rest; return acctView() },
   account_avatar_pick: async () => acctView(),
-  account_unbind: () => { S.acct = false; tellAcct(); return { ok: true } },
+  account_leaving: () => S.hosts.filter((h: any) => h.synced).map((h: any) => ({ alias: h.alias, name: h.remark || h.alias })),
+  account_unbind: async (wipe?: boolean) => { await sleep(wipe ? 1200 : 200); if (wipe) S.hosts = S.hosts.filter((h: any) => !h.synced); S.acct = false; S.localOnly = []; tellAcct(); emitLocal('hosts:synced', {}); return { ok: true, left: [], jumps: [], keys: [] } },
+  host_sync_pending: () => (S.acct ? S.hosts.filter((h: any) => !h.synced && !h.same_account && !(S.localOnly || []).includes(h.alias)).map((h: any) => ({ alias: h.alias, name: h.remark || h.alias })) : []),
+  host_sync_choose: (aliases: string[], up: boolean) => { if (up) S.hosts = S.hosts.map((h: any) => (aliases.includes(h.alias) ? { ...h, synced: true } : h)); else S.localOnly = [...(S.localOnly || []), ...aliases]; emitLocal('hosts:synced', {}); return { ok: true, aliases } },
 }
 setTimeout(() => emitLocal('remote:event', remoteState), 500)

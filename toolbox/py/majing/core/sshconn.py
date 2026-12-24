@@ -2,6 +2,7 @@
 """建立 SSH 连接：内网优先、多地址竞速、跳板、共享中转、错误翻译，以及在连接上跑命令。
 对外统一从 majing.core.sshhosts 引用。"""
 import getpass
+import json
 import logging
 import os
 import queue
@@ -317,7 +318,14 @@ def bind_relay_key(key_file=None):
         except Exception:                                    # noqa: BLE001
             pass
         _trust_openssh_known_host(host, port, c.get_transport().get_remote_server_key())
-        code, out, err = _run(c, "bind " + tok, timeout=12)
+        for i in range(4):
+            try:
+                code, out, err = _run(c, "bind " + tok, timeout=12)
+                break
+            except paramiko.SSHException as e:
+                # 中转办得太快，结果抢在“已接受命令”前面到，这边就报 Channel closed，其实已经登记上了；再登记一次没有副作用
+                if "Channel closed" not in str(e) or i == 3:
+                    raise
         if code != 0:
             if "invalid_token" in err:
                 raise NeedLoginError("登录已失效，请重新登录后再试。")
@@ -675,11 +683,11 @@ def _connect_try(p, timeout=10, use_password=True, use_key=True, retry_slow=True
             pass
         if allow_ask:
             if (p.get("unattended_pw") or "").strip():
-                raise AuthError("密码不对、对方没在共享，或码境设备 ID 不对。连续输错 5 次后密码就不能用了，只能等对方点「允许」。")
+                raise AuthError("密码不对或已经用过（一个密码只能用一次）、对方没在共享，或码境设备 ID 不对。连续输错 5 次后密码就不能用了，只能等对方点「允许」。")
             if ask_elapsed >= 55 or "timeout" in str(last).lower():
                 raise AuthError("等待对方点击「允许」超时（60 秒），请提醒对方确认后重试。")
             raise AuthError("连接未通过：对方没有点「开始共享」、拒绝了连接，或码境设备 ID / 用户名不对。")
-        raise AuthError("对方不在线，或共享已经结束。请让对方重新点「开始共享」，再在「添加主机」里重新连一次。")
+        raise AuthError("对方不在线、没在共享，或这次的一小时已经用完。")
     raise AuthError(_explain(last, host, port))
 
 
@@ -920,6 +928,29 @@ def test(p):
     return res
 
 
+def share_state(c):
+    """问对方工具箱这条连接算什么：{mode: temp（一小时后断）| permanent, member: 是不是长期成员, left: 还剩几秒}。旧版对方返回空的。"""
+    try:
+        code, out, _ = _run(c, "__MAJING_SHARE_MODE__", timeout=5)
+        d = json.loads(out.strip()) if code == 0 and (out or "").strip().startswith("{") else {}
+        if d.get("auth_mode") in ("temp", "permanent"):
+            return {"mode": d["auth_mode"], "member": bool(d.get("member")), "left": int(d.get("left") or 0)}
+    except Exception:                                        # noqa: BLE001
+        pass
+    return {}
+
+
+def share_until(c, addr):
+    """连的是别人限时共享的电脑时，返回 {"share_until": 本机时间的到点时刻}；不限时的、不是共享的都返回空的。"""
+    if not is_share_relay((addr or {}).get("host"), (addr or {}).get("port")) or getattr(c, "tb_no_limit", False):
+        return {}
+    left = share_state(c).get("left") or 0
+    if left <= 0:
+        c.tb_no_limit = True                                 # 同账号设备、长期成员、旧版对方：这条连接上不用再问
+        return {}
+    return {"share_until": time.time() + left}
+
+
 def check(alias):
     """快速测一台已保存主机的连通性（IP 池里的地址同时测）：{ok, via, ms, error, internal, addr, rows}。via=key 说明用密钥就能登录。"""
     try:
@@ -929,6 +960,8 @@ def check(alias):
     res, rows = probe_all(p, timeout=6)
     c = res.pop("_client", None)
     if c is not None:
+        if res.get("ok"):
+            res.update(share_until(c, res.get("addr")))
         c.close()
     res["rows"] = [r for r in rows if r]
     _put_status(alias, {k: v for k, v in res.items() if k != "rows"})

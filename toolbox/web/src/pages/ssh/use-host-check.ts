@@ -6,8 +6,8 @@ import { useSteadyState } from '../../components/motion'
 import { useEvent } from '../../hooks'
 import type { Host, PaneResult } from './shared'
 
-export type Chk = { st: 'checking' | 'ok' | 'bad'; via?: string; ms?: number; error?: string; internal?: boolean; addr?: { host: string; port: number }; t?: number }
-const toChk = (r: any, t = Date.now() / 1000): Chk => (r.ok ? { st: 'ok', via: r.via, ms: r.ms, internal: r.internal, addr: r.addr, t } : { st: 'bad', error: r.error, t })
+export type Chk = { st: 'checking' | 'ok' | 'bad'; via?: string; ms?: number; error?: string; internal?: boolean; addr?: { host: string; port: number }; t?: number; until?: number }      // until：别人限时共享的电脑，什么时候断
+const toChk = (r: any, t = Date.now() / 1000): Chk => (r.ok ? { st: 'ok', via: r.via, ms: r.ms, internal: r.internal, addr: r.addr, t, until: r.share_until } : { st: 'bad', error: r.error, t })
 
 export function useHostCheck() {
   const [chk, setChk] = useSteadyState<Record<string, Chk>>({})
@@ -47,7 +47,7 @@ export function useHostCheck() {
   const paneResult: PaneResult = (alias, ok, conn, error, addr) => {
     if (!ok) { if (conn) setChk((c) => ({ ...c, [alias]: { st: 'bad', error, t: Date.now() / 1000 } })); return }
     const cur = chkRef.current[alias]
-    if (addr) setChk((c) => ({ ...c, [alias]: { st: 'ok', via: addr.via ?? c[alias]?.via, ms: c[alias]?.ms, internal: !!addr.internal, addr: { host: addr.host, port: addr.port }, t: Date.now() / 1000 } }))      // 文件页连上了：显示它实际用的地址
+    if (addr) setChk((c) => ({ ...c, [alias]: { st: 'ok', via: addr.via ?? c[alias]?.via, ms: c[alias]?.ms, internal: !!addr.internal, addr: { host: addr.host, port: addr.port }, t: Date.now() / 1000, until: c[alias]?.until } }))      // 文件页连上了：显示它实际用的地址
     else if (cur?.st !== 'ok' && cur?.st !== 'checking') checkOne(alias)
   }
   // 先走公网连上了、内网随后也通了：自动换成内网，状态点和地址跟着刷新

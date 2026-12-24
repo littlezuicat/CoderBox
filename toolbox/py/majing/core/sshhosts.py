@@ -25,7 +25,7 @@ from majing.core.sshconn import (  # noqa: F401
     AuthError, BlockedError, JumpError, NeedLoginError, RELAY_ASK_PREFIX, RELAY_ASK_PW_PREFIX, RELAY_CHK_PREFIX, RELAY_TOKEN_PREFIX, _JUMPING, _OS_CACHE,
     _TOFU, _connect_one, _drain, _explain, _jump_channel, _load_key, _params, _race, _relay_token,
     _run, _run_long, _run_stdin, _tag, _win_cmd, _trust_openssh_known_host, _winerr, bind_relay_key, check, connect,
-    detect_os, find_share_host, is_share_relay, ordered_addrs, probe_all, test, unbind_relay_key)
+    detect_os, find_share_host, is_share_relay, ordered_addrs, probe_all, share_state, share_until, test, unbind_relay_key)
 from majing.core.sshkeys import (  # noqa: F401
     _PS, _PS_ADMIN, _SH, _SH_AKF, _install_pub, _lock_down, _my_sid, _ps_cmd, _pub_line,
     _verify_key, ensure_key, key_status, setup_key_all, setup_key_for)
@@ -54,7 +54,7 @@ from majing.core.sshsys import (  # noqa: F401
     CONTAINER_DISK_BYTES, CONTAINER_GPU_DISK_BYTES, _SYS_DARWIN, _SYS_LINUX, _SYS_WIN, _fnum, _num_or, os_brief, sysinfo)
 from majing.core.sshenv import enter_line, env_info, run_line, set_env  # noqa: F401
 from majing.core.sshshare import (  # noqa: F401
-    _SHARE_FINISH_LOCK, _SHARE_WAITS, _SHARE_WAIT_LOCK, _query_share_mode, _remove_pub_fallback, cancel_share_connect, cleanup_temp_shares, connect_share, disconnect_temp_share)
+    _SHARE_FINISH_LOCK, _SHARE_WAITS, _SHARE_WAIT_LOCK, _query_share_mode, _remove_pub_fallback, cancel_share_connect, cleanup_temp_shares, connect_share, desk_bye, disconnect_temp_share)
 
 _PARTS = (sshconf, sshconn, sshkeys, sshpool, sshterm, sshdesk, sshfs, sshsys, sshenv, sshshare)
 

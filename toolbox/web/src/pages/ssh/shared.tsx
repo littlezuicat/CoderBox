@@ -34,6 +34,9 @@ export function OsIcon({ os, size = 18 }: { os: HostOs; size?: number }) {
     </svg>
   )
 }
+export const RELAY = 'code.zuicat.cn'          // 码境公网中转
+/** 别人共享给我的电脑（自己账号的设备不算）。 */
+export const isShared = (h: Host) => h.host === RELAY && !h.auto && !h.same_account
 export const isPrivate = (h: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h.trim())
 export const field = { size: 'small' as const, fullWidth: true, sx: { mb: 1.2, '& .MuiOutlinedInput-root': { borderRadius: 2 } } }
 export const fmtDate = (t: number) => (t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false, year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '')

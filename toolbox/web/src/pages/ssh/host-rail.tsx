@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom'
 import { barColor, gpuLoad, modelSummary, type Sample } from '../../components/gpu-board'
 import PanelToggleButton from '../../ide/panel-toggle'
 import { OsIcon, type Host } from './shared'
+import { leftText } from './share-left'
 import type { Desktop } from './use-desktop'
 import type { HostManage } from './host-manage'
 import type { Chk } from './use-host-check'
@@ -52,7 +53,7 @@ const bar = (v: number) => (
 const RailItem = memo(function RailItem({ macGlass, h, c, sample, on, act }: { macGlass?: boolean; h: Host; c?: Chk; sample?: Sample; on: boolean; act: RefObject<Act> }) {
   const load = c?.st === 'bad' ? null : gpuLoad(sample), g = sample?.gpus
   return (
-    <Tooltip placement="right" disableInteractive title={<Box sx={{ lineHeight: 1.6 }}><b>{h.remark || h.alias}</b>{c?.st === 'bad' ? <div>没连上</div> : load && <><div>{modelSummary(g!)}</div><div>负载 {load.util}% · 显存 {load.mem}%</div></>}</Box>}>
+    <Tooltip placement="right" disableInteractive title={<Box sx={{ lineHeight: 1.6 }}><b>{h.remark || h.alias}</b>{c?.st === 'bad' ? <div>没连上</div> : load && <><div>{modelSummary(g!)}</div><div>负载 {load.util}% · 显存 {load.mem}%</div></>}{c?.st === 'ok' && !!c.until && c.until > Date.now() / 1000 && <div>{leftText(c.until)}</div>}</Box>}>
       <ButtonBase aria-label={h.remark || h.alias} aria-current={on || undefined} onClick={() => act.current.onChoose(h.alias)} onDoubleClick={() => act.current.onOpen(h.alias)}
         onContextMenu={(e) => { e.preventDefault(); act.current.onMenu(h, e.clientX, e.clientY) }}
         sx={(th) => ({ display: 'flex', flexDirection: 'column', gap: '4px', width: 44, minHeight: 44, py: '7px', mx: 'auto', mb: macGlass ? 0.4 : 0.6, borderRadius: macGlass ? '9px' : 2, color: on ? 'primary.main' : 'text.secondary',

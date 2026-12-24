@@ -7,7 +7,7 @@ import threading
 
 from majing.core import account
 from majing.core.sshconf import _ALIAS, _LOCK, _load_temp_shares, clear_password, is_temp_share, list_hosts, save_host, unmark_temp_share
-from majing.core.sshconn import _params, _run, connect, detect_os, find_share_host, is_share_relay, probe_all
+from majing.core.sshconn import _params, _run, connect, detect_os, find_share_host, is_share_relay, probe_all, share_state
 from majing.core.sshkeys import _ps_cmd, _pub_line, setup_key_for
 from majing.core.sshpool import _EXEC, _POOL, _close_quiet, delete_host
 from majing.core.sshterm import term_close_alias
@@ -15,18 +15,22 @@ from majing.core.sshdesk import _WIN_AGENT_CACHE
 
 
 def _query_share_mode(c):
-    """查询被控端本次共享会话的鉴权模式（temp = 临时密码/弹窗允许；permanent = 长期密码/同账号）。旧版被控端返回空串。"""
+    """查询被控端本次共享会话的鉴权模式（temp = 临时密码/弹窗允许；permanent = 长期成员/同账号）。旧版被控端返回空串。"""
+    return share_state(c).get("mode") or ""
+
+
+def desk_bye(alias):
+    """关掉远程桌面窗口时跟对方说一声，那边才知道桌面空出来了。只用现成的连接，没有就算了。"""
+    with _LOCK:
+        ent = _POOL.get(alias)
+        c = next((x for x in ((ent[0] if ent else None), _EXEC.get(alias)) if x and x.get_transport() and x.get_transport().is_active()), None)
+    a = getattr(c, "tb_addr", None) or {}
+    if c is None or not is_share_relay(a.get("host"), a.get("port")):
+        return
     try:
-        code, out, _ = _run(c, "__MAJING_SHARE_MODE__", timeout=5)
-        raw = (out or "").strip()
-        if code == 0 and raw.startswith("{"):
-            d = json.loads(raw)
-            m = str(d.get("auth_mode") or "").strip()
-            if m in ("temp", "permanent"):
-                return m
+        _run(c, "__MAJING_DESK_BYE__", timeout=5)
     except Exception:                                        # noqa: BLE001
         pass
-    return ""
 
 
 def _remove_pub_fallback(c, pub, os_name):

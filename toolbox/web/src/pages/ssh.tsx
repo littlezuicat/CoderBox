@@ -1,5 +1,5 @@
 // 主机页：左边主机列表和头像菜单，顶栏是当前主机的图标（host-bar.tsx），右边每台主机一个工作区（文件树、编辑器、终端）或远程桌面。各部分在 ./ssh/ 下
-import { Alert, Box, LinearProgress, Typography, useTheme } from '@mui/material'
+import { Alert, Box, Button, LinearProgress, Typography, useTheme } from '@mui/material'
 import { memo, startTransition, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { api, emitLocal } from '../bridge'
 import { useGpu } from '../components/gpu-board'
@@ -13,7 +13,7 @@ import { applyWorkspaceZoom, getWorkspaceZoom, ZOOM_STEP } from '../ide/workspac
 import { UserMenu } from '../components/user-menu'
 import { groupSessions } from '../components/share-people'
 import { getSetting, putSetting, useEvent } from '../hooks'
-import { type Host, type PaneResult, target } from './ssh/shared'
+import { isShared, soft, type Host, type PaneResult, target } from './ssh/shared'
 import { FirstHost, HostDialog, PickHost } from './ssh/host-dialog'
 import { TermPane } from './ssh/term-pane'
 import { ShareDialog } from './ssh/share-dialog'
@@ -52,7 +52,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
   const [sel, setSel] = useState(initialHost)
   const { samples: gpuSamples } = useGpu(!!active)
   const [sysInfo, setSysInfo] = useState<SysInfo | null>(null)     // 当前主机的系统信息（头部名称 + 下面一行的 CPU/内存/硬盘）
-  const [dlg, setDlg] = useState<null | { host: Host | null; way?: 'ssh' | 'device' }>(null)
+  const [dlg, setDlg] = useState<null | { host: Host | null; way?: 'ssh' | 'device'; code?: string }>(null)
   const [share, setShare] = useState<any>({ on: false })
   const [shareOpen, setShareOpen] = useState(false)
   const people = groupSessions(share.sessions || []).length          // 现在连着的人数（不是连接数）
@@ -251,7 +251,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
           width: '100%', height: '100%', boxSizing: 'border-box', px: hostListOpen ? 1.25 : 0.75, pb: 1.25, pt: hostListOpen ? '52px' : 0.75, display: 'flex', flexDirection: 'column',
         } : { width: '100%', height: '100%', boxSizing: 'border-box', p: 0.5, pt: 0, display: 'flex', flexDirection: 'column' }}>
           {hostListOpen
-            ? <HostList macGlass={macGlass} hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} onCollapse={toggleHostList} />
+            ? <HostList macGlass={macGlass} hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} onCollapse={toggleHostList} onCheck={checkOne} />
             : <HostRail macGlass={macGlass} hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} desk={desk} manage={manage} onChoose={choose} onAdd={() => setDlg({ host: null })} onExpand={toggleHostList} />}
           <UserMenu macGlass={macGlass} compact={!hostListOpen} sharing={!!share.sharing} people={people} onShare={() => setShareOpen(true)} />
         </Box>
@@ -276,6 +276,12 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
         {!cur ? (loaded && !hosts.length && !preview ? <FirstHost onPick={(way) => setDlg({ host: null, way })} />
           : loaded && !preview && sorted.every((h) => chk[h.alias] && chk[h.alias].st !== 'checking') ? <PickHost hosts={sorted} live={(a) => chk[a]?.st === 'ok'} onPick={setSel} /> : null) : (
           <>
+            {isShared(cur) && chk[cur.alias]?.st === 'bad' && (
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.6, borderBottom: 1, borderColor: 'divider', bgcolor: 'action.hover', flex: '0 0 auto' }}>
+                <Typography noWrap sx={{ flex: 1, fontSize: 13, color: 'text.secondary' }}>{soft(chk[cur.alias].error)}</Typography>
+                <Button size="small" onClick={() => setDlg({ host: null, way: 'device', code: cur.user.split('+')[0] })} sx={{ borderRadius: 2, py: 0.2, flexShrink: 0, textTransform: 'none', fontWeight: 700 }}>重新连接</Button>
+              </Box>
+            )}
             <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
             {vscBusy[cur.alias] && (
               <Box sx={{ px: 1.5, py: 0.75, borderBottom: 1, borderColor: 'divider', bgcolor: 'action.hover', flex: '0 0 auto' }}>
@@ -327,7 +333,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
         )}
       </Box>
       </Box>
-      <HostDialog open={!!dlg} host={dlg?.host || null} startWay={dlg?.way} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
+      <HostDialog open={!!dlg} host={dlg?.host || null} startWay={dlg?.way} startCode={dlg?.code} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
       <ShareDialog open={shareOpen} st={share} onClose={() => setShareOpen(false)} />
       <DesktopSetupDialog {...desk} />
       <HostManageDialogs m={manage} hosts={hosts} dark={dark} onEdit={(h) => setDlg({ host: h })} />

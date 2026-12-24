@@ -74,7 +74,7 @@ function mockSamples(): Record<string, Sample> {
 
 const mockSshStatus = (alias: string) => alias === 'cloud-hk'
   ? { ok: false, error: '连接 hk.example.com:2222 超时，请检查 IP、端口和网络。' }
-  : { ok: true, via: alias === 'workstation' || S.key.exists ? 'key' : 'password', ms: 20 + Math.floor(Math.random() * 80) }
+  : { ok: true, via: alias === 'workstation' || S.key.exists ? 'key' : 'password', ms: 20 + Math.floor(Math.random() * 80), ...((window as any).__mockLeft?.[alias] ? { share_until: Date.now() / 1000 + (window as any).__mockLeft[alias] } : {}) }      // __mockLeft：调试时在控制台设成 { workstation: 600 }，看限时共享的倒计时
 
 // ---- 虚拟文件系统：路径 → {dir, text?}
 type VNode = { dir: boolean; text?: string; size?: number; mtime?: number }
@@ -514,21 +514,19 @@ export const mock: any = {
   share_device_id: () => ({ ok: true, id: '100200300' }),
   share_info: () => S.share || {
     on: true, port: 41873, user: 'demo', device_id: '100200300', device_code: '100200300',
-    enabled_pref: true, sharing: false, share_until: 0, temp_pw: '',
+    enabled_pref: true, sharing: false, temp_pw: '',
     public: { host: 'code.zuicat.cn', port: 41764, user: '100200300', code: '100200300', username: S.acct ? 'demo' : '' },
     rdesk: { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
     approved: [], pending: [], sessions: [],
   },
   share_open: () => {
-    S.share = { ...mock.share_info(), sharing: true, share_until: Date.now() / 1000 + ((window as any).__mockShareSecs || 3600), temp_pw: '483920' }
-    clearTimeout(S.shareT)
-    S.shareT = setTimeout(() => mock.share_close(), (S.share.share_until - Date.now() / 1000) * 1000)
+    S.share = { ...mock.share_info(), sharing: true, temp_pw: '483920' }
     setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },
   share_close: () => {
-    clearTimeout(S.shareT)
-    S.share = { ...mock.share_info(), sharing: false, share_until: 0, temp_pw: '', approved: [], pending: [], sessions: [] }
+    const stay = (l: any[] = []) => l.filter((x: any) => x.member)
+    S.share = { ...mock.share_info(), sharing: false, temp_pw: '', approved: stay(S.share?.approved), pending: [], sessions: stay(S.share?.sessions) }
     setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },
@@ -571,6 +569,13 @@ export const mock: any = {
     setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },
+  share_member_add: (uid: string) => {
+    const on = (l: any[] = []) => l.map((x: any) => (x.uid === uid ? { ...x, member: true } : x))
+    S.share = { ...(S.share || {}), approved: on(S.share?.approved), sessions: on(S.share?.sessions) }
+    setTimeout(() => emitLocal('share:state', S.share), 20)
+    return { ok: true, ...S.share }
+  },
+  share_member_risk: () => ({ logged_in: !!S.acct, passwords: 3 }),
   share_kick: () => true,
   ssh_connect_share: async (code: string, alias = '', _pw = '') => {
     if (!S.acct) return { ok: false, need_login: true, error: '连别人的电脑要先登录。' }

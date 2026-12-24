@@ -132,7 +132,7 @@ export function HostBar({ macGlass = false, desk, cur, addr, sysInfo, sample, da
             </Tool>}
             {onDesk && <Tool tip="全屏" onClick={() => desk.setDeskFs(a)}><FullscreenRounded sx={{ fontSize: '22px !important' }} /></Tool>}
             {live && <Tool tip={cur.temp_share || desk.deskSessions[a]?.tempShare ? '断开连接' : '关闭远控'} danger disabled={closing} onClick={() => desk.closeDesktop(a, false)}><PowerSettingsNewRounded /></Tool>}
-            <Tool tip="更多" onClick={(el) => { const r = el.getBoundingClientRect(); onMore(r.left - 60, r.bottom + 6) }}><MoreHorizRounded /></Tool>
+            <Tool tip="更多" onClick={(el) => { const r = el.getBoundingClientRect(); onMore(r.left - 60, r.bottom + 8) }}><MoreHorizRounded /></Tool>
           </Box>
         ), slots.tools)}
       <Bubble anchor={pop?.k === 'train' ? pop.el : null} onClose={() => setPop(null)} width={290} label="训练">

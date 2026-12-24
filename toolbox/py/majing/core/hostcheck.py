@@ -72,7 +72,7 @@ def _from_live(alias, p):
         return None
     a = getattr(c, "tb_addr", None) or {"host": p.get("host"), "port": p.get("port")}
     return {"ok": True, "via": getattr(c, "tb_via", None) or "key", "ms": int((time.time() - t0) * 1000),
-            "internal": bool(getattr(c, "tb_internal", False)), "addr": {"host": a["host"], "port": a["port"]}, "rows": []}
+            "internal": bool(getattr(c, "tb_internal", False)), "addr": {"host": a["host"], "port": a["port"]}, "rows": [], **sshhosts.share_until(c, a)}
 
 
 def _is_wrong_login(res):

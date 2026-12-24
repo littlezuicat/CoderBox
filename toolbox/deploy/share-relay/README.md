@@ -18,4 +18,12 @@ sudo python3 -m venv /opt/tb-relay/venv && sudo /opt/tb-relay/venv/bin/pip insta
 #   Environment=LISTEN_HOST=127.0.0.1 LISTEN_PORT=22301 DATA_DIR=/var/lib/tb-relay，NoNewPrivileges/ProtectSystem=strict/ReadWritePaths=/var/lib/tb-relay
 sudo systemctl enable --now tb-relay
 ```
-更新程序：`scp relay.py` 到服务器后备份旧版，再 `sudo install -m 644 … /opt/tb-relay/relay.py && sudo systemctl restart tb-relay`（重启会让在线设备掉线，工具箱会自动重连）。
+更新：把 `relay.py`、`hardening.conf`、`deploy.sh` 传到服务器同一个目录，`sudo bash deploy.sh`（先备份，起不来自动改回；重启会让在线设备掉线，工具箱会自动重连）。
+
+## 防攻击（2026-12-24，用户定）
+- **设备 ID 认完整密钥**：ID 只有 9 位数字，16 核电脑半小时左右就能撞出别人的 ID，以前撞上就能顶掉原来的电脑、把连它的人引到自己这边。现在第一次上线时把完整公钥记进 `/var/lib/tb-relay/device_keys.txt`，之后同一个 ID 只认那把。**这个文件别删**，删了又回到先到先得；读不出来时中转不启动，也是这个原因。
+- 用户名长得像设备 ID（9 位数字，或 `d` 加 8 位十六进制）的，不登记成别名。
+- 上限：总连接 3000、没登录的 150（满了先关最早的闲置连接，在等对方点「允许」的不关）、单个 IP 150（没登录的 30）；连上 20 秒没有登录动作就断；一条连接最多 100 个通道。单个 IP 5 分钟里 120 条连接没登录成功，封 10 分钟，已经连着的不动。共享网络的一个出口后面有很多人，别调太小。都能用环境变量改，见 `Gate`。
+- **真实 IP 要隧道带过来**：经 SakuraFrp 进来的都是 127.0.0.1，没有 PROXY 头时按 IP 的那几条不生效，只剩总数限制。在 SakuraFrp 面板给隧道加 `proxy_protocol_version = v2`，再 `sudo bash deploy.sh proxy-on`。开了以后不带头的连接一律不接：否则外面的人能自己编一个头冒充别的 IP。
+- 本机实测（新旧各起一个）：一个 IP 登录 500 个假设备占着，旧版全收、180 MB 还会一直涨；新版只留 150 个、54 MB，别人照常上线。旧版扛得住 1500 条空连接，但要多吃约 200 MB。
+- **没解决的**：中转会解开流量，被控端完全相信中转说的“这是谁”，所以这台服务器被攻破等于所有在线电脑被控。要单独做设备之间直接核实身份（用户 2026-12-24 定为下一步）。

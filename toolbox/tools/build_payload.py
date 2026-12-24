@@ -77,7 +77,25 @@ def runtime_id(mods):
     return h.hexdigest()[:16]
 
 
+def ensure_rdesk_key():
+    """桌面中控的公钥不在仓库里：本机从 ~/.majing-release/rdesk.key 取，GitHub 上打包从密文 RDESK_KEY 来。"""
+    p = os.path.join(PY, "majing", "rdesk.key")
+    k = os.environ.get("RDESK_KEY", "").strip()
+    home = os.path.join(os.path.expanduser("~"), ".majing-release", "rdesk.key")
+    if not k and os.path.exists(home):
+        with open(home, encoding="ascii") as f:
+            k = f.read().strip()
+    if k and not os.path.exists(p):
+        with open(p, "w", encoding="ascii", newline="\n") as f:
+            f.write(k + "\n")
+    if not os.path.exists(p):
+        if os.environ.get("RDESK_KEY_REQUIRED"):
+            sys.exit("没有桌面中控的公钥：先在 GitHub 仓库的 Actions secrets 里加 RDESK_KEY，否则发出去的包用不了公网远程桌面")
+        print("没有 rdesk.key：打出来的包用不了公网远程桌面（内网直连不受影响）", file=sys.stderr)
+
+
 def main():
+    ensure_rdesk_key()
     if not os.path.isdir(WEB):
         sys.exit("先构建界面：cd web; npm run build")
     os.makedirs(OUT, exist_ok=True)

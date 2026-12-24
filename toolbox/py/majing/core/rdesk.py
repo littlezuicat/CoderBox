@@ -37,7 +37,18 @@ log = logging.getLogger("majing.rdesk")
 
 SERVER_DOMAIN = os.environ.get("MAJING_RDESK_DOMAIN") or "todesk.zuicat.cn"
 SERVER_FALLBACK_IP = os.environ.get("MAJING_RDESK_IP") or "82.157.113.47"
-SERVER_KEY = os.environ.get("MAJING_RDESK_KEY") or "a3XCxhoRzH6kK6lXtD6gjES6xLYHENECSK7s5ES3JL0="
+
+
+def _server_key():
+    """自建中控的公钥，不进仓库：打包时由 rdesk.key 带上（见 docs 里的打包与更新）。没有它时内网直连照常，公网打洞和中转用不了。"""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rdesk.key"), encoding="ascii") as f:
+            return f.read().strip()
+    except (OSError, ValueError):
+        return ""
+
+
+SERVER_KEY = os.environ.get("MAJING_RDESK_KEY") or _server_key()
 RUSTDESK_VER = "1.5.5"
 RUSTDESK_BIN_NAME = "rustdesk-1.5.5-x86_64.exe"
 AGENT_VERSION = "1.1.2"

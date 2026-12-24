@@ -16,14 +16,21 @@
        时，中转验完私钥签名和账号绑定，带 `secret + uid + 公钥` 交给被控端核对“是否已授权且公钥有效”，通过即放行。
     3) 兼容旧版 `\\x00cl1\\x00<token>\\x00<password>` 密码连接。
 
+防攻击（2026-12-24）：每台电脑的完整公钥第一次上线时记下来（device_keys.txt），之后同一个 ID 只认那把，见 KeyPins；
+总连接数、没登录的连接数、单个 IP 的连接数都有上限，老是登录失败的 IP 封一阵，见 Gate。
+
 环境变量：LISTEN_HOST(127.0.0.1) LISTEN_PORT(22302) DATA_DIR(/var/lib/tb-relay) AUTH_ME_URL(https://code.zuicat.cn/api/auth/me)
+PROXY_PROTOCOL=1：隧道会先发一段 PROXY 头说明真实 IP，没有这段的连接一律不接。隧道没开的时候别设，否则谁都连不上；
+隧道开了却没设也连不上。所以两边要一起切。
 """
 import hashlib
+import ipaddress
 import json
 import logging
 import os
 import re
 import socket
+import struct
 import threading
 import time
 from urllib import request as urlreq
@@ -42,7 +49,10 @@ TOKEN_PREFIX = "\x00cl1\x00"        # 旧版：带共享密码
 TOKEN_ASK_PREFIX = "\x00cl2\x00"    # 新版：无密码，未授权时弹窗请求被控端点击允许
 TOKEN_CHK_PREFIX = "\x00cl2c\x00"   # 新版：无密码静默检查，仅已授权放行、不弹窗
 TOKEN_ASK_PW_PREFIX = "\x00cl2p\x00"  # 新版：带可选长期/临时密码（无需弹窗确认）
+IDLE_NEW, IDLE_TRIED = 20, 60          # 连上后这么久没有登录动作就断；试过一次的宽一些，可能在输密钥口令
 RATE_LOCK_SECS = 60                 # 连续失败限流时长（秒）
+ID_LIKE = re.compile(r"^(\d{9}|d[0-9a-f]{8})$")      # 长得像设备 ID 的用户名不登记成别名，否则能顶掉别人的电脑
+PROXY = os.environ.get("PROXY_PROTOCOL") == "1"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 log = logging.getLogger("tb-relay")
 
@@ -52,6 +62,166 @@ CACHE = {}                    # 凭证哈希 -> (过期时间, uid, username, na
 FAILS = {}                    # (访客uid或目标) -> (次数, 解锁时间)
 BOUND_KEYS = {}               # "<key_type> <base64>" -> {"uid": uid, "username": uname, "name": display_name, "avatar": avatar_url, "ts": 时间}
 KLOCK = threading.Lock()
+
+
+class KeyPins:
+    """设备 ID -> 完整公钥指纹，先到先得。ID 只有 9 位数字，多试几亿把密钥就能撞出别人的 ID，所以不能只看 ID。
+    只往文件末尾加，一行一个；同一个 ID 有好几行时认第一行。"""
+    MAX = 200000                                        # 文件封顶约 15 MB：谁都能上线，不能让人灌满硬盘
+
+    def __init__(self):
+        self.known, self.lock = {}, threading.Lock()
+
+    @staticmethod
+    def path():
+        return os.path.join(DATA, "device_keys.txt")
+
+    def load(self):
+        """读不出来就抛异常、不启动：当成空的话，谁先来谁就占了别人的 ID。"""
+        self.known = {}
+        if not os.path.exists(self.path()):
+            return
+        with open(self.path(), encoding="ascii") as f:
+            for line in f:
+                p = line.split()
+                if len(p) == 2 and len(p[1]) == 64:
+                    self.known.setdefault(p[0], p[1])
+        with open(self.path(), "rb+") as f:             # 上次写到一半断电的话补个换行，别和下一条粘在一起
+            if f.seek(0, 2) and (f.seek(-1, 2), f.read(1))[1] != b"\n":
+                f.write(b"\n")
+
+    def ok(self, dev_id, fp):
+        with self.lock:
+            old = self.known.get(dev_id)
+            if old is not None:
+                return old == fp
+            if len(self.known) >= self.MAX:
+                return False
+            with open(self.path(), "a", encoding="ascii") as f:
+                f.write("%s %s\n" % (dev_id, fp))
+                f.flush()
+                os.fsync(f.fileno())
+            self.known[dev_id] = fp
+            return True
+
+
+PINS = KeyPins()
+
+
+class Gate:
+    """连接名额。IP 不知道时（ip=""，隧道没带过来）只看总数。"""
+    TOTAL = int(os.environ.get("MAX_CONN", "3000"))     # 全部连接，占满约 1 GB 内存
+    PRE = int(os.environ.get("MAX_PREAUTH", "150"))     # 还没登录的；满了先关最早的那条，正常登录一两秒就过去了
+    IP_TOTAL = int(os.environ.get("MAX_CONN_PER_IP", "150"))      # 一个共享出口后面可能有很多人，放宽
+    IP_PRE = int(os.environ.get("MAX_PREAUTH_PER_IP", "30"))
+    BAD, BAD_SECS, BAN_SECS = int(os.environ.get("BAN_AFTER", "120")), 300, 600      # 5 分钟里这么多条连接没登录成功，封 10 分钟；已经连着的不动
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.conns, self.pre, self.ips, self.bad, self.bans = set(), {}, {}, {}, {}
+
+    def enter(self, c):
+        """c.ip、c.close()、c.busy。放行返回 True。"""
+        now, old = time.time(), None
+        with self.lock:
+            if c.ip and self.bans.get(c.ip, 0) > now:
+                return False
+            tot, pre = self.ips.get(c.ip, (0, 0))
+            if len(self.conns) >= self.TOTAL or (c.ip and (tot >= self.IP_TOTAL or pre >= self.IP_PRE)):
+                return False
+            if len(self.pre) >= self.PRE:
+                old = next((x for x in self.pre if not x.busy), None)      # 正等对方点「允许」的不关
+                if old is None:
+                    return False
+                self._drop_pre(old)
+            self.conns.add(c)
+            self.pre[c] = now
+            if c.ip:
+                self.ips[c.ip] = (tot + 1, self.ips.get(c.ip, (0, 0))[1] + 1)
+        if old is not None:
+            old.close()
+        return True
+
+    def _drop_pre(self, c):
+        if self.pre.pop(c, None) is not None and c.ip in self.ips:
+            t, p = self.ips[c.ip]
+            self.ips[c.ip] = (t, max(0, p - 1))
+
+    def authed(self, c):
+        with self.lock:
+            self._drop_pre(c)
+
+    def leave(self, c, ok):
+        now = time.time()
+        with self.lock:
+            self._drop_pre(c)
+            if c not in self.conns:
+                return
+            self.conns.discard(c)
+            if not c.ip:
+                return
+            t, p = self.ips.get(c.ip, (1, 0))
+            if t <= 1:
+                self.ips.pop(c.ip, None)
+            else:
+                self.ips[c.ip] = (t - 1, p)
+            if ok:
+                return
+            if len(self.bad) > 5000 or len(self.bans) > 5000:
+                self.bad = {k: v for k, v in self.bad.items() if v[1] > now}
+                self.bans = {k: v for k, v in self.bans.items() if v > now}
+            n, end = self.bad.get(c.ip, (0, 0))
+            n, end = (n + 1, end) if end > now else (1, now + self.BAD_SECS)
+            self.bad[c.ip] = (n, end)
+            if n >= self.BAD:
+                self.bad.pop(c.ip, None)
+                self.bans[c.ip] = now + self.BAN_SECS
+                log.warning("%s 五分钟内 %d 次没登录成功，封 %d 分钟", c.ip, n, self.BAN_SECS // 60)
+
+
+GATE = Gate()
+
+
+def _exact(s, n):
+    b = b""
+    while len(b) < n:
+        d = s.recv(n - len(b))
+        if not d:
+            raise ConnectionError("没发完就断了")
+        b += d
+    return b
+
+
+def read_proxy(s):
+    """读隧道加在最前面的 PROXY 头（v1 文字、v2 二进制都认），返回来源 IP；IPv6 按 /64 算一家。不对就抛异常。"""
+    s.settimeout(5)
+    head = _exact(s, 12)
+    if head == b"\r\n\r\n\x00\r\nQUIT\n":
+        cmd, fam, n = struct.unpack("!BBH", _exact(s, 4))
+        if cmd >> 4 != 2 or n > 2048:
+            raise ValueError("PROXY v2 头不对")
+        body, fam = _exact(s, n), fam >> 4
+        if cmd & 15 == 0:
+            ip = ""                                     # 隧道自己的探活
+        elif fam in (1, 2):
+            ip = str(ipaddress.ip_address(body[:4 if fam == 1 else 16]))
+        else:
+            raise ValueError("PROXY v2 头里没有 IP")
+    elif head.startswith(b"PROXY "):
+        while not head.endswith(b"\r\n"):
+            if len(head) > 107:
+                raise ValueError("PROXY v1 头太长")
+            head += _exact(s, 1)
+        p = head.decode("ascii").split()
+        ip = str(ipaddress.ip_address(p[2])) if p[1] in ("TCP4", "TCP6") else ""
+    else:
+        raise ValueError("没有 PROXY 头")
+    s.settimeout(None)
+    if ip:
+        a = ipaddress.ip_address(ip)
+        a = getattr(a, "ipv4_mapped", None) or a
+        ip = str(a) if a.version == 4 else str(ipaddress.ip_network((a, 64), strict=False))
+    return ip
 
 
 def device_id_of(key):
@@ -269,11 +439,18 @@ class Iface(paramiko.ServerInterface):
         self.legacy_id = ""                             # 兼容旧版设备码 d + 8hex
         self.aliases = []                               # 本条设备连接在 DEVICES 里登记的全部键
         self.uid = ""
+        self.fp = ""                                    # 设备完整公钥的指纹
+        self.ip = addr if isinstance(addr, str) else ""
+        self.busy = 0                                   # 正在核对身份（可能在等对方点「允许」）
+        self.last, self.tried = time.time(), False      # 上一次登录动作的时间
         self.bind_key_str = ""                          # _bindkey/_unbindkey：经签名验证的客户端公钥
         self.up_tr = None                               # 访客：连到设备的上游 Transport
         self._pk_up_key = None                          # (target, key_str)：复用探测阶段已建好的上游连接，避免 OpenSSH 两阶段探测重复建连
         self.sessions = {}                              # chanid -> Session
         self.direct = {}                                # chanid -> (目标主机, 端口)
+
+    def close(self):
+        _close_quiet(self.transport)
 
     # ---- 认证
     def get_allowed_auths(self, username):
@@ -283,12 +460,27 @@ class Iface(paramiko.ServerInterface):
         return "publickey,password"
 
     def check_auth_publickey(self, username, key):
+        return self._timed(self._check_publickey, username, key)
+
+    def check_auth_password(self, username, password):
+        return self._timed(self._check_password, username, password)
+
+    def _timed(self, fn, *a):
+        self.busy += 1
+        try:
+            return fn(*a)
+        finally:
+            self.busy -= 1
+            self.last, self.tried = time.time(), True
+
+    def _check_publickey(self, username, key):
         username = (username or "").strip()
         try:
             if username == "_device":
                 dev_id = device_id_of(key)
                 self.role, self.cuser, self.uid = "device", dev_id, dev_id
                 self.legacy_id = legacy_device_id_of(key)
+                self.fp = hashlib.sha256(key.asbytes()).hexdigest()
                 return paramiko.AUTH_SUCCESSFUL
             if username in ("_bindkey", "_unbindkey"):
                 self.role = "bindkey"
@@ -299,7 +491,7 @@ class Iface(paramiko.ServerInterface):
             log.warning("公钥认证出错：%s: %s", type(e).__name__, e)
             return paramiko.AUTH_FAILED
 
-    def check_auth_password(self, username, password):
+    def _check_password(self, username, password):
         username = (username or "").strip()
         try:
             if username == "_device":
@@ -317,7 +509,7 @@ class Iface(paramiko.ServerInterface):
         if not r:
             time.sleep(1)
             return paramiko.AUTH_FAILED
-        if not NAME_RE.match(r[1]):
+        if not NAME_RE.match(r[1]) or ID_LIKE.match(r[1].lower()):
             log.info("拒绝旧版设备：用户名不是英文 %r", r[1])
             return paramiko.AUTH_FAILED
         self.role, self.cuser, self.uid = "device", r[1].lower(), r[0]
@@ -350,6 +542,11 @@ class Iface(paramiko.ServerInterface):
         now = time.time()
         n, until = FAILS.get(key, (0, 0))
         new_n = (n + 1) if until > now else 1
+        if len(FAILS) > 5000:                           # 键里有对方随便填的目标名，不能越攒越多
+            for k in [k for k, v in list(FAILS.items()) if v[1] <= now]:
+                FAILS.pop(k, None)
+            if len(FAILS) > 20000:
+                FAILS.clear()
         FAILS[key] = (new_n, now + lock_secs)
         if sleep_sec:
             time.sleep(sleep_sec)
@@ -558,14 +755,17 @@ class Iface(paramiko.ServerInterface):
         if cl_tok:
             try:
                 r = who(cl_tok)
-                if r and NAME_RE.match(r[1]):
+                if r and NAME_RE.match(r[1]) and not ID_LIKE.match(r[1].lower()):
                     cl_uname = r[1].lower()
             except Exception as e:                      # noqa: BLE001
                 log.info("设备 %s 附加码境用户名核验跳过：%s", self.cuser, e)
         t = self.transport
         entry = {"t": t, "since": time.time(), "dev_id": self.cuser, "uid": self.uid, "secret": secret, "username": cl_uname}
+        if self.fp and not PINS.ok(self.cuser, self.fp):
+            log.warning("拒绝冒充：%s 的密钥和第一次上线时的不一样（来自 %s）", self.cuser, self.ip or "未知 IP")
+            return False
         aliases = [self.cuser]
-        if self.legacy_id and self.legacy_id not in aliases:
+        if self.legacy_id and self.legacy_id not in aliases and PINS.ok(self.legacy_id, self.fp):
             aliases.append(self.legacy_id)
         if cl_uname and cl_uname not in aliases:
             aliases.append(cl_uname)
@@ -589,6 +789,8 @@ class Iface(paramiko.ServerInterface):
     def check_channel_request(self, kind, chanid):
         if not self.transport.is_authenticated():
             return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+        if len(self.transport._channels) >= 100:        # 一条连接开太多通道
+            return paramiko.OPEN_FAILED_RESOURCE_SHORTAGE
         if self.role in ("visitor", "bindkey") and kind == "session":
             return paramiko.OPEN_SUCCEEDED
         return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
@@ -596,6 +798,8 @@ class Iface(paramiko.ServerInterface):
     def check_channel_direct_tcpip_request(self, chanid, origin, destination):
         if self.role != "visitor" or not self.transport.is_authenticated():
             return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+        if len(self.transport._channels) >= 100:
+            return paramiko.OPEN_FAILED_RESOURCE_SHORTAGE
         self.direct[chanid] = destination
         return paramiko.OPEN_SUCCEEDED
 
@@ -706,21 +910,47 @@ def _direct_loop(iface, t):
 
 
 def serve(cl, addr, hostkey):
-    t = Transport(cl)
+    try:
+        ip = read_proxy(cl) if PROXY else ""
+    except Exception:                                   # noqa: BLE001
+        _close_quiet(cl)
+        return
+    iface = Iface(ip)
+    if not GATE.enter(iface):
+        _close_quiet(cl)
+        return
+    ok = False
+    try:
+        t = Transport(cl)
+        iface.transport = t
+        ok = _serve(iface, t, hostkey)
+    except Exception as e:                              # noqa: BLE001
+        log.info("连接处理出错：%s: %s", type(e).__name__, e)
+    finally:
+        _close_quiet(cl)
+        GATE.leave(iface, ok)
+
+
+def _serve(iface, t, hostkey):
+    """返回有没有登录成功。"""
+    ok = False
     t.add_server_key(hostkey)
     t.set_keepalive(20)
-    iface = Iface(addr)
-    iface.transport = t
     try:
         t.start_server(server=iface)
         for _ in range(850):                            # 等真正通过认证（最多 85 秒，覆盖被控端 60 秒弹窗授权等待；公钥认证先于验签调 check_auth_publickey，必须看 is_authenticated）
             if t.is_authenticated() or not t.is_active():
                 break
+            if not iface.busy and time.time() - iface.last > (IDLE_TRIED if iface.tried else IDLE_NEW):      # 占着不登录
+                break
             time.sleep(0.1)
         if not t.is_authenticated():
-            return
+            return ok
+        ok = True
+        GATE.authed(iface)
         if iface.role == "device":
-            while t.is_active():
+            t0 = time.time()
+            while t.is_active() and (iface.aliases or time.time() - t0 < 30):      # 登录了却不登记（或冒充别人被拒）的不留着
                 time.sleep(1)
             with DLOCK:
                 for k in (iface.aliases or [iface.cuser]):
@@ -734,26 +964,48 @@ def serve(cl, addr, hostkey):
         else:
             _direct_loop(iface, t)
     except Exception as e:                              # noqa: BLE001
-        log.info("连接处理出错：%s: %s", type(e).__name__, e)
+        if ok:                                          # 没登录成的不记，免得有人拿它刷日志
+            log.info("连接处理出错：%s: %s", type(e).__name__, e)
     finally:
         # 无论怎么结束（含验签失败、认证后立刻断开），通往设备的上游连接和访客连接都要关掉，绝不泄漏
         _close_quiet(iface.up_tr)
         _close_quiet(t)
+    return ok
 
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("paramiko").setLevel(logging.CRITICAL)
     _load_bound_keys()
+    PINS.load()
     hostkey = _host_key()
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind((HOST, PORT))
     s.listen(100)
-    log.info("中转已启动 %s:%d（已加载 %d 把绑定公钥）", HOST, PORT, len(BOUND_KEYS))
+    log.info("中转已启动 %s:%d（%d 把绑定公钥，记着 %d 个设备 ID，%s真实 IP）", HOST, PORT, len(BOUND_KEYS), len(PINS.known), "带" if PROXY else "不带")
+    opening = threading.BoundedSemaphore(GATE.TOTAL + 200)      # 还没数进名额的也不能无限开线程
+
+    def run(cl, addr):
+        try:
+            serve(cl, addr, hostkey)
+        finally:
+            opening.release()
     while True:
-        cl, addr = s.accept()
-        threading.Thread(target=serve, args=(cl, addr, hostkey), daemon=True).start()
+        try:
+            cl, addr = s.accept()
+        except OSError as e:                            # 文件句柄用光之类：等一下，别退出
+            log.warning("接新连接出错：%s", e)
+            time.sleep(0.5)
+            continue
+        if not opening.acquire(blocking=False):
+            _close_quiet(cl)
+            continue
+        try:
+            threading.Thread(target=run, args=(cl, addr), daemon=True).start()
+        except RuntimeError:                            # 开不了线程了
+            opening.release()
+            _close_quiet(cl)
 
 
 if __name__ == "__main__":

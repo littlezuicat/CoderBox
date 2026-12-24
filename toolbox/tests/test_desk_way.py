@@ -278,11 +278,10 @@ class CoreLogTest(unittest.TestCase):
         proc.wait.return_value = 0
         proc.poll.return_value = 0
         with mock.patch.dict(rdesk._LAST_RATE, clear=True), mock.patch.dict(rdesk._CORE_OFFLINE, clear=True):
-            before = set(threading.enumerate())
             rdesk._watch_core("a", proc, "lan")
-            for t in set(threading.enumerate()) - before:
-                if t.ident:                                      # 别的测试留下、刚要启动的线程不管
-                    t.join(3)
+            end = time.time() + 3                                # 等结果，不等线程：别的用例留下的线程可能正要启动，join 会报错
+            while time.time() < end and not (rdesk._LAST_RATE and "a" in rdesk._CORE_OFFLINE):
+                time.sleep(0.02)
             self.assertEqual(rdesk._LAST_RATE, {("a", "lan"): 8033})
             self.assertIn("a", rdesk._CORE_OFFLINE)
 

@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 import sftpstub  # noqa: F401
-from majing.core import gpumon
+from majing.core import expmon, gpumon, trainprog
 
 OK = (0, "0, GPU-1, NVIDIA GeForce RTX 5050 Laptop GPU, 31, 445, 8151, 46\n", "")
 FAIL = (1, "", "")
@@ -56,6 +56,35 @@ class SharedCardTest(unittest.TestCase):
         got = {u: [(x["name"], x["fraction"]) for x in items] for u, items in m.samples["h"]["training"].items()}
         self.assertEqual(got, {"GPU-0": [("wb", 0.3), ("late", 0.2)], "GPU-1": [("nafnet", None)]})
         self.assertEqual([x["pid"] for x in local.sample_linux.call_args[0][2]], [12, 13, 14])
+
+
+
+class HelperTest(unittest.TestCase):
+    """训练自己拉起来的后台进程也开着显卡，不能当成另一次训练（msh3 上 torch.compile 的编译进程就多出过一条）。"""
+    PY = "/envs/esc/bin/python "
+    LIB = "/envs/esc/lib/python3.10/site-packages/"
+
+    def names(self, *procs):
+        info = {"gpus": [{"index": 0, "uuid": "GPU-0", "mem_used": 12000}], "apps": {},
+                "procs": [{"pid": pid, "ppid": ppid, "user": "u", "etimes": 100 - ppid, "cwd": "/job", "out1": "", "out2": "", "cvd": "0", "pcmd": "", "cmd": cmd}
+                          for pid, ppid, cmd in procs]}
+        return [g["pid"] for g in expmon.build_groups(info, 1000)]
+
+    def test_compile_workers(self):
+        w = self.PY + self.LIB + "torch/_inductor/compile_worker/__main__.py --workers=32 --parent=10 --read-fd=9 --write-fd=12"
+        self.assertEqual(self.names((10, 1, self.PY + "esc/train.py -opt a.yaml"), (11, 10, w), (12, 11, w), (13, 10, self.PY + "esc/train.py -opt a.yaml")), [10])
+        self.assertEqual(self.names((12, 1, w)), [])          # 训练已经没了，剩下的编译进程也不算
+        self.assertTrue(trainprog._SKIP_WIN_CMD.search(r"python C:\env\Lib\site-packages\torch\_inductor\compile_worker\__main__.py --workers=8"))
+
+    def test_leader_is_oldest(self):
+        t = self.PY + "train.py"
+        self.assertEqual(self.names((5, 90, t), (90, 1, t)), [90])
+
+    def test_library_script(self):
+        lib = self.PY + "-u " + self.LIB + "somelib/worker.py --fd 3"
+        self.assertEqual(self.names((10, 1, self.PY + "train.py"), (11, 10, lib)), [10])
+        self.assertEqual(self.names((11, 1, lib)), [11])      # 直接用库里的脚本训练，照算
+        self.assertEqual(self.names((10, 1, self.PY + "queue.py"), (11, 10, self.PY + "train.py --out /runs/a"), (12, 10, self.PY + "train.py --out /runs/b")), [10, 11, 12])
 
 
 if __name__ == "__main__":

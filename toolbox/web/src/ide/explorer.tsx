@@ -21,6 +21,7 @@ import { alpha, Box, Button, IconButton, InputBase, LinearProgress, Tooltip, Typ
 import { memo, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { api } from '../bridge'
+import { still } from '../components/motion'
 import { getSetting, putSetting, useEvent } from '../hooks'
 import { ActMenu } from './act-menu'
 import FileIcon, { FolderGlyph } from './file-icon'
@@ -379,10 +380,10 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   })()
   const gap = (n: number, key: string) => (n > 0 ? [<div key={key} style={{ height: n * ROW }} />] : [])
   const ghostEl = useRef<HTMLDivElement>(null), listEl = useRef<HTMLDivElement>(null), rootEl = useRef<HTMLDivElement>(null)
-  const zoneEl = useRef<HTMLDivElement>(null), headEl = useRef<HTMLDivElement>(null), spotEl = useRef<HTMLDivElement>(null)
+  const zoneEl = useRef<HTMLDivElement>(null), headEl = useRef<HTMLDivElement>(null)
   const at = useRef({ x: 0, y: 0, dir: '' })
   const osDrop = useRef({ dir: '', at: 0 })
-  const paint = (dir: string, row: string) => {
+  const paint = (dir: string) => {
     at.current.dir = dir
     const list = listEl.current
     rootEl.current?.toggleAttribute('data-drop', !!dir && dir === root)
@@ -392,18 +393,18 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     const h = dir === root ? -1 : idx(dir)
     let n = 1
     if (h >= 0) while (h + n < view.length) { const v = view[h + n]; if ('edit' in v ? v.depth <= (view[h] as any).depth : !v.path.startsWith(dir + '/')) break; n++ }
-    put(zoneEl.current, h, n); put(headEl.current, h, 1); put(spotEl.current, dir && row !== dir ? idx(row) : -1, 1)
+    put(zoneEl.current, h, n); put(headEl.current, h, 1)
   }
   const paintRef = useRef(paint); paintRef.current = paint
-  // 鼠标底下是哪一行、松手会放进哪个文件夹
+  // 松手会放进哪个文件夹
   const hit = (el0: Element | null) => {
     const el = el0?.closest('[data-exrow]') as HTMLElement | null
-    if (!el && el0 && box.current?.contains(el0) && el0.closest('[data-exblank]')) return { dir: root, row: '' }       // 松在文件树下面的空白处 = 移到最外层（根文件夹）
-    if (!el || !box.current?.contains(el)) return { dir: '', row: '' }
+    if (!el && el0 && box.current?.contains(el0) && el0.closest('[data-exblank]')) return root       // 松在文件树下面的空白处 = 移到最外层（根文件夹）
+    if (!el || !box.current?.contains(el)) return ''
     const row = el.getAttribute('data-exrow') || ''
-    return { dir: el.getAttribute('data-dir') === '1' ? row : parentOf(row), row }       // 悬停在文件上 = 它所在的文件夹
+    return el.getAttribute('data-dir') === '1' ? row : parentOf(row)       // 悬停在文件上 = 它所在的文件夹
   }
-  useEffect(() => { if (at.current.dir && dragging.current) { const h = hit(document.elementFromPoint(at.current.x, at.current.y)); paintRef.current(h.dir, h.row) } })           // 悬停久了文件夹自己展开，高亮框跟着变长
+  useEffect(() => { if (at.current.dir && dragging.current) paintRef.current(hit(document.elementFromPoint(at.current.x, at.current.y))) })           // 悬停久了文件夹自己展开，高亮框跟着变长
   const moveTo = async (all: Item[], dest: string, label = '移动'): Promise<boolean> => {
     const picked = tops(all).filter((it) => parentOf(it.path) !== dest)
     if (!picked.length) return true
@@ -432,9 +433,9 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const startDrag = (e: React.MouseEvent, path: string, ent: Ent) => {
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || dragging.current) return
     const x0 = e.clientX, y0 = e.clientY
-    let started = false, hover = '', row = '', hoverT = 0
+    let started = false, hover = '', hoverT = 0
     const picked: Item[] = sel.has(path) ? selItems() : [{ path, name: ent.name, dir: ent.dir }]
-    const stop = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); clearTimeout(hoverT); paintRef.current('', ''); setGhost(null); document.body.style.cursor = '' }
+    const stop = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); clearTimeout(hoverT); paintRef.current(''); setGhost(null); document.body.style.cursor = '' }
     const move = (m: MouseEvent) => {
       if (!started) {
         if (Math.hypot(m.clientX - x0, m.clientY - y0) < 6) return
@@ -454,13 +455,10 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
       at.current.x = m.clientX; at.current.y = m.clientY
       if (ghostEl.current) ghostEl.current.style.transform = `translate(${m.clientX + 14}px, ${m.clientY + 10}px)`
       const h = hit(document.elementFromPoint(m.clientX, m.clientY))
-      if (h.dir === hover && h.row === row) return
-      row = h.row
-      paintRef.current(h.dir, h.row)
-      if (h.dir !== hover) {
-        hover = h.dir; clearTimeout(hoverT)
-        if (hover && hover !== root && !openRef.current.has(hover)) { const d = hover; hoverT = window.setTimeout(() => toggle(d), 700) }
-      }
+      if (h === hover) return
+      paintRef.current(h)
+      hover = h; clearTimeout(hoverT)
+      if (hover && hover !== root && !openRef.current.has(hover)) { const d = hover; hoverT = window.setTimeout(() => toggle(d), 700) }
     }
     const up = () => {
       stop(); dragging.current = false
@@ -476,9 +474,9 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   useEffect(() => {
     if (!active) return
     let t = 0
-    const clear = () => { clearTimeout(t); if (!dragging.current) paintRef.current('', '') }
-    const over = (e: DragEvent) => { if (dragging.current) return; const h = hitRef.current(e.target as Element | null); paintRef.current(h.dir, h.row); clearTimeout(t); t = window.setTimeout(clear, 350) }
-    const drop = (e: DragEvent) => { osDrop.current = { dir: hitRef.current(e.target as Element | null).dir, at: Date.now() }; clear() }
+    const clear = () => { clearTimeout(t); if (!dragging.current) paintRef.current('') }
+    const over = (e: DragEvent) => { if (dragging.current) return; paintRef.current(hitRef.current(e.target as Element | null)); clearTimeout(t); t = window.setTimeout(clear, 350) }
+    const drop = (e: DragEvent) => { osDrop.current = { dir: hitRef.current(e.target as Element | null), at: Date.now() }; clear() }
     window.addEventListener('dragover', over, true); window.addEventListener('drop', drop, true)
     return () => { clear(); window.removeEventListener('dragover', over, true); window.removeEventListener('drop', drop, true) }
   }, [active])
@@ -603,7 +601,17 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     setInfo(rel ? '已复制相对路径' : '已复制路径')
   }
   const termDir = single ? (single.dir ? single.path : parentOf(single.path)) : items.length ? '' : root      // “在此打开终端”打开哪个目录
-  const refreshAll = () => open.forEach((p) => refresh(p))
+  // 手动刷新时列表闪一下：先暗下去，内容回来再亮（最多等 0.45 秒），看得出刷过了。自动更新不闪
+  const rowsEl = useRef<HTMLDivElement>(null), blink = useRef(false)
+  const refreshAll = async () => {
+    const done = Promise.all([...open].map((p) => refresh(p))), n = rowsEl.current
+    if (!n || blink.current || still()) return
+    blink.current = true
+    const dim = n.animate([{ opacity: 1 }, { opacity: 0.1 }], { duration: 70, easing: 'ease-out', fill: 'forwards' })
+    try { await Promise.all([dim.finished, Promise.race([done, new Promise((r) => setTimeout(r, 450))])]) } catch { /* 面板关了 */ }
+    n.animate([{ opacity: 0.1 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' }); dim.cancel()
+    blink.current = false
+  }
   // 删除：100MB 以内悄悄移进服务器的垃圾目录；超过的弹窗确认后永久删除
   const doDelete = async () => {
     if (!items.length) return
@@ -700,7 +708,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
           <Tooltip title="新建文件"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('file')}><NewFileIcon sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
           <Tooltip title="新建文件夹"><span><IconButton size="small" disabled={!root} onClick={() => startCreate('dir')}><NewFolderIcon sx={{ fontSize: 17 }} /></IconButton></span></Tooltip>
         </>}
-        <Tooltip title="刷新"><span><IconButton size="small" disabled={initBusy} onClick={() => (root ? open.forEach((p) => refresh(p)) : loadRoot())}><RefreshRounded sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>
+        <Tooltip title="刷新"><span><IconButton size="small" disabled={initBusy} onClick={() => void (root ? refreshAll() : loadRoot())}><RefreshRounded sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>
       </Box>
       {root && <Box ref={rootEl} data-exrow={root} data-dir="1" onClick={() => toggle(root)} sx={{ '&[data-drop]': { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.3) }, display: 'flex', alignItems: 'center', px: 0.8, height: 25, flexShrink: 0, cursor: 'pointer', fontSize: 12, fontWeight: 700, '&:hover': { bgcolor: 'action.hover' } }}>
         <ChevronRightRounded sx={{ fontSize: 16, transition: 'transform .16s ease', transform: open.has(root) ? 'rotate(90deg)' : 'none' }} /><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{baseOf(root).toUpperCase()}</span>
@@ -721,8 +729,8 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
             {!root && <Typography onClick={loadRoot} sx={{ fontSize: 12.5, color: 'primary.main', cursor: 'pointer', fontWeight: 600, width: 'fit-content' }}>重试连接</Typography>}
           </Box>
         )}
-        <Box sx={{ position: 'relative' }}>
-        {[zoneEl, headEl, spotEl].map((r, i) => <Box key={i} ref={r} sx={{ display: 'none', position: 'absolute', left: 4, right: 4, borderRadius: '5px', pointerEvents: 'none', bgcolor: (th: any) => alpha(th.palette.primary.main, [0.12, 0.3, 0.2][i]) }} />)}
+        <Box ref={rowsEl} sx={{ position: 'relative' }}>
+        {[zoneEl, headEl].map((r, i) => <Box key={i} ref={r} sx={{ display: 'none', position: 'absolute', left: 4, right: 4, borderRadius: '5px', pointerEvents: 'none', bgcolor: (th: any) => alpha(th.palette.primary.main, [0.12, 0.3][i]) }} />)}
         {shown.flatMap((vi, n) => { const v = view[vi]; return [...gap(vi - (n ? shown[n - 1] + 1 : 0), 'gap' + n), 'edit' in v ? editRow(v.depth, edit?.kind === 'dir', 'edit' + vi) : (edit?.kind === 'rename' && edit.dir === parentOf(v.path) && edit.old === v.ent.name) ? editRow(v.depth, v.ent.dir, v.path) : (
           <TreeRow key={v.path} path={v.path} ent={v.ent} depth={v.depth} on={sel.has(v.path)} open={v.ent.dir && open.has(v.path)} busy={busy.has(v.path)} dragging={!!ghost} dark={dark} act={rowAct}
             dim={!!ghost?.paths.has(v.path) || !!(CLIP?.cut && CLIP.alias === alias && CLIP.items.some((i) => i.path === v.path))} />
@@ -758,7 +766,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
         [
           { icon: LinkRounded, label: '复制路径', run: () => copyPath(false) },
           items.length > 0 && { icon: LinkRounded, label: '复制相对路径', run: () => copyPath(true) },
-          !items.length && { icon: RefreshRounded, label: '刷新', run: refreshAll },
+          !items.length && { icon: RefreshRounded, label: '刷新', run: () => void refreshAll() },
         ],
         [
           single && { icon: DriveFileRenameOutlineRounded, label: '重命名', key: 'F2', run: startRename },

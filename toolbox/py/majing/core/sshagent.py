@@ -37,6 +37,12 @@ def mt(p):
         return (getattr(s, "st_mtime_ns", s.st_mtime), s.st_size, s.st_ino, int(s.st_mtime))
     except OSError:
         return None
+def lost(p):
+    try:
+        os.stat(p)
+    except OSError as x:
+        return x.errno in (errno.ENOENT, errno.ENOTDIR)
+    return False
 def ls(p):
     r = []
     SEEN[p] = mt(p)
@@ -89,7 +95,7 @@ def move(ps, d):
             pass
     return {"pairs": done, "err1": err, "dirs": m}
 def watch():
-    files, slow = {}, {}
+    files, slow, miss = {}, {}, {}
     while True:
         time.sleep(1)
         now = time.time()
@@ -114,13 +120,19 @@ def watch():
         c = []
         for f in W["f"]:
             b = mt(f)
-            if b and f in files and files[f] != b:
-                c.append([f, b[3], b[1]])
-            files[f] = b or files.get(f)
+            if b:
+                if miss.pop(f, 0) > 1 or (f in files and files[f] != b):
+                    c.append([f, b[3], b[1]])
+                files[f] = b
+            elif lost(f):
+                miss[f] = miss.get(f, 0) + 1
+                if miss[f] == 2:
+                    c.append([f, 0, -1])
         if c:
             send({"i": 0, "chg": c})
-        for f in [f for f in files if f not in W["f"]]:
-            del files[f]
+        for m in (files, miss):
+            for f in [f for f in m if f not in W["f"]]:
+                del m[f]
 def do(q):
     i, p = q["i"], q.get("p")
     try:
@@ -280,7 +292,7 @@ class Agent:
 
 
 on_sub = None               # 回调 (alias, {目录: 条目})：列目录时顺带读好的下一层、盯着的文件夹有变化（api 里设置）
-on_change = None            # 回调 (alias, [[文件, mtime, 大小]], [没了的文件夹])
+on_change = None            # 回调 (alias, [[文件, mtime, 大小]], [没了的文件夹])；大小 -1 = 这个文件没了
 _LOCK = threading.Lock()
 
 

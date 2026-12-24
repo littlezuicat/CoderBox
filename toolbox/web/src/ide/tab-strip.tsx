@@ -10,7 +10,7 @@ import { ActMenu } from './act-menu'
 import FileIcon from './file-icon'
 
 const base = (p: string) => p.split('/').pop() || p
-export type Tab = { path: string; dirty: boolean }
+export type Tab = { path: string; dirty: boolean; gone?: boolean }      // gone：服务器上已经没有这个文件了，名字划掉
 
 export function TabStrip({ tabs, cur, dark, onShow, onClose }: { tabs: Tab[]; cur: string; dark: boolean; onShow: (path: string) => void; onClose: (paths: string[]) => void }) {
   const strip = useRef<HTMLDivElement>(null)
@@ -47,7 +47,7 @@ export function TabStrip({ tabs, cur, dark, onShow, onClose }: { tabs: Tab[]; cu
                 bgcolor: on ? (th) => alpha(th.palette.primary.main, dark ? 0.24 : 0.12) : 'transparent', color: on ? 'text.primary' : 'text.secondary',
                 '&:hover': on ? {} : { bgcolor: 'action.hover', color: 'text.primary' }, '&:hover .x, &[data-cur] .x': { opacity: 1 } }}>
               <FileIcon name={name} dark={dark} mr={0.6} />
-              <Box component="span" sx={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</Box>
+              <Box component="span" sx={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', textDecoration: t.gone ? 'line-through' : 'none' }}>{name}</Box>
               {(seen.get(name) || 0) > 1 && <Box component="span" sx={{ ml: 0.7, maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 11.5, color: 'text.disabled' }}>{t.path.split('/').slice(-2, -1)[0]}</Box>}
               <Box className="x" role="button" aria-label="关闭" onClick={(e) => { e.stopPropagation(); onClose([t.path]) }}
                 sx={{ ml: 0.4, width: 18, height: 18, borderRadius: 1.2, display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: t.dirty ? 1 : 0, transition: 'opacity .12s', '& .c': { display: t.dirty ? 'none' : 'block' }, '&:hover': { bgcolor: 'action.selected', '& .c': { display: 'block' }, '& .d': { display: 'none' } } }}>

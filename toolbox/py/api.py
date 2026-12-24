@@ -681,7 +681,9 @@ class Api:
                 top, left = prm.rgrc[0].top, prm.rgrc[0].left
                 r = u.CallWindowProcW(old, h, msg, wp, lp)
                 if u.IsZoomed(h):
-                    prm.rgrc[0].top = top + (prm.rgrc[0].left - left)                       # 最大化：窗口比屏幕大一圈边框，客户区从屏幕顶开始（不留标题栏）
+                    # 最大化：窗口比屏幕大一圈边框，客户区从屏幕顶开始（不留标题栏）。Win11 再往上多 1px：系统会在客户区第一行盖一条标题栏色，
+                    # 有的电脑不理会我们设的颜色（DwmSetWindowAttribute 35），弹窗压暗时就是一条白线，让它落在屏幕外面
+                    prm.rgrc[0].top = top + (prm.rgrc[0].left - left) - (1 if is_win11 else 0)
                 elif is_win11:
                     prm.rgrc[0].top = top + self._top_grip(h)                               # Win11：盖住标题栏，留几像素当上边缘缩放把手
                 else:
@@ -874,7 +876,10 @@ class Api:
             if sys.getwindowsversion().build < 22000:
                 return
             r, g, b = self._cap_bg()
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(ctypes.c_int(r | (g << 8) | (b << 16))), 4)
+            rc = ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(ctypes.c_int(r | (g << 8) | (b << 16))), 4)
+            if rc and not getattr(self, "_cap_rc", 0):
+                self._cap_rc = rc
+                logging.getLogger("majing.api").warning("系统没接受标题栏颜色：0x%08X", rc & 0xFFFFFFFF)
         except Exception:                                  # noqa: BLE001
             pass
 

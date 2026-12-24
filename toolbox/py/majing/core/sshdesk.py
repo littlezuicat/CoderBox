@@ -1051,7 +1051,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     rev_peer_ip=rev_peer,
                     on_progress=_prog,
                     session_key=alias,
-                    target_meta={"alias": alias, "machine_id": d.get("machine_id") or "", "rd_id": d.get("rd_id") or "", "lan_ips": d.get("lan_ips") or [], "public_ip": d.get("public_ip") or "", "hostname": d.get("hostname") or "", "screen": d.get("screen")},
+                    target_meta={"alias": alias, "machine_id": d.get("machine_id") or "", "rd_id": d.get("rd_id") or "", "lan_ips": d.get("lan_ips") or [], "public_ip": d.get("public_ip") or "", "hostname": d.get("hostname") or ""},
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
@@ -1373,10 +1373,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
             "LANS=$(hostname -I 2>/dev/null || true); "
             "%s"
             "PUB=$(curl -fsS --max-time 0.7 http://%s:%d/myip 2>/dev/null || true); "
-            "SCR=''; for d in /sys/class/drm/card*-*; do "
-            "  if [ \"$(cat $d/status 2>/dev/null)\" = connected ]; then SCR=$(head -n1 $d/modes 2>/dev/null); [ -n \"$SCR\" ] && break; fi; "
-            "done; "
-            "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK SCR=$SCR LANS=$LANS\""
+            "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\""
         ) % (rev_snippet, _linux_set_pw(sess_pw), srv_ip, rdesk.RELAY_PORT)
         _c2, out2, _e2 = _run(c, probe_cmd, timeout=14)
         s2 = (out2 or "").strip()
@@ -1389,7 +1386,6 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
             m_pub = re.search(r"PUB=(\d+\.\d+\.\d+\.\d+)", s2)
             m_pwok = re.search(r"PWOK=(\d)", s2)
             m_lans = re.search(r"LANS=(.*)$", s2)
-            m_scr = re.search(r"SCR=(\d+)x(\d+)", s2)
             if m_id:
                 rd_id = m_id.group(1)
                 pub_ip = m_pub.group(1) if m_pub else ""
@@ -1413,8 +1409,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     rd_id, rd_pw, lan_ips=lan_ips, public_ip=pub_ip,
                     force_relay=bool(force_relay), rev_target=rev_target, rev_peer_ip=rev_peer,
                     on_progress=_prog, session_key=alias,
-                    target_meta={"alias": alias, "rd_id": rd_id, "lan_ips": lan_ips, "public_ip": pub_ip,
-                                 "screen": rdesk.rdesk_viewer.known_size(rdesk.home_dir(), alias) or (m_scr and m_scr.groups())},
+                    target_meta={"alias": alias, "rd_id": rd_id, "lan_ips": lan_ips, "public_ip": pub_ip},
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True

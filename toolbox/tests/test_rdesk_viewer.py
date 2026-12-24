@@ -48,43 +48,11 @@ class PrefsTest(unittest.TestCase):
             with open(os.path.join(d, "peers", name + ".toml"), encoding="utf-8") as f:
                 t = f.read()
             self.assertIn("custom-fps = " + want, t)
+            self.assertIn("view_style = 'adaptive'", t)
             self.assertIn("platform = 'Linux'", t)                            # 缺了会被客户端当成无效记录删掉
             self.assertIn("alias = '实验室'", t)                              # 引号去掉，不会把文件写坏
         with open(os.path.join(d, "RustDesk_local.toml"), encoding="utf-8") as f:
             self.assertIn("enable-confirm-closing-tabs = 'N'", f.read())
-
-
-class ViewTest(unittest.TestCase):
-    def test_pick(self):
-        room = (2560, 1486)
-        self.assertEqual(V.pick_view((1920, 1080), room), "original")
-        self.assertEqual(V.pick_view(("3840", "2160"), room), "adaptive")
-        self.assertEqual(V.pick_view((1920, 1080), (1920, 1012)), "adaptive")  # 一样大的屏，标签栏和任务栏一占就放不下
-        self.assertEqual(V.pick_view(None, room), "original")
-        self.assertEqual(V.pick_view((1920, 1080), None), "original")
-
-    def test_written(self):
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        for view in ("adaptive", "original"):
-            V.write_prefs(d, "127.0.10.2", "a", True, view)
-            with open(os.path.join(d, "peers", "127.0.10.2.toml"), encoding="utf-8") as f:
-                self.assertIn("view_style = '%s'" % view, f.read())
-
-    def test_learn_size(self):
-        info = 'x handle_peer_info :PeerInfo { username: "u", displays: [DisplayInfo { x: 0, y: -8, width: %d, height: %d, name: "D" }]\n'
-        t = ("Session 127.0.10.2 start, x\n" + info % (1920, 1080) + "Session 127.0.10.3 start, x\n" + info % (3840, 2160)
-             + "Session 127.0.10.4 start, x\n")
-        self.assertEqual(V.size_in_log(t, "127.0.10.2"), (1920, 1080))
-        self.assertEqual(V.size_in_log(t, "127.0.10.3"), (3840, 2160))
-        self.assertIsNone(V.size_in_log(t, "127.0.10.4"))                     # 还没连上，不能拿别台的
-        self.assertIsNone(V.size_in_log("Session 127.0.10.4 start, x\nSession 127.0.10.5 start, x\n" + info % (1, 1), "127.0.10.4"))
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        self.assertIsNone(V.known_size(d, "622"))
-        V._learn_size(d, "622", (1920, 1080))
-        V._learn_size(d, "worker", (3840, 2160))
-        self.assertEqual((V.known_size(d, "622"), V.known_size(d, "worker")), ((1920, 1080), (3840, 2160)))
 
 
 @unittest.skipUnless(os.name == "nt", "只有 Windows 有")
@@ -130,6 +98,24 @@ class WindowTest(unittest.TestCase):
         self.wins.pop(0)
         self.assertEqual(b.poll(), 0)
         self.assertIsNone(a.poll())
+
+    def test_dress(self):
+        """窗口还藏着就先换图标，每个窗口只换一次；认到以后改标题。"""
+        self.wins = [(7, 9, "")]
+        done, names = [], []
+        s = V.ViewerSession("x", "127.0.10.2", "worker")
+        s.rename = lambda: names.append(s.hwnd)
+        with mock.patch.object(V, "_scan", lambda exe, fresh=False, hidden=False: list(self.wins)), \
+                mock.patch.object(V, "_brand_window", lambda h, ico: done.append((h, ico))):
+            t = V.dress(s, "a.ico")
+            self.assertTrue(_wait(lambda: done))
+            self.assertEqual(names, [])
+            self.wins[:] = [(7, 9, "worker - Remote Desktop - RustDesk")]
+            self.assertTrue(_wait(lambda: names))
+            self.wins[:] = []
+            t.join(3)
+        self.assertFalse(t.is_alive())                                        # 窗口关了就不再盯着
+        self.assertEqual((done, names[0], s.code), ([(7, "a.ico")], 7, 0))
 
     def test_never_opened(self):
         s = V.ViewerSession("x", "1", "a")

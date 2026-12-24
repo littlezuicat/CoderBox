@@ -137,7 +137,10 @@ class BridgeTest(unittest.TestCase):
 
     def test_peer_hangup_closes(self):
         c, far = self._client()
-        far.close()
+        with mock.patch.object(rdesk, "SETTLED", 0.3):
+            time.sleep(0.4)
+            far.close()
+            _wait(lambda: self.b.closed)
         self.assertTrue(_wait(lambda: self.b.viewer.poll() == 0))
         self.assertTrue(self.b.viewer.by_peer)
         self.assertTrue(self.b.closed)

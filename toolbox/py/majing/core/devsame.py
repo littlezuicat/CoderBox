@@ -19,6 +19,7 @@ import time
 import paramiko
 
 import majing
+from majing.core import linkwatch
 
 log = logging.getLogger("majing.devdisco")
 RETRY = 600                               # 没成功的多久再试一次
@@ -203,7 +204,7 @@ def dial_back(client, via, host, port, mark=True, idle=0):
         log.info("经 %s（%s）在内网里转到 %s:%s", via, ip, host, port)
         return s
     except Exception as e:                                   # noqa: BLE001
-        if mark:
+        if mark and linkwatch.alive(client.get_transport()):    # 到 via 的连接自己断了不算：换一条就好，别十分钟都绕公网
             _NO_BACK[k] = time.time() + RETRY
         log.info("%s 没能从内网连回本机，改用普通跳板：%s", via, e)
         return None

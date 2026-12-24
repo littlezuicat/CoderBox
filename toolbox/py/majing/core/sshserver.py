@@ -25,7 +25,7 @@ import time
 
 import paramiko
 
-from majing.core import sharetunnel
+from majing.core import linkwatch, sharetunnel
 from majing.settings import settings
 
 NOWIN = 0x08000000 if sys.platform == "win32" else 0
@@ -454,11 +454,20 @@ class _Limiter:
                 self.per_ip[ip] = self.per_ip.get(ip, 0) + 1
             return True
 
-    def release(self, ip):
-        loop = ip in ("127.0.0.1", "::1")
+    def settle(self, ip):
+        """登录成功了：不再算这个来源的名额，只算总数。单个来源的上限是防没登录的连接来占坑；自己的设备开几个终端就能超过它，
+        经同一台主机借道的几台电脑来源还是同一个。"""
+        self._leave(ip)
+
+    def release(self, ip, settled=False):
         with self._lock:
             self.total = max(0, self.total - 1)
-            if not loop:
+        if not settled:
+            self._leave(ip)
+
+    def _leave(self, ip):
+        with self._lock:
+            if ip not in ("127.0.0.1", "::1"):
                 n = self.per_ip.get(ip, 0) - 1
                 if n > 0:
                     self.per_ip[ip] = n
@@ -966,12 +975,17 @@ class ShareServer:
             threading.Thread(target=self._serve_limited, args=(cl, addr[0]), daemon=True).start()
 
     def _serve_limited(self, cl, ip):
-        try:
-            self._serve(cl, ip)
-        finally:
-            self._limiter.release(ip)
+        settled = []
 
-    def _serve(self, cl, ip):
+        def settle():
+            self._limiter.settle(ip)
+            settled.append(1)
+        try:
+            self._serve(cl, ip, settle)
+        finally:
+            self._limiter.release(ip, bool(settled))
+
+    def _serve(self, cl, ip, settle):
         with self._lock:
             self._sid += 1
             sid = self._sid
@@ -1001,6 +1015,7 @@ class ShareServer:
                 self._pend_kinds.pop(sid, None)
             t.close()
             return
+        settle()
         with self._lock:
             meta = self._pend_meta.pop(sid, {})
             self.sessions[sid] = {
@@ -1014,6 +1029,7 @@ class ShareServer:
             label = meta.get("name") or meta.get("who") or ip
             self._note("%s 已连接" % label)
         self._changed()
+        linkwatch.watch(t, "连进来的 %s" % label, linkwatch.GRACE_TERM)
         while t.is_active() and not self._stop.is_set():
             time.sleep(0.5)
         t.close()

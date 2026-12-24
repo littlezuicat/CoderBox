@@ -189,6 +189,9 @@ class DialBackTest(unittest.TestCase):
         self.srv = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(self.srv.close)
 
+    def get_transport(self):
+        return None
+
     def exec_command(self, cmd, timeout=0):
         a = shlex.split(cmd.split(" </dev/null")[0])
         self.assertEqual(a[:3], ["exec", "python3", "-c"])
@@ -218,7 +221,10 @@ class DialBackTest(unittest.TestCase):
         self.assertEqual(self.procs[0].wait(10), 0, "断开后那边的程序要自己退出")
 
     def test_cannot_reach_us_falls_back_and_remembers(self):
-        with mock.patch.object(devdisco, "wait_back", side_effect=ConnectionError("x")):
+        with mock.patch.object(devdisco, "wait_back", side_effect=ConnectionError("x")), mock.patch.object(devsame.linkwatch, "alive", lambda t: False):
+            self.assertIsNone(devsame.dial_back(self, "worker", *self.srv.getsockname()))
+            self.assertEqual(devsame._NO_BACK, {}, "是到 worker 的连接自己断了：不能记成连不回来")
+        with mock.patch.object(devdisco, "wait_back", side_effect=ConnectionError("x")), mock.patch.object(devsame.linkwatch, "alive", lambda t: True):
             self.assertIsNone(devsame.dial_back(self, "worker", *self.srv.getsockname()))
         n = len(self.procs)
         self.assertIsNone(devsame.dial_back(self, "worker", *self.srv.getsockname()))

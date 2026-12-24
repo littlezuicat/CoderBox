@@ -72,7 +72,7 @@ class LinkTest(unittest.TestCase):
         self.assertEqual(os.path.getsize(exe), os.path.getsize(other))
         p.communicate(timeout=15)
 
-    def _run(self, known):
+    def _run(self, known, lose=0):
         """假的共享设备：先说 SSH-，然后把收到的原样送回。"""
         lis = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(lis.close)
@@ -80,6 +80,8 @@ class LinkTest(unittest.TestCase):
         udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.addCleanup(udp.close)
         udp.bind(("0.0.0.0", 0))
+
+        lost = []
 
         def answer():
             while True:
@@ -89,6 +91,9 @@ class LinkTest(unittest.TestCase):
                     continue
                 except OSError:
                     return
+                if len(lost) < lose:
+                    lost.append(d)
+                    continue
                 q = json.loads(d[len(sharelan.MAGIC_REQ):])
                 udp.sendto(sharelan.MAGIC_RSP + json.dumps({"c": q["c"], "n": q["n"], "p": port, "ips": ["127.0.0.1"]}).encode(), a)
 
@@ -117,6 +122,9 @@ class LinkTest(unittest.TestCase):
 
     def test_found_by_asking(self):
         self._run(False)
+
+    def test_lost_packets(self):
+        self._run(False, lose=6)                              # WiFi 丢了头几个包：会再问
 
     def test_last_known_address(self):
         self._run(True)

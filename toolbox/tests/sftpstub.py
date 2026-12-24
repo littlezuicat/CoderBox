@@ -1,11 +1,20 @@
 # -*- coding: utf-8 -*-
 """测试用的假 SFTP 服务器：真的走 paramiko 协议，只是两头用 socketpair 接在同一个进程里，可以按需要制造磁盘满、断线、没有某个扩展。"""
+import atexit
 import contextlib
 import logging
 import os
+import shutil
 import socket
 import sys
+import tempfile
 import threading
+
+# 没自己指定的，一律用临时的 ssh 目录：漏一次就会改到用户真实的 ~/.ssh/config（2026-12-24 出过，卸载测试改的）
+if not os.environ.get("CLAUDE_SSH_DIR"):
+    _D = tempfile.mkdtemp(prefix="mjtest_ssh_")
+    os.environ["CLAUDE_SSH_DIR"] = _D
+    atexit.register(shutil.rmtree, _D, True)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "py"))
 import paramiko  # noqa: E402

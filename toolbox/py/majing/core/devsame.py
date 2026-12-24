@@ -292,7 +292,7 @@ def _restore_one(dev, o, p):
     same = any(x["host"] == a["host"] for x in o["addrs"])
     _save(o["alias"], o if same else _with_new(o, a, by_jump))
     if o["alias"] != o["cloud"]:
-        hostsync.mark_host_deleted(o["cloud"])
+        hostsync.mark_host_renamed(o["cloud"], o["alias"])
     if not same or o["alias"] != o["cloud"]:
         _changed_address(o["alias"], a, key)
     _NEXT.pop(dev, None)

@@ -145,9 +145,9 @@ def cmd_account_login(ctx, a):
 
 
 def cmd_account_logout(ctx, a):
-    from majing.core import account
-    ctx.confirm("退出工具箱账号（本机的登录凭证会被删除）")
-    account.unbind(APP_VERSION)
+    from majing.core import signout
+    ctx.confirm("退出工具箱账号（账号里的主机会留在本机）")
+    signout.leave(APP_VERSION)
     ctx.out({"bound": False}, "已退出登录。")
 
 

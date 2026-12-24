@@ -178,7 +178,7 @@ class TakeTest(Base):
         a._thread = lambda fn, *args: fn(*args)
         a._emit = lambda t, d=None: self.events.append((t, d))
         for obj, name, val in ((devdisco, "hostshare_req", lambda body, timeout=0: self.replies.pop(0)), (api.time, "sleep", lambda s: None),
-                               (hostsync, "mark_host_updated", lambda al: None), (hostsync.monitor, "trigger_now", lambda: None)):
+                               (hostsync, "mark_host_updated", lambda al, new=False: None), (hostsync.monitor, "trigger_now", lambda: None)):
             p = mock.patch.object(obj, name, val)
             p.start()
             self.addCleanup(p.stop)

@@ -357,14 +357,13 @@ def retire(tag):
 
 
 def _startup():
-    from majing.core import devdisco
+    from majing.core import sharetunnel, sshserver
     time.sleep(10)
     auto_open_password()
-    for _ in range(30):                                      # 映射上写着设备 ID，拿不到就认不出是不是自己加的
-        tag = devdisco.monitor.device_id()
-        if tag:
-            break
-        time.sleep(10)
+    try:
+        tag = sharetunnel.device_id(sshserver._host_key())   # 映射上写着设备 ID，拿不到就认不出是不是自己加的
+    except Exception:                                        # noqa: BLE001
+        tag = ""
     try:
         retire(tag or "local")
     except Exception as e:                                   # noqa: BLE001

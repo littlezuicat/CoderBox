@@ -249,7 +249,7 @@ def main(argv=None):
     except Exception as e:                                   # noqa: BLE001
         log.exception("命令出现未预料的错误")
         err = CliError("E_INTERNAL", "工具箱自身出错了：%s: %s" % (type(e).__name__, e),
-                       "这是工具箱的问题，已记进日志。可运行 coderland feedback \"出错时在做什么\" 把日志发给开发者（需先 coderland account login）。")
+                       "这是工具箱的问题，已记进日志。可运行 coderland feedback \"出错时在做什么\" 把日志存成一个文件，发给开发者。")
         _emit_error(ctx, err)
         if ctx.debug:
             traceback.print_exc()

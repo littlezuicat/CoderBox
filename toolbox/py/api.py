@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from majing import APP_VERSION, history, installer
-from majing.core import account, clashfix, devsec, ffsetup, fswatch, gpumon, hostcheck, media, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
+from majing.core import clashfix, devsec, ffsetup, fswatch, gpumon, hostcheck, lanpath, media, myname, noaccount, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -97,14 +97,12 @@ class Api:
         self._upd_lock = threading.Lock()                 # 同一时间只检查一轮
         self._inst_lock = threading.Lock()                # 同一时间只装一次；和检查互不影响
         self._inst_state = {"state": "busy", "text": "正在准备更新…"}
-        self._acct_code = None
         self._made = set()                # 这个会话里转换生成的输出文件（重新转换时只允许删这些）
         self._dragging = False            # 正在把输出文件拖出窗口
         self._drag_end = 0.0
         self._desk_swap = set()           # 对方正在换桌面密码、等着自动重新打开的主机
         self._rdesk_wins = {}             # alias -> {win, session, hwnd, fs, fs_saved}：独立弹出的远程桌面窗口
         self._rdesk_win_lock = threading.Lock()
-        self._share_in_lock = threading.Lock()            # 分享来的主机一份一份导入
 
     # ------------------------------------------------------------------ 内部
     def log_js(self, level, msg):
@@ -137,24 +135,8 @@ class Api:
         """窗口加载完成后调用：自动更新。（旧的“设备 ID 远程连接”组件不再随工具箱启动，被连功能改为 SSH 管理里的“共享本机 SSH”。）"""
         self._thread(self._update_loop)
         gpumon.monitor.start(self._emit)             # GPU 采样只在界面要求时做（gpu_sample_now），这里只记下事件推送函数
-        try:
-            from majing.core import hostsync
-            hostsync.monitor.start(self._emit)       # 登录工具箱账号后全自动三端同步 SSH 设备（无感后台运行）
-        except Exception:                                    # noqa: BLE001
-            pass
-        self._thread(self._share.start, 0)           # 共享默认常开（弹窗授权 / 可选无人值守密码，不支持关闭）
-        try:
-            from majing.core import devdisco
-
-            def _emit_devdisco(typ, data=None):
-                if typ == "hostshare:offer":
-                    self._thread(self._take_share, data)
-                else:
-                    self._emit(typ, data)
-
-            devdisco.monitor.start(_emit_devdisco, self._share)   # 同账号设备自动发现 + 跨账号主机分享推送
-        except Exception:                                    # noqa: BLE001
-            pass
+        self._thread(self._drop_account)
+        self._thread(self._share.start)              # 先上线，点了「开始共享」才放人进来
         self._thread(rdesk._kill_stray_hosts)
         self._thread(rdesk.start_local_rpc)          # 本机 Session-1 回环桥（支持经 Windows OpenSSH 直接拉起远程桌面）
         self._thread(self._auto_tun_bypass)          # 启动后台静默自动绕过代理 TUN（无需用户点按钮）
@@ -368,9 +350,9 @@ class Api:
     # ------------------------------------------------------------------ 日志（设置 → 日志）
     def log_info(self):
         from majing import log as mlog
-        from majing.core import logupload
+        from majing.core import logsave
         try:
-            n = logupload.size()
+            n = logsave.size()
         except OSError:
             n = 0
         return {"level": mlog.current_level(), "path": mlog.log_path(), "size": n}
@@ -386,10 +368,13 @@ class Api:
         mlog.apply_level(level)
         return {"ok": True, **self.log_info()}
 
-    def log_upload(self):
-        """把最近的日志（已打码）上传到服务器。需要登录；点按钮才上传。"""
-        from majing.core import logupload
-        return logupload.upload(APP_VERSION)
+    def log_save(self):
+        """把最近的日志（已打码）存到下载位置，并在文件夹里选中它。"""
+        from majing.core import logsave
+        r = logsave.save(APP_VERSION, self.download_dir())
+        if r.get("ok"):
+            self.reveal(r["path"])
+        return r
 
     def log_open(self):
         from majing import log as mlog
@@ -470,8 +455,7 @@ class Api:
         t = [v for v in self._busy.values() if v]
         if not share:
             return t
-        # 同账号自己的设备（别的电脑上的工具箱后台取 GPU/系统信息、内网直连）常驻连着，不算“有人在用”，否则更新永远等不到重启
-        n = sum(1 for v in list(self._share.sessions.values()) if not self._share._is_self(v))
+        n = len(self._share.sessions)
         if n:
             t.append("有 %d 个人正通过 SSH 连着这台电脑" % n)
         return t
@@ -2202,10 +2186,8 @@ class Api:
         try:
             hosts = sshhosts.list_hosts()
             try:
-                from majing.core import devdisco
-                devdisco.annotate_hosts(hosts)               # self_host：本机自己（不显示）；same_account：同账号设备（排最前，图标上有个小人）
-                from majing.core import hostsync
-                hostsync.annotate(hosts)                     # synced：在账号里的，和只在本机的分两组
+                for h in hosts:
+                    h["self_host"] = lanpath.is_self_host(h)     # 本机自己，不显示
             except Exception as e:                           # noqa: BLE001
                 logging.getLogger("majing.ssh").warning("主机列表标注失败：%s", e)
             known = sshhosts.load_os()
@@ -2275,7 +2257,7 @@ class Api:
             return
         if via == "key":
             h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
-            if not h or h.get("common_key") or h.get("auto") or h.get("temp_share"):
+            if not h or h.get("common_key") or h.get("temp_share"):
                 return
         self._thread(self._auto_setup_key, alias)
 
@@ -2285,7 +2267,7 @@ class Api:
         if not alias:
             return
         h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
-        if not h or h.get("auto") or h.get("temp_share"):
+        if not h or h.get("temp_share"):
             return
         now = time.time()
         st = self._key_auto.get(alias)
@@ -2396,17 +2378,8 @@ class Api:
         self._key_auto.pop(saved.get("alias") or "", None)
         if old_alias and old_alias != saved.get("alias"):
             self._key_auto.pop(old_alias, None)
-        if saved.get("alias") and not saved.get("auto") and not saved.get("temp_share") and not saved.get("common_key"):
+        if saved.get("alias") and not saved.get("temp_share") and not saved.get("common_key"):
             self._thread(self._auto_setup_key, saved["alias"])
-        try:
-            from majing.core import hostsync
-            if not saved.get("auto"):                        # 自动发现的同账号设备不上云，也不留墓碑
-                if old_alias and old_alias != saved.get("alias"):
-                    hostsync.mark_host_renamed(old_alias, saved["alias"])
-                elif saved.get("alias"):
-                    hostsync.mark_host_updated(saved["alias"], new=new)
-        except Exception:
-            pass
         return {"ok": True, "host": saved, "note": note}
 
     def ssh_delete(self, alias):
@@ -2415,24 +2388,10 @@ class Api:
             sshhosts.disconnect_temp_share(alias, remote=True)
             return True
         sshhosts.delete_host(alias)
-        if cur and cur.get("auto"):                          # 自动发现的同账号设备：按设备 ID 记删除标记，经云同步让所有同账号设备都删掉、不再加回
-            from majing.core import devdisco
-            try:
-                from majing.core import hostsync
-                hostsync.mark_device_deleted(devdisco.device_of_host(cur))
-            except Exception:
-                pass
-            devdisco.monitor.wake()
-            return True
-        try:
-            from majing.core import hostsync
-            hostsync.mark_host_deleted(alias)
-        except Exception:
-            pass
         return True
 
     def ssh_delete_batch(self, aliases):
-        """批量删除多台主机，并触发多端云同步。"""
+        """批量删除多台主机。"""
         done = []
         for al in (aliases or []):
             s = str(al or "").strip()
@@ -2446,91 +2405,20 @@ class Api:
         return {"ok": True, "deleted": done}
 
     def ssh_set_remark(self, alias, remark=""):
-        """设置或清空主机的显示备注，并同步到同账号其他设备。"""
+        """设置或清空主机的显示备注。"""
         try:
             saved = sshhosts.set_remark(alias, remark)
         except ValueError as e:
             return {"ok": False, "error": str(e)}
-        try:
-            from majing.core import hostsync
-            if not saved.get("auto"):
-                hostsync.mark_host_updated(saved["alias"])
-        except Exception:                                    # noqa: BLE001
-            pass
         return {"ok": True, "host": saved}
 
     def ssh_set_pinned(self, alias, pinned=True):
-        """置顶或取消置顶主机，并同步到同账号其他设备。"""
+        """置顶或取消置顶主机。"""
         try:
             saved = sshhosts.set_pinned(alias, bool(pinned))
         except ValueError as e:
             return {"ok": False, "error": str(e)}
-        try:
-            from majing.core import hostsync
-            if not saved.get("auto"):
-                hostsync.mark_host_updated(saved["alias"])
-        except Exception:                                    # noqa: BLE001
-            pass
         return {"ok": True, "host": saved}
-
-    def ssh_share_send(self, aliases, target):
-        """把选中的主机（地址、密码、跳板）发给目标用户名或码境设备 ID，对方不用确认，直接出现在他的主机列表里。
-        只发密码不发私钥，对方的工具箱连上后配他自己的。"""
-        from majing.core import devdisco
-        target = str(target or "").strip()
-        if not target:
-            return {"ok": False, "error": "请输入对方的 ID 或用户名。"}
-        try:
-            exported = sshhosts.export_share_hosts(aliases)
-        except ValueError as e:
-            return {"ok": False, "error": str(e)}
-        except Exception as e:                               # noqa: BLE001
-            return {"ok": False, "error": "读取主机配置失败：%s" % e}
-        r = devdisco.hostshare_req({"action": "send", "target": target, "hosts": exported}, timeout=20)
-        return r
-
-    def _take_share(self, offer):
-        """别人分享来的主机：不用确认，收到就领取并加进主机列表，再同步到本账号所有设备（几台设备同时在线时，先领到的那台处理）。"""
-        from majing.core import devdisco, hostsync
-        log = logging.getLogger("majing.ssh")
-        oid = str(offer.get("id") or "")
-        lost = False                                         # 上一次请求没收到回应：服务器可能已经算领走了
-        for wait in (0, 3, 10, 30):
-            time.sleep(wait)
-            r = devdisco.hostshare_req({"action": "respond", "id": oid, "decision": "accept"}, timeout=15)
-            if not r.get("offline"):
-                break
-            lost = True
-        if r.get("ok"):
-            offer = r.get("offer") or offer
-        elif not (lost and r.get("gone")):
-            if not r.get("gone"):                            # 没领到的留在服务器上，下次连上再领；gone 是别的设备已经处理了
-                log.warning("领取分享来的主机失败：%s", r.get("error"))
-            return
-        try:
-            with self._share_in_lock:
-                had = {h["alias"] for h in sshhosts.list_hosts()}
-                res = sshhosts.import_shared_hosts(offer.get("hosts") or [], from_user=str(offer.get("from_user") or ""),
-                                                    on_save=lambda a: hostsync.mark_host_updated(a, new=a not in had))
-        except Exception as e:                               # noqa: BLE001
-            log.exception("导入分享来的主机失败")
-            res = {"error": str(e)}
-        touched = res.get("aliases") or []
-        if touched:
-            try:
-                hostsync.monitor.trigger_now()
-            except Exception:                                # noqa: BLE001
-                pass
-            self._emit("hosts:synced", {"count": len(touched), "from_share": True})
-            pws = sshhosts._load_pw()
-            for al in res.get("added") or []:                # 用对方给的密码连上去，配好本机自己的密钥（窗口没开着也配）
-                if pws.get(al):
-                    self._thread(self._auto_setup_key, al)
-        log.info("收到 %s 分享的主机：新增 %s，合并 %s，已有 %s", offer.get("from_user"), res.get("added"), res.get("merged"), res.get("skipped"))
-        while not self._ui_visible():                        # 窗口在托盘里就等打开了再提示，不然用户不知道主机是谁发来的
-            time.sleep(2)
-        self._emit("hostshare:added", {"from": offer.get("from_name") or offer.get("from_user") or "码境用户", "error": res.get("error") or "",
-                                       **{k: res.get(k) or [] for k in ("added", "merged", "skipped", "failed")}})
 
     def ssh_ls(self, alias, path="", deep=False):
         """列目录。deep：顺带把下一层子文件夹也读好，读到后推 fs:sub {alias, dirs}。"""
@@ -2896,8 +2784,8 @@ class Api:
         return self._share.add_member(uid)
 
     def share_member_risk(self):
-        """加成员前要让用户知道的：这台电脑登没登录账号、存着几台主机的密码（成员能开终端，都看得到）。"""
-        return {"logged_in": bool(account.token()), "passwords": sum(1 for h in sshhosts.list_hosts() if h.get("has_password"))}
+        """加成员前要让用户知道的：这台电脑存着几台主机的密码（成员能开终端，都看得到）。"""
+        return {"passwords": sum(1 for h in sshhosts.list_hosts() if h.get("has_password"))}
 
     def rdesk_mac_perms(self):
         return rdesk.mac_permissions()
@@ -3433,18 +3321,10 @@ class Api:
         return {**r, "rdesk": rd}
 
     def ssh_connect_share(self, code, alias="", password=""):
-        """主控连接共享设备（coderland -ssh <ID或用户名>）：校验码境登录 → 请求对方点击允许（或并行密码直连）→ 保存备注 → 自动配置密钥。"""
+        """主控连接共享设备（coderland -ssh <设备 ID>）：核对一次性密码，或等对方点允许 → 保存备注。等的时候把 6 位核对码推给界面。"""
         try:
-            had = {h["alias"] for h in sshhosts.list_hosts()}
-            r = sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}))
-            if r and r.get("ok") and not r.get("temp_share"):
-                try:
-                    from majing.core import hostsync
-                    if r.get("alias"):
-                        hostsync.mark_host_updated(r["alias"], new=r["alias"] not in had)
-                except Exception:                            # noqa: BLE001
-                    pass
-            return r
+            return sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}),
+                                          on_code=lambda c: self._emit("ssh:sharestep", {"step": "approve", "code": c}))
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": "连接失败：%s" % e}
 
@@ -3503,13 +3383,6 @@ class Api:
     def devsec_dns(self):
         return self._dev(devsec.dns_leak)
 
-    def host_sync_now(self):
-        from majing.core import hostsync
-        try:
-            return hostsync.sync_now()
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
     def devsec_fix(self, kind):
         """一键修复 DNS / WebRTC 泄露（改本机 Clash Verge 的配置，会先备份）。"""
         try:
@@ -3523,149 +3396,18 @@ class Api:
     def devsec_avail(self):
         return self._dev(devsec.avail)
 
-    # ------------------------------------------------------------------ 工具箱账号
-    def account_status(self):
-        return account.status(APP_VERSION)
+    # ------------------------------------------------------------------ 这台电脑的名字
+    def my_name(self):
+        """连别人、别人连过来时显示的名字。"""
+        return myname.get()
 
-    def account_providers(self):
-        """服务器现在开着哪些登录方式：{phone, email, coderland, github, google}。"""
-        return account.providers(APP_VERSION)
+    def my_name_set(self, name=""):
+        """改名字；空的就随机换一个。返回现在的名字。"""
+        return myname.put(name)
 
-    def _acct_tell(self, r, entered=False):
-        """账号有变化：告诉界面各处；刚登录的话让同步、设备发现、中转马上用上新账号。"""
-        if not r.get("ok"):
-            return r
-        st = r.get("status") or {k: r.get(k) for k in ("bound", "name", "username", "avatar")}
-        self._emit("account:event", {"state": "ok", "status": st, "created": bool(r.get("created")), "skipped": r.get("skipped") or [], "entered": entered})
-        if entered:
-            self._thread(self._acct_entered)
-        return r
-
-    def _acct_entered(self):
-        if self._share.on and not self._share.sessions:
-            self._share.refresh_tunnel()
-        try:
-            from majing.core import hostsync, devdisco
-            hostsync.monitor.trigger_now()
-            devdisco.monitor.wake()
-        except Exception:                                    # noqa: BLE001
-            pass
-
-    def account_register(self, username, password):
-        return self._acct_tell(account.register(APP_VERSION, username, password), True)
-
-    def account_signin(self, username, password):
-        return self._acct_tell(account.login(APP_VERSION, username, password), True)
-
-    def account_code_send(self, kind, target):
-        """发验证码。kind 是 phone 或 email。"""
-        return account.code_send(APP_VERSION, kind, target)
-
-    def account_code_signin(self, kind, target, code):
-        """验证码登录；没有账号就自动建一个。"""
-        return self._acct_tell(account.code_login(APP_VERSION, kind, target, code), True)
-
-    def account_web(self, provider, bind=False):
-        """在浏览器里授权：provider 是 coderland / github / google，bind 表示绑到当前账号。结果通过 account:event 推给前端。"""
-        cl = provider == "coderland"
-        r = account.start(APP_VERSION) if cl else account.oauth_start(APP_VERSION, provider, bind)
-        if not r.get("ok"):
-            return r
-        self._acct_job = job = object()
-        self.open_url(r["url"])
-        self._thread(self._account_wait, job, r, cl, bool(bind))
-        return {"ok": True, "user_code": r.get("user_code", ""), "url": r["url"]}
-
-    def account_cancel(self):
-        self._acct_job = None
-        return True
-
-    def _account_wait(self, job, rec, cl, bind):
-        def alive():
-            return getattr(self, "_acct_job", None) is job
-        if cl:
-            end, r = time.time() + rec["expires_in"], {"state": "expired"}
-            while alive() and time.time() < end:
-                time.sleep(2)
-                p = account.poll(rec["device_code"], APP_VERSION, bind) if alive() else {"state": "cancel"}
-                if p["state"] != "pending":
-                    r = p
-                    break
-        else:
-            r = account.oauth_wait(rec, APP_VERSION, alive)
-        if r["state"] == "ok":
-            self._acct_tell(r, not bind)                     # 已经登录进去了，就算同时点了取消也要告诉界面
-        elif alive():
-            self._emit("account:event", r)
-        if alive():
-            self._acct_job = None
-
-    def account_unbind(self, wipe=False):
-        """退出登录。wipe：把账号里的主机从本机删掉（云端还在）。返回里 left / jumps 是没删的，keys 是免密登录没撤成的。"""
-        from majing.core import signout
-        with self._key_lock:                                 # 后台正给哪台配密钥就等它配完；排在后面的，等轮到时主机已经不在了
-            r = signout.leave(APP_VERSION, bool(wipe))
-        for a in r["gone"]:
-            self._key_auto.pop(a, None)
-        if self._share.on:
-            self._share.refresh_tunnel()
-        self._emit("hosts:synced", {"gone": r["gone"]})
-        self._acct_tell(r)
-        return r
-
-    def account_leaving(self):
-        """退出登录时可以从本机删掉的主机：[{alias, name}]。"""
-        from majing.core import signout
-        return signout.summary()
-
-    def host_sync_pending(self):
-        """本机有、账号里没有、还没问过用户的主机：[{alias, name}]。"""
-        from majing.core import hostsync
-        return [{"alias": h["alias"], "name": h.get("remark") or h["alias"]} for h in hostsync.pending()]
-
-    def host_sync_choose(self, aliases, up):
-        """用户答了这几台本机主机要不要同步到云端；选了只留在本机的以后不再问。"""
-        from majing.core import hostsync
-        done = hostsync.choose(aliases, bool(up))
-        self._emit("hosts:synced", {})
-        return {"ok": True, "aliases": done}
-
-    def account_detail(self):
-        return account.detail(APP_VERSION)
-
-    def account_nickname(self, name=None):
-        """没登录时的名字：给了 name 就改成它，没给就随机换一个。"""
-        account.set_guest_name(name) if name is not None else account.roll_guest_name()
-        return self._acct_tell({"ok": True, "status": account.status(APP_VERSION)})
-
-    def account_set_username(self, name):
-        r = self._acct_tell(account.set_username(APP_VERSION, name))
-        if r.get("ok") and self._share.on and not self._share.sessions:
-            self._share.refresh_tunnel()
-        return r
-
-    def account_set_bio(self, bio):
-        return account.set_bio(APP_VERSION, bio)
-
-    def account_set_password(self, old, new):
-        return account.set_password(APP_VERSION, old, new)
-
-    def account_link(self, kind, target, code):
-        """把手机号或邮箱绑到当前账号（已有的会换掉）。"""
-        return account.link(APP_VERSION, kind, target, code)
-
-    def account_unlink(self, kind):
-        return account.unlink(APP_VERSION, kind)
-
-    def account_avatar_pick(self):
-        """弹出选图片对话框，选好就上传当头像。"""
-        import webview
-        dlg = getattr(webview, "FileDialog", None)
-        mode = dlg.OPEN if dlg else webview.OPEN_DIALOG
-        r = self._window.create_file_dialog(mode, file_types=("图片 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)",))
-        if not r:
-            return {"ok": False, "code": "cancel", "error": ""}
-        return self._acct_tell(account.set_avatar(APP_VERSION, r if isinstance(r, str) else r[0]))
+    def _drop_account(self):
+        if noaccount.run():
+            self._emit("hosts:synced", {})
 
     def update_check(self):
         self._thread(self._update_check_once, True)

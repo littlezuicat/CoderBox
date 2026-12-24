@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
-from majing.core import devsame, rdesk, sshdesk
+from majing.core import lanpath, rdesk, sshdesk
 
 
 class IdTest(unittest.TestCase):
@@ -228,13 +228,12 @@ class ViaTest(unittest.TestCase):
         self.tried = []
 
     def _go(self, hosts, helpers, ok, ips=("10.90.93.31", "192.168.1.101")):
-        def dial(c, via, ip, port, mark=True, idle=0):
+        def dial(c, via, ip, port, idle=0):
             self.tried.append((via, ip))
             self.assertGreater(idle, 5)                      # 主控没了要自己断开
-            self.assertFalse(mark)                           # 失败不能连累 SSH 的借道
             return mock.Mock() if (via, ip) in ok else None
         with mock.patch.object(sshdesk, "list_hosts", return_value=hosts), mock.patch.object(sshdesk, "exec_client"), \
-                mock.patch.object(devsame, "_helpers", return_value=helpers), mock.patch.object(devsame, "dial_back", side_effect=dial):
+                mock.patch.object(lanpath, "helpers", return_value=helpers), mock.patch.object(lanpath, "dial_back", side_effect=dial):
             return sshdesk._desk_via("a", self.bridge, ips, 21118)
 
     def test_borrow_helper(self):

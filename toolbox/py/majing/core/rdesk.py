@@ -272,8 +272,8 @@ def local_machine_id():
     if _LOCAL_MACHINE_ID:
         return _LOCAL_MACHINE_ID
     try:
-        from majing.core import devdisco
-        did = str(devdisco.monitor.device_id() or "").strip()
+        from majing.core import sharetunnel, sshserver
+        did = sharetunnel.device_id(sshserver._host_key())
         if did:
             _LOCAL_MACHINE_ID = did
             return did

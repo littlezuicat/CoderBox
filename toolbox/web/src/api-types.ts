@@ -1,33 +1,6 @@
 // 由 tools/gen_api_types.py 从 py/api.py 生成，不要手改。
 /* eslint-disable */
 export interface Api {
-  /** 弹出选图片对话框，选好就上传当头像。 */
-  account_avatar_pick(): Promise<any>
-  account_cancel(): Promise<any>
-  /** 发验证码。kind 是 phone 或 email。 */
-  account_code_send(kind: any, target: any): Promise<any>
-  /** 验证码登录；没有账号就自动建一个。 */
-  account_code_signin(kind: any, target: any, code: any): Promise<any>
-  account_detail(): Promise<any>
-  /** 退出登录时可以从本机删掉的主机：[{alias, name}]。 */
-  account_leaving(): Promise<any>
-  /** 把手机号或邮箱绑到当前账号（已有的会换掉）。 */
-  account_link(kind: any, target: any, code: any): Promise<any>
-  /** 没登录时的名字：给了 name 就改成它，没给就随机换一个。 */
-  account_nickname(name?: any): Promise<any>
-  /** 服务器现在开着哪些登录方式：{phone, email, coderland, github, google}。 */
-  account_providers(): Promise<any>
-  account_register(username: any, password: any): Promise<any>
-  account_set_bio(bio: any): Promise<any>
-  account_set_password(old: any, new_: any): Promise<any>
-  account_set_username(name: any): Promise<any>
-  account_signin(username: any, password: any): Promise<any>
-  account_status(): Promise<any>
-  /** 退出登录。wipe：把账号里的主机从本机删掉（云端还在）。返回里 left / jumps 是没删的，keys 是免密登录没撤成的。 */
-  account_unbind(wipe?: boolean): Promise<any>
-  account_unlink(kind: any): Promise<any>
-  /** 在浏览器里授权：provider 是 coderland / github / google，bind 表示绑到当前账号。结果通过 account:event 推给前端。 */
-  account_web(provider: any, bind?: boolean): Promise<any>
   /** VS Code 的右键菜单要读剪贴板（判断“粘贴”能不能点），WebView2 会为此弹“想要查看复制到剪贴板的文本和图像”。 */
   allow_clipboard_read(): Promise<any>
   app_info(): Promise<any>
@@ -69,11 +42,6 @@ export interface Api {
   gpu_state(): Promise<any>
   /** 刷新正在查看的主机的 W&B 训练进度。 */
   gpu_training_now(alias: any): Promise<any>
-  /** 用户答了这几台本机主机要不要同步到云端；选了只留在本机的以后不再问。 */
-  host_sync_choose(aliases: any, up: any): Promise<any>
-  host_sync_now(): Promise<any>
-  /** 本机有、账号里没有、还没问过用户的主机：[{alias, name}]。 */
-  host_sync_pending(): Promise<any>
   installer_exit(): Promise<any>
   installer_launch(exe: any): Promise<any>
   installer_pick_dir(cur?: string): Promise<any>
@@ -83,10 +51,14 @@ export interface Api {
   /** 前端把 JS 报错/警告交给后端写日志（源码版看 logs\debug.log）。 */
   log_js(level: any, msg: any): Promise<any>
   log_open(): Promise<any>
+  /** 把最近的日志（已打码）存到下载位置，并在文件夹里选中它。 */
+  log_save(): Promise<any>
   /** 切换调试日志：off / debug，立即生效。 */
   log_set_level(level: any): Promise<any>
-  /** 把最近的日志（已打码）上传到服务器。需要登录；点按钮才上传。 */
-  log_upload(): Promise<any>
+  /** 连别人、别人连过来时显示的名字。 */
+  my_name(): Promise<any>
+  /** 改名字；空的就随机换一个。返回现在的名字。 */
+  my_name_set(name?: string): Promise<any>
   /** 用系统默认程序打开文件，或直接打开文件夹（带多级兜底）。 */
   open_path(path: any): Promise<any>
   open_url(url: any): Promise<any>
@@ -147,7 +119,7 @@ export interface Api {
   share_info(): Promise<any>
   /** 把已经连上的人留成长期成员：随时能连，直到被移除。 */
   share_member_add(uid: any): Promise<any>
-  /** 加成员前要让用户知道的：这台电脑登没登录账号、存着几台主机的密码（成员能开终端，都看得到）。 */
+  /** 加成员前要让用户知道的：这台电脑存着几台主机的密码（成员能开终端，都看得到）。 */
   share_member_risk(): Promise<any>
   /** 「开始共享」：别人可以连进来，直到点「结束共享」；每个人连上后各用一小时，密码用掉一次就换。 */
   share_open(): Promise<any>
@@ -163,7 +135,7 @@ export interface Api {
   ssh_check(alias: any, auto?: boolean): Promise<any>
   /** “复制”服务器上的文件到 Windows 剪贴板：只在剪贴板上放一份“虚拟文件”清单（vclip），本机什么都不下载； */
   ssh_clip_copy(alias: any, items: any): Promise<any>
-  /** 主控连接共享设备（coderland -ssh <ID或用户名>）：校验码境登录 → 请求对方点击允许（或并行密码直连）→ 保存备注 → 自动配置密钥。 */
+  /** 主控连接共享设备（coderland -ssh <设备 ID>）：核对一次性密码，或等对方点允许 → 保存备注。等的时候把 6 位核对码推给界面。 */
   ssh_connect_share(code: any, alias?: string, password?: string): Promise<any>
   ssh_cp(alias: any, parent: any, names: any, dest: any): Promise<any>
   /** 读一次训练记下的全部数值；more=True 表示还没读完，接着再调；rev 没变只回 same。view = 横轴、分多少段、只要哪个指标、放大的范围。 */
@@ -171,7 +143,7 @@ export interface Api {
   /** 「曲线」里能选的训练：正在跑的，加上打开的文件夹里找到的 W&B 本地记录。只读。 */
   ssh_curve_runs(alias: any, root?: string): Promise<any>
   ssh_delete(alias: any): Promise<any>
-  /** 批量删除多台主机，并触发多端云同步。 */
+  /** 批量删除多台主机。 */
   ssh_delete_batch(aliases: any): Promise<any>
   ssh_download(alias: any, items: any): Promise<any>
   /** 把服务器上选中的文件从窗口里拖出去（拖到资源管理器/桌面）：虚拟文件，拖的时候不下载，放下的那一刻系统才来读，资源管理器自己出进度框。 */
@@ -218,12 +190,10 @@ export interface Api {
   ssh_search_text(alias: any, root: any, pattern: any, regex?: boolean, case_?: boolean, word?: boolean, includes?: any, excludes?: any): Promise<any>
   /** 终端和运行脚本用哪个环境（只记在本机，不改服务器）。 */
   ssh_set_env(alias: any, env: any): Promise<any>
-  /** 置顶或取消置顶主机，并同步到同账号其他设备。 */
+  /** 置顶或取消置顶主机。 */
   ssh_set_pinned(alias: any, pinned?: boolean): Promise<any>
-  /** 设置或清空主机的显示备注，并同步到同账号其他设备。 */
+  /** 设置或清空主机的显示备注。 */
   ssh_set_remark(alias: any, remark?: string): Promise<any>
-  /** 把选中的主机（地址、密码、跳板）发给目标用户名或码境设备 ID，对方不用确认，直接出现在他的主机列表里。 */
-  ssh_share_send(aliases: any, target: any): Promise<any>
   /** 主机的系统、CPU、内存、系统盘（型号和占用）。界面点开主机或点刷新时调用一次，不定时。 */
   ssh_sysinfo(alias: any): Promise<any>
   /** 看训练日志：第一次读末尾一段，之后带上 offset 只取新增的。只读。 */

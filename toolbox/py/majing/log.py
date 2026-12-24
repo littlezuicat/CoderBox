@@ -2,7 +2,7 @@
 """日志。开关保存在 log_level：off 关闭，debug 记录调试日志。
 调试日志记录启动、连接、错误、接口调用及 paramiko 握手细节。
 源码版写 toolbox\\logs\\debug.log；打包版写 %APPDATA%\\MajingToolbox\\app.log（单个 3MB，留 2 份旧的）。
-密码、令牌之类的字段一律写成 ***，不会进日志；上传时（core/logupload.py）还会再过一遍打码。"""
+密码、令牌之类的字段一律写成 ***，不会进日志；存出来发给开发者时（core/logsave.py）还会再过一遍打码。"""
 import functools
 import inspect
 import json

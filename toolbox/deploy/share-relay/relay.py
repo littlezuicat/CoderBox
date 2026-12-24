@@ -15,6 +15,9 @@
        （存 /var/lib/tb-relay/bound_keys.json）；此后工具箱、原生 ssh、VS Code、Claude 用该密钥连 `<ID或用户名>@code.zuicat.cn`
        时，中转验完私钥签名和账号绑定，带 `secret + uid + 公钥` 交给被控端核对“是否已授权且公钥有效”，通过即放行。
     3) 兼容旧版 `\\x00cl1\\x00<token>\\x00<password>` 密码连接。
+  · 端到端加密（v2，2026-12-24 起的工具箱）：设备登记时报 `j:{"v":2}`，不给 secret，上面几条旧路对它一律不通。
+    主控用自己的公钥以 `_dial` 登录（不用账号），开 direct-tcpip 到 `<设备ID>:1`，中转把字节原样搬到设备那条通道上。
+    里面是两台电脑直接协商的 SSH，这里看不到内容，放不放行也由设备自己定。旧版全部更新后，上面几条连同账号核对都可以删。
 
 环境变量：LISTEN_HOST(127.0.0.1) LISTEN_PORT(22302) DATA_DIR(/var/lib/tb-relay) AUTH_ME_URL(https://code.zuicat.cn/api/auth/me)
 """
@@ -52,6 +55,20 @@ CACHE = {}                    # 凭证哈希 -> (过期时间, uid, username, na
 FAILS = {}                    # (访客uid或目标) -> (次数, 解锁时间)
 BOUND_KEYS = {}               # "<key_type> <base64>" -> {"uid": uid, "username": uname, "name": display_name, "avatar": avatar_url, "ts": 时间}
 KLOCK = threading.Lock()
+DIAL_KEY, DIAL_DEV = 60, 240  # v2：一分钟里同一把公钥最多拨几次、同一台设备最多被拨几次
+DIALS = {}                    # ("key"/"dev", 标识) -> 最近一分钟的拨号时间
+
+
+def _allow(k, limit):
+    now = time.time()
+    with KLOCK:
+        for old in [x for x, ts in DIALS.items() if now - ts[-1] > 60]:
+            DIALS.pop(old)
+        ts = [x for x in DIALS.get(k, []) if now - x < 60]
+        if len(ts) >= limit:
+            return False
+        DIALS[k] = ts + [now]
+        return True
 
 
 def device_id_of(key):
@@ -278,7 +295,7 @@ class Iface(paramiko.ServerInterface):
     # ---- 认证
     def get_allowed_auths(self, username):
         u = (username or "").strip()
-        if u in ("_bindkey", "_unbindkey"):
+        if u in ("_bindkey", "_unbindkey", "_dial"):
             return "publickey"
         return "publickey,password"
 
@@ -294,6 +311,9 @@ class Iface(paramiko.ServerInterface):
                 self.role = "bindkey"
                 self.bind_key_str = key_blob_str(key)
                 return paramiko.AUTH_SUCCESSFUL
+            if username == "_dial":
+                self.role, self.uid = "dial", hashlib.sha256(key.asbytes()).hexdigest()[:16]
+                return paramiko.AUTH_SUCCESSFUL
             return self._auth_visitor_key(username.lower(), key)
         except Exception as e:                          # noqa: BLE001
             log.warning("公钥认证出错：%s: %s", type(e).__name__, e)
@@ -304,7 +324,7 @@ class Iface(paramiko.ServerInterface):
         try:
             if username == "_device":
                 return self._auth_device_legacy(password)
-            if username in ("_bindkey", "_unbindkey"):
+            if username in ("_bindkey", "_unbindkey", "_dial"):
                 return paramiko.AUTH_FAILED
             return self._auth_visitor_password(username.lower(), password)
         except Exception as e:                          # noqa: BLE001
@@ -542,7 +562,7 @@ class Iface(paramiko.ServerInterface):
     def check_port_forward_request(self, address, port):
         if self.role != "device" or not self.transport.is_authenticated():
             return False
-        secret, cl_tok = "", ""
+        secret, cl_tok, ver = "", "", 1
         if isinstance(address, str):
             if address.startswith("j:"):
                 try:
@@ -550,6 +570,7 @@ class Iface(paramiko.ServerInterface):
                     if isinstance(obj, dict):
                         secret = str(obj.get("s") or "")
                         cl_tok = str(obj.get("t") or "")
+                        ver = 2 if obj.get("v") == 2 else 1
                 except Exception:                       # noqa: BLE001
                     pass
             elif address.startswith("s:"):
@@ -563,7 +584,7 @@ class Iface(paramiko.ServerInterface):
             except Exception as e:                      # noqa: BLE001
                 log.info("设备 %s 附加码境用户名核验跳过：%s", self.cuser, e)
         t = self.transport
-        entry = {"t": t, "since": time.time(), "dev_id": self.cuser, "uid": self.uid, "secret": secret, "username": cl_uname}
+        entry = {"t": t, "since": time.time(), "dev_id": self.cuser, "uid": self.uid, "secret": "" if ver == 2 else secret, "username": cl_uname, "ver": ver}
         aliases = [self.cuser]
         if self.legacy_id and self.legacy_id not in aliases:
             aliases.append(self.legacy_id)
@@ -594,10 +615,33 @@ class Iface(paramiko.ServerInterface):
         return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
 
     def check_channel_direct_tcpip_request(self, chanid, origin, destination):
-        if self.role != "visitor" or not self.transport.is_authenticated():
+        if not self.transport.is_authenticated() or self.role not in ("visitor", "dial"):
             return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+        if self.role == "dial":
+            up = self._dial(str(destination[0]).strip())
+            if isinstance(up, int):
+                return up
+            self.direct[chanid] = up
+            return paramiko.OPEN_SUCCEEDED
         self.direct[chanid] = destination
         return paramiko.OPEN_SUCCEEDED
+
+    def _dial(self, target):
+        """v2：在设备那条连接上开一条通道。返回通道，或者拒绝的原因（对方按原因提示）。"""
+        with DLOCK:
+            dev = DEVICES.get(target)
+        if not dev or dev.get("ver") != 2 or not dev["t"].is_active():
+            return paramiko.OPEN_FAILED_CONNECT_FAILED if not dev else paramiko.OPEN_FAILED_UNKNOWN_CHANNEL_TYPE
+        if not _allow(("key", self.uid), DIAL_KEY) or not _allow(("dev", target), DIAL_DEV):
+            log.info("拨号太频繁：%s -> %s", self.uid, target)
+            return paramiko.OPEN_FAILED_RESOURCE_SHORTAGE
+        try:
+            up = dev["t"].open_channel("forwarded-tcpip", ("127.0.0.1", 0), ("127.0.0.1", 0), timeout=10)
+        except Exception as e:                          # noqa: BLE001
+            log.info("设备 %s 没接：%s: %s", target, type(e).__name__, e)
+            return paramiko.OPEN_FAILED_CONNECT_FAILED
+        log.info("拨号 %s -> %s", self.uid, target)
+        return up
 
     def _sess(self, channel):
         s = self.sessions.get(channel.get_id())
@@ -682,6 +726,41 @@ class Iface(paramiko.ServerInterface):
             _close_quiet(channel)
 
 
+def _splice(chan, up):
+    """两条通道对着搬，任何一头关了就都关。"""
+    def end():
+        _close_quiet(up)
+        _close_quiet(chan)
+    threading.Thread(target=_pipe, args=(chan.recv, up.sendall, end), daemon=True).start()
+    _pipe(up.recv, chan.sendall, end)
+
+
+def _dial_loop(iface, t):
+    """v2 主控：每条 direct-tcpip 接到 _dial 开好的那条设备通道上。"""
+    idle = time.time() + 30
+    live = []
+    try:
+        while t.is_active():
+            chan = t.accept(1)
+            live = [x for x in live if x.is_alive()]
+            if chan is None:
+                if live:
+                    idle = time.time() + 30
+                elif time.time() > idle:                # 登上来什么也不干的，不留着
+                    return
+                continue
+            up = iface.direct.pop(chan.get_id(), None)
+            if up is None:
+                chan.close()
+                continue
+            th = threading.Thread(target=_splice, args=(chan, up), daemon=True)
+            th.start()
+            live.append(th)
+    finally:
+        for up in list(iface.direct.values()):
+            _close_quiet(up)
+
+
 def _direct_loop(iface, t):
     """访客开的 direct-tcpip 通道（ssh -L / -J）：经设备原样转发。"""
     while t.is_active() and iface.up_tr is not None and iface.up_tr.is_active():        # 设备那头断了（被踢、撤销授权、关闭共享），访客这条也一起断
@@ -731,6 +810,8 @@ def serve(cl, addr, hostkey):
             deadline = time.time() + 15
             while t.is_active() and time.time() < deadline:
                 time.sleep(0.2)
+        elif iface.role == "dial":
+            _dial_loop(iface, t)
         else:
             _direct_loop(iface, t)
     except Exception as e:                              # noqa: BLE001

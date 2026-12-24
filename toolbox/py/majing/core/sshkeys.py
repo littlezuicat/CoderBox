@@ -11,8 +11,8 @@ import subprocess
 import sys
 
 import paramiko
-from majing.core.sshconf import KEY_NAME, clear_password, key_path, list_hosts, set_identity
-from majing.core.sshconn import NeedLoginError, _params, _run, bind_relay_key, connect, detect_os, is_share_relay, share_state
+from majing.core.sshconf import KEY_NAME, key_path, list_hosts, set_identity
+from majing.core.sshconn import _params, _run, connect, detect_os, is_share_relay
 
 log = logging.getLogger("majing.ssh")
 
@@ -122,57 +122,6 @@ def _install_pub(c, pub, os_name):
         raise ConnectionError("写入对方 authorized_keys 失败：%s" % (err.strip() or code))
 
 
-_SH_WHERE = (r"""H=$(cd ~ && pwd); U=$(id -un); """
-             r"""L=$( (cat /etc/ssh/sshd_config.d/*.conf /etc/ssh/sshd_config 2>/dev/null; /usr/sbin/sshd -T 2>/dev/null | sed 's/^authorizedkeysfile /AuthorizedKeysFile /') """
-             r"""| grep -iE '^[[:space:]]*AuthorizedKeysFile[[:space:]]' | head -n1 | sed -E 's/^[[:space:]]*[Aa]uthorized[Kk]eys[Ff]ile[[:space:]]+//' ); """
-             r"""for f in .ssh/authorized_keys $L; do f=$(printf '%s' "$f" | sed "s|%h|$H|g; s|%u|$U|g; s|%%|%|g"); case "$f" in /*) ;; *) f="$H/$f";; esac; """
-             r"""case "$f" in "$H"/*) ;; *) continue;; esac; grep -qF '{k}' "$f" 2>/dev/null && echo "AKF:$f"; done; true""")
-# 先写临时文件核对行数再整体替换；File.Replace 保留原文件的权限，administrators_authorized_keys 权限一变 sshd 就不认了
-_PS_REMOVE = ("$k='{k}'; foreach($f in @((Join-Path $env:USERPROFILE '.ssh\\authorized_keys'),'C:\\ProgramData\\ssh\\administrators_authorized_keys')){{ "
-              "try{{ if(-not (Test-Path $f)){{ continue }}; $a=@([IO.File]::ReadAllLines($f)); $b=@($a | Where-Object {{ $_.IndexOf($k) -lt 0 }}); "
-              "if($b.Count -eq $a.Count){{ continue }}; $t=$f+'.mjtmp'; [IO.File]::WriteAllLines($t,[string[]]$b); "
-              "if(@([IO.File]::ReadAllLines($t)).Count -ne $b.Count){{ throw 'short' }}; [IO.File]::Replace($t,$f,[NullString]::Value) }}catch{{ [Console]::Error.WriteLine($_) }} }}")
-
-
-def _remove_pub(c, blob, os_name):
-    """从对方的 authorized_keys 里去掉本机这把公钥那一行，别的行原样不动。"""
-    if os_name == "Windows":
-        _, _, err = _run(c, _ps_cmd(_PS_REMOVE.format(k=blob)), 30)
-        if err.strip():
-            log.info("  Windows 去掉公钥：%s", err.strip()[:300])
-        return
-    from majing.core.sshfs import _read_all, _safe_write
-    paths = {x[4:] for x in _run(c, _SH_WHERE.replace("{k}", blob), 15)[1].splitlines() if x.startswith("AKF:")}
-    if not paths:
-        return
-    sftp = c.open_sftp()
-    try:
-        for path in sorted(paths):
-            old = _read_all(sftp, path, sftp.stat(path).st_size)
-            _safe_write(sftp, path, b"".join(x for x in old.splitlines(True) if blob.encode() not in x))
-    finally:
-        sftp.close()
-
-
-def revoke_key(p):
-    """撤掉本机在这台主机上的免密登录（p 是 _params 的结果）。必须先能用密码登录才撤：不然自己以后也进不去了。没撤成就抛 ConnectionError。"""
-    if not p.get("password"):
-        raise ConnectionError("没有保存密码，撤掉密钥就再也登不上了")
-    blob = _pub_line().split()[1]
-    c, _ = connect(p, timeout=8, use_key=False)
-    try:
-        _remove_pub(c, blob, detect_os(c))
-        if _verify_key({**p, "addrs": [c.tb_addr]}):
-            raise ConnectionError("去掉公钥后仍然能用密钥登录")
-    except ConnectionError:
-        raise
-    except Exception as e:                                   # noqa: BLE001
-        raise ConnectionError(str(e) or type(e).__name__)
-    finally:
-        c.close()
-    log.info("已撤掉本机在 %s 上的免密登录", p.get("alias"))
-
-
 def _verify_key(p):
     q = {**p, "password": ""}
     q["identity"] = key_path()
@@ -199,18 +148,16 @@ def setup_key_for(alias, on_step=None):
         log.warning("  第1步 用现有凭据登录失败：%s", e)
         return {"ok": False, "error": "先要能登录这台主机才能配密钥：%s" % e}
     log.info("  第1步 已用 %s 登录（走 %s:%s）", via, c.tb_addr["host"], c.tb_addr["port"])
+    if is_share_relay(c.tb_addr["host"], c.tb_addr["port"]):
+        c.close()                              # 共享设备：身份就是这把钥，能连上就说明对方已经认得它，不往对方那里写东西
+        return {"ok": True, "key_added": False}
     p = {**p, "addrs": [c.tb_addr]}            # 后面的验证只走刚才连上的这个地址，不再重复等内网超时
-    relay_conn = is_share_relay(c.tb_addr["host"], c.tb_addr["port"])
     try:
         os_name = detect_os(c)
         log.info("  第2步 对方系统：%s", os_name)
-        if relay_conn:
-            b = bind_relay_key(key_path())
-            log.info("  第2b步 公钥已绑定到工具箱账号 %s", b.get("username") or "")
         pub = _pub_line()
         key_added = False
-        # 对方把我加成了成员：公钥绑到账号上就能登，不用往他那边写
-        if (via == "key" or (relay_conn and share_state(c).get("member"))) and _verify_key(p):
+        if via == "key" and _verify_key(p):
             log.info("  通用密钥本来就能登录，跳过写入")
         else:
             if on_step:
@@ -221,11 +168,11 @@ def setup_key_for(alias, on_step=None):
             if on_step:
                 on_step("key_verify")
             ok = _verify_key(p)
-            if not ok and os_name == "Windows" and not relay_conn:
+            if not ok and os_name == "Windows":
                 code, out, err = _run(c, _ps_cmd(_PS_ADMIN.format(k=pub)), 40)
                 log.info("  第3b步 Windows 管理员组：写 administrators_authorized_keys code=%s out=%r err=%r", code, out.strip()[:200], err.strip()[:300])
                 ok = _verify_key(p)
-            if not ok and os_name != "Windows" and not relay_conn:
+            if not ok and os_name != "Windows":
                 code, out, err = _run(c, "sh -c " + shlex.quote(_SH_AKF.replace("{k}", pub)), 20)
                 paths = [x[4:] for x in out.splitlines() if x.startswith("AKF:")]
                 log.info("  第3c步 sshd 指定的 AuthorizedKeysFile：补写 %s code=%s err=%r", paths, code, err.strip()[:200])
@@ -235,9 +182,6 @@ def setup_key_for(alias, on_step=None):
                 log.warning("  第4步 写入后用通用密钥仍然登录不上")
                 return {"ok": False, "error": "公钥已写入，但用密钥登录没成功。对方 sshd 可能不允许公钥登录，或目录权限不对。"}
             log.info("  第4步 用通用密钥登录验证通过")
-    except NeedLoginError as e:
-        log.warning("  配置密钥需先登录：%s", e)
-        return {"ok": False, "need_login": True, "error": str(e)}
     except ConnectionError as e:
         log.warning("  配置过程出错：%s", e)
         return {"ok": False, "error": str(e)}
@@ -250,9 +194,6 @@ def setup_key_for(alias, on_step=None):
     if p.get("identity") != ident:
         set_identity(alias, ident)
         log.info("  第5步 ssh config 里的 IdentityFile 改为 %s", ident)
-    if relay_conn:
-        clear_password(alias)
-        log.info("  第5b步 已清除共享一次性密码（改用密钥登录）")
     log.info("配置通用密钥 [%s] 完成", alias)
     return {"ok": True, "key_added": key_added}
 

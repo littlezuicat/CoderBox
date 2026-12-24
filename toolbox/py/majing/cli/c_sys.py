@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""系统类命令：doctor、account、log、feedback、settings、update、self、version。"""
+"""系统类命令：doctor、log、feedback、settings、update、self、version。"""
 import os
 import sys
 import time
@@ -46,12 +46,6 @@ def cmd_doctor(ctx, a):
         add("ppt", "PPT 引擎", "ok" if eng else "warn", ("可用：%s" % eng) if eng else "没检测到 PowerPoint/WPS（PPT 定图要用）")
     except Exception as e:                                   # noqa: BLE001
         add("ppt", "PPT 引擎", "warn", "检测失败：%s" % e)
-    from majing.core import account
-    try:
-        tok = account.token()
-    except Exception:                                        # noqa: BLE001
-        tok = None
-    add("account", "工具箱账号", "ok" if tok else "warn", "已登录（本机有凭证；--online 可确认是否有效）" if tok else "没登录：coderland account login（同步主机、连别人的电脑、上传日志要用）")
     try:
         n = sum(os.path.getsize(p) for p in __import__("glob").glob(mlog.log_path() + "*"))
     except OSError:
@@ -66,103 +60,23 @@ def cmd_doctor(ctx, a):
             add("update", "更新", "warn" if info else "ok", ("有新版 %s（工具箱会自动更新）" % info.version) if info else "已是最新")
         except Exception as e:                               # noqa: BLE001
             add("update", "更新", "warn", "检查失败：%s" % e)
-        if tok:
-            s = account.status(APP_VERSION)
-            add("account_online", "工具箱账号（联网）", "ok" if s.get("bound") and not s.get("offline") else "warn", ("有效：%s" % (s.get("username") or s.get("name") or "")) if s.get("bound") and not s.get("offline") else "无法确认或已过期")
     mark = {"ok": "✓", "warn": "!", "fail": "✗"}
     ctx.out({"version": APP_VERSION, "mode": mode, "checks": checks}, lambda: "\n".join(" %s %s：%s" % (mark[c["state"]], c["label"], c["text"]) for c in checks))
     return 1 if any(c["state"] == "fail" for c in checks) else 0
 
 
-# ---------------------------------------------------------------- account
-def cmd_account_status(ctx, a):
-    from majing.core import account
-    s = account.status(APP_VERSION)
-    if not s.get("bound"):
-        ctx.out({"bound": False, "expired": bool(s.get("expired"))}, "没有登录。" + ("（登录已过期）" if s.get("expired") else "运行 coderland account login。"))
-        return 0
-    if s.get("offline"):
-        ctx.out({"bound": True, "offline": True}, "本机有登录凭证，但现在连不上账号服务器，没法确认是否有效。")
-        return 0
-    ctx.out({"bound": True, "account": {k: v for k, v in s.items() if k not in ("bound",)}}, lambda: kv([("用户名", s.get("username")), ("状态", "已登录")]))
-
-
-def cmd_account_detail(ctx, a):
-    from majing.core import account
-    d = account.detail(APP_VERSION)
-    if not d.get("ok"):
-        raise CliError("E_NOT_BOUND" if d.get("code") in ("unbound", "expired") else "E_SERVER", str(d.get("error") or "读不到账号信息。"), "先运行 coderland account login。")
-    names = {"phone": "手机号", "email": "邮箱", "coderland": "码境", "github": "GitHub", "google": "Google"}
-    links = d.get("links") or {}
-    ctx.out({"detail": {k: v for k, v in d.items() if k not in ("ok", "bound")}}, lambda: kv([("用户名", d.get("username")), ("密码", "已设置" if d.get("has_password") else "没设")] + [(t, links.get(k) or "未绑定") for k, t in names.items()] + [("签名", d.get("bio"))]))
-
-
-def cmd_account_login(ctx, a):
-    from majing.core import account
-    if a.user:
-        import getpass
-        if a.password_stdin:
-            pw = sys.stdin.readline().rstrip("\r\n")
-        elif sys.stdin and sys.stdin.isatty():
-            pw = getpass.getpass("密码：")
-        else:
-            raise CliError("E_USAGE", "没法询问密码。", "加 --password-stdin，从标准输入给密码。")
-        r = account.login(APP_VERSION, a.user, pw)
-        if not r.get("ok"):
-            raise CliError("E_NETWORK" if r.get("code") == "network" else "E_NOT_BOUND", str(r.get("error") or "登录失败。"), "")
-        s = r["status"]
-        ctx.out({"bound": True, "account": {k: v for k, v in s.items() if k != "bound"}}, "登录成功：%s" % (s.get("username") or ""))
-        return 0
-    web = a.via != "coderland"
-    r = account.oauth_start(APP_VERSION, a.via) if web else account.start(APP_VERSION)
-    if not r.get("ok"):
-        raise CliError("E_NETWORK", str(r.get("error") or "发起授权失败。"), "检查网络。")
-    msg = ("请在这台电脑的浏览器里打开下面的地址完成授权：\n  %s" % r["url"]) if web else "请在浏览器里打开下面的地址，核对授权码 %s 后点“授权”：\n  %s" % (r["user_code"], r["url"])
-    print(msg, file=sys.stderr, flush=True)
-    if not a.no_browser:
-        try:
-            import webbrowser
-            webbrowser.open(r["url"])
-        except Exception:                                    # noqa: BLE001
-            pass
-    if a.no_wait and not web:
-        ctx.out({"user_code": r["user_code"], "url": r["url"], "device_code_hidden": True}, "")
-        return 0
-    deadline = time.time() + min(int(r.get("expires_in", 600)), a.timeout)
-    p = {"state": "pending"}
-    if web:
-        p = account.oauth_wait(r, APP_VERSION, lambda: time.time() < deadline)
-    while not web and time.time() < deadline and p["state"] == "pending":
-        time.sleep(2)
-        p = account.poll(r["device_code"], APP_VERSION)
-    if p["state"] == "ok":
-        s = p["status"]
-        ctx.out({"bound": True, "account": {k: v for k, v in s.items() if k != "bound"}}, "登录成功：%s" % (s.get("username") or s.get("name") or ""))
-        return 0
-    if p["state"] in ("pending", "cancel"):
-        raise CliError("E_TIMEOUT", "等了 %d 秒还没完成授权。" % a.timeout, "重新运行 coderland account login，并在浏览器里完成授权。")
-    raise CliError("E_NOT_BOUND", {"denied": "授权被拒绝。", "expired": "授权已过期。"}.get(p["state"], p.get("error") or "授权失败。"), "重新运行 coderland account login。")
-
-
-def cmd_account_logout(ctx, a):
-    from majing.core import signout
-    ctx.confirm("退出工具箱账号（账号里的主机会留在本机）")
-    signout.leave(APP_VERSION)
-    ctx.out({"bound": False}, "已退出登录。")
-
-
 # ---------------------------------------------------------------- log / feedback / settings
 def cmd_log_path(ctx, a):
     from majing import log as mlog
-    from majing.core import logupload
+    from majing.core import logsave
     p = mlog.log_path()
-    ctx.out({"path": p, "dir": os.path.dirname(p), "size": logupload.size(), "level": mlog.current_level()}, p)
+    ctx.out({"path": p, "dir": os.path.dirname(p), "size": logsave.size(), "level": mlog.current_level()}, p)
 
 
 def cmd_log_tail(ctx, a):
     from majing import log as mlog
-    from majing.core import logupload
-    files = logupload._files()
+    from majing.core import logsave
+    files = logsave._files()
     if not files:
         raise CliError("E_NOT_FOUND", "还没有日志。", "运行过工具箱或命令行之后才有；档位是 off 的话不记录（coderland log level info）。")
     with open(files[-1], "rb") as f:
@@ -189,19 +103,18 @@ def cmd_log_level(ctx, a):
     ctx.out({"level": mlog.current_level()}, note)
 
 
-def cmd_log_upload(ctx, a):
-    from majing.core import logupload
-    r = logupload.upload(APP_VERSION, a.note or "")
+def cmd_log_save(ctx, a):
+    from majing.core import logsave
+    from majing.settings import settings
+    r = logsave.save(APP_VERSION, settings.get("download_dir", "") or os.path.join(os.path.expanduser("~"), "Downloads"), a.note or "")
     if not r.get("ok"):
-        code = r.get("code")
-        raise CliError("E_NOT_BOUND" if code in ("unbound", "expired") else "E_NETWORK" if code == "network" else "E_SERVER", str(r.get("error") or "上传失败。"),
-                       "先运行 coderland account login 登录。" if code in ("unbound", "expired") else "稍后重试；或把 coderland log path 里的日志文件直接发给开发者。")
-    ctx.out({"id": r.get("id"), "chars": r.get("chars")}, "已上传日志（编号 %s，%s 字符，已抹掉密码）。把这个编号告诉开发者即可。" % (r.get("id"), r.get("chars")))
+        raise CliError("E_NOT_FOUND", str(r.get("error") or "保存失败。"), "运行过工具箱或命令行之后才有日志。")
+    ctx.out({"path": r["path"], "chars": r["chars"]}, "日志已保存（已抹掉密码）：%s\n把这个文件发给开发者即可。" % r["path"])
 
 
 def cmd_feedback(ctx, a):
     a.note = " ".join(a.message) if a.message else ""
-    return cmd_log_upload(ctx, a)
+    return cmd_log_save(ctx, a)
 
 
 def cmd_settings_show(ctx, a):
@@ -309,39 +222,15 @@ def cmd_version(ctx, a):
 
 # ---------------------------------------------------------------- 注册
 def register(sub, parent, Fmt):
-    q = sub.add_parser("doctor", help="自检：版本、主机、密钥、组件、账号、日志……一眼看环境", formatter_class=Fmt, parents=[parent],
-                       description="检查工具箱和命令行的运行环境，并指出缺什么、怎么补。Agent 遇到奇怪问题时先跑这个。--online 还会联网检查更新和账号。",
+    q = sub.add_parser("doctor", help="自检：版本、主机、密钥、组件、日志……一眼看环境", formatter_class=Fmt, parents=[parent],
+                       description="检查工具箱和命令行的运行环境，并指出缺什么、怎么补。Agent 遇到奇怪问题时先跑这个。--online 还会联网检查更新。",
                        epilog="--json 输出：{\"ok\":true,\"version\",\"mode\",\"checks\":[{id,label,state:ok|warn|fail,text,...}]}；有 fail 时退出码 1。\n")
-    q.add_argument("--online", action="store_true", help="同时联网检查更新、账号是否有效")
+    q.add_argument("--online", action="store_true", help="同时联网检查更新")
     q.set_defaults(func=cmd_doctor)
 
-    p = sub.add_parser("account", help="工具箱账号：status / detail / login / logout", formatter_class=Fmt, parents=[parent],
-                       description="工具箱账号用于：在自己的几台电脑之间同步主机、连别人的电脑、上传日志。默认在浏览器里用码境授权（打印网址和授权码）；也可以 --user 用账号密码，或 --via github / google。",
-                       epilog="示例：\n  coderland account status\n  coderland account login\n")
-    p.set_defaults(_group=p)
-    s = p.add_subparsers(dest="sub", metavar="<子命令>", parser_class=type(p))
-    q = s.add_parser("status", help="是否已登录", formatter_class=Fmt, parents=[parent], description="显示登录状态（会联网确认凭证是否有效）。",
-                     epilog="--json 输出：{\"ok\":true,\"bound\":bool,\"account\":{username,...}}\n")
-    q.set_defaults(func=cmd_account_status)
-    q = s.add_parser("detail", help="账号详情（用户名、绑定情况）", formatter_class=Fmt, parents=[parent], description="读账号详情：用户名、绑定了哪些登录方式（号码已打码）、签名。需要已登录。",
-                     epilog="--json 输出：{\"ok\":true,\"detail\":{...}}\n")
-    q.set_defaults(func=cmd_account_detail)
-    q = s.add_parser("login", help="登录（浏览器授权，或账号密码）", formatter_class=Fmt, parents=[parent],
-                     description="发起登录：打印授权网址和授权码并尝试打开浏览器，然后等你在网页上点“授权”（默认最多等 300 秒）。\n没有浏览器的环境加 --no-browser，把网址转给用户去点。",
-                     epilog="--json 输出（成功后）：{\"ok\":true,\"bound\":true,\"account\":{...}}；授权被拒/过期/超时分别报错。\n")
-    q.add_argument("--user", metavar="账号", help="用账号密码登录：用户名、手机号或邮箱（密码会单独询问，不要写在命令里）")
-    q.add_argument("--password-stdin", action="store_true", help="配合 --user：从标准输入读密码")
-    q.add_argument("--via", choices=("coderland", "github", "google"), default="coderland", help="在浏览器里用哪家授权（默认码境；github / google 要在本机的浏览器里打开）")
-    q.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
-    q.add_argument("--no-wait", action="store_true", help="只打印网址和授权码就退出（不等授权结果，不建议）")
-    q.add_argument("--timeout", type=int, default=300, metavar="秒", help="最多等多少秒（默认 300）")
-    q.set_defaults(func=cmd_account_login)
-    q = s.add_parser("logout", help="退出登录", formatter_class=Fmt, parents=[parent], description="删除本机的登录凭证。需要 --yes。", epilog="示例：coderland account logout --yes\n")
-    q.set_defaults(func=cmd_account_logout)
-
-    p = sub.add_parser("log", help="日志：path / tail / level / upload", formatter_class=Fmt, parents=[parent],
-                       description="工具箱和命令行共用同一份日志（%APPDATA%\\MajingToolbox\\app.log）。出问题时先看日志，或上传给开发者。\n档位：off 关闭 / debug 开启调试日志。",
-                       epilog="示例：\n  coderland log tail -n 50 --grep 握手\n  coderland log level debug\n  coderland log upload\n")
+    p = sub.add_parser("log", help="日志：path / tail / level / save", formatter_class=Fmt, parents=[parent],
+                       description="工具箱和命令行共用同一份日志（%APPDATA%\\MajingToolbox\\app.log）。出问题时先看日志，或存一份发给开发者。\n档位：off 关闭 / debug 开启调试日志。",
+                       epilog="示例：\n  coderland log tail -n 50 --grep 握手\n  coderland log level debug\n  coderland log save\n")
     p.set_defaults(_group=p)
     s = p.add_subparsers(dest="sub", metavar="<子命令>", parser_class=type(p))
     q = s.add_parser("path", help="日志文件位置", formatter_class=Fmt, parents=[parent], description="打印日志文件路径。", epilog="--json 输出：{\"ok\":true,\"path\",\"dir\",\"size\",\"level\"}\n")
@@ -353,14 +242,14 @@ def register(sub, parent, Fmt):
     q = s.add_parser("level", help="查看 / 设置日志档位", formatter_class=Fmt, parents=[parent], description="不带参数显示当前档位；带 off/debug 设置。", epilog="示例：coderland log level debug\n--json 输出：{\"ok\":true,\"level\"}\n")
     q.add_argument("level", nargs="?", choices=["off", "info", "debug"], help="要设置的档位")
     q.set_defaults(func=cmd_log_level)
-    q = s.add_parser("upload", help="把日志（已打码）上传给开发者", formatter_class=Fmt, parents=[parent],
-                     description="把最近的日志上传到服务器（先抹掉密码/令牌）。需要已登录。上传成功会给出编号，告诉开发者就行。\n日志里可能有主机地址、用户名、文件路径，不含密码。",
-                     epilog="示例：coderland log upload --note \"gpu4 连不上，握手被断开\"\n--json 输出：{\"ok\":true,\"id\",\"chars\"}\n")
+    q = s.add_parser("save", help="把日志（已打码）存成一个文件，方便发给开发者", formatter_class=Fmt, parents=[parent],
+                     description="把最近的日志存到下载位置（先抹掉密码/令牌），不会上传。\n日志里可能有主机地址、用户名、文件路径，不含密码。",
+                     epilog="示例：coderland log save --note \"gpu4 连不上，握手被断开\"\n--json 输出：{\"ok\":true,\"path\",\"chars\"}\n")
     q.add_argument("--note", metavar="说明", help="附一句说明（会写在日志开头）")
-    q.set_defaults(func=cmd_log_upload)
+    q.set_defaults(func=cmd_log_save)
 
-    q = sub.add_parser("feedback", help="报错反馈：把日志和一句话说明上传给开发者", formatter_class=Fmt, parents=[parent],
-                       description="遇到工具箱自身的错误（错误代码 E_INTERNAL）或搞不懂的问题时用：附上你的描述，把日志上传到服务器。\n等同于 coderland log upload --note ...。需要已登录（coderland account login）。",
+    q = sub.add_parser("feedback", help="报错反馈：把日志和一句话说明存成一个文件", formatter_class=Fmt, parents=[parent],
+                       description="遇到工具箱自身的错误（错误代码 E_INTERNAL）或搞不懂的问题时用：附上你的描述，把日志存成一个文件，由用户发给开发者。\n等同于 coderland log save --note ...。",
                        epilog="示例：coderland feedback \"fs upload 到 gpu4 总是卡在 99%\"\n")
     q.add_argument("message", nargs="*", help="说明出了什么问题、你在做什么")
     q.set_defaults(func=cmd_feedback)

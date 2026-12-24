@@ -18,6 +18,7 @@ os.environ["CLAUDE_SSH_DIR"] = os.path.join(TMP, "ssh")
 os.environ["DATA_DIR"] = os.path.join(TMP, "relay")
 os.environ["AUTH_ME_URL"] = "http://127.0.0.1:9/none"
 os.makedirs(os.environ["CLAUDE_SSH_DIR"])
+os.makedirs(os.environ["DATA_DIR"])
 
 import sftpstub  # noqa: E402,F401
 import paramiko  # noqa: E402

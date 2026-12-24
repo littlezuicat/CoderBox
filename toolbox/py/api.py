@@ -1077,10 +1077,13 @@ class Api:
                 nswin.setTitleVisibility_(getattr(appkit, "NSWindowTitleHidden", 1))
                 # 挂透明统一 NSToolbar，使原生红绿灯垂直居中于顶部 52px 工具栏安全区
                 try:
-                    if nswin.toolbar() is None:
+                    if getattr(self, "_mac_tb", None) is None:
                         tb = appkit.NSToolbar.alloc().initWithIdentifier_("MajingLiquidGlassToolbar")
                         tb.setShowsBaselineSeparator_(False)
-                        nswin.setToolbar_(tb)
+                        self._mac_tb = tb
+                    self._mac_watch_fullscreen(nswin)
+                    if not self._mac_is_fullscreen(nswin) and nswin.toolbar() is None:
+                        nswin.setToolbar_(self._mac_tb)
                     if hasattr(nswin, "setToolbarStyle_"):
                         nswin.setToolbarStyle_(getattr(appkit, "NSWindowToolbarStyleUnified", 3))
                 except Exception:                            # noqa: BLE001
@@ -1129,6 +1132,7 @@ class Api:
                 return {"ok": True, "native_glass": native_glass, "native_pills": has_glass_view}
             else:
                 self._mac_clear_glass_views()
+                self._mac_tb = None
                 nswin.setStyleMask_(mask & ~NSFullSize)
                 nswin.setTitlebarAppearsTransparent_(False)
                 nswin.setTitleVisibility_(getattr(appkit, "NSWindowTitleVisible", 0))
@@ -1147,6 +1151,46 @@ class Api:
                 return {"ok": True, "native_glass": False, "native_pills": False}
 
         return self._mac_run_on_ui(_apply)
+
+    @staticmethod
+    def _mac_is_fullscreen(nswin):
+        return bool(int(nswin.styleMask()) & (1 << 14))      # NSWindowStyleMaskFullScreen
+
+    def _mac_watch_fullscreen(self, nswin):
+        """macOS：跟着系统的全屏通知走。点绿色按钮、菜单、快捷键进全屏时不经过 win_fullscreen，只有系统通知知道。
+        全屏时必须摘掉那条透明 NSToolbar：系统会把它单独放进一个不透明的窗口盖在屏幕顶上，整条顶栏都看不见；退出时再挂回去。"""
+        if getattr(self, "_mac_fs_obs", None):
+            return
+        center = __import__("Foundation").NSNotificationCenter.defaultCenter()
+
+        def _enter(_note):
+            self._fs_on = True
+            if nswin.toolbar() is not None:
+                nswin.setToolbar_(None)
+
+        def _exit(_note):
+            self._fs_on = False
+            tb = getattr(self, "_mac_tb", None)
+            if tb is not None and nswin.toolbar() is None:
+                nswin.setToolbar_(tb)
+
+        # 进：动画开始前就摘；出：动画开始时就改状态（网页随窗口变小会来问），工具栏等退完再挂
+        self._mac_fs_obs = [center.addObserverForName_object_queue_usingBlock_(n, nswin, None, f) for n, f in (
+            ("NSWindowWillEnterFullScreenNotification", _enter),
+            ("NSWindowDidEnterFullScreenNotification", _enter),
+            ("NSWindowWillExitFullScreenNotification", lambda _n: setattr(self, "_fs_on", False)),
+            ("NSWindowDidExitFullScreenNotification", _exit),
+        )]
+
+    def _mac_toggle_fullscreen(self, want):
+        """不用 pywebview 的 toggle_fullscreen：它自己记状态，和绿色按钮混着用会记反，退出后还会让绿色按钮不能再进全屏。"""
+        nswin = self._window.native
+
+        def _go():
+            if self._mac_is_fullscreen(nswin) != want:
+                nswin.setCollectionBehavior_(1 << 7)         # NSWindowCollectionBehaviorFullScreenPrimary
+                nswin.toggleFullScreen_(None)
+        self._mac_run_on_ui(_go)
 
     def _mac_system_dark(self):
         """macOS：直接从 NSGlobalDomain 读取系统真实深浅色外观，不受 NSWindow 显式 setAppearance 锁定影响。"""
@@ -1241,6 +1285,7 @@ class Api:
                     if hasattr(gv, "setStyle_"):
                         gv.setStyle_(0)                      # NSGlassEffectViewStyleRegular
                     gv.setAppearance_(app)
+                    gv.setAutoresizingMask_(appkit.NSViewMinYMargin)          # 贴着顶边走：窗口变高（进全屏）而网页里位置没变时，前端不会重发
                     host.addSubview_positioned_relativeTo_(gv, appkit.NSWindowBelow, wv)
                     pool.append(gv)
                 for idx, (x, y, w, h, r) in enumerate(items):
@@ -1418,7 +1463,10 @@ class Api:
             try:
                 cur = bool(getattr(self, "_fs_on", False))
                 if want != cur and self._window is not None:
-                    self._window.toggle_fullscreen()
+                    if sys.platform == "darwin":
+                        self._mac_toggle_fullscreen(want)
+                    else:
+                        self._window.toggle_fullscreen()
                     self._fs_on = want
                 return bool(getattr(self, "_fs_on", False))
             except Exception:                                # noqa: BLE001

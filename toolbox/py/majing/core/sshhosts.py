@@ -47,7 +47,7 @@ from majing.core.sshfs import (  # noqa: F401
     _put_verified, _q, _quote_path, _read_all, _remote_exists, _replace_via_tmp, _rev, _rm_rf, _safe_write,
     _save_lock, _save_result, _search_prep, _trash_dirs, _tree_size, _unique_local, _unique_remote, _write_inplace, download,
     fs_arc_list, fs_archive, fs_copy, fs_delete, fs_extract, fs_find_module, fs_list, fs_mkdir, fs_move_paths, fs_move_to, fs_read_bytes, fs_read_image,
-    fs_read_text, fs_remove_path, fs_rename, fs_rename_path, fs_restore, fs_rm_paths, fs_rmdir, fs_search_files, fs_search_text, fs_tail,
+    fs_read_text, fs_remove_path, fs_rename, fs_rename_path, fs_restore, fs_rm_paths, fs_rmdir, fs_search_files, fs_search_text, fs_symlink, fs_tail,
     fs_stat, fs_trash, fs_write_bytes, fs_write_text, upload)
 from majing.core.sshsys import (  # noqa: F401
     CONTAINER_DISK_BYTES, CONTAINER_GPU_DISK_BYTES, _SYS_DARWIN, _SYS_LINUX, _SYS_WIN, _fnum, _num_or, os_brief, sysinfo)

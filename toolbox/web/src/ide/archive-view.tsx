@@ -2,6 +2,7 @@
 import ChevronRightRounded from '@mui/icons-material/ChevronRightRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 import UnarchiveOutlined from '@mui/icons-material/UnarchiveOutlined'
+import VisibilityOutlined from '@mui/icons-material/VisibilityOutlined'
 import { Box, Button, InputBase } from '@mui/material'
 import { useEffect, useMemo, useState } from 'react'
 
@@ -47,6 +48,9 @@ export default function ArchiveView({ alias, path, arc, dark, onMeta }: { alias:
       <Box sx={{ flex: '0 0 40px', display: 'flex', alignItems: 'center', gap: 1, px: 1.2, borderBottom: 1, borderColor: 'divider' }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, px: 1, height: 26, borderRadius: 1.5, bgcolor: 'action.hover', flex: '0 1 240px', minWidth: 90 }}>
           <SearchRounded sx={{ fontSize: 15, color: 'text.disabled' }} /><InputBase value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索文件名" sx={{ fontSize: 12.5, flex: 1 }} />
+        </Box>
+        <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.45, px: 0.9, height: 22, borderRadius: 99, bgcolor: 'action.hover', color: 'text.secondary', fontSize: 11.5, fontWeight: 500, flexShrink: 0, userSelect: 'none' }}>
+          <VisibilityOutlined sx={{ fontSize: 13 }} />只读视图
         </Box>
         <Box sx={{ flex: 1 }} />
         {ARC.test(path) && <Button size="small" startIcon={<UnarchiveOutlined />} onClick={() => emitLocal('ide:file', { alias, path, act: 'extract' })} sx={{ borderRadius: 2 }}>解压</Button>}

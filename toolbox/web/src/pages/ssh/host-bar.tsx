@@ -1,17 +1,20 @@
 // 顶栏归当前主机：左边是名字和显卡型号，右边是一排图标。通过 Portal 挂进 App.tsx 顶栏的两个空位（#mj-bar-host、#mj-bar-tools）
+import AutoAwesomeOutlined from '@mui/icons-material/AutoAwesomeOutlined'
 import DesktopWindowsOutlined from '@mui/icons-material/DesktopWindowsOutlined'
 import ErrorOutline from '@mui/icons-material/ErrorOutline'
 import FullscreenRounded from '@mui/icons-material/FullscreenRounded'
 import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
 import ShowChartRounded from '@mui/icons-material/ShowChartRounded'
-import { alpha, Box, ButtonBase, CircularProgress, Tooltip, Typography } from '@mui/material'
+import { alpha, Box, ButtonBase, CircularProgress, ListItemIcon, ListItemText, Menu, MenuItem, Tooltip, Typography } from '@mui/material'
 import { useEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 import { emitLocal } from '../../bridge'
 import { Bubble } from '../../components/bubble'
+import { AskDialog } from '../../components/common'
 import { modelSummary, trainRuns, type Sample } from '../../components/gpu-board'
+import { PopOut } from '../../components/motion'
 import { FastBoltIcon, LiveStreamStatsTooltip } from '../../components/remote-desktop-pane'
 import { useEvent } from '../../hooks'
 import { SysInfoBadge, type SysInfo } from '../../components/sysinfo-bar'
@@ -69,11 +72,13 @@ function LinkState({ desk, alias, dark }: { desk: Desktop; alias: string; dark: 
   )
 }
 
-export function HostBar({ macGlass = false, desk, cur, addr, sysInfo, sample, dark, checking, vscBusy, onVscode, onMore }: {
-  macGlass?: boolean; desk: Desktop; cur: Host; addr: string; sysInfo: SysInfo | null; sample?: Sample; dark: boolean; checking: boolean; vscBusy: boolean; onVscode: () => void; onMore: (x: number, y: number) => void
+export function HostBar({ macGlass = false, desk, cur, addr, sysInfo, sample, dark, checking, vscBusy, onVscode }: {
+  macGlass?: boolean; desk: Desktop; cur: Host; addr: string; sysInfo: SysInfo | null; sample?: Sample; dark: boolean; checking: boolean; vscBusy: boolean; onVscode: () => void; onMore?: (x: number, y: number) => void
 }) {
   const [slots, setSlots] = useState<{ name: HTMLElement; tools: HTMLElement } | null>(null)
   const [pop, setPop] = useState<{ k: 'train' | 'status'; el: HTMLElement } | null>(null)
+  const [moreEl, setMoreEl] = useState<HTMLElement | null>(null)
+  const [soonOpen, setSoonOpen] = useState(false)
   const a = cur.alias
   const [curves, setCurves] = useState<Record<string, boolean>>({})      // 哪几台正开着曲线
   useEvent('ide:curves:state', (d: any) => setCurves((m) => ({ ...m, [d.alias]: d.on })))
@@ -118,7 +123,7 @@ export function HostBar({ macGlass = false, desk, cur, addr, sysInfo, sample, da
               </Tool>}
               {onDesk && <Tool macGlass tip="全屏" onClick={() => desk.setDeskFs(a)}><FullscreenRounded sx={{ fontSize: '22px !important' }} /></Tool>}
               {live && <Tool macGlass tip={cur.temp_share || desk.deskSessions[a]?.tempShare ? '断开连接' : '关闭远控'} danger disabled={closing} onClick={() => desk.closeDesktop(a, false)}><PowerSettingsNewRounded sx={{ fontSize: '20px !important' }} /></Tool>}
-              <Tool macGlass tip="更多" onClick={(el) => { const r = el.getBoundingClientRect(); onMore(r.left - 60, r.bottom + 8) }}><MoreHorizRounded sx={{ fontSize: '21px !important' }} /></Tool>
+              <Tool macGlass tip="更多" open={!!moreEl} onClick={(el) => setMoreEl(el)}><MoreHorizRounded sx={{ fontSize: '21px !important' }} /></Tool>
             </Box>
           </Box>
         ) : (
@@ -134,13 +139,59 @@ export function HostBar({ macGlass = false, desk, cur, addr, sysInfo, sample, da
             </Tool>}
             {onDesk && <Tool tip="全屏" onClick={() => desk.setDeskFs(a)}><FullscreenRounded sx={{ fontSize: '22px !important' }} /></Tool>}
             {live && <Tool tip={cur.temp_share || desk.deskSessions[a]?.tempShare ? '断开连接' : '关闭远控'} danger disabled={closing} onClick={() => desk.closeDesktop(a, false)}><PowerSettingsNewRounded /></Tool>}
-            <Tool tip="更多" onClick={(el) => { const r = el.getBoundingClientRect(); onMore(r.left - 60, r.bottom + 8) }}><MoreHorizRounded /></Tool>
+            <Tool tip="更多" open={!!moreEl} onClick={(el) => setMoreEl(el)}><MoreHorizRounded /></Tool>
           </Box>
         ), slots.tools)}
       <Bubble anchor={pop?.k === 'train' ? pop.el : null} onClose={() => setPop(null)} width={290} label="训练">
         <TrainingPop alias={a} sample={sample} onCurve={(r) => showCurves(r.curve)} onLog={(r) => { setPop(null); offDesk(); emitLocal('ide:log', { alias: a, path: r.log, name: r.name }) }} />
       </Bubble>
       <Bubble anchor={pop?.k === 'status' ? pop.el : null} onClose={() => setPop(null)} width={270} label="服务器状态"><StatusPop alias={a} info={sysInfo?.alias === a || (sysInfo && !sysInfo.ok) ? sysInfo : null} /></Bubble>
+      <Menu
+        open={!!moreEl}
+        anchorEl={moreEl}
+        onClose={() => setMoreEl(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+        slots={{ transition: PopOut as any }}
+        PaperProps={{
+          className: 'mj-drop mj-mid',
+          sx: {
+            mt: 0.75,
+            borderRadius: 2.5,
+            minWidth: 148,
+            py: 0.5,
+            boxShadow: dark ? '0 10px 30px rgba(0,0,0,0.45)' : '0 8px 26px rgba(15,23,42,0.14)',
+            '& .MuiMenuItem-root': { fontSize: 13.5, py: 0.85, px: 1.6, mx: 0.5, borderRadius: 1.5 },
+            '& .MuiListItemIcon-root': { minWidth: 28, color: 'primary.main' },
+          },
+        }}
+      >
+        <MenuItem onClick={() => { setMoreEl(null); setSoonOpen(true) }}>
+          <ListItemIcon><AutoAwesomeOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText>敬请期待</ListItemText>
+        </MenuItem>
+      </Menu>
+      <AskDialog
+        open={soonOpen}
+        onClose={() => setSoonOpen(false)}
+        width={380}
+        center
+        top={
+          <Box sx={({ palette }) => ({ width: 56, height: 56, borderRadius: '50%', mx: 'auto', mb: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(palette.primary.main, 0.12) })}>
+            <AutoAwesomeOutlined sx={{ fontSize: 27 }} />
+          </Box>
+        }
+        title="都说了敬请期待，你还真点开啦哈哈！"
+        ok="继续炼丹"
+        onOk={() => setSoonOpen(false)}
+      >
+        <Typography variant="body2" sx={{ lineHeight: 1.85, color: 'text.secondary', textAlign: 'left' }}>
+          好吧，既然你都点进来了，那就悄悄剧透一下：这里专门留给之后更多顺手的主机实验小工具。
+        </Typography>
+        <Typography variant="body2" sx={{ mt: 1, lineHeight: 1.85, color: 'text.secondary', textAlign: 'left' }}>
+          这个项目我们会一直认真做下去，初衷很简单——给深度学习研究者和开发者，打造更省心、更好用的实验工具。祝你的显卡永不 OOM，Loss 一路丝滑下降！
+        </Typography>
+      </AskDialog>
     </>
   )
 }

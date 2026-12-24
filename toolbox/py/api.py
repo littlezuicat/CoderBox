@@ -2528,6 +2528,10 @@ class Api:
     def ssh_cp(self, alias, parent, names, dest):
         return sshhosts.fs_copy(alias, parent, names, dest)
 
+    def ssh_symlink(self, alias, paths, dest):
+        """在 dest 目录里为 paths 创建符号链接（同名自动加序号）。"""
+        return sshhosts.fs_symlink(alias, paths, dest)
+
     def ssh_mv_paths(self, alias, pairs):
         return sshhosts.fs_move_paths(alias, pairs)
 
@@ -2742,7 +2746,8 @@ class Api:
                 flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
                 before = winopen.vscode_windows() if sys.platform == "win32" else {}
                 # 用干净的环境启动：工具箱进程的 TEMP 有时是 C:\Windows\TEMP（普通用户读不了，Remote-SSH 的连接脚本就报“拒绝访问”），PATH 里还有 PyInstaller 的 _MEI 目录
-                subprocess.Popen(["cmd", "/c", code, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, env=winopen.clean_env())
+                cmd = ["cmd", "/c", code, *args] if sys.platform == "win32" else [code, *args]
+                subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, env=winopen.clean_env())
                 if sys.platform == "win32":
                     self._thread(winopen.focus_vscode, alias, before)       # 打开后自动把 VS Code 窗口切到前台
             except OSError as e:

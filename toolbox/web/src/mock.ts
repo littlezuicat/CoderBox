@@ -500,6 +500,10 @@ export const mock: any = {
     names.forEach((x) => { const a = vfsNorm(parent + '/' + x), b = vfsNorm(dest + '/' + x); for (const [k, v] of [...VFS.entries()]) if (k === a || k.startsWith(a + '/')) VFS.set(b + k.slice(a.length), { ...v }) })
     return { ok: true, count: names.length, created: names.map((x) => dest + '/' + x) }
   },
+  ssh_symlink: (_a: string, paths: string[], dest: string) => {
+    const created = paths.map((p) => { const n = p.split('/').pop()!; const dst = vfsNorm(dest + '/' + n); VFS.set(dst, { ...(VFS.get(p) || { dir: false, size: 0, mtime: Math.floor(Date.now() / 1000) }) }); return dst })
+    return { ok: true, count: created.length, created }
+  },
   ssh_drag: async () => ({ ok: true }),
   ssh_clip_copy: async (_alias: string, items?: any[]) => ({ ok: true, count: items?.length || 0 }),
   ssh_upload: async (alias: string, paths: string[] = [], dir = '') => { const names = paths.map((p) => p.split(/[\\/]/).pop()!); ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'up', sent: k * 4e6, total: 32e6, speed: 16e6, file: names[0] || 'demo.mp4' }) } if (dir) names.forEach((n) => VFS.set(vfsNorm(dir + '/' + n), { dir: false, size: 32e6, mtime: Math.floor(Date.now() / 1000) })); emitLocal('ssh:done', { ok: true, kind: 'up', alias, count: names.length || 1, secs: 2 }) })(); return { ok: true } },

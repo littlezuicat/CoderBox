@@ -446,7 +446,7 @@ def fs_copy(alias, src_dir, names, dest):
             if _bad_name(n):
                 raise ValueError("名字不合法：%s" % n)
             src = posixpath.join(src_dir, n)
-            if d.startswith(src.rstrip("/") + "/"):
+            if d == src.rstrip("/") or d.startswith(src.rstrip("/") + "/"):
                 raise ValueError("不能把文件夹复制到它自己里面。")
             dst = _unique_remote(sftp, posixpath.join(d, n))
             ok = False
@@ -464,6 +464,41 @@ def fs_copy(alias, src_dir, names, dest):
                 _cp_sftp(sftp, src, dst)
             created.append(dst)
         return {"count": len(names), "created": created}        # created：新生成的副本路径，撤销就是删掉它们
+    return _fs_op(alias, go)
+
+
+def fs_symlink(alias, paths, dest):
+    """在 dest 目录里为 paths 创建符号链接（同名自动加序号，不覆盖）。返回 created（新生成的链接路径，撤销即删除）。"""
+    dest = posixpath.normpath(dest)
+    ps = _tops(paths)
+    if any(_bad_name(posixpath.basename(p)) or not p.startswith("/") for p in ps) or not dest.startswith("/"):
+        return {"ok": False, "error": "路径不对。"}
+
+    def go(sftp, c):
+        d = sftp.normalize(dest)
+        is_win = detect_os(c) == "Windows"
+        created = []
+        for src in ps:
+            name = posixpath.basename(src)
+            dst = _unique_remote(sftp, posixpath.join(d, name))
+            if is_win:
+                wsrc = re.sub(r"^/([A-Za-z]:)", r"\1", src).replace("/", "\\")
+                wdst = re.sub(r"^/([A-Za-z]:)", r"\1", dst).replace("/", "\\")
+                q = lambda s: "'" + s.replace("'", "''") + "'"       # noqa: E731
+                ps_cmd = "New-Item -ItemType SymbolicLink -Path %s -Target %s -Force | Out-Null" % (q(wdst), q(wsrc))
+                enc = base64.b64encode(("$ErrorActionPreference='Stop'; " + ps_cmd).encode("utf-16-le")).decode()
+                code, _, err = _run(c, "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + enc, 30)
+                if code != 0:
+                    raise ValueError("创建链接失败（Windows 需开启开发者模式或管理员权限）：%s" % ((err or "").strip()[:120] or code))
+            else:
+                code, _, err = _run(c, "ln -s -- %s %s" % (shlex.quote(src), shlex.quote(dst)), 30)
+                if code != 0:
+                    try:
+                        sftp.symlink(src, dst)
+                    except Exception:                                # noqa: BLE001
+                        raise ValueError("创建链接失败：%s" % ((err or "").strip()[:120] or code))
+            created.append(dst)
+        return {"count": len(created), "created": created}
     return _fs_op(alias, go)
 
 

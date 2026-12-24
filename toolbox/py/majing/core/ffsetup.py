@@ -14,7 +14,7 @@ import requests
 
 from .. import APP_VERSION
 
-MAC_RELEASE = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/"
+MAC_BASE = "https://www.zuicat.cn/toolbox/ffmpeg-mac-6.1.1/"          # github.com/eugeneware/ffmpeg-static 的 b6.1.1，原样放在我们服务器上（国内的 Mac 从 GitHub 下不动）
 MAC_BUILDS = {
     "arm64": ("arm64", (19246198, "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa"),
               (19207077, "d986a8ec7b030899fe66a8a288ed809a3543338705a3ce178cfb85869c5d80be")),
@@ -106,7 +106,7 @@ def _download_mac(progress, cancelled):
             archive = os.path.join(temp, asset)
             sha = hashlib.sha256()
             count = 0
-            with requests.get(MAC_RELEASE + asset, stream=True, timeout=30) as response:
+            with requests.get(MAC_BASE + asset, stream=True, timeout=30) as response:
                 response.raise_for_status()
                 with open(archive, "wb") as output:
                     for block in response.iter_content(1 << 16):

@@ -124,80 +124,39 @@ def plan(info, current=APP_VERSION):
 
 
 DOWNLOAD_PAGE = "https://www.zuicat.cn/download/"
-REPO = "littlezuicat/CoderBox"
-RELEASES = "https://github.com/" + REPO + "/releases"          # 只有 Linux 的安装包还在 GitHub 上下
 
 
-def mac_release(current="0", arch=None):
-    """官网上有没有这个架构更新的 DMG。清单和安装包都在我们自己的服务器上（tools/mac_manifest.py 一起放上去），
-    不走 GitHub：国内的 Mac 经常一个字节都下不来（2026-12-24 用户定的）。"""
-    arch = arch or platform.machine()
-    if arch not in ("arm64", "x86_64"):
-        raise ValueError("未识别的 macOS 架构")
-    response = requests.get(BASE_URL + "macos.json", timeout=12, headers={"Cache-Control": "no-cache"})
+def _package(manifest, key, name, current):
+    """官网上有没有更新的安装包。清单和安装包都在我们自己的服务器上（tools/site_packages.py 一起放上去），
+    不走 GitHub：国内经常一个字节都下不来（2026-12-24 用户定的）。"""
+    response = requests.get(BASE_URL + manifest, timeout=12, headers={"Cache-Control": "no-cache"})
     response.raise_for_status()
     try:
-        manifest = response.json()
-        version = manifest["version"]
-        asset = manifest["assets"][arch]
+        info = response.json()
+        version = info["version"]
+        asset = info["assets"][key]
         digest = asset["sha256"]
         size = int(asset["size"])
     except (KeyError, TypeError) as exc:
-        raise ValueError("macOS 发布清单无效") from exc
+        raise ValueError("发布清单无效：" + manifest) from exc
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not SHA_RE.fullmatch(digest) or size < 10_000_000:
-        raise ValueError("macOS 发布清单无效")
+        raise ValueError("发布清单无效：" + manifest)
     if parse_version(version) <= parse_version(current):
         return None
-    return {"version": version, "size": size, "sha256": digest,
-            "url": "%sCoderBox-%s-macos-%s.dmg" % (BASE_URL, version, arch), "release_url": DOWNLOAD_PAGE}
+    return {"version": version, "size": size, "sha256": digest, "url": BASE_URL + name % version, "release_url": DOWNLOAD_PAGE}
 
 
-def linux_release(current="0", arch=None, require_digest=False):
-    """Find the newest published Linux package (.deb / .AppImage) for the current architecture."""
-    m = (arch or platform.machine() or "").lower()
-    if m in ("x86_64", "amd64"):
-        arch = "x86_64"
-    elif m in ("aarch64", "arm64"):
-        arch = "arm64"
-    else:
-        raise ValueError("未识别的 Linux 架构: %s" % m)
-    response = requests.get(
-        "https://api.github.com/repos/" + REPO + "/releases",
-        params={"per_page": 30},
-        timeout=12,
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "CoderBox-Updater"},
-    )
-    response.raise_for_status()
-    candidates = []
-    for release in response.json():
-        tag = release.get("tag_name", "")
-        match = re.fullmatch(r"v(\d+\.\d+\.\d+)(?:-linux)?", tag)
-        if release.get("draft") or not match:
-            continue
-        version = match.group(1)
-        if parse_version(version) <= parse_version(current):
-            continue
-        want_names = (
-            "CoderBox-%s-linux-%s.deb" % (version, arch),
-            "CoderBox-%s-linux-%s.AppImage" % (version, arch),
-        )
-        assets = {a.get("name"): a for a in release.get("assets", []) if a.get("state") == "uploaded"}
-        for name in want_names:
-            asset = assets.get(name)
-            if not asset:
-                continue
-            digest = str(asset.get("digest") or "").removeprefix("sha256:")
-            if require_digest and not SHA_RE.fullmatch(digest):
-                continue
-            candidates.append({
-                "version": version,
-                "size": int(asset["size"]),
-                "sha256": digest,
-                "url": RELEASES + "/download/" + tag + "/" + name,
-                "release_url": RELEASES + "/tag/" + tag,
-            })
-            break
-    return max(candidates, key=lambda item: parse_version(item["version"]), default=None)
+def mac_release(current="0", arch=None):
+    arch = arch or platform.machine()
+    if arch not in ("arm64", "x86_64"):
+        raise ValueError("未识别的 macOS 架构")
+    return _package("macos.json", arch, "CoderBox-%s-macos-" + arch + ".dmg", current)
+
+
+def linux_release(current="0"):
+    if (platform.machine() or "").lower() not in ("x86_64", "amd64"):
+        return None                                          # 只出 x86_64 的包
+    return _package("linux.json", "deb", "CoderBox-%s-linux-x86_64.deb", current)
 
 
 def _replace(src, dst, wait=8.0):

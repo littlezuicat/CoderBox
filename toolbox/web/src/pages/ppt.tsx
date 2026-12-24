@@ -6,6 +6,7 @@ import { BasePage } from '../components/base-page'
 import { Segment, StateChip } from '../components/common'
 import { BarSwitch, FileFlow } from '../components/flow'
 import { human, useEvent, useSetting } from '../hooks'
+import { OS } from '../ide/os-words'
 
 const RES = ['1080P', '2K', '4K', '6K']
 const WIDTH = [1920, 2560, 3840, 5760]
@@ -81,7 +82,7 @@ export default function PptPage({ onBusyChange }: { onBusyChange?: (busy: boolea
   const text = busy ? stopping ? '正在停止…' : (cur ? `正在转换 ${Math.min(batch.done + 1, batch.n)} / ${batch.n}` : '准备中…') : status
 
   return (
-    <BasePage contentStyle={{ height: '100%' }} title="PPT 定图" info="把每页变成高清图片装回 PPT，换电脑也不会乱版。" header={engine === undefined || engine ? null : <Chip color="warning" variant="outlined" label="没找到能打开 PPT 的软件" sx={{ fontWeight: 700 }} />}>
+    <BasePage contentStyle={{ height: '100%' }} title="PPT 定图" info="把每页变成高清图片装回 PPT，换电脑也不会乱版。" header={engine === undefined || engine ? null : <Chip color="warning" variant="outlined" label={OS === 'win' ? '没找到 PowerPoint 或 WPS' : '没找到 LibreOffice'} sx={{ fontWeight: 700 }} />}>
       <FileFlow title="拖入或点击选择 PPT" startLabel="开始转换" busy={busy} text={text} percent={percent} pending={todo.length}
         files={items.map((x) => ({ key: x.path, chip: 'PPT', color: 'warning', name: x.out ? base(x.out) : x.name, meta: x.meta || x.info, state: x.state === 'idle' ? undefined : chipOf(x.state, x.progress), progress: x.state === 'run' ? x.progress : null, done: x.state === 'done', out: x.out }))}
         onPick={async () => { const f = await api.pick_files('ppt'); if (f?.length) add(f) }} onClear={() => { setItems([]); setStatus('') }} onRemove={(i) => { setItems((a) => a.filter((_, k) => k !== i)); setStatus('') }}

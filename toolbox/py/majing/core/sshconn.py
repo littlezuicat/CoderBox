@@ -11,7 +11,7 @@ import threading
 import time
 
 import paramiko
-from majing.core import lanpath, linkwatch, sharelink
+from majing.core import lanpath, linkwatch, sharelan, sharelink
 from majing.core.sshconf import (
     _LOCK, _at, _key_candidates, _known_hosts, _load_pw, _norm_addrs, _put_status, is_internal, key_path, list_hosts,
     ssh_dir)
@@ -111,9 +111,9 @@ def _tag(c, a, via, prio):
         return
     try:
         c.tb_ip = c.get_transport().getpeername()[0]
-        c.tb_internal = is_internal(c.tb_ip) is True
+        c.tb_internal = bool(getattr(c, "tb_lan", False)) or (is_internal(c.tb_ip) is True)
     except Exception:
-        c.tb_ip, c.tb_internal = a["host"], bool(is_internal(a["host"]))
+        c.tb_ip, c.tb_internal = a["host"], bool(getattr(c, "tb_lan", False) or is_internal(a["host"]))
 
 
 def ordered_addrs(p):
@@ -331,8 +331,84 @@ _DIAL_WHY = {
 }
 
 
+def _handshake_share(c, sock, code, key, pinned, ask, password, timeout, via_lan=False):
+    """在已建好的通道（局域网直连 TCP 或公网中转 Channel）上跑同一套端到端加密 SSH 握手与身份核对。"""
+    c._transport = t = paramiko.Transport(sock)
+    t.banner_timeout = t.auth_timeout = max(timeout, 12)
+    t.start_client(timeout=max(timeout, 12))
+    sk = t.get_remote_server_key()
+    from majing.core import sharetunnel
+    if sharetunnel.device_id(sk) != code or (pinned is not None and pinned != sk):
+        raise AuthError("对方电脑的身份和设备 ID 对不上，已停止连接，可能有人在中间冒充。")
+    join = None
+    if not ask:
+        t.auth_publickey(code, key)
+        via = "key"
+    else:
+        from majing.core import myname
+        join = sharelink.ClientJoin(t, key, myname.get(), password, pinned is not None)
+        t.auth_timeout = 75
+        t.auth_interactive(sharelink.USER, join)
+        if not join.verified:
+            raise AuthError("对方电脑没有完成身份核对，已停止连接。")
+        via = "share"
+    if pinned is None:
+        _pin(code, sk)
+    linkwatch.watch(t, "共享设备 %s%s" % (code, "（局域网直连）" if via_lan else ""))
+    return c, via, join
+
+
+def _raise_share_err(e, join, host, port, ask, password, cancel_ev):
+    if cancel_ev is not None and cancel_ev.is_set():
+        raise ConnectionError("已取消连接")
+    if join is not None and join.error:
+        raise AuthError(join.error)
+    if isinstance(e, ConnectionError) and type(e).__module__ == __name__ or type(e) is ConnectionError:
+        raise e
+    if isinstance(e, paramiko.AuthenticationException):
+        if password:
+            raise AuthError("密码不对或已经用过（一个密码只能用一次），或者对方没在共享。")
+        raise AuthError("对方没有点「开始共享」、没有允许，或等待超时。" if ask else "对方没在共享，或这次的一小时已经用完。")
+    raise ConnectionError(_explain(e, host, port))
+
+
+def _try_share_lan(code, key, pinned, ask, password, timeout, cancel_ev, socks, cands):
+    """按候选局域网地址直连目标共享设备。TCP 连通并完成/拒绝鉴权就结束；仅当 TCP 建连失败时返回 None 让外层回退公网中转。"""
+    for lip, lport in cands:
+        if cancel_ev is not None and cancel_ev.is_set():
+            raise ConnectionError("已取消连接")
+        try:
+            sock = socket.create_connection((lip, lport), timeout=min(timeout, 1.5))
+        except OSError as e:
+            log.info("局域网直连共享设备 %s（%s:%d）TCP 未通：%s", code, lip, lport, e)
+            continue
+        if socks is not None:
+            socks.append(sock)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        c, join = _ShareClient(), None
+        try:
+            c, via, join = _handshake_share(c, sock, code, key, pinned, ask, password, timeout, via_lan=True)
+            c.tb_lan = True
+            sharelan.remember(code, lip, lport)
+            log.info("局域网直连共享设备 %s 成功（%s:%d，%s）", code, lip, lport, via)
+            return c, via
+        except Exception as e:                               # noqa: BLE001
+            c.close()
+            try:
+                sock.close()
+            except OSError:
+                pass
+            if (cancel_ev is not None and cancel_ev.is_set()) or (join is not None and join.error) or isinstance(e, (AuthError, paramiko.AuthenticationException)):
+                _raise_share_err(e, join, lip, lport, ask, password, cancel_ev)
+            log.info("局域网直连共享设备 %s（%s:%d）握手失败，继续尝试其他路径：%s", code, lip, lport, e)
+    return None
+
+
 def _connect_share(p, timeout):
-    """连共享设备：先到中转，再经它和对方电脑直接协商一条 SSH（端到端加密，见 sharelink.py）。
+    """连共享设备：同一局域网下优先直接发现并直连（彻底不依赖 DNS 与外网）；否则经公网中转与对方协商同一套端到端加密 SSH（sharelink.py）。
     平时（没有 allow_ask）只用公钥登录，而且对方的主机公钥必须是第一次连上时记下的那把。返回 (client, via)。"""
     host, port, code = p["host"], int(p.get("port") or 22), (p.get("user") or "").strip()
     ask, password = bool(p.get("allow_ask")), (p.get("unattended_pw") or "").strip()
@@ -341,6 +417,25 @@ def _connect_share(p, timeout):
     if pinned is None and not ask:
         raise AuthError("还没有连过这台电脑，请用设备 ID 重新连接一次。")
     key = _load_key(key_path())
+
+    # 1) 优先局域网直连发现：完全摆脱外网与 DNS，同路由器下直接连目标的本地监听端口
+    tried_fresh_lan = False
+    if sharelan.ENABLED:
+        hit = sharelan.cached(code)
+        if hit is not None:
+            got = _try_share_lan(code, key, pinned, ask, password, timeout, cancel_ev, socks, [hit])
+            if got is not None:
+                return got
+            sharelan.forget(code)
+        if ask or not sharelan.is_recent_miss(code):
+            tried_fresh_lan = True
+            cands = sharelan.discover(code, timeout=0.45)
+            if cands:
+                got = _try_share_lan(code, key, pinned, ask, password, timeout, cancel_ev, socks, cands)
+                if got is not None:
+                    return got
+
+    # 2) 不在同一局域网（或局域网直连不可达）：走公网中转
     c, join = _ShareClient(), None
     try:
         try:
@@ -357,41 +452,20 @@ def _connect_share(p, timeout):
             raise AuthError(_DIAL_WHY.get(e.code, "中转没有接通（%s）。" % e.code))
         except paramiko.AuthenticationException:
             raise ConnectionError("中转拒绝了连接，请更新工具箱后再试。")
-        c._transport = t = paramiko.Transport(chan)
-        t.banner_timeout = t.auth_timeout = max(timeout, 12)
-        t.start_client(timeout=max(timeout, 12))
-        sk = t.get_remote_server_key()
-        from majing.core import sharetunnel
-        if sharetunnel.device_id(sk) != code or (pinned is not None and pinned != sk):
-            raise AuthError("对方电脑的身份和设备 ID 对不上，已停止连接，可能有人在中间冒充。")
-        if not ask:
-            t.auth_publickey(code, key)
-            via = "key"
-        else:
-            from majing.core import myname
-            join = sharelink.ClientJoin(t, key, myname.get(), password, pinned is not None)
-            t.auth_timeout = 75
-            t.auth_interactive(sharelink.USER, join)
-            if not join.verified:
-                raise AuthError("对方电脑没有完成身份核对，已停止连接。")
-            via = "share"
-        if pinned is None:
-            _pin(code, sk)
-        linkwatch.watch(t, "共享设备 %s" % code)
+        c, via, join = _handshake_share(c, chan, code, key, pinned, ask, password, timeout, via_lan=False)
+        if sharelan.ENABLED and tried_fresh_lan:
+            sharelan.mark_miss(code)                         # 已确认走公网可达且刚才局域网没找到：短时间内不再重复广播等待
         return c, via
     except Exception as e:                                   # noqa: BLE001
         c.close()
-        if cancel_ev is not None and cancel_ev.is_set():
-            raise ConnectionError("已取消连接")
-        if join is not None and join.error:
-            raise AuthError(join.error)
-        if isinstance(e, ConnectionError) and type(e).__module__ == __name__ or type(e) is ConnectionError:
-            raise
-        if isinstance(e, paramiko.AuthenticationException):
-            if password:
-                raise AuthError("密码不对或已经用过（一个密码只能用一次），或者对方没在共享。")
-            raise AuthError("对方没有点「开始共享」、没有允许，或等待超时。" if ask else "对方没在共享，或这次的一小时已经用完。")
-        raise ConnectionError(_explain(e, host, port))
+        # 如果因为刚才跳过了局域网探测而公网又连不上（比如对方断网/DNS坏了、或刚切回同一路由器），立刻补探一次局域网
+        if sharelan.ENABLED and not tried_fresh_lan and not (cancel_ev is not None and cancel_ev.is_set()):
+            cands = sharelan.discover(code, timeout=0.6)
+            if cands:
+                got = _try_share_lan(code, key, pinned, ask, password, timeout, cancel_ev, socks, cands)
+                if got is not None:
+                    return got
+        _raise_share_err(e, join, host, port, ask, password, cancel_ev)
 
 
 def find_share_host(code):

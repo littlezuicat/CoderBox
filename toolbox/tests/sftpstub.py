@@ -114,6 +114,15 @@ def _iface(r, srv):
             h.readfile = h.writefile = fo
             return h
 
+        def mkdir(self, p, attr):
+            try:
+                os.mkdir(r.real(p))
+                return paramiko.SFTP_OK
+            except FileExistsError:                               # OpenSSH 也只回一句 Failure
+                return paramiko.SFTP_FAILURE
+            except OSError as e:
+                return err(e)
+
         def remove(self, p):
             try:
                 os.remove(r.real(p))

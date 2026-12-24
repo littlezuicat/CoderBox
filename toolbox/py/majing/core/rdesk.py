@@ -656,6 +656,15 @@ def open_mac_privacy(kind="screen"):
                 cg.CGRequestScreenCaptureAccess()
             except Exception:
                 pass
+        else:
+            try:                                             # 不申请一次，工具箱不会出现在「辅助功能」的列表里，用户找不到它
+                opts = __import__("Foundation").NSDictionary.dictionaryWithObject_forKey_(True, "AXTrustedCheckOptionPrompt")
+                ax = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+                ax.AXIsProcessTrustedWithOptions.argtypes = [ctypes.c_void_p]
+                ax.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
+                ax.AXIsProcessTrustedWithOptions(__import__("objc").pyobjc_id(opts))
+            except Exception as e:                           # noqa: BLE001
+                log.warning("申请辅助功能权限失败：%s", e)
         subprocess.Popen(["open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"ok": True}
     except Exception as e:

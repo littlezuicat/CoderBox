@@ -139,10 +139,14 @@ export interface Api {
   share_connect_cancel(code?: string): Promise<any>
   share_device_id(): Promise<any>
   share_info(): Promise<any>
-  /** 「开始共享」：生成临时密码，一小时内别人可以连进来，到点全部断开。 */
+  /** 把已经连上的人留成长期成员：随时能连，直到被移除。 */
+  share_member_add(uid: any): Promise<any>
+  /** 加成员前要让用户知道的：这台电脑登没登录账号、存着几台主机的密码（成员能开终端，都看得到）。 */
+  share_member_risk(): Promise<any>
+  /** 「开始共享」：别人可以连进来，直到点「结束共享」；每个人连上后各用一小时，密码用掉一次就换。 */
   share_open(): Promise<any>
   share_respond(req_id: any, allow: any): Promise<any>
-  /** 断开某个用户的全部连接并取消授权，下次他再连要重新点允许。 */
+  /** 断开某个用户的全部连接并取消授权（成员也从名单里去掉），下次他再连要重新点允许。 */
   share_revoke(uid: any): Promise<any>
   /** 压缩包里有哪些文件：items 每项是 [名字, 大小, 是不是文件夹]。 */
   ssh_arc_list(alias: any, path: any): Promise<any>

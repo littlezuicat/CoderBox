@@ -99,7 +99,7 @@ export function FirstHost({ onPick }: { onPick: (w: 'ssh' | 'device') => void })
 let addrSeq = 0
 const newAddr = (host: string, port: string) => ({ id: `a${++addrSeq}`, host, port })
 
-export function HostDialog({ open, host, startWay = 'device', hosts, onClose, onSaved, onDevice }: { open: boolean; host: Host | null; startWay?: 'ssh' | 'device'; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
+export function HostDialog({ open, host, startWay = 'device', startCode = '', hosts, onClose, onSaved, onDevice }: { open: boolean; host: Host | null; startWay?: 'ssh' | 'device'; startCode?: string; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
   const edit = !!host
   const [f, setF] = useState({ alias: '', user: '', password: '', identity: '' })
   const [jump, setJump] = useState('')                       // 跳板主机的别名（空 = 直连）
@@ -132,6 +132,7 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
   useEffect(() => {
     if (!open) return
     setWay(startWay)
+    if (startCode) dev.fill(startCode)
     setCmd(''); setCmdHint(''); setNeedLogin(false); setLoginBusy(false); setShareStep('')
     setJump(host?.jump || '')
     setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
@@ -255,7 +256,7 @@ export function HostDialog({ open, host, startWay = 'device', hosts, onClose, on
   )
 
   return (
-    <HostDialogLayout open={open} paperRef={paperRef} onClose={() => { if (!busy && !dev.busy) onClose() }} closeDisabled={!!busy || dev.busy} heading={edit ? '编辑主机' : '添加主机'}
+    <HostDialogLayout open={open} paperRef={paperRef} onClose={() => { if (!busy && !dev.busy) onClose() }} closeDisabled={!!busy || dev.busy} heading={edit ? '编辑主机' : startCode ? '重新连接' : '添加主机'}
       headingAction={<Fade in={!byId && !shareCode} timeout={180}>{advSwitch}</Fade>}
       actions={byId ? <>
         <Button variant="contained" onClick={dev.connect} disabled={!dev.canConnect}>连接</Button>

@@ -1,4 +1,4 @@
-// 头像菜单「让别人连这台电脑」的对话框：让别人连这台电脑。先是一个小确认窗，点「开始共享」后变形展开成面板，这时才有临时密码，一小时后密码作废、别人全部断开。去连别人在「添加主机」里（connect-device.tsx）
+// 头像菜单「让别人连这台电脑」的对话框：让别人连这台电脑。先是一个小确认窗，点「开始共享」后变形展开成面板，这时才有密码，开到点「结束共享」为止。每个人连上后各用一小时（倒计时在对方那边看），密码用掉一次就换；加成「成员」的人不限时，随时能连。去连别人在「添加主机」里（connect-device.tsx）
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
@@ -8,42 +8,78 @@ import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import { alpha, Alert, Avatar, Badge, Box, Button, Dialog, IconButton, Tooltip, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../bridge'
-import { DialogClose, rounded } from '../../components/common'
+import { AskDialog, DialogClose, rounded } from '../../components/common'
 import { useMorph } from '../../components/morph'
 import { Reveal } from '../../components/reveal'
 import { notify } from '../../components/notice'
 import { groupSessions } from '../../components/share-people'
 
-// 正连着的和已经允许过的人；「断开」= 断掉他所有连接并取消授权，再连要重新点允许或用新密码
-function ShareUsers({ st }: { st: any }) {
+// 能连这台电脑的人：长期成员在前（没在共享时也列着），后面是这次临时连上的
+type Row = { key: string; uid: string; label: string; avatar: string; on: boolean; member: boolean; desk: boolean }
+function ShareUsers({ st, sharing }: { st: any; sharing: boolean }) {
   const [busy, setBusy] = useState('')
+  const [ask, setAsk] = useState<{ r: Row; kind: 'add' | 'drop'; risk?: { logged_in: boolean; passwords: number } } | null>(null)
+  const [asking, setAsking] = useState(false)               // 和 ask 分开：收起的那一下还画着原来的字和按钮
   const live = groupSessions(st.sessions || [])
-  const rows = [
-    ...live.map((g) => ({ key: g.key, uid: g.uid, label: g.label, avatar: g.avatar, on: true })),
-    ...(st.approved || []).filter((u: any) => !live.some((g) => g.uid && g.uid === u.uid)).map((u: any) => ({ key: `a:${u.uid}`, uid: u.uid, label: u.name || u.username || '码境用户', avatar: u.avatar, on: false })),
+  const desk = (uid: string) => !!uid && (st.desk_uids || []).includes(uid)
+  const known = new Map<string, any>((st.approved || []).map((u: any) => [u.uid, u]))
+  const rows: Row[] = [
+    ...live.map((g) => ({ key: g.key, uid: g.uid, label: known.get(g.uid)?.name || g.label, avatar: g.avatar, on: true, member: !!known.get(g.uid)?.member, desk: desk(g.uid) })),
+    ...(st.approved || []).filter((u: any) => !live.some((g) => g.uid && g.uid === u.uid)).map((u: any) => ({ key: `a:${u.uid}`, uid: u.uid, label: u.name || u.username || '码境用户', avatar: u.avatar, on: false, member: !!u.member, desk: desk(u.uid) })),
   ]
-  if (!rows.length) return null
-  const drop = async (r: { key: string; uid: string }) => {
-    setBusy(r.key)
+  const members = rows.filter((r) => r.member).sort((x, y) => x.label.localeCompare(y.label, 'zh')), guests = sharing ? rows.filter((r) => !r.member) : []
+  const run = async (r: Row, call: () => Promise<any>, fail: string) => {
+    setBusy(r.uid)
     try {
-      const x = await api.share_revoke(r.uid)
-      if (!x?.ok) notify(x?.error || '没能断开')
+      const x = await call()
+      if (!x?.ok) notify(x?.error || fail)
     } finally { setBusy('') }
   }
-  return (
-    <Box sx={{ mt: 2 }}>
-      {rows.map((r) => (
-        <Box key={r.key} sx={{ display: 'flex', alignItems: 'center', gap: 1.2, py: 0.6 }}>
-          <Badge variant="dot" color="success" overlap="circular" invisible={!r.on} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}>
-            <Avatar src={r.avatar || undefined} sx={{ width: 30, height: 30, fontSize: 14, fontWeight: 700, bgcolor: 'primary.main' }}>{r.label[0]?.toUpperCase()}</Avatar>
-          </Badge>
-          <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600, minWidth: 0 }}>{r.label}</Typography>
-          <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>{r.on ? '正连着' : '已允许'}</Typography>
-          <Box sx={{ flex: 1 }} />
-          {r.uid && <Button size="small" color={r.on ? 'error' : 'inherit'} disabled={busy === r.key} onClick={() => drop(r)} sx={{ ...rounded, py: 0.2, textTransform: 'none', flexShrink: 0 }}>{r.on ? '断开' : '取消允许'}</Button>}
-        </Box>
-      ))}
+  const askAdd = async (r: Row) => {
+    setBusy(r.uid)
+    try { setAsk({ r, kind: 'add', risk: await api.share_member_risk() }); setAsking(true) } catch { notify('没能加为成员') } finally { setBusy('') }
+  }
+  const go = () => {
+    if (!ask) return
+    const { r, kind } = ask
+    setAsking(false)
+    void run(r, () => (kind === 'add' ? api.share_member_add(r.uid) : api.share_revoke(r.uid)), kind === 'add' ? '没能加为成员' : '没能移除')
+  }
+  const btn = { ...rounded, py: 0.2, minWidth: 0, textTransform: 'none', flexShrink: 0 } as const
+  const line = (r: Row) => (
+    <Box key={r.key} sx={{ display: 'flex', alignItems: 'center', gap: 1.2, py: 0.6 }}>
+      <Badge variant="dot" color="success" overlap="circular" invisible={!r.on} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}>
+        <Avatar src={r.avatar || undefined} sx={{ width: 30, height: 30, fontSize: 14, fontWeight: 700, bgcolor: 'primary.main' }}>{r.label[0]?.toUpperCase()}</Avatar>
+      </Badge>
+      <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600, minWidth: 0 }}>{r.label}</Typography>
+      {(r.on || !r.member) && <Typography variant="caption" color={r.desk ? 'success.main' : 'text.secondary'} sx={{ flexShrink: 0 }}>{r.desk ? '正在用桌面' : r.on ? '正连着' : '已允许'}</Typography>}
+      <Box sx={{ flex: 1 }} />
+      {r.uid && (r.member
+        ? <Button size="small" color="inherit" disabled={busy === r.uid} onClick={() => { setAsk({ r, kind: 'drop' }); setAsking(true) }} sx={btn}>移除</Button>
+        : <>
+          <Button size="small" disabled={busy === r.uid} onClick={() => askAdd(r)} sx={btn}>加为成员</Button>
+          <Button size="small" color={r.on ? 'error' : 'inherit'} disabled={busy === r.uid} onClick={() => run(r, () => api.share_revoke(r.uid), '没能断开')} sx={btn}>{r.on ? '断开' : '取消允许'}</Button>
+        </>)}
     </Box>
+  )
+  const group = (title: string, list: Row[]) => list.length > 0 && (
+    <Box sx={{ mt: 2 }}>
+      <Typography sx={{ fontSize: 12.5, fontWeight: 600, color: 'text.secondary', mb: 0.4 }}>{title}</Typography>
+      <Box sx={{ maxHeight: 220, overflowY: 'auto' }}>{list.map(line)}</Box>
+    </Box>
+  )
+  const risk = ask?.risk
+  const secrets = risk?.passwords ? `${risk.logged_in ? '这台电脑登录着你的账号，还' : '这台电脑'}存着 ${risk.passwords} 台主机的密码，成员都能看到。` : risk?.logged_in ? '这台电脑登录着你的账号，成员能用它连你的其他设备。' : ''
+  return (
+    <>
+      {group('成员', members)}
+      {group('临时连接', guests)}
+      <AskDialog open={asking} onClose={() => setAsking(false)} title={ask?.kind === 'add' ? `把 ${ask.r.label} 加为成员？` : `移除 ${ask?.r.label || ''}？`}
+        text={ask?.kind === 'add' ? '以后对方随时能连这台电脑，看屏幕、开终端、改文件，直到你移除。' : '对方会马上断开，正在跑的命令也会停。'}
+        ok={ask?.kind === 'add' ? '加为成员' : '移除'} okColor={ask?.kind === 'add' ? 'primary' : 'error'} onOk={go}>
+        {ask?.kind === 'add' && secrets && <Alert severity="warning" sx={{ borderRadius: 2, py: 0.3 }}>{secrets}</Alert>}
+      </AskDialog>
+    </>
   )
 }
 
@@ -85,15 +121,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
   const copyTimerRef = useRef<number | null>(null)
   const [macPerms, setMacPerms] = useState<{ supported: boolean; screen: boolean; accessibility: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [now, setNow] = useState(() => Date.now() / 1000)
   const sharing = !!st?.sharing
-  useEffect(() => {
-    if (!open || !sharing) return
-    setNow(Date.now() / 1000)
-    const t = window.setInterval(() => setNow(Date.now() / 1000), 1000)
-    return () => window.clearInterval(t)
-  }, [open, sharing])
-  const left = Math.max(0, Math.round((st?.share_until || 0) - now))
   const toggle = async () => {
     setBusy(true)
     try {
@@ -128,6 +156,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
       <Typography data-morph-in variant="body2" sx={{ mt: 0.5, lineHeight: 1.75, opacity: 0.8 }}>
         对方能看到你的屏幕、操作鼠标键盘，也能打开和修改你的文件。只让信得过的人连。
       </Typography>
+      <ShareUsers st={st} sharing={false} />
       <Button data-morph-in fullWidth variant="contained" disabled={busy || !st.on} onClick={toggle} sx={{ ...rounded, mt: 2.2, py: 0.8, fontWeight: 700 }}>开始共享</Button>
     </Box>
   )
@@ -136,9 +165,6 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
       <Box data-morph-in sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2.4 }}>
         <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'success.main', flexShrink: 0 }} />
         <Typography id="share-title" sx={{ fontSize: 18, fontWeight: 700, flex: 1 }}>正在共享这台电脑</Typography>
-        <Typography variant="body2" color="text.secondary">
-          <Box component="span" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: left < 300 ? 'warning.main' : 'text.primary' }}>{String(Math.floor(left / 60)).padStart(2, '0')}:{String(left % 60).padStart(2, '0')}</Box> 后断开
-        </Typography>
         <DialogClose onClick={onClose} />
       </Box>
 
@@ -147,9 +173,9 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
           {uidCode && <CopyButton done={copiedKey === 'id'} what="码境设备 ID" onClick={() => copyText('id', uidCode)} />}
         </Cell>
         {st.pw_locked ? (
-          <Cell label="临时密码" value="" empty="试错太多，已停用" warn />
+          <Cell label="一次性密码" value="" empty="试错太多，已停用" warn />
         ) : (
-          <Cell label="临时密码" value={tempPw} hidden={!showHostPw} empty="------">
+          <Cell label="一次性密码" value={tempPw} hidden={!showHostPw} empty="------">
             <Tooltip title={showHostPw ? '隐藏密码' : '显示密码'}>
               <IconButton size="small" onClick={() => setShowHostPw((v) => !v)} sx={{ color: 'text.secondary', p: 0.5 }}>
                 {showHostPw ? <VisibilityRounded sx={{ fontSize: 17 }} /> : <VisibilityOffRounded sx={{ fontSize: 17 }} />}
@@ -175,7 +201,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
           </Box>
         </Alert>
       )}
-      <ShareUsers st={st} />
+      <ShareUsers st={st} sharing />
       <Button data-morph-in fullWidth variant="contained" color="error" disabled={busy} onClick={toggle} startIcon={<StopCircleRounded />} sx={{ ...rounded, mt: 2.2, py: 1.1, fontWeight: 700, fontSize: 15 }}>结束共享</Button>
     </Box>
   )

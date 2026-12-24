@@ -66,6 +66,7 @@ export function UserMenu({ macGlass = false, compact, sharing, people, onShare }
           <Badge overlap="circular" color="success" variant={people ? 'standard' : 'dot'} badgeContent={people} invisible={!sharing && !people} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
             sx={{ '& .MuiBadge-badge': { border: '2px solid', borderColor: 'background.default', boxSizing: 'content-box', ...(people ? { minWidth: 13, height: 13, fontSize: 10, p: 0 } : { width: 7, height: 7 }) } }}>{face(28)}</Badge>
           {!compact && <Typography noWrap sx={{ fontSize: 13, fontWeight: 600, minWidth: 0 }}>{name}</Typography>}
+          {!compact && sharing && <Box component="span" sx={{ ml: 'auto', flexShrink: 0, px: 0.9, borderRadius: 5, fontSize: 11.5, fontWeight: 700, lineHeight: '20px', bgcolor: 'success.main', color: '#fff' }}>共享中</Box>}
         </ButtonBase>
       </Tooltip>
       <Bubble anchor={at} onClose={() => setAt(null)} up align="left" width={224} label="账号和设置">

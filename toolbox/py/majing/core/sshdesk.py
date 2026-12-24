@@ -1062,7 +1062,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     return r
                 _prog(100, "远程桌面已启动")
                 share_mode = str(d.get("auth_mode") or "")
-                return {**r, "alias": alias, "kind": "toolbox", **({"share_mode": share_mode, "temp_share": (share_mode == "temp")} if share_mode else {})}
+                return {**r, "alias": alias, "kind": "toolbox", "desk_users": d.get("desk_users") or [], **({"share_mode": share_mode, "temp_share": (share_mode == "temp")} if share_mode else {})}
 
         # 2) Windows OpenSSH 主机（兼容 cmd.exe / PowerShell / Git Bash）：
         #    优先走码境轻量远控组件（MajingRdeskAgent）或已带浮窗的最新完整工具箱；

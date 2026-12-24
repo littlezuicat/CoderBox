@@ -7,7 +7,7 @@ import WidgetWrapper from '~/components/ui/WidgetWrapper.astro';
 
 const metadata = {
   title: '下载',
-  description: '下载码境工具箱 Windows、macOS（自动识别 Apple 芯片与 Intel）与 Linux 版本。免费、开源、免管理员安装。',
+  description: '下载码境工具箱 Windows、macOS（自动识别 Apple 芯片与 Intel）与 Linux 版本。免费、开源。',
 };
 
 const REPO = 'https://github.com/littlezuicat/CoderBox';
@@ -54,7 +54,7 @@ const FALLBACK_LINUX_APPIMAGE_URL = `${REPO}/releases/download/v${FALLBACK_VER}/
         </div>
         <h2 class="text-xl font-bold text-heading">Windows</h2>
         <p class="mt-1 text-sm text-muted">Windows 10 / 11 · 64 位</p>
-        <p class="mt-4 flex-1 text-sm text-muted">全部功能。双击安装，免管理员权限。</p>
+        <p class="mt-4 flex-1 text-sm text-muted">全部功能。双击安装，管理员确认一次即可。</p>
         <a
           id="dl-win"
           href="/toolbox/MajingToolbox.exe"

@@ -675,7 +675,8 @@ def fs_arc_list(alias, path):
                 except zipfile.BadZipFile:
                     raise CantShow("view", "压缩包不完整或已损坏") from None
         if kind == "tar" and detect_os(c) != "Windows":
-            _, out, err = _run_long(c, "sh -c " + _q("export LC_ALL=C.UTF-8; timeout 12 tar -tvf %s --quoting-style=literal 2>/dev/null | head -n %d; echo MJEND" % (_q(path), ARC_ITEMS + 1)), 20, cap=4 << 20)
+            _, out, err = _run_long(c, "sh -c " + _q("export LC_ALL=C.UTF-8; T=$(command -v timeout >/dev/null 2>&1 && echo timeout 12); Q=$(tar --version 2>/dev/null | grep -q GNU && echo --quoting-style=literal); "
+                                                      "$T tar -tvf %s $Q 2>/dev/null | head -n %d; echo MJEND" % (_q(path), ARC_ITEMS + 1)), 20, cap=4 << 20)       # Mac 自带的 tar 不认 --quoting-style
             rows = _tar_rows(out)
             if rows:
                 more = len(rows) > ARC_ITEMS

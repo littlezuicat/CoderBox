@@ -197,6 +197,7 @@ def main():
         def _cli_cleanup():                                  # 静默清理旧版留下的 coderland 命令行文件与 PATH
             from majing.cli import setup as cli_setup
             cli_setup.cleanup_legacy()
+            installer.ensure_uninstaller()                       # 早先装的没有卸载程序，补上
         threading.Thread(target=_cli_cleanup, daemon=True).start()
     api = Api()
     api.mode = mode

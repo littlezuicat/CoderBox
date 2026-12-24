@@ -205,7 +205,7 @@ if __name__ == "__main__":
 
 const mockRev = (t: string) => `${t.length}:${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}`
 // 工具箱账号：登录前是随机名，登录后是演示账号
-S.nick = '快乐的土豆'
+S.nick = 'happypotato27'
 let A: any = { username: 'demo', bio: '', pw: true, links: { phone: '138****0000', coderland: 'demo' } }
 const maskTo = (k: string, t: string) => (k === 'phone' ? `${t.slice(0, 3)}****${t.slice(-4)}` : t.replace(/^(..).*(@.*)$/, '$1****$2'))
 const acctStatus = () => (S.acct ? { bound: true, name: A.username, username: A.username, avatar: '' } : { bound: false, name: S.nick })
@@ -650,7 +650,7 @@ export const mock: any = {
   },
   account_cancel: () => { window.clearTimeout(S.webJob); return true },
   account_detail: async () => { await sleep(250); return acctView() },
-  account_nickname: async (n?: string) => { S.nick = n || ['快乐的土豆', '机灵的水獭', '贪睡的橘猫', '爱笑的汤圆'].filter((x) => x !== S.nick)[Math.floor(Math.random() * 3)]; tellAcct(); return { ok: true } },
+  account_nickname: async (n?: string) => { S.nick = n || ['happypotato27', 'cleverotter58', 'sleepycat316', 'jollypanda42'].filter((x) => x !== S.nick)[Math.floor(Math.random() * 3)]; tellAcct(); return { ok: true } },
   account_set_username: async (n: string) => { A.username = n.trim(); tellAcct(); return acctView() },
   account_set_bio: async (b: string) => { A.bio = b.trim(); return acctView() },
   account_set_password: async (old: string, _p: string) => { if (A.pw && old === 'wrong') return { ok: false, error: '旧密码不对。' }; A.pw = true; return acctView() },

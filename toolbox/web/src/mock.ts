@@ -204,7 +204,7 @@ if __name__ == "__main__":
 })()
 
 const mockRev = (t: string) => `${t.length}:${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}`
-S.nick = 'happypotato27'      // 这台电脑显示给别人看的名字
+S.nick = '快乐土豆'      // 这台电脑显示给别人看的名字
 
 export const mock: any = {
   autostart_get: () => ({ enabled: !!S.autostart, supported: true, exe: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox\\ClaudeToolbox.exe' }),
@@ -626,6 +626,6 @@ export const mock: any = {
   win_splash: () => true,
   win_glass_rects: () => false,
   my_name: () => S.nick,
-  my_name_set: (n = '') => (S.nick = n.trim() || ['happypotato27', 'cleverotter58', 'sleepycat31', 'jollypanda42'].filter((x) => x !== S.nick)[Math.floor(Math.random() * 3)]),
+  my_name_set: (n = '') => (S.nick = n.trim() || ['快乐土豆', '机灵水獭', '贪睡橘猫', '爱笑汤圆'].filter((x) => x !== S.nick)[Math.floor(Math.random() * 3)]),
 }
 setTimeout(() => emitLocal('remote:event', remoteState), 500)

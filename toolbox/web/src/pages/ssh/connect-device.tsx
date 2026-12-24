@@ -50,9 +50,10 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
 
   const parsedTarget = parseShareTarget(inputId)
   const onIdChange = (e: any) => {
-    const v = e.target.value
+    const v: string = e.target.value, nine = v.replace(/\D/g, '').slice(0, 9)      // 只收数字；整条 coderland 命令贴进来就取里面的 ID
     setCtlErr('')
-    setInputId(e.target.selectionStart === v.length ? group(v) : v)      // 在中间改的时候不重新分组，光标不会跳
+    const editing = e.target.selectionStart !== v.length && /^[\d\s]*$/.test(v) && v.replace(/\s/g, '').length <= 9
+    setInputId(editing ? v : group(parseShareTarget(v) || nine))         // 在中间改的时候不重新分组，光标不会跳
   }
 
   useEvent('ssh:sharestep', (d: any) => {
@@ -157,7 +158,7 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
       <TextField fullWidth autoFocus label="对方的码境设备 ID" placeholder="000 000 000" value={inputId} onChange={onIdChange} onKeyDown={enter} disabled={busy}
         onPaste={(e) => { const t = e.clipboardData.getData('text'); if (/^\s*ssh\s|@|^\s*\d+(\.\d+){3}/.test(t) && parseSshCmd(t)) { e.preventDefault(); onSsh(t.trim()) } }}      // 贴进来的是 SSH 地址：换到 SSH 那边
         InputLabelProps={{ shrink: true }}
-        inputProps={{ spellCheck: false, autoComplete: 'off', style: { fontFamily: MONO, fontSize: 20, fontWeight: 700, height: 24, paddingTop: 12, paddingBottom: 12 } }}
+        inputProps={{ inputMode: 'numeric', spellCheck: false, autoComplete: 'off', style: { fontFamily: MONO, fontSize: 20, fontWeight: 700, height: 24, paddingTop: 12, paddingBottom: 12 } }}
         sx={(th) => ({ '& .MuiOutlinedInput-root': { borderRadius: 2, bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.1 : 0.05) }, '& .MuiInputLabel-root:not(.Mui-disabled)': { color: 'primary.main', fontWeight: 600 },
           '& .MuiOutlinedInput-root:not(.Mui-disabled) .MuiOutlinedInput-notchedOutline': { borderColor: 'primary.main' }, '& input::placeholder': { opacity: 0.22 } })} />
       <TextField fullWidth size="small" placeholder="一次性密码，可不填" value={ctlPw} disabled={busy} type={ctlPwShow ? 'text' : 'password'} autoComplete="new-password"

@@ -232,7 +232,7 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
   }
   useEffect(() => {
     const e = monaco.editor.create(box.current!, {
-      theme: monacoTheme(getPrefs(compact).theme, dark), automaticLayout: true, 'semanticHighlighting.enabled': true, ...scaledMonaco(getPrefs(compact), zoomRef.current),
+      theme: monacoTheme(dark), automaticLayout: true, 'semanticHighlighting.enabled': true, ...scaledMonaco(getPrefs(compact), zoomRef.current),
       scrollBeyondLastLine: false, padding: { top: compact ? 12 : 6 },
     })
     ed.current = e
@@ -256,7 +256,7 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
   const applyPrefs = () => {
     const p = getPrefs(compact)
     ed.current?.updateOptions(scaledMonaco(p, zoomRef.current))
-    monaco.editor.setTheme(monacoTheme(p.theme, dark))
+    monaco.editor.setTheme(monacoTheme(dark))
     ed.current?.layout()
   }
   useEvent('editor:prefs', applyPrefs)

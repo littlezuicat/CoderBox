@@ -944,6 +944,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
     try:
         _hobj = next((x for x in list_hosts() if x["alias"] == alias), None)
         _pre_addrs = (_hobj.get("addrs") or [{"host": _hobj.get("host"), "port": _hobj.get("port")}]) if _hobj else []
+        _pre_addrs = [a for a in _pre_addrs if not rdesk.forwarded_loopback(a, _hobj.get("jump"))]
         _pre_meta = {}
         try:
             from majing.core import devdisco

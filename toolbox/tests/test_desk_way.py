@@ -286,5 +286,15 @@ class CoreLogTest(unittest.TestCase):
             self.assertIn("a", rdesk._CORE_OFFLINE)
 
 
+class LoopbackTest(unittest.TestCase):
+    def test_forwarded_is_not_self(self):
+        f = rdesk.forwarded_loopback
+        self.assertFalse(f({"host": "127.0.0.1", "port": 22}))                  # 真连自己
+        self.assertFalse(f({"host": "10.0.0.8", "port": 2222}, "gate"))
+        self.assertTrue(f({"host": "127.0.0.1", "port": 42922}))                # 本机端口转发
+        self.assertTrue(f({"host": "localhost", "port": 22}, "gate"))           # 经跳板的反向隧道
+        self.assertFalse(f({"host": "localhost", "port": 22, "via": ""}, "gate"))   # 这个地址是直连的
+
+
 if __name__ == "__main__":
     unittest.main()

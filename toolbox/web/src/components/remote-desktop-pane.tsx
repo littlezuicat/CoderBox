@@ -50,8 +50,9 @@ export function ActiveRdeskIcon({ reconnecting = false, still = false }: { recon
             bgcolor: alpha(col, 0.22),
             animation: 'mj-rd-halo 1.8s ease-in-out infinite',
           },
+          // 指针和小点各放一层：svg 里面的元素不能由显卡合成，桌面连着的时候会一直占着主线程重画
+          '& .mj-rd-cur, & .mj-rd-dot': { position: 'absolute', left: 0.5, top: 0.5, width: 15, height: 15, zIndex: 1 },
           '& .mj-rd-cur': {
-            transformOrigin: '10px 8px',
             animation: 'mj-rd-cursor 2.2s ease-in-out infinite',
           },
           '& .mj-rd-dot': {
@@ -63,9 +64,9 @@ export function ActiveRdeskIcon({ reconnecting = false, still = false }: { recon
             '50%': { opacity: 0.85, transform: 'scale(1.12)' },
           },
           '@keyframes mj-rd-cursor': {
-            '0%, 100%': { transform: 'translate(-1.8px, -1.2px)' },
-            '35%': { transform: 'translate(2.4px, 0.4px)' },
-            '70%': { transform: 'translate(0.5px, 2.2px)' },
+            '0%, 100%': { transform: 'translate(-1.125px, -0.75px)' },
+            '35%': { transform: 'translate(1.5px, 0.25px)' },
+            '70%': { transform: 'translate(0.3125px, 1.375px)' },
           },
           '@keyframes mj-rd-blink': {
             '0%, 100%': { opacity: 0.35 },
@@ -77,11 +78,9 @@ export function ActiveRdeskIcon({ reconnecting = false, still = false }: { recon
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" style={{ position: 'relative', zIndex: 1, display: 'block' }}>
         <rect x="2.2" y="3.5" width="19.6" height="13.5" rx="2.8" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="2.1" />
         <path d="M8.5 20.5H15.5M12 17V20.5" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
-        <circle className="mj-rd-dot" cx="5.7" cy="6.8" r="1.15" fill="currentColor" />
-        <g className="mj-rd-cur">
-          <path d="M10.2 7.2L15.4 10.6L12.7 11.3L14.2 13.7L12.9 14.5L11.4 12.1L9.8 13.6Z" fill="currentColor" />
-        </g>
       </svg>
+      <span className="mj-rd-dot"><svg width="15" height="15" viewBox="0 0 24 24" style={{ display: 'block' }}><circle cx="5.7" cy="6.8" r="1.15" fill="currentColor" /></svg></span>
+      <span className="mj-rd-cur"><svg width="15" height="15" viewBox="0 0 24 24" style={{ display: 'block' }}><path d="M10.2 7.2L15.4 10.6L12.7 11.3L14.2 13.7L12.9 14.5L11.4 12.1L9.8 13.6Z" fill="currentColor" /></svg></span>
     </Box>
   )
 }

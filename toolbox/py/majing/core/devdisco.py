@@ -696,6 +696,7 @@ class Monitor:
         self._last_sig = None
         self._native_t = 0.0
         self._share_checked_uid = ""
+        self._http = requests.Session()        # 只给 _loop 那个线程用
 
     def start(self, emit, share):
         self._emit, self._share = emit, share
@@ -742,7 +743,12 @@ class Monitor:
             "lan_port": int(getattr(share, "lan_port", 0) or 0) if share is not None and share.on else 0,
             "pub": _own_pub_blob(), "wait": wait,
         }
-        r = requests.post(presence_url(), json=body, timeout=wait + 15, headers=_headers(tok))
+        try:                                                 # 一直用同一条连接：每次新建 HTTPS 连接要花约 150 毫秒 CPU
+            r = self._http.post(presence_url(), json=body, timeout=wait + 15, headers=_headers(tok))
+        except requests.RequestException:
+            self._http.close()
+            self._http = requests.Session()
+            raise
         if r.status_code == 401:
             raise RuntimeError("登录已失效")
         if r.status_code == 404:

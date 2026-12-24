@@ -11,7 +11,7 @@ import { matchFiles } from './fuzzy'
 import { joinPath, WS } from './workspace'
 
 type Hit = { path: string; line: number; text: string }
-type Res = { hits?: Hit[]; files?: string[]; more?: boolean; error?: string; q: string }
+type Res = { hits?: Hit[]; files?: string[]; more?: boolean; partial?: boolean; error?: string; q: string }
 const PER_FILE = 30          // 一个文件最多先列这么多条，其余点文件名展开看
 
 // 命中的位置：普通搜索自己找；正则和后端用的引擎可能有差别，编不了就不高亮
@@ -31,7 +31,7 @@ export default function SearchPanel({ alias, dark, focusKey, onOpen, onClose }: 
   const [shut, setShut] = useState<Set<string>>(new Set())
   const [full, setFull] = useState<Set<string>>(new Set())
   const input = useRef<HTMLInputElement>(null)
-  const names = useRef<{ root: string; files: string[]; more: boolean } | null>(null)      // 文件名清单只拉一次，之后在本机过滤
+  const names = useRef<{ root: string; get: Promise<any> } | null>(null)      // 文件名清单只拉一次（没拉完接着打字也不重拉），之后在本机过滤
   const seq = useRef(0)
   useEffect(() => { input.current?.focus(); input.current?.select() }, [focusKey])
 
@@ -43,15 +43,16 @@ export default function SearchPanel({ alias, dark, focusKey, onOpen, onClose }: 
     try {
       if (mode === 'file') {
         if (names.current?.root !== root) {
-          const x: any = await api.ssh_search_files(alias, root)
-          if (!x?.ok) throw new Error(x?.error || '搜索失败')
-          names.current = { root, files: x.files, more: !!x.limitHit }
+          names.current = { root, get: api.ssh_search_files(alias, root) }
         }
-        r = { q: s, files: matchFiles(names.current!.files, s, 300), more: names.current!.more }
+        const it = names.current!
+        const x: any = await it.get.catch((e: any) => ({ error: String(e?.message || e) }))
+        if (!x?.ok) { if (names.current === it) names.current = null; throw new Error(x?.error || '搜索失败') }
+        r = { q: s, files: matchFiles(x.files, s, 300), more: !!x.limitHit, partial: !!x.partial }
       } else {
         const x: any = await api.ssh_search_text(alias, root, q, regex, cs, word)
         if (!x?.ok) throw new Error(x?.error || '搜索失败')
-        r = { q, hits: x.matches, more: !!x.limitHit }
+        r = { q, hits: x.matches, more: !!x.limitHit, partial: !!x.partial }
       }
     } catch (e: any) { r = { q: s, error: String(e?.message || e) } }
     if (id !== seq.current) return                       // 又改了关键词：这次的结果不要了
@@ -76,7 +77,7 @@ export default function SearchPanel({ alias, dark, focusKey, onOpen, onClose }: 
   const flip = (set: typeof setShut) => (p: string) => set((s) => { const n = new Set(s); n.has(p) ? n.delete(p) : n.add(p); return n })
   const toggles: [string, string, boolean, (v: boolean) => void][] = [['Aa', '区分大小写', cs, setCs], ['ab', '全词匹配', word, setWord], ['.*', '正则表达式', regex, setRegex]]
   const row = { display: 'flex', alignItems: 'center', gap: 0.5, height: 23, mx: 0.5, px: 0.6, borderRadius: '5px', cursor: 'pointer', fontSize: 12.5, whiteSpace: 'nowrap', '&:hover': { bgcolor: 'action.hover' } } as const
-  const count = res?.hits ? `${res.hits.length}${res.more ? '+' : ''} 处，${groups.length} 个文件` : res?.files ? `${res.files.length} 个文件${res.more ? '（文件太多，只搜了前 3 万个）' : ''}` : ''
+  const count = res?.hits ? `${res.hits.length}${res.more ? '+' : ''} 处，${groups.length} 个文件${res.partial ? '（文件夹太大，没搜完）' : ''}` : res?.files ? `${res.files.length} 个文件${res.partial ? '（文件夹太大，没搜完）' : res.more ? '（文件太多，只搜了前 3 万个）' : ''}` : ''
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }} onKeyDown={(e) => { if (e.key === 'Escape') onClose() }}>
@@ -98,7 +99,7 @@ export default function SearchPanel({ alias, dark, focusKey, onOpen, onClose }: 
       </Box>
       <Box sx={{ height: 2, flexShrink: 0 }}>{busy && <LinearProgress sx={{ height: 2 }} />}</Box>
       <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', pb: 1 }}>
-        {res && !res.error && <Typography sx={{ px: 1.4, py: 0.4, fontSize: 11.5, color: 'text.secondary' }}>{(res.hits || res.files)?.length ? count : '没有找到'}</Typography>}
+        {res && !res.error && <Typography sx={{ px: 1.4, py: 0.4, fontSize: 11.5, color: 'text.secondary' }}>{(res.hits || res.files)?.length ? count : res.partial ? '没有找到（文件夹太大，没搜完）' : '没有找到'}</Typography>}
         {res?.error && <Typography sx={{ px: 1.4, py: 0.6, fontSize: 12.5, color: 'error.main' }}>{res.error}</Typography>}
         {(res?.files || []).map((p) => { const i = p.lastIndexOf('/'); return (
           <Box key={p} title={p} onClick={() => onOpen(joinPath(root, p))} sx={row}>

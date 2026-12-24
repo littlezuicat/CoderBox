@@ -24,7 +24,7 @@ import time
 
 import paramiko
 
-from majing.core import linkwatch, sharelink, sharetunnel
+from majing.core import linkwatch, sharelan, sharelink, sharetunnel
 from majing.settings import settings
 
 NOWIN = 0x08000000 if sys.platform == "win32" else 0
@@ -240,6 +240,19 @@ def local_ips():
             ips += re.findall(r"^\s+inet (\d+\.\d+\.\d+\.\d+)", r.stdout or "", re.M)
         except Exception:
             pass
+    elif sys.platform.startswith("linux"):
+        # Linux 在 DNS 损坏时 getaddrinfo(hostname) 可能卡数秒；优先直接读内核网卡地址
+        try:
+            r = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True, timeout=2)
+            ips += re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)/", r.stdout or "")
+        except Exception:
+            pass
+        if not ips:
+            try:
+                for ai in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                    ips.append(ai[4][0])
+            except Exception:
+                pass
     else:
         try:
             for ai in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
@@ -574,6 +587,7 @@ class ShareServer:
         self.device_code = ""
         self._limiter = _Limiter(self.MAX_CONNECTIONS, self.MAX_PER_IP)
         self.tunnel = sharetunnel.ShareTunnel(lambda: self._changed())      # 公网入口（反向隧道到 code.zuicat.cn，用固定设备 ID 上线）
+        self.lan = sharelan.LanShareServer()                                # 局域网直连监听（同路由器下摆脱外网与 DNS 直接连）
         cleanup_temp_keys()                                                 # 若上次异常退出残留共享期间配置的公钥，启动时立刻清掉
         _clear_approved_file()
         _drop_unattended_password()
@@ -612,6 +626,7 @@ class ShareServer:
                 "sharing": self._sharing(),
                 "rdesk": rd_info,
                 "public": self.tunnel.public if self.on else None,
+                "lan_port": self.lan.port if self.on else 0,
                 "tunnel_error": self.tunnel.error if self.on else "",
                 "tunnel_running": self.tunnel.running if self.on else False,
                 "started": self.started,
@@ -859,6 +874,7 @@ class ShareServer:
             self.on = True
             self._note("已开启，设备 ID %s" % self.device_code)
             threading.Thread(target=self._timer, daemon=True).start()
+            self.lan.start(self.device_code, self.serve_socket)
             self.tunnel.start(self._hostkey, self.serve_channel)
         self._changed()
         return {"ok": True, **self.info()}
@@ -876,6 +892,7 @@ class ShareServer:
                 r["ev"].set()
             self._pending.clear()
             self.on = False
+            self.lan.stop()
             self.tunnel.stop()
             for v in list(self.sessions.values()):
                 try:
@@ -977,6 +994,16 @@ class ShareServer:
             chan.close()
             return
         threading.Thread(target=self._serve_limited, args=(chan, "127.0.0.1"), daemon=True).start()
+
+    def serve_socket(self, sock, ip):
+        """局域网直连进来的 TCP 套接字：走同一套端到端加密 SSH 与授权流程，超过连接数上限直接关掉。"""
+        if not self.on or not self._limiter.acquire(ip):
+            try:
+                sock.close()
+            except OSError:
+                pass
+            return
+        threading.Thread(target=self._serve_limited, args=(sock, ip), daemon=True).start()
 
     def _serve_limited(self, cl, ip):
         settled = []
@@ -1126,8 +1153,8 @@ class ShareServer:
         self._changed()
         gone = False
         while not req["ev"].wait(0.3) and time.time() < req["expires"]:
-            # 这里占着这条连接的收发线程，对方关了连接它自己发现不了，要看外面那条通道
-            if not t.is_active() or getattr(t.sock, "closed", False) or getattr(t.sock, "eof_received", False):
+            # 这里占着这条连接的收发线程，对方关了连接它自己发现不了，要看外面那条通道/套接字
+            if not t.is_active() or sharelan.sock_eof(t.sock):
                 gone = True
                 break
         with self._lock:

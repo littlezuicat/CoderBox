@@ -44,8 +44,8 @@ def _net_changed(now):
         return False
     _NET["t"] = now
     try:
-        # Mac 上按主机名查自己的地址经常卡几十秒，用读网卡的那个
-        ips = tuple(sorted(sshserver.local_ips() if sys.platform == "darwin" else socket.gethostbyname_ex(socket.gethostname())[2]))
+        # Mac/Linux 上按主机名查自己的地址在 DNS 异常时可能卡几十秒，直接读网卡
+        ips = tuple(sorted(sshserver.local_ips() if sys.platform != "win32" else socket.gethostbyname_ex(socket.gethostname())[2]))
     except OSError:
         return False
     old, _NET["ips"] = _NET["ips"], ips
@@ -108,7 +108,7 @@ def check(alias, auto=False):
         if hold and not res:
             return {**last, "cached": True}
     res = sshhosts.check(alias)
-    if res.get("ok") and sshhosts.is_internal((res.get("addr") or {}).get("host") or "") is True and sshhosts.far(alias):
+    if res.get("ok") and (res.get("internal") or sshhosts.is_internal((res.get("addr") or {}).get("host") or "") is True) and sshhosts.far(alias):
         threading.Thread(target=sshhosts.to_lan, args=(alias,), daemon=True).start()      # 内网通着，长连接却还走公网：换过来
     st["full"] = now
     _note(alias, st, res, time.time())

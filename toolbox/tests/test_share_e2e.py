@@ -22,7 +22,7 @@ os.makedirs(os.environ["DATA_DIR"])
 
 import sftpstub  # noqa: E402,F401
 import paramiko  # noqa: E402
-from majing.core import rdesk, sharelink, sharetunnel, sshconf, sshconn, sshhosts, sshserver, sshshare  # noqa: E402
+from majing.core import rdesk, sharelan, sharelink, sharetunnel, sshconf, sshconn, sshhosts, sshserver, sshshare  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location("tb_relay_e2e", os.path.join(ROOT, "deploy", "share-relay", "relay.py"))
@@ -119,6 +119,7 @@ class Base(unittest.TestCase):
             self.addCleanup(tun.close)
             port = tun.getsockname()[1]
         for p in (mock.patch.dict(sharetunnel.CFG, {"host": "127.0.0.1", "port": port}), mock.patch.object(relay, "PROXY", bool(self.IP)),
+                  mock.patch.object(sharelan, "ENABLED", False),
                   mock.patch.object(rdesk, "stop_host", mock.Mock()), mock.patch.object(rdesk, "host_status", lambda: {})):
             p.start()
             self.addCleanup(p.stop)

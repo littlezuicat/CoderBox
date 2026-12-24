@@ -184,7 +184,9 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
       </Box>
 
       <Reveal show={!st.public && !!st.tunnel_error}>
-        <Typography variant="caption" color="warning.main" component="div" sx={{ mt: 1 }}>{st.tunnel_error}</Typography>
+        <Typography variant="caption" color="warning.main" component="div" sx={{ mt: 1 }}>
+          {st.lan_port ? `${st.tunnel_error}（同一局域网下的设备仍可通过设备 ID 直接连接）` : st.tunnel_error}
+        </Typography>
       </Reveal>
       <MacAccess on={open} />
       <ShareUsers st={st} sharing />

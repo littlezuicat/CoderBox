@@ -2891,8 +2891,16 @@ class Api:
         return self._share.respond(req_id, bool(allow))
 
     def share_revoke(self, uid):
-        """断开某个用户的全部连接并取消授权，下次他再连要重新点允许。"""
+        """断开某个用户的全部连接并取消授权（成员也从名单里去掉），下次他再连要重新点允许。"""
         return self._share.revoke(uid) if str(uid or "").strip() else {"ok": False, "error": "没有指定用户。"}
+
+    def share_member_add(self, uid):
+        """把已经连上的人留成长期成员：随时能连，直到被移除。"""
+        return self._share.add_member(uid)
+
+    def share_member_risk(self):
+        """加成员前要让用户知道的：这台电脑登没登录账号、存着几台主机的密码（成员能开终端，都看得到）。"""
+        return {"logged_in": bool(account.token()), "passwords": sum(1 for h in sshhosts.list_hosts() if h.get("has_password"))}
 
     def rdesk_mac_perms(self):
         return rdesk.mac_permissions()
@@ -2924,6 +2932,7 @@ class Api:
                 code = s.wait()
                 if rdesk.viewer_session(alias) is None:      # 关了又马上重开的，别把新的标成断开
                     rdesk.close_embedded_client(alias)
+                    self._thread(sshhosts.desk_bye, alias)
                     self._emit("rdesk:win-closed", {"alias": alias, "failed": bool(code), "by_peer": s.by_peer})
             threading.Thread(target=run, daemon=True).start()
         return r

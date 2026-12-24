@@ -53,6 +53,30 @@ def _clear_approved_file():
         pass
 
 
+def _members_path():
+    return os.path.join(_data_dir(), "share_members.json")
+
+
+def _load_members():
+    """长期成员 {uid: {uid, username, name, avatar, ts, keys, own}}：在这台电脑上点过「加为成员」的人，一直能连，直到被移除。"""
+    try:
+        with open(_members_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return {str(k): v for k, v in d.items() if k and isinstance(v, dict) and v.get("username")}
+    except FileNotFoundError:
+        return {}
+    except Exception as e:                                   # noqa: BLE001
+        log.warning("成员名单读不出来，这次当作没有成员：%s", e)
+        return {}
+
+
+def _save_members(d):
+    p = _members_path()
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+    os.replace(p + ".tmp", p)
+
+
 def _drop_unattended_password():
     """旧版的长期密码（知道就能一直连进来）已经取消，把留在硬盘上的那份删掉。"""
     try:
@@ -114,6 +138,15 @@ def _authorized_blobs():
     return out
 
 
+def _temp_blobs():
+    """共享期间新加进 authorized_keys 的公钥；没在共享就没有。"""
+    try:
+        with open(_temp_keys_state_path(), encoding="utf-8") as f:
+            return _authorized_blobs() - set(json.load(f).get("base_blobs") or [])
+    except Exception:                                        # noqa: BLE001
+        return set()
+
+
 def _snapshot_auth_keys():
     """开始共享时记录原有的 authorized_keys 快照，结束/崩溃恢复时只删除共享期间新增的公钥，绝不动用户原有的密钥。
     只在共享的那一小时里记：服务是常开的，从启动就记的话，用户自己平时加的公钥退出时会被一起删掉。"""
@@ -173,8 +206,9 @@ def cleanup_temp_keys():
     return removed
 
 
-def _remove_keys_from_auth_file(key_blobs):
-    """撤销单个已授权用户时，从 authorized_keys 中删除该用户的临时公钥（不动开启共享前原有的公钥）。"""
+def _remove_keys_from_auth_file(key_blobs, own=None):
+    """撤销单个已授权用户时，从 authorized_keys 中删除该用户的临时公钥（不动开启共享前原有的公钥）。
+    own 给成员用：加成员那一刻文件里就有的公钥。成员平时也能连，没有共享期间的快照，靠它分清哪些是这台电脑自己的。"""
     targets = {b.strip() for b in (key_blobs or []) if b and b.strip()}
     if not targets:
         return 0
@@ -187,7 +221,10 @@ def _remove_keys_from_auth_file(key_blobs):
         existed = bool(st.get("existed"))
         base = set(st.get("base_blobs") or [])
     except Exception:                                        # noqa: BLE001
-        return 0                                             # 没有快照就分不清哪些是用户自己的，不动
+        if own is None:
+            return 0                                         # 没有快照就分不清哪些是用户自己的，不动
+        existed, base = True, set()
+    base |= set(own or ())
     removable = targets - base
     if not removable:
         return 0
@@ -643,6 +680,8 @@ class ShareServer:
         self._pend_meta = {}
         self._approved = {}         # uid -> {uid, username, name, avatar, ts, keys, mode, desk}，见 _approve_locked
         self._pending = {}          # req_id -> {id, uid, username, name, avatar, since, expires, ev, decision}
+        self._desk = {}             # uid -> {name, ts}：打开了远程桌面的人，见 _desk_now
+        self._desk_seen = ()
         self._relay_secret = ""
         self._temp_pw = ""          # 只在共享期间有
         self._pw_bad = {}           # uid -> 这次共享里输错了几次
@@ -685,6 +724,7 @@ class ShareServer:
             rd_info = rdesk.host_status()
         except Exception:                                    # noqa: BLE001
             pass
+        desk = self._desk_now()
         with self._lock:
             return {
                 "on": self.on, "port": self.port, "lan_port": self.lan_port, "user": self.user,
@@ -703,13 +743,15 @@ class ShareServer:
                     "sid": k, "ip": v["ip"], "since": v["since"],
                     "kinds": list(v.get("kinds", {})), "who": v.get("who", ""),
                     "uid": v.get("uid", ""), "name": v.get("name", ""), "avatar": v.get("avatar", ""),
+                    "member": v.get("auth_mode") == "member",
                     "self": self._is_self(v),   # 同账号自己的设备（后台取信息、反向直连），界面不当成“有人连上”
                 } for k, v in self.sessions.items()],
                 "approved": [{
                     "uid": v["uid"], "username": v["username"],
-                    "name": v["name"], "avatar": v["avatar"], "ts": v["ts"],
+                    "name": v["name"], "avatar": v["avatar"], "ts": v["ts"], "member": v.get("mode") == "member",
                 } for v in self._approved.values() if not self._same_account(v.get("uid", ""))],   # 自己账号的设备不用授权，不列出来
                 "pending": [self._public_req(r) for r in self._pending.values()],
+                "desk_uids": list(desk),
                 "log": list(self.log[-8:]),
             }
 
@@ -733,7 +775,7 @@ class ShareServer:
         return {"ok": True, **self.info()}
 
     def close_share(self, why="已停止共享"):
-        """共享结束（手动停或到点）：密码作废，别人的连接全部断开；自己账号的设备不受影响。"""
+        """共享结束（手动停或到点）：密码作废，临时连进来的人全部断开；成员和自己账号的设备不受影响。"""
         with self._lock:
             self.share_until = 0
             self._temp_pw = ""
@@ -741,10 +783,10 @@ class ShareServer:
                 r["decision"] = False
                 r["ev"].set()
             self._pending.clear()
-            gone = {u for u, v in self._approved.items() if v.get("mode") != "permanent"}
+            gone = {u for u, v in self._approved.items() if v.get("mode") == "temp"}
             gone |= {v.get("uid") or "" for v in self.sessions.values() if v.get("auth_mode") == "temp"}
         for u in gone:
-            self.revoke(u, why=why)
+            self.revoke(u, why=why, temp_only=True)
         with self._lock:
             if not self._sharing():
                 cleanup_temp_keys()
@@ -782,7 +824,7 @@ class ShareServer:
         del self.log[:-30]
 
     def _approve_locked(self, uid, username, name, avatar, mode="temp"):
-        """记下一个授权。permanent 只给自己账号的设备；别人是 temp，随这次共享一起结束。"""
+        """记下一个授权。permanent 只给自己账号的设备；别人是 temp，随这次共享一起结束（长期成员见 add_member）。"""
         prev = self._approved.get(uid) or {}
         self._approved[uid] = {
             "uid": uid, "username": username, "name": name or username,
@@ -801,6 +843,8 @@ class ShareServer:
                 return ent
             self._approved.pop(uid, None)                      # 退出或换了工具箱账号：原来那个账号的设备不再算自己的
             return None
+        if ent["mode"] == "member":
+            return ent
         return ent if self._sharing() else None
 
     def _sweep(self):
@@ -808,12 +852,63 @@ class ShareServer:
         if self.share_until and not self._sharing():
             self.close_share("共享满一小时，已自动结束")
         with self._lock:
-            stray = [v["transport"] for v in self.sessions.values() if v.get("auth_mode") == "temp" and not self._grant(v.get("uid") or "")]
+            stray = [v["transport"] for v in self.sessions.values() if v.get("auth_mode") in ("temp", "member") and not self._grant(v.get("uid") or "")]
         for t in stray:
             try:
                 t.close()
             except Exception:                                  # noqa: BLE001
                 pass
+        desk = tuple(self._desk_now())
+        if desk != self._desk_seen:
+            self._desk_seen = desk
+            self._changed()
+
+    # ------------------------------------------------------------ 长期成员（实验室多人共用一台电脑）
+    def _store_members(self):
+        """把内存里的成员写回文件（调用方已持锁）。写不进去就抛 OSError。"""
+        keep = ("uid", "username", "name", "avatar", "ts", "keys", "own")
+        _save_members({u: {k: v.get(k) for k in keep} for u, v in self._approved.items() if v.get("mode") == "member"})
+
+    def add_member(self, uid):
+        """把这次共享里已经允许的人留成长期成员：以后不用密码、不用有人点允许，直到被移除。只能从已经连上过的人里选，uid 是中转核实过的。"""
+        uid = str(uid or "").strip()
+        with self._lock:
+            ent = self._grant(uid)
+            if ent is None or ent["mode"] == "permanent":
+                return {"ok": False, "error": "对方的连接已经结束，请对方重新连一次再加。"}
+            if ent["mode"] != "member":
+                temp = set(ent.get("keys") or [])
+                ent.update(mode="member", ts=time.time(), own=sorted(_authorized_blobs() - temp - _temp_blobs()))
+                try:
+                    self._store_members()
+                except OSError as e:
+                    ent["mode"] = "temp"
+                    return {"ok": False, "error": "成员名单保存失败：%s" % e}
+                for v in self.sessions.values():
+                    if v.get("uid") == uid:
+                        v["auth_mode"] = "member"              # 已经连着的那几条也跟着变，到点不断
+                self._note("%s 已加为成员" % (ent.get("name") or uid))
+        self._changed()
+        return {"ok": True, **self.info()}
+
+    # ------------------------------------------------------------ 谁在用桌面
+    def _desk_now(self):
+        """正在用远程桌面的人 {uid: name}。对方关桌面时会来说一声；没来得及说的，看他还有没有连着、桌面还有没有人用。"""
+        with self._lock:
+            if not self._desk:
+                return {}
+        try:
+            from majing.core import rdesk
+            alive, cm = rdesk._host_alive(), bool(rdesk._CM_PIDS) or sys.platform != "win32"
+        except Exception:                                      # noqa: BLE001
+            alive, cm = False, False
+        now = time.time()
+        with self._lock:
+            live = {v.get("uid") for v in self.sessions.values()}
+            for u, d in list(self._desk.items()):
+                if now - d["ts"] > 25 and (not alive or not cm or u not in live):      # 刚点开的给它一点时间连上
+                    self._desk.pop(u, None)
+            return {u: d["name"] for u, d in self._desk.items()}
 
     # ------------------------------------------------------------ 开关与授权管理
     def start(self, seconds=0):
@@ -848,7 +943,11 @@ class ShareServer:
             self.device_code = sharetunnel.device_id(self._hostkey)
             self._temp_pw, self.share_until = "", 0
             self._approved.clear()
+            for u, v in _load_members().items():
+                self._approved[u] = {"uid": u, "username": v["username"], "name": v.get("name") or v["username"], "avatar": v.get("avatar") or "",
+                                     "ts": v.get("ts") or 0, "keys": list(v.get("keys") or []), "own": list(v.get("own") or []), "mode": "member", "desk": False}
             self._pending.clear()
+            self._desk.clear()
             self.started = time.time()
             self.expires = (time.time() + int(seconds)) if seconds else 0
             self.log.clear()
@@ -923,15 +1022,25 @@ class ShareServer:
         self._changed()
         return {"ok": True, **self.info()}
 
-    def revoke(self, uid, extra_keys=None, why="已取消授权"):
-        """结束某个用户的授权：断开其所有连接、结束他跑着的命令、删掉公钥；他用过远程桌面就停掉并换密码。"""
+    def revoke(self, uid, extra_keys=None, why="已取消授权", temp_only=False):
+        """结束某个用户的授权：断开其所有连接、结束他跑着的命令、删掉公钥；他用过远程桌面就停掉并换密码。成员同时从名单里去掉。
+        temp_only：共享到点、对方自己断开时用，只收临时的授权——刚好在这一刻被加成成员的不能跟着没了。"""
         uid = str(uid or "").strip()
         extra = [str(k).strip() for k in (extra_keys or []) if isinstance(k, str) and str(k).strip()]
         with self._lock:
+            if temp_only and (self._approved.get(uid) or {}).get("mode") == "member":
+                return {"ok": True, **self.info()}
             ent = self._approved.pop(uid, None)
+            if ent and ent.get("mode") == "member":
+                try:
+                    self._store_members()
+                except OSError as e:
+                    self._approved[uid] = ent                  # 名单没改成的话，重启后他又能连：不能说成已移除
+                    return {"ok": False, "error": "没能移除，成员名单保存失败：%s" % e}
+            self._desk.pop(uid, None)
             keys_to_remove = list((ent or {}).get("keys") or []) + extra
             if keys_to_remove:
-                _remove_keys_from_auth_file(keys_to_remove)
+                _remove_keys_from_auth_file(keys_to_remove, (ent or {}).get("own"))
             uname = (ent or {}).get("username") or ""
             closed_any = False
             for v in list(self.sessions.values()):
@@ -1168,13 +1277,13 @@ class ShareServer:
         with self._lock:
             if not self.on or self._stop.is_set():
                 return False
-            if not self._same_account(uid) and not self._sharing():
+            if not self._same_account(uid) and not self._sharing() and self._grant(uid) is None:
                 self._note("已拦下码境用户 %s：没有在共享" % (name or uname))
                 return False
             # 授权还没到期：直接放行（带了密码就必须对）
             ent = self._grant(uid)
             if ent is not None:
-                if unattended_pw and ent["mode"] != "permanent" and not self._try_pw(uid, name or uname, unattended_pw):
+                if unattended_pw and ent["mode"] == "temp" and not self._try_pw(uid, name or uname, unattended_pw):
                     return False
                 if name and ent.get("name") != name:
                     ent["name"] = name
@@ -1297,15 +1406,21 @@ class ShareServer:
                     return True
             if ent is None:
                 return False                                # 没有授权、到期或被撤销：拒绝密钥登录
+            member = ent.get("mode") == "member"
             in_file = kstr in _authorized_blobs()
             in_saved = kstr in (ent.get("keys") or [])
-            if not (in_file or in_saved):
+            if not (in_file or in_saved or member):            # 成员：中转已经核实这把钥是他账号的，换了电脑也不用再往这边写公钥
                 return False
             if in_file and not in_saved:
                 ent.setdefault("keys", []).append(kstr)
+                if member:
+                    try:
+                        self._store_members()
+                    except OSError as e:
+                        log.warning("成员的公钥没记下来：%s", e)
             if in_file and ent.get("mode") != "permanent":
                 # 别人的公钥只记在授权里、随授权失效；留在 authorized_keys 里的话，他能绕过这里直接登系统自带的 sshd
-                _remove_keys_from_auth_file([kstr])
+                _remove_keys_from_auth_file([kstr], ent.get("own"))
             self._pend_meta[sid] = {
                 "uid": ent["uid"], "who": ent["username"],
                 "name": name or ent.get("name") or ent["username"],
@@ -1516,12 +1631,29 @@ class ShareServer:
         if stripped == "__MAJING_SHARE_MODE__":
             _uid, auth_mode, _is_self = self._session_auth_info(sid)
             try:
-                ch.sendall((json.dumps({"ok": True, "auth_mode": auth_mode}, ensure_ascii=False) + "\n").encode("utf-8"))
+                d = {"ok": True, "auth_mode": "permanent" if auth_mode == "member" else auth_mode}      # 旧版主控只认 temp / permanent
+                if auth_mode == "member":
+                    d["member"] = True
+                elif auth_mode == "temp":
+                    d["left"] = max(0, int(self.share_until - time.time()))      # 给剩余秒数，不给时刻：两台电脑的钟不一定一样
+                ch.sendall((json.dumps(d, ensure_ascii=False) + "\n").encode("utf-8"))
                 ch.shutdown_write()
                 ch.send_exit_status(0)
                 ch.close()
             except Exception:
                 pass
+            return
+        if stripped == "__MAJING_DESK_BYE__":                  # 对方关掉了远程桌面窗口
+            uid, _m, _s = self._session_auth_info(sid)
+            with self._lock:
+                gone = self._desk.pop(uid, None)
+            try:
+                ch.send_exit_status(0)
+                ch.close()
+            except Exception:                                  # noqa: BLE001
+                pass
+            if gone:
+                self._changed()
             return
         if stripped.startswith("__MAJING_SHARE_DISCONNECT__"):
             arg_str = stripped[len("__MAJING_SHARE_DISCONNECT__"):].strip()
@@ -1543,7 +1675,7 @@ class ShareServer:
             except Exception:
                 pass
             if do_revoke:
-                threading.Thread(target=self.revoke, args=(uid, [pub_blob] if pub_blob else None), daemon=True).start()
+                threading.Thread(target=self.revoke, args=(uid, [pub_blob] if pub_blob else None), kwargs={"temp_only": True}, daemon=True).start()
             return
         if stripped.startswith("__MAJING_RDESK_PREP__"):
             # 已授权主控请求远程桌面参数：按需启动隔离便携 RustDesk 宿主并返回一次性会话密码与网络信息（兼容 JSON 反向内网直连参数）
@@ -1589,10 +1721,17 @@ class ShareServer:
                     caller_hostname=caller_hn,
                 )
                 if isinstance(res, dict) and res.get("ok"):
-                    res["auth_mode"] = auth_mode
+                    res["auth_mode"] = "permanent" if auth_mode == "member" else auth_mode
                     if not is_self and uid not in self._approved:      # 准备的几秒里授权正好结束了
                         rdesk.stop_host()
                         res = {"ok": False, "error": "对方的共享已经结束，请让对方重新开始共享。"}
+                    else:
+                        res["desk_users"] = [n for u, n in self._desk_now().items() if u != uid]
+                        with self._lock:
+                            meta = self.sessions.get(sid) or {}
+                            who = caller_name if is_self else (self._approved.get(uid) or {}).get("name")
+                            if uid:
+                                self._desk[uid] = {"name": who or meta.get("name") or "码境用户", "ts": time.time()}
             except Exception as e:                             # noqa: BLE001
                 res = {"ok": False, "error": "启动远程桌面失败：%s" % e}
             try:

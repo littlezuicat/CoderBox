@@ -15,6 +15,7 @@ import { GpuLine, type Sample, type useGpu } from '../../components/gpu-board'
 import { ActiveRdeskIcon } from '../../components/remote-desktop-pane'
 import PanelToggleButton from '../../ide/panel-toggle'
 import { OsIcon, soft, type Host } from './shared'
+import { ShareLeft } from './share-left'
 import type { HostManage } from './host-manage'
 import type { Chk } from './use-host-check'
 import type { Desktop } from './use-desktop'
@@ -29,14 +30,14 @@ const MacPlusIcon = () => (
   </svg>
 )
 
-export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active, preview, desk, manage: m, onChoose, onEdit, onAdd, onCollapse }: {
+export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active, preview, desk, manage: m, onChoose, onEdit, onAdd, onCollapse, onCheck }: {
   macGlass?: boolean; hosts: Host[]; sel: string; chk: Record<string, Chk>; gpuSamples: ReturnType<typeof useGpu>['samples']; active: boolean; preview: boolean; desk: Desktop; manage: HostManage
-  onChoose: (alias: string) => void; onEdit: (h: Host) => void; onAdd: () => void; onCollapse: () => void
+  onChoose: (alias: string) => void; onEdit: (h: Host) => void; onAdd: () => void; onCollapse: () => void; onCheck: (alias: string) => void
 }) {
   const { deskPopWins, deskSessions, deskReconn } = desk
   const { multiMode, multiSel } = m
   const act = useRef<Act>(null!)
-  act.current = { m, onChoose, onEdit, onOpen: (a) => { onChoose(a); if (!(deskSessions[a] && desk.deskView[a])) desk.openDesktop(a) } }
+  act.current = { m, onChoose, onEdit, onCheck, onOpen: (a) => { onChoose(a); if (!(deskSessions[a] && desk.deskView[a])) desk.openDesktop(a) } }
   const list = useFlip(hosts.map((h) => h.alias).join('\n'))      // 置顶、删除后其余的平滑移过去
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   useLayoutEffect(() => setSlot(document.getElementById('mj-bar-list')), [])
@@ -123,7 +124,7 @@ export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active
   )
 }
 
-type Act = { m: HostManage; onChoose: (alias: string) => void; onEdit: (h: Host) => void; onOpen: (alias: string) => void }
+type Act = { m: HostManage; onChoose: (alias: string) => void; onEdit: (h: Host) => void; onOpen: (alias: string) => void; onCheck: (alias: string) => void }
 // 一张主机卡片。单独 memo：来一台的显卡数据只重画那一张，不然每次都要重算十几张，正在放的动画会顿（act 是 ref，引用不变）
 const HostCard = memo(function HostCard({ macGlass, h, c, sample, on, multi, active, preview, live, again, still, act }: {
   macGlass?: boolean; h: Host; c?: Chk; sample?: Sample; on: boolean; multi: boolean; active: boolean; preview: boolean; live: boolean; again: boolean; still: boolean; act: RefObject<Act>
@@ -182,7 +183,7 @@ const HostCard = memo(function HostCard({ macGlass, h, c, sample, on, multi, act
       </Box>
       <Tooltip title="编辑"><IconButton size="small" onClick={(e) => { e.stopPropagation(); act.current.onEdit(h) }}><EditOutlined fontSize="small" /></IconButton></Tooltip>
       </Box>
-      <Reveal show={c?.st === 'ok' || (c?.st === 'checking' && !!sample)}><Box sx={{ pl: 0.2, pt: 0.6 }}><GpuLine sample={sample} watchAlias={active ? h.alias : undefined} plain={h.os?.name || ''} /></Box></Reveal>
+      <Reveal show={c?.st === 'ok' || (c?.st === 'checking' && !!sample)}><Box sx={{ pl: 0.2, pt: 0.6 }}><GpuLine sample={sample} watchAlias={active ? h.alias : undefined} plain={h.os?.name || ''} />{c?.until && <ShareLeft until={c.until} onEnd={() => act.current.onCheck(h.alias)} />}</Box></Reveal>
     </Box>
   )
 })

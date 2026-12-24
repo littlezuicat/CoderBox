@@ -86,7 +86,7 @@ export function PickDialog({ open, onClose, title, text, busy, picks }: {
           <ButtonBase key={x.title} autoFocus={!i} disabled={busy} onClick={x.onClick} sx={(th) => {
             const main = x.danger ? th.palette.error.main : th.palette.primary.main
             const box = { display: 'block', textAlign: 'left', fontFamily: 'inherit', px: 1.8, py: 1.25, borderRadius: 2.5, border: '1.5px solid', '&.Mui-disabled': { opacity: 0.6 } }
-            if (!i) return { ...box, bgcolor: main, borderColor: main, color: 'primary.contrastText', '&:hover, &:focus-visible': { bgcolor: 'primary.dark', borderColor: 'primary.dark' } }
+            if (!i) return { ...box, bgcolor: main, borderColor: main, color: 'primary.contrastText', '&:hover': { bgcolor: 'primary.dark', borderColor: 'primary.dark' } }
             return { ...box, borderColor: 'divider', '&:hover, &:focus-visible': { borderColor: main, bgcolor: alpha(main, th.palette.mode === 'dark' ? 0.14 : 0.06) } }
           }}>
             <Box sx={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.5, color: !i ? 'inherit' : x.danger ? (th) => th.palette.mode === 'dark' ? th.palette.error.light : th.palette.error.main : 'text.primary' }}>{x.title}</Box>

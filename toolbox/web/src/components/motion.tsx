@@ -53,11 +53,19 @@ function unfold(n: HTMLElement, open: boolean, shut: number, oy: number) {
   a.finished.then(() => { if (runs.get(n) === a) delete (n as any).offsetHeight }).catch(() => { /* 被下一次打断 */ })
 }
 
+// 顶栏有一块是从网页上挖掉的（系统画的窗口按钮和拖动区），阴影画不进去，会切出一道直边：菜单离顶栏近时，阴影只画到顶栏下沿。
+// 顶栏面板（bubble.tsx）自己裁；macOS 没有挖洞，不用裁
+const BAR = 46
+function offBar(n: HTMLElement) {
+  const gap = parseFloat(n.style.top) - BAR                // MUI 摆好的位置，不受动画影响
+  n.style.clipPath = gap >= 0 && gap < 54 && document.documentElement.dataset.macGlass !== '1' ? `inset(${-gap}px -60px -60px)` : ''
+}
+
 /** 菜单、下拉框。起点用 MUI 算好的 transform-origin，所以往上开、往下开都对。 */
 export const Unfold = forwardRef<HTMLElement, FadeProps>(function Unfold({ onEntering, onExit, timeout: _t, ...rest }, ref) {
   const oy = (n: HTMLElement) => Math.max(0, Math.min(n.offsetHeight, parseFloat(n.style.transformOrigin.split(' ')[1]) || 0))
   return <Fade ref={ref} {...rest} timeout={still() ? 0 : POP} easing={EASE}
-    onEntering={(n, a) => { onEntering?.(n, a); unfold(n, true, 0, oy(n)) }}             // MUI 在 onEntering 里摆位置，要等它摆完
+    onEntering={(n, a) => { onEntering?.(n, a); offBar(n); unfold(n, true, 0, oy(n)) }}             // MUI 在 onEntering 里摆位置，要等它摆完
     onExit={(n) => { onExit?.(n); unfold(n, false, 0, oy(n)) }} />
 })
 
@@ -94,9 +102,10 @@ function wither(n: HTMLElement, ms: number) {
   n.animate([{ transform: 'none' }, { transform: 'scale(.75, .56)' }], { pseudoElement: '::before', duration: ms, easing: 'ease-in', fill: 'forwards' })
   n.firstElementChild?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms * 0.5, easing: 'ease-out', fill: 'forwards' })
 }
-const popping = (show: typeof sprout, hide: typeof sprout, enter: number, exit: number) => forwardRef<HTMLElement, FadeProps>(function Pop({ onEnter, onExit, timeout: _t, ...rest }, ref) {
+const popping = (show: typeof sprout, hide: typeof sprout, enter: number, exit: number) => forwardRef<HTMLElement, FadeProps>(function Pop({ onEnter, onEntering, onExit, timeout: _t, ...rest }, ref) {
   return <Fade ref={ref} {...rest} timeout={still() ? 0 : { enter: 40, exit }}
     onEnter={(n, a) => { onEnter?.(n, a); if (still()) return; n.getAnimations({ subtree: true }).forEach((x) => { if (!(x instanceof CSSAnimation || x instanceof CSSTransition)) x.cancel() }); show(n, enter) }}
+    onEntering={(n, a) => { onEntering?.(n, a); if (n.classList.contains('mj-mid')) offBar(n) }}
     onExit={(n) => { onExit?.(n); if (!still()) hide(n, exit) }} />
 })
 /** 顶栏图标、头像的小面板：从按钮那里长出来。面板要带 mj-drop 这个类。 */

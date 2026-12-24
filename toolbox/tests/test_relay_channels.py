@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""走公网中转时，同一条连接上同时开几条通道（跑命令、列目录、开终端）都要成功；一条通道出错不能连累整条连接。"""
+"""旧版工具箱走公网中转时（中转还留着它们用的那条路），同一条连接上同时开几条通道（跑命令、列目录、开终端）都要成功；一条通道出错不能连累整条连接。"""
 import importlib.util
 import os
 import socket
@@ -10,7 +10,7 @@ from unittest import mock
 
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
 import paramiko
-from majing.core import sshconn, sshpool, sshserver
+from majing.core import sshpool, sshserver
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("tb_relay", os.path.join(ROOT, "deploy", "share-relay", "relay.py"))
@@ -48,14 +48,6 @@ class _Visitor(relay.Iface):
     def check_auth_password(self, u, p):
         self.role, self.up_tr = "visitor", _Visitor.up
         return paramiko.AUTH_SUCCESSFUL
-
-
-def _old_loop(iface, t):
-    """2026-12-24 以前的中转：取出来的通道只留到下一条来为止。"""
-    while t.is_active():
-        chan = t.accept(1)
-        if chan is None:
-            continue
 
 
 def _client(port):
@@ -116,24 +108,6 @@ class RelayTest(unittest.TestCase):
         c = _client(self.port)
         self.addCleanup(c.close)
         self.assertEqual(self._many(c), self.WANT)
-
-    def test_new_toolbox_on_old_relay(self):
-        with mock.patch.object(relay, "_direct_loop", _old_loop):
-            c = _client(self.port)
-            self.addCleanup(c.close)
-            sshconn._one_by_one(c.get_transport())
-            self.assertEqual(self._many(c), self.WANT)
-
-    def test_unused_channel_does_not_block(self):
-        c = _client(self.port)
-        self.addCleanup(c.close)
-        t = c.get_transport()
-        sshconn._one_by_one(t)
-        t.open_session().close()                                 # 开了没用就关
-        t0 = time.time()
-        self.assertEqual(self._many(c, 1), self.WANT[:1])
-        self.assertLess(time.time() - t0, 3)
-
 
 class SoftDropTest(unittest.TestCase):
     def _drop(self, active, soft):

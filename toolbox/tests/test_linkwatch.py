@@ -8,7 +8,7 @@ from unittest import mock
 
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
 import paramiko
-from majing.core import devdisco, linkwatch, sshconn, sshserver
+from majing.core import lanpath, linkwatch, sshconn, sshserver
 
 KEY = paramiko.ECDSAKey.generate()
 
@@ -138,7 +138,7 @@ class InnerTest(unittest.TestCase):
             if p["host"] not in self.up:
                 raise ConnectionError("x")
             return mock.Mock(tb_jump=None), "key"
-        for o, n, v in ((sshconn, "_connect_one", one), (sshconn, "_INNER_BAD", {}), (devdisco, "_my_lan_ips", lambda: list(self.ips))):
+        for o, n, v in ((sshconn, "_connect_one", one), (sshconn, "_INNER_BAD", {}), (lanpath, "my_lan_ips", lambda: list(self.ips))):
             p = mock.patch.object(o, n, v)
             p.start()
             self.addCleanup(p.stop)
@@ -160,28 +160,6 @@ class InnerTest(unittest.TestCase):
         self.go()
         self.up = {"192.168.1.5"}
         self.assertEqual(self.go(), ["pub.example", "192.168.1.5"])
-
-
-class MonitorTest(unittest.TestCase):
-    def test_one_round(self):
-        """上报循环真的转一圈：设备要写进主机列表（少一行 import 就整段白跑，2.1.15 到 2.1.22 都是这样）。"""
-        m, synced, errs = devdisco.Monitor(), threading.Event(), []
-        m.device_id = lambda: "1"
-        rep = [{"ok": True, "user": "u", "peers": [{"device_id": "2", "name": "B", "lan_ips": ["10.0.0.2"], "lan_port": 5}]}]
-
-        def report(*a):
-            if not rep:
-                raise SystemExit
-            return rep.pop()
-        m._report = report
-        with mock.patch.object(devdisco.time, "sleep", lambda s: None), mock.patch.object(devdisco.account, "token", lambda: "t"), \
-                mock.patch.object(devdisco, "hostshare_req", lambda *a, **k: {}), mock.patch.object(devdisco, "_my_lan_ips", lambda: []), \
-                mock.patch.object(devdisco, "_sync_hosts", lambda peers, merged, tok: synced.set() or True), mock.patch.object(devdisco, "use_account", lambda uid: False), \
-                mock.patch.object(devdisco.log, "exception", lambda *a: errs.append(a)), mock.patch("majing.core.hostsync.hidden_devices", lambda: set()):
-            with self.assertRaises(SystemExit):
-                m._loop()
-        self.assertEqual(errs, [])
-        self.assertTrue(synced.is_set())
 
 
 if __name__ == "__main__":

@@ -12,7 +12,6 @@ import threading
 import time
 
 import paramiko
-from majing.core import account
 
 
 MARK = "# 克劳德工具箱"          # 标记保持旧名：改了就认不出之前加进 ssh config 的主机
@@ -352,7 +351,6 @@ def list_hosts():
             "addrs": [{**a, "internal": is_internal(a["host"])} for a in addrs],
             "identity": ident, "has_password": alias in pw, "common_key": common,
             "managed": s > 0 and lines[s - 1].strip() == MARK,
-            "auto": any(a["host"].lower().endswith(".rev.majing") for a in addrs),     # 自动发现的同账号设备（devdisco）
             "temp_share": alias in temp_map,                                          # 经临时密码/弹窗授权建立的临时共享会话（断开即清除）
             "remark": str(remarks_map.get(alias) or ""),
             "pinned": pin_ts > 0,
@@ -382,6 +380,9 @@ def _check(h):
     return alias, host, user, port, ident, addrs
 
 
+SHARE_PROXY = "ssh -q -i %s -p %%p -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -W %%r:1 _dial@%%h"
+
+
 def _find_key(blk, key):
     for i in range(1, len(blk)):
         if blk[i].lstrip().startswith("#"):
@@ -398,12 +399,12 @@ def _set_key(blk, key, val, nl, only_if_missing=False):
     if val:
         if idx is not None:
             if not only_if_missing:
-                blk[idx] = re.match(r"\s*", blk[idx]).group(0) + "%s %s%s" % (key, _fmt(val), nl)
+                blk[idx] = re.match(r"\s*", blk[idx]).group(0) + "%s %s%s" % (key, val if key == "ProxyCommand" else _fmt(val), nl)
         else:
             last = max(i for i, ln in enumerate(blk) if ln.strip())
             if not blk[last].endswith("\n"):
                 blk[last] += nl
-            blk.insert(last + 1, "    %s %s%s" % (key, _fmt(val), nl))
+            blk.insert(last + 1, "    %s %s%s" % (key, val if key == "ProxyCommand" else _fmt(val), nl))
     elif idx is not None and key.lower() != "hostname":
         del blk[idx]
 
@@ -439,6 +440,11 @@ def save_host(h, old_alias=None):
                     if nxt.lower() == "none":
                         nxt = ""
             want.append(("ProxyJump", jump))
+        from majing.core import sharetunnel
+        if host.lower() == sharetunnel.CFG["host"].lower() and port == int(sharetunnel.CFG["port"]):      # 共享设备：经中转直接和对方电脑协商（端到端加密），VS Code、原生 ssh 也走这条
+            want += [("ProxyCommand", SHARE_PROXY % ident if ident else ""), ("HostKeyAlias", "tb-" + user)]
+        elif target and "_dial@%h" in _fields(lines[target[0]:target[1]]).get("proxycommand", ""):
+            want += [("ProxyCommand", ""), ("HostKeyAlias", "")]
         if target:
             s, e, _ = target
             blk = lines[s:e]
@@ -457,7 +463,7 @@ def save_host(h, old_alias=None):
             lines.append("Host %s%s" % (alias, nl))
             for key, val in want:
                 if val:
-                    lines.append("    %s %s%s" % (key, _fmt(val), nl))
+                    lines.append("    %s %s%s" % (key, val if key == "ProxyCommand" else _fmt(val), nl))
             if ident:
                 lines.append("    IdentitiesOnly yes" + nl)
         _write_lines(lines)
@@ -521,403 +527,31 @@ def clear_password(alias):
             _store_pw(data)
 
 
-# ------------------------------------------------------------------ 跨账号主机配置分享（导出 + 同主机去重 + IP 池合并）
-def _load_all_known_host_keys():
-    """读取工具箱及 ~/.ssh/known_hosts 中的全部主机公钥映射：(host_lower, port) -> set('<type> <b64>')。"""
-    hk_map = {}
-    for path in (_known_hosts(), os.path.join(ssh_dir(), "known_hosts")):
-        if not os.path.isfile(path):
-            continue
-        try:
-            hk = paramiko.HostKeys(path)
-            for host_pat, sub in hk.items():
-                hp = str(host_pat or "").strip().lower()
-                if not hp or hp.startswith("|1|"):
-                    continue
-                if hp.startswith("[") and "]:" in hp:
-                    h_part, p_part = hp[1:].rsplit("]:", 1)
-                    port = int(p_part) if p_part.isdigit() else 22
-                else:
-                    h_part, port = hp, 22
-                s = hk_map.setdefault((h_part, port), set())
-                for ktype, pkey in sub.items():
-                    try:
-                        s.add("%s %s" % (ktype, pkey.get_base64()))
-                    except Exception:                        # noqa: BLE001
-                        pass
-        except Exception:                                    # noqa: BLE001
-            continue
-    return hk_map
-
-
-def _probe_server_key(host, port, timeout=1.3):
-    """无认证快速探测 SSH 主机公钥（用于不同 IP/端口识别是否为同一台物理机器）。"""
-    h = str(host or "").strip()
-    if not h or _is_rev(h):
-        return ""
-    s = None
-    t = None
-    try:
-        s = socket.create_connection((h, int(port or 22)), timeout=timeout)
-        s.settimeout(timeout)
-        t = paramiko.Transport(s)
-        t.set_log_channel("majing.probe")
-        t.banner_timeout = timeout
-        t.start_client(timeout=timeout + 0.5)
-        k = t.get_remote_server_key()
-        return "%s %s" % (k.get_name(), k.get_base64()) if k else ""
-    except Exception:                                        # noqa: BLE001
-        return ""
-    finally:
-        if t is not None:
-            try:
-                t.close()
-            except Exception:                                # noqa: BLE001
-                pass
-        elif s is not None:
-            try:
-                s.close()
-            except Exception:                                # noqa: BLE001
-                pass
-
-
-def _probe_many(addrs, timeout=1.3):
-    """几个地址同时探测（一个个来，连不上的每个都要等一两秒）。返回和 addrs 一一对应的公钥，没拿到的是空串。"""
-    out = [""] * len(addrs)
-
-    def one(i, a):
-        out[i] = _probe_server_key(a.get("host"), a.get("port", 22), timeout=timeout)
-    ts = [threading.Thread(target=one, args=(i, a), daemon=True) for i, a in enumerate(addrs)]
-    for t in ts:
-        t.start()
-    end = time.time() + timeout * 2 + 1
-    for t in ts:
-        t.join(max(0, end - time.time()))
-    return list(out)
-
-
-def _cloned_keys(groups):
-    """groups = [(地址集合, 公钥集合)]。同一把主机公钥出现在两台没有共同地址的主机上，就是同一个镜像开出来的容器
-    （如 msh、msh2、msh3），这种公钥认不出是哪一台。返回这些公钥。"""
-    seen, bad = {}, set()
-    for addrs, keys in groups:
-        for k in keys:
-            if any(not (addrs & o) for o in seen.get(k, ())):
-                bad.add(k)
-            seen.setdefault(k, []).append(addrs)
-    return bad
-
-
-def _addr_set(addrs):
-    return {(str(a["host"]).lower(), int(a.get("port") or 22)) for a in addrs or [] if a.get("host") and not _is_rev(a["host"])}
-
-
-def _same_ip_other_port(a, b):
-    """两组地址里有同一个 IP 的不同端口：多半是一台服务器上的几个容器。"""
-    return any(h == h2 and p != p2 for h, p in a for h2, p2 in b)
-
-
-def _collect_host_keys(addrs, hk_map, probe=False):
-    keys = set()
-    for a in addrs or []:
-        ah = str(a.get("host") or "").strip().lower()
-        ap = int(a.get("port") or 22)
-        if not ah or _is_rev(ah):
-            continue
-        keys |= hk_map.get((ah, ap), set())
-    if probe and not keys:
-        keys.update([k for k in _probe_many((addrs or [])[:3], 1.2) if k][:1])
-    return sorted(keys)
-
-
-def export_share_hosts(aliases):
-    """导出指定主机的连接配置（IP 池、密码、跳板机、主机公钥指纹），供跨账号分享。
-    私钥绝不发出去：它能登录所有配过的主机，发了就收不回。对方用密码连上后，他的工具箱会配他自己的密钥。"""
-    wanted = [str(a or "").strip() for a in (aliases or []) if str(a or "").strip()]
-    if not wanted:
-        raise ValueError("请选择要分享的主机。")
-    all_hosts = {h["alias"]: h for h in list_hosts()}
-    pw_map = _load_pw()
-    hk_map = _load_all_known_host_keys()
-    cloned = _cloned_keys([(_addr_set(h.get("addrs") or [h]), _collect_host_keys(h.get("addrs") or [h], hk_map)) for h in all_hosts.values()])
-
-    ordered_aliases = []
-    seen = set()
-
-    def _add_with_jump(al, stack):
-        if al in seen or al in stack:
-            return
-        h = all_hosts.get(al)
-        if not h:
-            return
-        stack.add(al)
-        jmp = (h.get("jump") or "").strip()
-        if jmp and jmp in all_hosts:
-            _add_with_jump(jmp, stack)
-        stack.discard(al)
-        seen.add(al)
-        ordered_aliases.append(al)
-
-    for al in wanted:
-        _add_with_jump(al, set())
-
-    out = []
-    for al in ordered_aliases:
-        h = all_hosts[al]
-        addrs = [{"host": a["host"], "port": int(a.get("port") or 22)}
-                 for a in (h.get("addrs") or [{"host": h["host"], "port": h["port"]}])
-                 if a.get("host") and not _is_rev(a.get("host"))]
-        if not addrs:
-            continue
-        hkeys = _collect_host_keys(addrs, hk_map, probe=not h.get("jump"))      # 要经跳板的，直接探测到的可能是另一台
-        out.append({
-            "alias": al,
-            "remark": h.get("remark") or "",
-            "host": addrs[0]["host"],
-            "port": addrs[0]["port"],
-            "user": h.get("user") or "root",
-            "addrs": addrs,
-            "jump": h.get("jump") or "",
-            "password": pw_map.get(al) or "",
-            "host_keys": [] if set(hkeys) & cloned else hkeys,      # 这把公钥好几台都在用（同一个镜像的容器），发过去只会让对方认错
-            "cloned": bool(set(hkeys) & cloned),
-        })
-    if not out:
-        raise ValueError("没有找到可分享的主机地址。")
-    return out
-
-
-def _unique_alias(base, taken, suffix=""):
-    base = re.sub(r"[^A-Za-z0-9._-]", "-", str(base or "host")).strip(".-_")[:56] or "host"
-    if base not in taken:
-        return base
-    if suffix:
-        suf = re.sub(r"[^A-Za-z0-9._-]", "", suffix)[:12]
-        cand = ("%s-%s" % (base, suf))[:64]
-        if suf and cand not in taken:
-            return cand
-    i = 2
-    while True:
-        cand = ("%s-%d" % (base, i))[:64]
-        if cand not in taken:
-            return cand
-        i += 1
-
-
-_SHARE_BAD = re.compile(r"[\x00-\x20\x7f'\"#;&|<>`$(){}*?!,]")
-
-
-def _check_shared(user, addrs):
-    """别人发来的主机不经确认就写进 ssh config，所以比手填的查得严：不许有空白、引号和命令行特殊字符，也不许用 - 开头冒充 ssh 参数。"""
-    for v in [user] + [a["host"] for a in addrs]:
-        if _SHARE_BAD.search(v) or v.startswith("-"):
-            raise ValueError("分享来的主机地址或用户名不合法。")
-
-
-def _verified_addrs(info, new_addrs, hk_map):
-    """分享里“同一台主机的另一个地址”，要当场连上去、主机公钥和本机已知的一致才能并进已有主机。
-    不核对的话，随便谁发个假地址过来，下次连接就会把已存的密码交给它。对方自称的公钥不算数。"""
-    if not new_addrs:
-        return []
-    if not info["keys"]:
-        info["keys"].update(_collect_host_keys(info["addrs"], hk_map, probe=True))
-    good = []
-    for a, k in zip(new_addrs[:6], _probe_many(new_addrs[:6]) if info["keys"] else ()):
-        if k and k in info["keys"]:
-            _remember_host_key(a["host"], a["port"], k)      # 记下来：这个地址以后换了公钥会被拒绝
-            good.append(a)
-    return good
-
-
-def _remember_host_key(host, port, line):
-    name = host if port == 22 else "[%s]:%d" % (host, port)
-    try:
-        with _LOCK:
-            hk = paramiko.HostKeys()
-            if os.path.exists(_known_hosts()):
-                hk.load(_known_hosts())
-            e = paramiko.hostkeys.HostKeyEntry.from_line("%s %s" % (name, line))
-            hk.add(name, e.key.get_name(), e.key)
-            hk.save(_known_hosts())
-    except Exception as e:                                   # noqa: BLE001
-        logging.getLogger("majing.ssh").info("记录主机公钥失败：%s", e)
-
-
-def import_shared_hosts(shared_hosts, from_user="", on_save=None):
-    """接收他人分享的主机列表（收到就自动导入，没有确认这一步，所以内容一律当不可信的处理）：
-    · 同主机过滤：若已有主机的地址重叠，或 SSH 主机公钥指纹一致（即使地址不同，也是同一台物理机），
-      则不会新建重复主机；
-    · IP 池合并：若是同一台机器但分享带来了新的地址（如对方有内网 IP、本机只有公网 IP），
-      核对过主机公钥后合并到已有主机的地址池（IP 池）里，核对不了的不合并；
-      同一个镜像开出来的容器公钥都一样（msh2、msh3），公钥分不清时按两台处理：多一条重复的，好过把别的机器的地址并进来；
-    · on_save(别名)：写入前调用。同步那边先记成“刚改过”，不然以前删过同名主机的话，刚加进去就会被当成已删除清掉；
-    · 登录只用对方给的密码，旧版对方带来的私钥一律不用；连上后由 api._auto_setup_key 配本机自己的密钥。
-    """
-    incoming = [h for h in (shared_hosts or []) if isinstance(h, dict) and (h.get("host") or h.get("addrs"))]
-    if not incoming:
-        return {"ok": True, "added": [], "merged": [], "skipped": [], "aliases": []}
-
-    hk_map = _load_all_known_host_keys()
-    local_list = [h for h in list_hosts() if not h.get("temp_share")]
-    taken_aliases = set(h["alias"] for h in list_hosts())
-    pw_map = _load_pw()
-
-    local_info = {}
-    for lh in local_list:
-        l_addrs = [{"host": a["host"], "port": int(a.get("port") or 22)}
-                   for a in (lh.get("addrs") or [{"host": lh["host"], "port": lh["port"]}])
-                   if a.get("host")]
-        l_addr_set = {(a["host"].lower(), a["port"]) for a in l_addrs if not _is_rev(a["host"])}
-        l_keys = set(_collect_host_keys(l_addrs, hk_map, probe=False))
-        local_info[lh["alias"]] = {
-            "host": lh,
-            "addrs": l_addrs,
-            "addr_set": l_addr_set,
-            "keys": l_keys,
-            "user": (lh.get("user") or "").strip().lower(),
-        }
-
-    alias_remap = {}
-    added, merged, skipped, failed, split = [], [], [], [], []
-    cloned = _cloned_keys([(i["addr_set"], i["keys"]) for i in local_info.values()]
-                          + [(_addr_set(sh.get("addrs") or [sh]), {str(k).strip() for k in sh.get("host_keys") or []}) for sh in incoming])
-
-    def save(payload, old=None):
-        if on_save:
-            on_save(payload["alias"])
-        return save_host(payload, old)
-
-    def one(sh):
-        raw_alias = str(sh.get("alias") or "").strip() or "shared-host"
-        in_user = str(sh.get("user") or "root").strip()
-        in_user_l = in_user.lower()
-        in_addrs = _norm_addrs(sh.get("addrs") or [{"host": sh.get("host"), "port": sh.get("port", 22)}])
-        in_addrs = [a for a in in_addrs if not _is_rev(a["host"])]
-        if not in_addrs:
-            return
-        _check_shared(in_user, in_addrs)
-        in_addr_set = {(a["host"].lower(), a["port"]) for a in in_addrs}
-        in_keys = set(str(k).strip() for k in (sh.get("host_keys") or []) if str(k).strip())
-        if not in_keys:
-            in_keys = set(_collect_host_keys(in_addrs, hk_map, probe=not sh.get("jump")))
-        is_clone = bool(sh.get("cloned")) or bool(in_keys & cloned)
-
-        match_alias = None
-        for al, info in local_info.items():
-            same_u = (not info["user"]) or (not in_user_l) or (info["user"] == in_user_l)
-            if not same_u:
-                continue
-            if info["addr_set"] & in_addr_set:
-                match_alias = al
-                break
-        if match_alias is not None and is_clone and match_alias != raw_alias and in_addr_set < local_info[match_alias]["addr_set"] \
-                and _same_ip_other_port(in_addr_set, local_info[match_alias]["addr_set"] - in_addr_set):
-            # 2.1.12 以前把 msh3 的地址错并进了 msh2：拆出来，下面按新主机加
-            info = local_info[match_alias]
-            info["addrs"] = [a for a in info["addrs"] if (a["host"].lower(), a["port"]) not in in_addr_set]
-            info["addr_set"] -= in_addr_set
-            lh = info["host"]
-            info["host"] = save({"alias": match_alias, "host": info["addrs"][0]["host"], "port": info["addrs"][0]["port"], "user": lh.get("user") or in_user,
-                                 "addrs": info["addrs"], "identity": lh.get("identity") or "", "keep_jump": True}, match_alias)
-            split.append(match_alias)
-            match_alias = None
-        if match_alias is None and in_keys and not is_clone:
-            for al, info in local_info.items():
-                same_u = (not info["user"]) or (not in_user_l) or (info["user"] == in_user_l)
-                if not same_u:
-                    continue
-                if info["keys"] & in_keys and not _same_ip_other_port(in_addr_set, info["addr_set"]):
-                    match_alias = al
-                    break
-            if match_alias is None:                          # 还没连过、不知道公钥的几台，同时探一下（每台只探一次）
-                todo = [(al, i) for al, i in local_info.items() if not i["keys"] and not i.get("probed") and i["addrs"] and not i["host"].get("jump")
-                        and (not i["user"] or not in_user_l or i["user"] == in_user_l)][:6]
-                same = []
-                for (al, info), k in zip(todo, _probe_many([i["addrs"][0] for _, i in todo], 1.2)):
-                    info["probed"] = True
-                    if k:
-                        info["keys"].add(k)
-                        if k in in_keys and not _same_ip_other_port(in_addr_set, info["addr_set"]):
-                            same.append(al)
-                match_alias = same[0] if len(same) == 1 else None      # 好几台都对得上，就是公钥分不清
-
-        sh_pw = str(sh.get("password") or "")
-
-        if match_alias is not None:
-            alias_remap[raw_alias] = match_alias
-            info = local_info[match_alias]
-            lh = info["host"]
-            new_addrs = _verified_addrs(info, [a for a in in_addrs if (a["host"].lower(), a["port"]) not in info["addr_set"]], hk_map)
-            need_cred = bool(sh_pw) and not lh.get("has_password") and not lh.get("identity")
-            if new_addrs or need_cred:
-                merged_addrs = list(info["addrs"]) + new_addrs
-                payload = {
-                    "alias": match_alias,
-                    "host": merged_addrs[0]["host"],
-                    "port": merged_addrs[0]["port"],
-                    "user": lh.get("user") or in_user,
-                    "addrs": merged_addrs,
-                    "identity": lh.get("identity") or "",
-                    "keep_jump": True,
-                }
-                if sh_pw and not pw_map.get(match_alias):
-                    payload["password"] = sh_pw
-                saved = save(payload, match_alias)
-                info["host"] = saved
-                info["addrs"] = merged_addrs
-                info["addr_set"] |= {(a["host"].lower(), a["port"]) for a in new_addrs}
-                if new_addrs:
-                    merged.append(match_alias)
-                else:
-                    skipped.append(match_alias)
-            else:
-                skipped.append(match_alias)
-            return
-
-        new_alias = _unique_alias(raw_alias, taken_aliases, suffix=from_user)
-        taken_aliases.add(new_alias)
-        alias_remap[raw_alias] = new_alias
-        raw_jump = str(sh.get("jump") or "").strip()
-        mapped_jump = alias_remap.get(raw_jump, raw_jump)
-        if mapped_jump and mapped_jump not in taken_aliases:
-            mapped_jump = ""
-        payload = {
-            "alias": new_alias,
-            "host": in_addrs[0]["host"],
-            "port": in_addrs[0]["port"],
-            "user": in_user,
-            "addrs": in_addrs,
-            "jump": mapped_jump,
-            "identity": "",
-        }
-        if sh_pw:
-            payload["password"] = sh_pw
-        remark = str(sh.get("remark") or "").strip()[:80]
-        if remark:
-            payload["remark"] = remark
-        saved = save(payload)
-        local_info[new_alias] = {
-            "host": saved,
-            "addrs": list(in_addrs),
-            "addr_set": set(in_addr_set),
-            "keys": set(in_keys),
-            "user": in_user_l,
-        }
-        added.append(new_alias)
-
-    for sh in incoming:
-        try:
-            one(sh)
-        except ValueError as e:                              # 一台不合法不影响其它的
-            failed.append(str(sh.get("alias") or "")[:64])
-            logging.getLogger("majing.ssh").warning("分享来的主机没有加入：%s", e)
-
-    return {"ok": True, "added": added, "merged": merged, "skipped": skipped, "failed": failed, "aliases": added + merged + split}
-
-
 # ------------------------------------------------------------------ 密码（明文保存，2026-12-14 用户要求：编辑主机时要能反复看到）
 def _pw_path():
     return os.path.join(_data_dir(), "hosts_pw.json")
+
+
+def _unprotect(blob):
+    tag, body = blob[:2], blob[2:]
+    if tag == b"P0":
+        return body
+    if tag != b"W1" or sys.platform != "win32":
+        raise ValueError("bad blob")
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    src = Blob(len(body), ctypes.cast(ctypes.create_string_buffer(body, len(body)), ctypes.POINTER(ctypes.c_char)))
+    out = Blob()
+    if not ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(out)):
+        raise OSError("CryptUnprotectData failed")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
 
 
 def _old_pw_path():
@@ -935,7 +569,7 @@ def _load_pw():
         return {}
     try:                                                    # 第一次：把旧的加密文件迁过来
         with open(_old_pw_path(), "rb") as f:
-            d = json.loads(account._unprotect(f.read()).decode("utf-8"))
+            d = json.loads(_unprotect(f.read()).decode("utf-8"))
     except Exception:
         return {}
     try:
@@ -976,14 +610,6 @@ def _key_candidates(p):
             seen.add(k)
             out.append(c)
     return out
-
-
-def _is_rev(host):
-    try:
-        from majing.core import devdisco
-        return bool(devdisco.rev_device(host))
-    except Exception:                                            # noqa: BLE001
-        return False
 
 
 # ------------------------------------------------------------------ 连通性状态（存成文件，下次打开直接显示上次的结果）

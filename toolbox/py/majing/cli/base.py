@@ -18,7 +18,7 @@ EXIT = {
     "E_USAGE": 2, "E_NEED_CONFIRM": 3,
     "E_NOT_FOUND": 4, "E_HOST_NOT_FOUND": 4, "E_FILE_NOT_FOUND": 4,
     "E_CONNECT": 5, "E_AUTH": 5, "E_JUMP": 5, "E_NO_SFTP": 5,
-    "E_NETWORK": 6, "E_NOT_BOUND": 6, "E_SERVER": 6,
+    "E_NETWORK": 6, "E_SERVER": 6,
     "E_TIMEOUT": 124,
     "E_INTERNAL": 70,
 }

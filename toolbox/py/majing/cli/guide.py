@@ -3,12 +3,12 @@
 
 OVERVIEW = """coderland —— 码境工具箱的命令行（给 Agent 和习惯终端的人用）。
 
-和工具箱界面用同一套后端、同一份数据：主机列表（~/.ssh/config）、SSH 连接逻辑（IP 池、跳板、通用密钥）、日志、工具箱账号都是共享的，
+和工具箱界面用同一套后端、同一份数据：主机列表（~/.ssh/config）、SSH 连接逻辑（IP 池、跳板、通用密钥）、日志都是共享的，
 所以在界面里加的主机，命令行里马上能用；反过来也一样。
 
 命令一览（每个命令都能加 --help 看参数和示例）：
   主机   hosts   添加 / 列出 / 修改 / 删除 / 检测连通性 / 配 SSH 密钥
-         -ssh    连接对方共享的设备（无需密码，支持用户 ID 或用户名）：如 coderland -ssh 482910374
+         -ssh    连接对方共享的电脑：如 coderland -ssh 482910374
   远程   exec    在主机上执行命令，实时返回输出，退出码原样传回
          fs      远程文件：ls cat write mkdir mv cp rm restore upload download find grep archive extract
          sysinfo 主机的系统信息（CPU / 内存 / 磁盘）
@@ -19,9 +19,8 @@ OVERVIEW = """coderland —— 码境工具箱的命令行（给 Agent 和习惯
          ffmpeg  转换组件的安装
          security 设备安全：出口 IP 质量、DNS 泄露、Claude 可用性
   系统   doctor  自检（遇到问题先跑它）
-         account 工具箱账号登录 / 状态
-         log     日志：path tail level upload
-         feedback 报错反馈：把日志和说明上传给开发者
+         log     日志：path tail level save
+         feedback 报错反馈：把日志和说明存成一个文件
          settings update self version
   帮助   guide   完整使用教程（建议 Agent 先读一遍：coderland guide）
 
@@ -31,7 +30,7 @@ OVERVIEW = """coderland —— 码境工具箱的命令行（给 Agent 和习惯
   -y       自动确认危险操作（删除等）。非交互调用时不加 --yes 会被拒绝（退出码 3）
   --debug  出错时多打印堆栈
 
-退出码：0 成功 · 1 一般失败 · 2 用法错误 · 3 需要 --yes 确认 · 4 找不到（主机/文件/记录） · 5 连不上或认证失败 · 6 网络/账号/服务器问题 · 124 超时 · 70 工具自身出错
+退出码：0 成功 · 1 一般失败 · 2 用法错误 · 3 需要 --yes 确认 · 4 找不到（主机/文件/记录） · 5 连不上或认证失败 · 6 网络/服务器问题 · 124 超时 · 70 工具自身出错
        （exec 例外：远端命令的退出码原样作为本命令的退出码，工具自己出错用 255）
 """
 
@@ -56,7 +55,7 @@ coderland 是码境工具箱的命令行。装了安装版的码境工具箱就�
 1. **每个命令都加 `--json`**：输出是一行 JSON，好解析。成功 `{"ok":true,...}`，失败 `{"ok":false,"error":{"code","message","hint"}}`。
    也可以设环境变量 `CODERLAND_JSON=1` 一劳永逸。
 2. **进度和提示都在 stderr，结果在 stdout**：管道、重定向、解析都不会被污染。`-q` 可以让 stderr 也安静。
-3. **看退出码**：0 成功；2 参数写错；3 要加 `--yes`；4 找不到；5 连不上/认证失败；6 网络/账号问题；124 超时；70 工具自己出错。
+3. **看退出码**：0 成功；2 参数写错；3 要加 `--yes`；4 找不到；5 连不上/认证失败；6 网络问题；124 超时；70 工具自己出错。
    `exec` 例外：远端命令的退出码原样传回来，工具自己出错用 255。
 4. **出错时看 `hint`（建议）**：每个错误都带“下一步怎么办”，照着做通常就好。
 5. **删除类操作必须 `--yes`**：不加会返回退出码 3 和说明，不会误删。`fs rm` 默认还只是“移进回收目录”，可以恢复。
@@ -85,7 +84,7 @@ coderland hosts rm gpu4 --yes
 - 用户名不写默认 `root`。别名不写就用地址。
 - **地址池**：`--addr` 可以给备用地址（内网/公网），会优先试内网地址，内网不通再走公网。
 - **跳板（--jump）**：目标只允许某台机器（跳板）的 IP 访问时用。你的私钥/密码只在本机用，跳板只转发加密流量。
-- 密码用 Windows 账号加密保存（DPAPI）；私钥路径写进 ~/.ssh/config。`hosts show` 不会显示密码。
+- 密码保存在本机；私钥路径写进 ~/.ssh/config。`hosts show` 不会显示密码。
 
 ## 3. 在主机上执行命令：exec
 
@@ -163,14 +162,12 @@ coderland security check --json
 检查本机出口 IP 的质量/地区、DNS 泄露、claude.ai 可用性、时区。**会把出口 IP 发给 ip.net.coffee**，所以只在你调用时才跑。
 IP 质量数据由对方缓存，同一网段最长约一小时才更新（换节点会立刻变）。WebRTC 泄露命令行测不了，会标“跳过”。
 
-## 8. 账号、日志、反馈
+## 8. 日志、反馈
 
 ```
-coderland account login          # 浏览器授权（会打印网址和授权码；没浏览器就加 --no-browser 把网址转给用户）
-coderland account status
 coderland log tail -n 50 --grep 握手
 coderland log level debug        # off 关闭 / info 日志（默认）/ debug 调试
-coderland log upload --note "gpu4 连不上"   # 上传日志（已抹掉密码）给开发者，需要先登录
+coderland log save --note "gpu4 连不上"     # 存一份日志（已抹掉密码），由用户发给开发者
 coderland feedback "fs upload 总卡在 99%"    # 同上，更适合“报错反馈”
 ```
 - 日志在 `%APPDATA%\MajingToolbox\app.log`，工具箱和命令行共用；命令行每次调用也会留一行。
@@ -187,7 +184,7 @@ coderland feedback "fs upload 总卡在 99%"    # 同上，更适合“报错反
 | E_AUTH | 5 | 密码或密钥不对 | `hosts edit --password-stdin` 或 `hosts key <主机>` |
 | E_JUMP | 5 | 跳板连不上或不让转发 | `hosts check <跳板>`；或 `hosts edit --no-jump` |
 | E_NO_SFTP | 5 | 对方没开 SFTP | 用 `exec`；或在界面里访问一次让它自动修 |
-| E_NETWORK / E_NOT_BOUND / E_SERVER | 6 | 网络/账号/服务器问题 | 检查网络；`account login` |
+| E_NETWORK / E_SERVER | 6 | 网络/服务器问题 | 检查网络 |
 | E_TIMEOUT | 124 | 超时 | 调大 `--timeout` |
 | E_INTERNAL | 70 | 工具自己出错 | `feedback` 反馈 |
 

@@ -14,18 +14,17 @@ import sys
 from majing.core import sshconf, sshconn, sshdesk, sshenv, sshfs, sshkeys, sshpool, sshshare, sshsys, sshterm
 from majing.core.sshconf import (  # noqa: F401
     KEY_NAME, MARK, _ALIAS, _HOST_RE, _KV_RE, _LOCK, _MATCH_RE, _RAW, _addrs_for,
-    _at, _blocks, _check, _collect_host_keys, _config_path, _data_dir, _expand, _fields, _find_key,
-    _fmt, _hidden, _host_meta_path, _is_rev, _key_candidates, _known_hosts, _load_all_known_host_keys, _load_host_meta, _load_pool,
-    _load_pw, _load_temp_shares, _norm_addrs, _old_pw_path, _patch_paramiko_names, _pool_path, _probe_server_key, _put_status, _pw_path,
-    _read_lines, _save_host_meta, _save_temp_shares, _set_key, _status_path, _store_pool, _store_pw, _temp_shares_path, _unique_alias,
-    _unquote, _write_lines, clear_password, export_share_hosts, get_password, import_shared_hosts, is_internal, is_temp_share, key_path,
+    _at, _blocks, _check, _config_path, _data_dir, _expand, _fields, _find_key,
+    _fmt, _hidden, _host_meta_path, _key_candidates, _known_hosts, _load_host_meta, _load_pool,
+    _load_pw, _load_temp_shares, _norm_addrs, _old_pw_path, _patch_paramiko_names, _pool_path, _put_status, _pw_path,
+    _read_lines, _save_host_meta, _save_temp_shares, _set_key, _status_path, _store_pool, _store_pw, _temp_shares_path,     _unquote, _write_lines, clear_password, get_password, is_internal, is_temp_share, key_path,
     list_hosts, load_os, load_status, mark_temp_share, put_os, save_host, set_identity, set_pinned, set_remark,
     ssh_dir, unmark_temp_share)
 from majing.core.sshconn import (  # noqa: F401
-    AuthError, BlockedError, JumpError, NeedLoginError, RELAY_ASK_PREFIX, RELAY_ASK_PW_PREFIX, RELAY_CHK_PREFIX, RELAY_TOKEN_PREFIX, _JUMPING, _OS_CACHE,
-    _TOFU, _connect_one, _drain, _explain, _jump_channel, _load_key, _params, _race, _relay_token,
-    _run, _run_long, _run_stdin, _tag, _win_cmd, _trust_openssh_known_host, _winerr, bind_relay_key, check, connect,
-    detect_os, find_share_host, is_share_relay, ordered_addrs, probe_all, share_state, share_until, test, unbind_relay_key)
+    AuthError, BlockedError, JumpError, _JUMPING, _OS_CACHE,
+    _TOFU, _connect_one, _drain, _explain, _jump_channel, _load_key, _params, _race,
+    _run, _run_long, _run_stdin, _tag, _win_cmd, _trust_openssh_known_host, _winerr, check, connect,
+    detect_os, find_share_host, is_share_relay, ordered_addrs, probe_all, share_state, share_until, test)
 from majing.core.sshkeys import (  # noqa: F401
     _PS, _PS_ADMIN, _SH, _SH_AKF, _install_pub, _lock_down, _my_sid, _ps_cmd, _pub_line,
     _verify_key, ensure_key, key_status, setup_key_all, setup_key_for)
@@ -38,7 +37,7 @@ from majing.core.sshterm import (  # noqa: F401
     _TERMS, _TERM_RINGS, _TermCodec, _remote_encoding, term_close, term_close_alias, term_follow_env, term_input, term_open, term_recent_outputs,
     term_resize)
 from majing.core.sshdesk import (  # noqa: F401
-    _CALLER_AVATAR_CACHE, _CALLER_ID_CACHE, _LINUX_REV_PY, _MAC_APP_FIND, _MAC_INSTALL, _WIN_AGENT_CACHE, _WIN_REV_CS_PS, _check_remote_loopback_file, _deploy_win_agent,
+    _CALLER_AVATAR_CACHE, _LINUX_REV_PY, _MAC_APP_FIND, _MAC_INSTALL, _WIN_AGENT_CACHE, _WIN_REV_CS_PS, _check_remote_loopback_file, _deploy_win_agent,
     _file_sha256, _http_post_via_ssh_tunnel, _launch_linux_rdesk_hud, _launch_mac_rdesk_hud, _local_caller_avatar_rgb, _local_caller_identity, _setup_remote_mac, _sftp_put_fast, _spawn_win_rev_fallback,
     _try_win_agent_fast_prep, _win_to_sftp_path, _write_remote_win_incoming, open_remote_desktop, setup_remote_desktop, warmup_remote_desktop)
 from majing.core.sshfs import (  # noqa: F401
@@ -54,7 +53,7 @@ from majing.core.sshsys import (  # noqa: F401
     CONTAINER_DISK_BYTES, CONTAINER_GPU_DISK_BYTES, _SYS_DARWIN, _SYS_LINUX, _SYS_WIN, _fnum, _num_or, os_brief, sysinfo)
 from majing.core.sshenv import enter_line, env_info, run_line, set_env  # noqa: F401
 from majing.core.sshshare import (  # noqa: F401
-    _SHARE_FINISH_LOCK, _SHARE_WAITS, _SHARE_WAIT_LOCK, _query_share_mode, _remove_pub_fallback, cancel_share_connect, cleanup_temp_shares, connect_share, desk_bye, desk_watch, disconnect_temp_share)
+    _SHARE_FINISH_LOCK, _SHARE_WAITS, _SHARE_WAIT_LOCK, _query_share_mode, cancel_share_connect, cleanup_temp_shares, connect_share, desk_bye, desk_watch, disconnect_temp_share)
 
 _PARTS = (sshconf, sshconn, sshkeys, sshpool, sshterm, sshdesk, sshfs, sshsys, sshenv, sshshare)
 

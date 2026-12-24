@@ -16,9 +16,9 @@ import sys
 import threading
 import time
 
-from majing.core import account, linkwatch
+from majing.core import lanpath, linkwatch, myname
 from majing.core.sshconf import _LOCK, list_hosts
-from majing.core.sshconn import _run, _run_stdin, _win_cmd, detect_os
+from majing.core.sshconn import _run, _run_stdin, _win_cmd, detect_os, is_share_relay
 from majing.core.sshpool import _EXEC, _POOL, _drop, _link_lost, drop_exec, err_text, exec_client
 
 log = logging.getLogger("majing.rdesk")
@@ -196,7 +196,6 @@ _NO_VIA = {}             # alias -> 什么时候再试：借不到的别每次�
 def _desk_via(alias, bridge, lan_ips, port):
     """对方没能连回本机（部分 WiFi 常把同一网段的设备互相隔开）：借一台两头都够得着的主机把桌面端口接过来，比公网快几十倍。
     先试 SSH 正在借的那台、它自己设的跳板，再试别的可能在同一内网里的主机。"""
-    from majing.core import devsame
     h = next((x for x in list_hosts() if x["alias"] == alias), None) or {}
     ways = [_VIA[alias]] if alias in _VIA else []
     ways += [(a["via"], a["host"]) for a in h.get("addrs") or [] if a.get("via")]
@@ -206,7 +205,7 @@ def _desk_via(alias, bridge, lan_ips, port):
     if not ways and time.time() < _NO_VIA.get(alias, 0):
         return False
     # 192.168.x 到处都有，借不相干的主机会连到别人那台；同一内网中的 10.x 地址可区分设备
-    ways += [(v, ip) for v in devsame._helpers(alias, h.get("jump") or "")[:4] for ip in ips if ip.startswith("10.")]
+    ways += [(v, ip) for v in lanpath.helpers(alias, h.get("jump") or "")[:4] for ip in ips if ip.startswith("10.")]
     ways = list(dict.fromkeys(ways))[:6]
     if not ways:
         return False
@@ -215,7 +214,7 @@ def _desk_via(alias, bridge, lan_ips, port):
     def _try(via, ip):
         s = None
         try:
-            s = devsame.dial_back(exec_client(via), via, ip, int(port), mark=False, idle=REV_IDLE)
+            s = lanpath.dial_back(exec_client(via), via, ip, int(port), idle=REV_IDLE)
         except Exception as e:                               # noqa: BLE001
             log.info("远程桌面借 %s 转 %s 没成：%s", via, alias, e)
         with lock:
@@ -324,7 +323,6 @@ def _live_rd_id(c, alias, d):
     return new if new and old == rid else rid
 
 
-_CALLER_ID_CACHE = {"ts": 0.0, "name": "", "avatar": ""}
 _CALLER_AVATAR_CACHE = {"ts": 0.0, "url": "", "b64": "", "size": 0}
 _WIN_AGENT_CACHE = {}  # alias -> {"port": int, "token": str, "ver": str, "hud": bool, "ts": float}
 
@@ -499,26 +497,8 @@ def _write_remote_win_incoming(c, my_ident, chain):
 
 
 def _local_caller_identity():
-    """读取本机主控的工具箱账号用户名与头像（缓存 5 分钟，未登录回退本机系统用户名），供被控端右下角控制悬浮栏展示。"""
-    now = time.time()
-    if now - _CALLER_ID_CACHE["ts"] < 300.0 and _CALLER_ID_CACHE["name"]:
-        return _CALLER_ID_CACHE["name"], _CALLER_ID_CACHE["avatar"]
-    name, avatar = "", ""
-    try:
-        from majing import APP_VERSION
-        st = account.status(APP_VERSION)
-        if isinstance(st, dict) and st.get("bound"):
-            name = (st.get("name") or st.get("username") or "").strip()
-            avatar = (st.get("avatar") or "").strip()
-    except Exception:                                        # noqa: BLE001
-        pass
-    if not name:
-        try:
-            name = getpass.getuser()
-        except Exception:                                    # noqa: BLE001
-            name = "码境用户"
-    _CALLER_ID_CACHE.update({"ts": now, "name": name, "avatar": avatar})
-    return name, avatar
+    """本机显示给别人看的名字，供被控端右下角控制悬浮栏展示。返回 (名字, 头像)，头像现在总是空的（用首字母）。"""
+    return myname.get(), ""
 
 
 def _launch_linux_rdesk_hud(c, caller_name, caller_avatar):
@@ -947,10 +927,8 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
         _pre_addrs = [a for a in _pre_addrs if not rdesk.forwarded_loopback(a, _hobj.get("jump"))]
         _pre_meta = {}
         try:
-            from majing.core import devdisco
-            _dev_id = devdisco.device_of_host(_hobj) if _hobj else ""
-            if _dev_id:
-                _pre_meta["machine_id"] = _dev_id
+            if _hobj and is_share_relay(_hobj.get("host"), _hobj.get("port")):
+                _pre_meta["machine_id"] = _hobj.get("user") or ""
         except Exception:                                    # noqa: BLE001
             pass
         _lb_pre = rdesk.check_outbound_loopback(target_addrs=_pre_addrs, target_meta=_pre_meta)

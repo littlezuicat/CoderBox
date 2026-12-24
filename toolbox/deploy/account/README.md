@@ -1,5 +1,7 @@
 # 工具箱账号服务
 
+**2026-12-24 已停用，数据已删除（用户要求去掉账号和同步），不要再启动。** 下面是当时的说明。
+
 `https://www.zuicat.cn/toolbox/api/account/` → nginx → `127.0.0.1:8796`（`toolbox-account.service`，一次性用户，数据在 `/var/lib/toolbox-account`）。
 设计和为什么这么做写在 `account_server.py` 开头。改线上要用户授权。
 

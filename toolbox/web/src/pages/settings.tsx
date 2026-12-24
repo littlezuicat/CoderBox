@@ -1,11 +1,10 @@
 import AddRounded from '@mui/icons-material/AddRounded'
 import BugReportOutlined from '@mui/icons-material/BugReportOutlined'
-import CasinoOutlined from '@mui/icons-material/CasinoOutlined'
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import ContrastRounded from '@mui/icons-material/ContrastRounded'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
+import EditOutlined from '@mui/icons-material/EditOutlined'
 import FolderOutlined from '@mui/icons-material/FolderOutlined'
-import PaletteOutlined from '@mui/icons-material/PaletteOutlined'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
 import RemoveRounded from '@mui/icons-material/RemoveRounded'
 import SaveOutlined from '@mui/icons-material/SaveOutlined'
@@ -27,7 +26,7 @@ const soft = { ...rounded, px: 1.6, minWidth: 0, whiteSpace: 'nowrap', bgcolor: 
 // 一组选项：一张卡，行之间细线隔开
 const group = { ...card, px: 1.2, py: 0.4, '& > * + *': { borderTop: '1px solid', borderColor: 'divider' } }
 
-// 左边一栏：这台电脑的名字和设备 ID。名字一开始是随机起的，点名字能改、骰子换一个
+// 左边一栏：这台电脑的名字和设备 ID。名字一开始是随机起的，点名字或铅笔都能改
 function Me() {
   const [name, setName] = useMyName()
   const [edit, setEdit] = useState<string | null>(null)
@@ -41,8 +40,8 @@ function Me() {
             onKeyDown={(e) => { if (e.key === 'Enter') keep(); if (e.key === 'Escape') { e.stopPropagation(); setEdit(null) } }} inputProps={{ maxLength: 24, spellCheck: false, 'aria-label': '名字', style: { textAlign: 'center', fontSize: 16, fontWeight: 700 } }} />
         ) : (
           <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.2, ml: 3.4 }}>
-            <ButtonBase onClick={() => setEdit(name)} title="改名" sx={{ minWidth: 0, borderRadius: 1.5, px: 0.6, fontFamily: 'inherit', '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}><Typography noWrap sx={{ fontSize: 16, fontWeight: 700, lineHeight: 1.75 }}>{name}</Typography></ButtonBase>
-            <IconButton size="small" title="换一个" aria-label="换一个名字" onClick={() => setName()} sx={{ color: 'text.secondary' }}><CasinoOutlined sx={{ fontSize: 18 }} /></IconButton>
+            <ButtonBase onClick={() => setEdit(name)} tabIndex={-1} sx={{ minWidth: 0, borderRadius: 1.5, px: 0.6, fontFamily: 'inherit', '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}><Typography noWrap sx={{ fontSize: 16, fontWeight: 700, lineHeight: 1.75 }}>{name}</Typography></ButtonBase>
+            <IconButton size="small" title="修改" aria-label="修改名字" onClick={() => setEdit(name)} sx={{ color: 'text.secondary' }}><EditOutlined sx={{ fontSize: 17 }} /></IconButton>
           </Box>
         )}
       </Box>
@@ -104,7 +103,6 @@ function EditorItems() {
   const list = p.fontFamily && !fonts.includes(p.fontFamily) ? [p.fontFamily, ...fonts] : fonts
   return (
     <Box sx={group}>
-      <Item icon={<PaletteOutlined />} label="代码配色"><Segment value={['light', 'dark', 'auto'].indexOf(p.theme)} options={['浅色', '深色', '跟随']} onChange={(i) => setPref('theme', (['light', 'dark', 'auto'] as const)[i])} /></Item>
       <Item icon={<TextFieldsRounded />} label="字体">
         <Select size="small" value={p.fontFamily} displayEmpty onChange={(e) => setPref('fontFamily', e.target.value)} inputProps={{ 'aria-label': '字体' }}
           sx={{ width: 150, height: 33, borderRadius: 2, fontSize: 13, textAlign: 'left', '& fieldset': { borderColor: 'divider' } }}>

@@ -38,7 +38,7 @@ OVERVIEW_EPILOG = """快速上手：
   coderland doctor                                 看看环境缺什么
   coderland hosts add gpu4 --cmd "ssh -p 30046 root@1.2.3.4" --password-env PW
   coderland hosts key gpu4                         配上通用密钥，以后不用密码
-  coderland -ssh 482910374                         连接对方共享的设备（支持用户 ID / 用户名）
+  coderland -ssh 482910374                         连接对方共享的设备（只认 9 位设备 ID）
   coderland exec gpu4 -- nvidia-smi -L             在主机上跑命令
   coderland fs upload gpu4 ./train.py /data/proj   传文件
   coderland --help 看这页；coderland <命令> --help 看某个命令；coderland guide 看完整教程

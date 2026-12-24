@@ -11,7 +11,7 @@ import sys
 
 import paramiko
 from majing.core.sshconf import KEY_NAME, clear_password, key_path, list_hosts, set_identity
-from majing.core.sshconn import NeedLoginError, _params, _run, bind_relay_key, connect, detect_os, is_share_relay
+from majing.core.sshconn import NeedLoginError, _params, _run, bind_relay_key, connect, detect_os, is_share_relay, share_state
 
 log = logging.getLogger("majing.ssh")
 
@@ -157,7 +157,8 @@ def setup_key_for(alias, on_step=None):
             log.info("  第2b步 公钥已绑定到工具箱账号 %s", b.get("username") or "")
         pub = _pub_line()
         key_added = False
-        if via == "key" and _verify_key(p):
+        # 对方把我加成了成员：公钥绑到账号上就能登，不用往他那边写
+        if (via == "key" or (relay_conn and share_state(c).get("member"))) and _verify_key(p):
             log.info("  通用密钥本来就能登录，跳过写入")
         else:
             if on_step:

@@ -17,10 +17,10 @@ export type ShareAskReq = {
 }
 
 // 同一个人的多条连接（一个客户端会同时开好几条）合并成一项：公网按码境 uid/用户名，其它按来源地址
-export function groupSessions(list: any[]) {
+export function groupSessions(list: any[], skipMembers = false) {
   const m = new Map<string, { key: string; uid: string; who: string; name: string; avatar: string; label: string; since: number; sids: any[] }>()
   for (const x of list || []) {
-    if (x.self) continue                                     // 同账号自己的设备在后台连，不算“有人连上”
+    if (x.self || (skipMembers && x.member)) continue                                     // 同账号自己的设备在后台连，不算“有人连上”
     const pub = x.ip === '127.0.0.1'
     const key = pub ? `w:${x.uid || x.who || ''}` : `i:${x.ip}`
     const g = m.get(key)
@@ -36,11 +36,11 @@ export function ShareToast() {
   const known = useRef<Set<string> | null>(null)
   const [text, setText] = useState('')
   const [open, setOpen] = useState(false)
-  const seed = (d: any) => { known.current = new Set(groupSessions(d?.sessions || []).map((g) => g.key)) }
+  const seed = (d: any) => { known.current = new Set(groupSessions(d?.sessions || [], true).map((g) => g.key)) }
   useEffect(() => { api.share_info().then(seed).catch(() => { known.current = new Set() }) }, [])
   useEvent('share:state', (d: any) => {
     if (!d?.on) { known.current = new Set(); return }
-    const groups = groupSessions(d.sessions || [])
+    const groups = groupSessions(d.sessions || [], true)      // 成员常来常往，不每次都弹
     if (known.current) {
       const fresh = groups.filter((g) => !known.current!.has(g.key))
       if (fresh.length) { setText(`${fresh.map((g) => g.label).join('、')} 连上了你的电脑`); setOpen(true) }

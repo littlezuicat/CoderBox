@@ -39,8 +39,9 @@ class Base(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         settings.set("share_lan_enabled", False)
-        if os.path.exists(AK):
-            os.remove(AK)
+        for f in (AK, sshserver._members_path()):
+            if os.path.exists(f):
+                os.remove(f)
         self.srv = sshserver.ShareServer()
         self.asked = []
         self.srv.on_ask = self.asked.append
@@ -115,7 +116,7 @@ class Rules(Base):
         self.assertFalse(os.path.exists(p))
 
 
-class Live(Base):
+class Dial(Base):
     def dial(self, user="relay-chk", uid=GUEST, **meta):
         """像中转那样登录：密码 = 中转密钥 + 换行 + 中转核实过的身份。"""
         t = paramiko.Transport(("127.0.0.1", self.srv.port))
@@ -157,6 +158,8 @@ class Live(Base):
             time.sleep(0.05)
         return False
 
+
+class Live(Dial):
     def test_closed_means_no_password_no_popup(self):
         self.refused("relay-ask")
         self.refused("relay-ask", pw="")
@@ -247,6 +250,127 @@ class Live(Base):
         self.dial("relay-key+guest", key=KEY)                  # 共享期间照样免密
         self.srv.close_share()
         self.refused("relay-key+guest", key=KEY)
+
+
+class Members(Dial):
+    """加成长期成员的人：不用共享、不用密码也能连，重启还在，移除后马上断。"""
+
+    def join(self):
+        pw = self.srv.open_share()["temp_pw"]
+        t = self.dial("relay-ask", pw=pw)
+        self.assertTrue(self.until(lambda: self.srv.sessions))
+        self.assertTrue(self.srv.add_member(GUEST)["ok"])
+        return t, pw
+
+    def test_only_people_who_got_in(self):
+        self.assertFalse(self.srv.add_member(GUEST)["ok"])
+        self.srv.open_share()
+        self.assertFalse(self.srv.add_member(GUEST)["ok"])
+        self.assertFalse(self.srv.add_member("")["ok"])
+        self.assertFalse(self.srv.add_member(ME)["ok"])
+        self.assertFalse(os.path.exists(sshserver._members_path()))
+
+    def test_stays_when_the_hour_is_up(self):
+        t, pw = self.join()
+        t2 = self.dial("relay-ask", uid="u-two", pw=pw)
+        self.srv.share_until = time.time()
+        self.assertTrue(self.until(lambda: not t2.is_active()))
+        self.assertTrue(self.until(lambda: self.srv.info()["share_until"] == 0))
+        time.sleep(1.5)
+        self.assertTrue(t.is_active())
+        self.assertIn("hi", self.run_cmd(t, "echo hi"))
+        self.dial()                                            # 没在共享也能连，不弹窗
+        self.dial("relay-ask")
+        self.refused(uid="u-two")
+        self.assertEqual(self.asked, [])
+        self.assertTrue(self.user()["member"])
+
+    def test_survives_restart_and_wrong_password(self):
+        self.join()
+        self.srv.stop()
+        self.srv = sshserver.ShareServer()
+        self.assertTrue(self.srv.start()["ok"])
+        self.addCleanup(self.srv.stop)
+        self.dial()
+        self.dial("relay-ask", pw="000000")                    # 连接框里还填着旧密码也不挡
+        self.srv.open_share()
+        self.dial("relay-ask", pw="000000")
+        self.assertEqual(self.srv._pw_bad_all, 0)
+
+    def test_remove(self):
+        t, _ = self.join()
+        self.srv._approved[GUEST]["desk"] = True
+        self.srv.close_share()
+        self.stop_desk.assert_not_called()                     # 别人的共享到点，不动成员的桌面
+        self.assertTrue(self.srv.revoke(GUEST)["ok"])
+        self.stop_desk.assert_called()                         # 他拿到过桌面密码，要换
+        self.assertTrue(self.until(lambda: not t.is_active()))
+        self.refused()
+        self.assertEqual(sshserver._load_members(), {})
+
+    def test_remove_that_cannot_be_saved_is_reported(self):
+        self.join()
+        with mock.patch.object(sshserver, "_save_members", side_effect=OSError("满了")):
+            self.assertFalse(self.srv.revoke(GUEST)["ok"])
+        self.assertTrue(self.user())
+
+    def test_leaving_or_closing_does_not_drop_membership(self):
+        t, _ = self.join()
+        self.run_cmd(t, "__MAJING_SHARE_DISCONNECT__ {}")
+        self.srv.revoke(GUEST, temp_only=True)
+        self.assertIn(GUEST, sshserver._load_members())
+
+    def test_keys(self):
+        with open(AK, "w") as f:
+            f.write("ssh-ed25519 AAAAMYOWN me@pc\n")
+        self.join()
+        self.srv.close_share()
+        self.dial("relay-key+guest", key=KEY)                  # 中转核实过是他账号的钥，不用写进文件
+        with open(AK, "a") as f:
+            f.write(KEY + " guest\n")                          # 旧版主控还是会往文件里写
+        self.dial("relay-key+guest", key=KEY)
+        with open(AK) as f:
+            self.assertEqual(f.read(), "ssh-ed25519 AAAAMYOWN me@pc\n")
+        self.refused("relay-key+two", uid="u-two", key=KEY)
+
+    def test_no_jumping_through(self):
+        t, _ = self.join()
+        with self.assertRaises(paramiko.ChannelException):
+            t.open_channel("direct-tcpip", ("127.0.0.1", self.srv.port), ("127.0.0.1", 1), timeout=10)
+
+    def test_time_left(self):
+        from majing.core import sshconn
+        pw = self.srv.open_share()["temp_pw"]
+
+        def ask(uid):
+            t = self.dial("relay-ask", uid=uid, pw=pw)
+            self.assertTrue(self.until(lambda: any(v.get("uid") == uid for v in self.srv.sessions.values())))
+            c = mock.Mock(tb_no_limit=False)
+            with mock.patch.object(sshconn, "_run", lambda _c, cmd, timeout=0: (0, self.run_cmd(t, cmd), "")):
+                return sshconn.share_until(c, sharetunnel.CFG), sshconn.share_until(c, {"host": "10.0.0.1", "port": 22}), c
+        r, lan, c = ask(GUEST)
+        self.assertAlmostEqual(r["share_until"], time.time() + 3600, delta=8)
+        self.assertEqual((lan, c.tb_no_limit), ({}, False))
+        self.srv.add_member(GUEST)
+        r, _, c = ask(GUEST)
+        self.assertEqual((r, c.tb_no_limit), ({}, True))        # 成员不限时，之后也不再问
+        self.assertEqual(ask(ME)[0], {})
+
+    def test_who_is_on_the_desktop(self):
+        def prep(t):
+            return json.loads(self.run_cmd(t, "__MAJING_RDESK_PREP__ {}"))
+        t, pw = self.join()
+        t2 = self.dial("relay-ask", uid="u-two", pw=pw)
+        with mock.patch.object(rdesk, "prepare_host", lambda **k: {"ok": True}), mock.patch.object(rdesk, "_host_alive", lambda: True), \
+                mock.patch.object(rdesk, "_CM_PIDS", {1}):
+            self.assertEqual(prep(t)["desk_users"], [])
+            self.assertEqual(prep(t2)["desk_users"], [GUEST])
+            self.assertEqual(set(self.srv.info()["desk_uids"]), {GUEST, "u-two"})
+            t.open_session(timeout=10).exec_command("__MAJING_DESK_BYE__")
+            self.assertTrue(self.until(lambda: self.srv.info()["desk_uids"] == ["u-two"]))
+            t2.close()                                         # 没来得及说就断了
+            self.srv._desk["u-two"]["ts"] -= 60
+            self.assertTrue(self.until(lambda: self.srv.info()["desk_uids"] == []))
 
 
 if __name__ == "__main__":

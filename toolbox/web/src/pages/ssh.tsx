@@ -251,7 +251,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
           width: '100%', height: '100%', boxSizing: 'border-box', px: hostListOpen ? 1.25 : 0.75, pb: 1.25, pt: hostListOpen ? '52px' : 0.75, display: 'flex', flexDirection: 'column',
         } : { width: '100%', height: '100%', boxSizing: 'border-box', p: 0.5, pt: 0, display: 'flex', flexDirection: 'column' }}>
           {hostListOpen
-            ? <HostList macGlass={macGlass} hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} onCollapse={toggleHostList} />
+            ? <HostList macGlass={macGlass} hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} active={!!active} preview={preview} desk={desk} manage={manage} onChoose={choose} onEdit={(h) => setDlg({ host: h })} onAdd={() => setDlg({ host: null })} onCollapse={toggleHostList} onCheck={checkOne} />
             : <HostRail macGlass={macGlass} hosts={sorted} sel={sel} chk={chk} gpuSamples={gpuSamples} desk={desk} manage={manage} onChoose={choose} onAdd={() => setDlg({ host: null })} onExpand={toggleHostList} />}
           <UserMenu macGlass={macGlass} compact={!hostListOpen} sharing={!!share.sharing} people={people} onShare={() => setShareOpen(true)} />
         </Box>

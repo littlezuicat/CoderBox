@@ -2,6 +2,7 @@
 """建立 SSH 连接：内网优先、多地址竞速、跳板、共享中转、错误翻译，以及在连接上跑命令。
 对外统一从 majing.core.sshhosts 引用。"""
 import getpass
+import json
 import logging
 import os
 import queue
@@ -920,6 +921,29 @@ def test(p):
     return res
 
 
+def share_state(c):
+    """问对方工具箱这条连接算什么：{mode: temp（一小时后断）| permanent, member: 是不是长期成员, left: 还剩几秒}。旧版对方返回空的。"""
+    try:
+        code, out, _ = _run(c, "__MAJING_SHARE_MODE__", timeout=5)
+        d = json.loads(out.strip()) if code == 0 and (out or "").strip().startswith("{") else {}
+        if d.get("auth_mode") in ("temp", "permanent"):
+            return {"mode": d["auth_mode"], "member": bool(d.get("member")), "left": int(d.get("left") or 0)}
+    except Exception:                                        # noqa: BLE001
+        pass
+    return {}
+
+
+def share_until(c, addr):
+    """连的是别人限时共享的电脑时，返回 {"share_until": 本机时间的到点时刻}；不限时的、不是共享的都返回空的。"""
+    if not is_share_relay((addr or {}).get("host"), (addr or {}).get("port")) or getattr(c, "tb_no_limit", False):
+        return {}
+    left = share_state(c).get("left") or 0
+    if left <= 0:
+        c.tb_no_limit = True                                 # 同账号设备、长期成员、旧版对方：这条连接上不用再问
+        return {}
+    return {"share_until": time.time() + left}
+
+
 def check(alias):
     """快速测一台已保存主机的连通性（IP 池里的地址同时测）：{ok, via, ms, error, internal, addr, rows}。via=key 说明用密钥就能登录。"""
     try:
@@ -929,6 +953,8 @@ def check(alias):
     res, rows = probe_all(p, timeout=6)
     c = res.pop("_client", None)
     if c is not None:
+        if res.get("ok"):
+            res.update(share_until(c, res.get("addr")))
         c.close()
     res["rows"] = [r for r in rows if r]
     _put_status(alias, {k: v for k, v in res.items() if k != "rows"})

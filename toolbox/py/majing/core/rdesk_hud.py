@@ -154,13 +154,14 @@ def rgb_to_bmp_bytes(rgb_bytes, size):
     return bytes(out)
 
 
-MAC_HUD_VER = "3"
+MAC_HUD_VER = "4"
 
 # 自包含 macOS 原生 Cocoa/AppKit 悬浮控制栏（osascript -l JavaScript / JXA）：
 # 1) 零编译、零 PyObjC、零额外依赖，原生兼容 Apple Silicon (arm64) 与 Intel (x86_64)；
 # 2) 通过 NSRunningApplication.hide() 实时隐藏 RustDesk 原生 --cm 弹窗（无需辅助功能权限）；
 # 3) 在主屏右下角绘制与 Windows/Linux 1:1 一致的深色圆角 NSPanel 控制条（码境官网品牌 LOGO+工具箱+zuicat.cn、主控圆形头像、绿点、用户名、实时计时、断开、贴边小耳朵收回与拖动）。
-MAC_HUD_SCRIPT = r'''// MAJING_MAC_HUD_VER=3
+# 只给「经 SSH 连、对方没开工具箱」的 Mac 用；工具箱自己用 rdesk_hud_mac.py。macOS 27 上这段脚本跑不起来（见 docs\\远程桌面.md）
+MAC_HUD_SCRIPT = r'''// MAJING_MAC_HUD_VER=4
 ObjC.import('Cocoa');
 ObjC.import('Foundation');
 
@@ -172,7 +173,7 @@ ObjC.import('Foundation');
   var infoFile = cacheDir + '/majing_rdesk_hud.json';
   var bmpFile = cacheDir + '/majing_rdesk_hud.bmp';
   var brandFile = cacheDir + '/majing_rdesk_brand.png';
-  fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(cacheDir), true, null, null);
+  fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(cacheDir), true, $(), null);
 
   function runCmd(bin, args) {
     try {
@@ -645,99 +646,21 @@ ObjC.import('Foundation');
 '''
 
 
-_MAC_HUD_PROC = None
+_MAC_HUD = None
 
 
-def _show_mac_hud(username, avatar_url="", avatar_rgb=None, avatar_size=0, rpc_port=0, rpc_token=""):
-    global _MAC_HUD_PROC
-    cache_dir = os.path.join(os.path.expanduser("~"), ".cache")
-    os.makedirs(cache_dir, exist_ok=True)
-    info_path = os.path.join(cache_dir, "majing_rdesk_hud.json")
-    bmp_path = os.path.join(cache_dir, "majing_rdesk_hud.bmp")
-    brand_path = os.path.join(cache_dir, "majing_rdesk_brand.png")
-    script_path = os.path.join(cache_dir, "majing_rdesk_hud.js")
-    brand_raw = load_brand_logo_png()
-    if brand_raw:
-        try:
-            tmp_br = brand_path + ".tmp"
-            with open(tmp_br, "wb") as f:
-                f.write(brand_raw)
-            os.replace(tmp_br, brand_path)
-        except OSError:
-            pass
+def _show_mac_hud(username, avatar_url="", on_disconnect=None, avatar_rgb=None, avatar_size=0):
+    global _MAC_HUD
     if not avatar_rgb and avatar_url:
         raw = _fetch_avatar_bytes(avatar_url)
-        if raw:
-            avatar_rgb = build_circle_rgb(raw, size=AVATAR_SEND_SIZE)
-            avatar_size = AVATAR_SEND_SIZE if avatar_rgb else 0
-    if avatar_rgb and avatar_size > 0:
-        bmp = rgb_to_bmp_bytes(avatar_rgb, int(avatar_size))
-        if bmp:
-            try:
-                tmp_b = bmp_path + ".tmp"
-                with open(tmp_b, "wb") as f:
-                    f.write(bmp)
-                os.replace(tmp_b, bmp_path)
-            except OSError:
-                pass
-    try:
-        tmp_i = info_path + ".tmp"
-        with open(tmp_i, "w", encoding="utf-8") as f:
-            json.dump({
-                "name": str(username or "码境用户").strip() or "码境用户",
-                "rpc_port": int(rpc_port or 0),
-                "rpc_token": str(rpc_token or ""),
-                "ts": time.time(),
-            }, f, ensure_ascii=False)
-        os.replace(tmp_i, info_path)
-    except OSError:
-        pass
-    tag = "// MAJING_MAC_HUD_VER=" + MAC_HUD_VER
-    need_write = True
-    try:
-        if os.path.isfile(script_path) and tag in open(script_path, encoding="utf-8", errors="ignore").read(128):
-            need_write = False
-    except OSError:
-        pass
-    if need_write:
-        try:
-            with open(script_path, "w", encoding="utf-8", newline="\n") as f:
-                f.write(MAC_HUD_SCRIPT)
-        except OSError:
-            return
+        avatar_rgb = build_circle_rgb(raw, size=AVATAR_SEND_SIZE) if raw else None
+        avatar_size = AVATAR_SEND_SIZE if avatar_rgb else 0
+    bmp = rgb_to_bmp_bytes(avatar_rgb, int(avatar_size)) if avatar_rgb and avatar_size > 0 else b""
     with _LOCK:
-        if _MAC_HUD_PROC is not None and _MAC_HUD_PROC.poll() is None and not need_write:
-            return
-        try:
-            _MAC_HUD_PROC = subprocess.Popen(
-                ["/usr/bin/osascript", "-l", "JavaScript", script_path],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-        except OSError:
-            _MAC_HUD_PROC = None
-
-
-def _hide_mac_hud():
-    global _MAC_HUD_PROC
-    with _LOCK:
-        p = _MAC_HUD_PROC
-        _MAC_HUD_PROC = None
-    if p is not None and p.poll() is None:
-        try:
-            p.terminate()
-        except OSError:
-            pass
-    pid_path = os.path.join(os.path.expanduser("~"), ".cache", "majing_rdesk_hud.pid")
-    if os.path.isfile(pid_path):
-        try:
-            pid = int(open(pid_path).read().strip())
-            if pid > 0:
-                os.kill(pid, 15)  # SIGTERM
-        except Exception:
-            pass
+        if _MAC_HUD is None:
+            from .rdesk_hud_mac import MacHud
+            _MAC_HUD = MacHud()
+    _MAC_HUD.show(username, bmp or b"", on_disconnect)
 
 
 class _CoreHud:
@@ -853,11 +776,11 @@ def _log(msg):
         pass
 
 
-def show_hud(username, avatar_url="", on_disconnect=None, avatar_rgb=None, avatar_size=0, rpc_port=0, rpc_token=""):
+def show_hud(username, avatar_url="", on_disconnect=None, avatar_rgb=None, avatar_size=0):
     """在被控 Windows / macOS 右下角显示/更新码境远控悬浮栏。"""
     global _HUD
     if sys.platform == "darwin":
-        _show_mac_hud(username, avatar_url=avatar_url, avatar_rgb=avatar_rgb, avatar_size=avatar_size, rpc_port=rpc_port, rpc_token=rpc_token)
+        _show_mac_hud(username, avatar_url, on_disconnect, avatar_rgb, avatar_size)
         return
     if sys.platform != "win32":
         return
@@ -870,7 +793,8 @@ def show_hud(username, avatar_url="", on_disconnect=None, avatar_rgb=None, avata
 def hide_hud():
     """关闭右下角悬浮控制栏。"""
     if sys.platform == "darwin":
-        _hide_mac_hud()
+        if _MAC_HUD is not None:
+            _MAC_HUD.hide()
         return
     with _LOCK:
         if _HUD is not None:

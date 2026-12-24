@@ -52,7 +52,7 @@ mod win_agent {
     const RUSTDESK_VER: &str = "1.5.5";
     const RUSTDESK_INSTALLER_NAME: &str = "rustdesk-1.5.5-x86_64.exe";
     const DEFAULT_SERVER_IP: &str = "82.157.113.47";
-    const DEFAULT_SERVER_KEY: &str = "a3XCxhoRzH6kK6lXtD6gjES6xLYHENECSK7s5ES3JL0=";
+    const DEFAULT_SERVER_KEY: &str = "";      // 公钥不进仓库：主控每次准备桌面时会带过来（server_key）
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;

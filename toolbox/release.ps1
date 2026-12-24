@@ -41,6 +41,7 @@ Pop-Location
 "== 负载包"
 $pj = .venv\Scripts\python.exe tools\build_payload.py | Select-Object -Last 1 | ConvertFrom-Json
 if (-not $pj) { throw '生成负载包失败' }
+if (-not (Test-Path 'py\majing\rdesk.key')) { throw '没有 ~\.majing-release\rdesk.key：发出去的话所有人的公网远程桌面都会断' }
 "负载包 $($pj.version)  $($pj.size) 字节  运行时 id $($pj.runtime)"
 
 # 要不要重新打整包

@@ -141,6 +141,8 @@ jobs:
       - name: 构建、自检并打包 DMG
         env:
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          RDESK_KEY: ${{ secrets.RDESK_KEY }}
+          RDESK_KEY_REQUIRED: '1'
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}

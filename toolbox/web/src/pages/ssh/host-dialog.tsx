@@ -8,15 +8,14 @@ import ComputerRounded from '@mui/icons-material/ComputerRounded'
 import DnsRounded from '@mui/icons-material/DnsRounded'
 import { alpha, Alert, Box, Button, ButtonBase, Divider, Fade, IconButton, InputAdornment, MenuItem, TextField, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
-import { api, emitLocal } from '../../bridge'
+import { api } from '../../bridge'
 import { Switch } from '../../components/base-switch'
-import { AskDialog, HostDialogLayout, InfoTip, rounded } from '../../components/common'
+import { AskDialog, HostDialogLayout, InfoTip } from '../../components/common'
 import { useFlip } from '../../components/glide'
 import { useMorph } from '../../components/morph'
 import { Reveal } from '../../components/reveal'
-import { useEvent } from '../../hooks'
-import { deleteEffect, type Host, isPrivate, field, OsIcon } from './shared'
-import { parseSshCmd, parseCoderlandShare, isTypingCoderland } from './parse'
+import { DELETE_EFFECT, type Host, isPrivate, field, OsIcon } from './shared'
+import { parseSshCmd, parseShareTarget, isTypingCoderland } from './parse'
 import { useConnectDevice } from './connect-device'
 
 const WAYS = [
@@ -57,7 +56,7 @@ export function PickHost({ hosts, live, onPick }: { hosts: Host[]; live: (alias:
       {shown.length > 0 && (
         <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(${shown.length === 4 ? 2 : Math.min(3, shown.length)}, minmax(0, 168px))`, gap: 1.6 }}>
           {shown.map((h) => {
-            const Icon = h.same_account ? ComputerRounded : DnsRounded
+            const Icon = DnsRounded
             return (
               <ButtonBase key={h.alias} onClick={() => onPick(h.alias)} sx={(th) => ({
                 display: 'flex', flexDirection: 'column', px: 1.6, pt: 2.4, pb: 2, borderRadius: macGlass() ? 3.5 : 3, border: macGlass() ? '1px solid' : '1.5px solid', borderColor: 'divider', bgcolor: th.palette.mode === 'dark' ? '#282a36' : '#ffffff', transition: 'border-color .15s, background-color .15s, transform .15s',
@@ -120,12 +119,8 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
   const [err, setErr] = useState('')
   const [cmd, setCmd] = useState('')
   const [cmdHint, setCmdHint] = useState('')
-  const [needLogin, setNeedLogin] = useState(false)
-  const [loginBusy, setLoginBusy] = useState(false)
-  const [shareStep, setShareStep] = useState('')
-  const shareCode = !edit ? parseCoderlandShare(cmd) : null
 
-  const [way, setWay] = useState<'ssh' | 'device'>('device')        // 添加方式：对方的码境设备 ID / 用户名，或 SSH 地址；贴错地方会自动换过去
+  const [way, setWay] = useState<'ssh' | 'device'>('device')        // 添加方式：对方的码境设备 ID，或 SSH 地址；贴错地方会自动换过去
   const byId = !edit && way === 'device'
   const dev = useConnectDevice({ open: open && byId, hosts, onSsh: (t) => { setWay('ssh'); onCmd(t) }, onConnected: (h, rd) => { onDevice(h, rd); onClose() } })
 
@@ -133,7 +128,7 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
     if (!open) return
     setWay(startWay)
     if (startCode) dev.fill(startCode)
-    setCmd(''); setCmdHint(''); setNeedLogin(false); setLoginBusy(false); setShareStep('')
+    setCmd(''); setCmdHint('')
     setJump(host?.jump || '')
     setF(host ? { alias: host.alias, user: host.user, password: '', identity: host.identity } : { alias: '', user: '', password: '', identity: '' })
     const list = host ? (host.addrs?.length ? host.addrs : [{ host: host.host, port: host.port }]) : [{ host: '', port: 22 }]
@@ -147,19 +142,13 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
   }, [open, host])
   const set = (k: string) => (e: any) => { setF({ ...f, [k]: e.target.value }); setRes(null); setErr('') }
   const setAddr = (i: number, k: 'host' | 'port') => (e: any) => { setAddrs((l) => l.map((a, j) => (j === i ? { ...a, [k]: e.target.value } : a))); setRes(null) }
-  // 使用命令添加：粘贴 ssh -p 端口 用户@主机，或彩蛋命令 coderland -ssh <设备码>
+  // 使用命令添加：粘贴 ssh -p 端口 用户@主机；贴进来的是码境设备 ID 就换到「用工具箱连」
   const onCmd = (v: string) => {
-    if (/^\s*\d{9}\s*$/.test(v)) { setCmd(''); setCmdHint(''); setWay('device'); dev.fill(v.trim()); return }      // 贴进来的是 9 位码境设备 ID
+    const id = parseShareTarget(v)
+    if (id) { setCmd(''); setCmdHint(''); setErr(''); setWay('device'); dev.fill(id); return }
     setCmd(v)
-    setNeedLogin(false); setErr('')
+    setErr('')
     if (!v.trim()) { setCmdHint(''); return }
-    const sc = parseCoderlandShare(v)
-    if (sc) {
-      setCmdHint(''); setRes(null)
-      const old = hosts.find((h) => h.host === 'code.zuicat.cn' && h.port === 41764 && h.user.split('+')[0].toLowerCase() === sc.toLowerCase())
-      if (old) setF((o) => ({ ...o, alias: o.alias || old.alias }))
-      return
-    }
     if (isTypingCoderland(v)) { setCmdHint(''); return }
     const r = parseSshCmd(v)
     if (!r) { setCmdHint('没认出主机，格式像：ssh -p 2222 用户名@主机'); return }
@@ -188,42 +177,13 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
   const defAlias = () => { const h = filled[0]?.host.trim() || ''; const pt = Number(filled[0]?.port) || 22; return (pt === 22 ? h : `${h}-${pt}`).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64) }      // 别名没填就用主机地址（非 22 端口加上端口号）
   const payload = () => ({ ...f, user: f.user.trim() || 'root', alias: f.alias.trim() || defAlias(), addrs: filled.map((a) => ({ host: a.host.trim(), port: Number(a.port) || 22 })), old_alias: host?.alias, clear_password: !!savedPw && !f.password, ...(jumpValid ? { jump } : { jump: host?.jump || '', keep_jump: true }) })
 
-  useEvent('ssh:sharestep', (d: any) => { if (open && d?.step) setShareStep(d.step) })
-  const connectShare = async () => {
-    if (!shareCode) return
-    setBusy('share'); setShareStep('approve'); setErr(''); setRes(null); setNeedLogin(false)
-    const r = await api.ssh_connect_share(shareCode, f.alias.trim())
-    setBusy(''); setShareStep('')
-    if (!r?.ok) {
-      if (r?.need_login) { setNeedLogin(true); setErr(r.error || '连别人的电脑要先登录。'); return }
-      setErr(r?.error || '连接失败')
-      return
-    }
-    onSaved(r.host, r.note || '')
-    onClose()
-  }
-  const connectShareRef = useRef(connectShare); connectShareRef.current = connectShare
-  const loginBusyRef = useRef(loginBusy); loginBusyRef.current = loginBusy
-  useEvent('login:closed', () => setLoginBusy(false))
-  useEvent('account:event', (r: any) => {
-    if (!open || !loginBusyRef.current || r?.state !== 'ok' || !r.status?.bound) return
-    setLoginBusy(false)
-    if (r?.state === 'ok') {
-      setNeedLogin(false); setErr(''); setRes(null)
-      if (shareCode) connectShareRef.current()
-    }
-  })
-  const startLogin = () => { setLoginBusy(true); emitLocal('ui:open', 'login') }
-
   // 添加主机的主按钮：先连接，连上了才保存；连不上留在这里显示原因（想存个暂时不在线的主机，点“仍然保存”）
   const connectSave = async () => {
-    if (shareCode) { await connectShare(); return }
     if (cmd.trim() && !parseSshCmd(cmd)) { setCmdHint('没认出主机，格式像：ssh -p 2222 用户名@主机'); return }
-    setBusy('test'); setErr(''); setRes(null); setNeedLogin(false)
+    setBusy('test'); setErr(''); setRes(null)
     const r = await api.ssh_test(payload())
     if (!r.ok) {
       setBusy('')
-      if (r.need_login) { setNeedLogin(true); setErr(r.error || '连别人的电脑要先登录。'); return }
       const rows: any[] = r.rows || []
       setRes({ ok: false, rows, text: rows.length > 1 ? '所有地址都没连上，看每一行右边的原因。' : r.error })
       return
@@ -255,42 +215,32 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
 
   return (
     <HostDialogLayout open={open} paperRef={paperRef} onClose={() => { if (!busy && !dev.busy) onClose() }} closeDisabled={!!busy || dev.busy} heading={edit ? '编辑主机' : startCode ? '重新连接' : '添加主机'}
-      headingAction={<Fade in={!byId && !shareCode} timeout={180}>{advSwitch}</Fade>}
+      headingAction={<Fade in={!byId} timeout={180}>{advSwitch}</Fade>}
       actions={byId ? <>
         <Button variant="contained" onClick={dev.connect} disabled={!dev.canConnect}>连接</Button>
       </> : <>
         {edit && <Button variant="outlined" color="error" onClick={() => setDelAsk(true)}>删除</Button>}
-        {!edit && !shareCode && res && !res.ok && <Button className="mj-fade" variant="outlined" onClick={save} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
-        <Button variant="contained" onClick={edit ? save : connectSave} disabled={!!busy || loginBusy || (!shareCode && filled.length === 0)}>
-          {busy ? (busy === 'share' ? (shareStep === 'key' ? '配置密钥中…' : shareStep === 'save' ? '保存备注…' : '等待对方授权…') : busy === 'test' ? '连接中…' : '保存中…')
+        {!edit && res && !res.ok && <Button className="mj-fade" variant="outlined" onClick={save} disabled={!!busy || filled.length === 0}>仍然保存</Button>}
+        <Button variant="contained" onClick={edit ? save : connectSave} disabled={!!busy || filled.length === 0}>
+          {busy ? (busy === 'test' ? '连接中…' : '保存中…')
             : edit ? '保存' : res && !res.ok ? '重新连接' : '连接'}
         </Button>
       </>}>
-        <Reveal show={!edit && !shareCode}><WayPicker way={way} disabled={!!busy || dev.busy} onPick={setWay} /></Reveal>
+        <Reveal show={!edit}><WayPicker way={way} disabled={!!busy || dev.busy} onPick={setWay} /></Reveal>
         {byId && <Box data-morph-in>{dev.form}</Box>}
         {dev.dialog}
-        <Box data-morph-in sx={{ pt: edit || shareCode ? 1 : 0, display: byId ? 'none' : 'block' }}>
+        <Box data-morph-in sx={{ pt: edit ? 1 : 0, display: byId ? 'none' : 'block' }}>
           {!edit && !byId && (
             <>
-              <TextField {...field} label="SSH 命令" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={(e) => onCmd(e.target.value)} autoFocus disabled={!!busy || loginBusy}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy && (shareCode || filled.length)) { e.preventDefault(); connectSave() } }}
+              <TextField {...field} label="SSH 命令" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={(e) => onCmd(e.target.value)} autoFocus disabled={!!busy}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy && filled.length) { e.preventDefault(); connectSave() } }}
                 inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13 } }} />
               <Reveal show={!!cmdHint}><Typography variant="caption" color="error" component="div" sx={{ mt: -0.7, mb: 1.2, ml: 0.5 }}>{cmdHint}</Typography></Reveal>
-              <Reveal show={!shareCode}>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1.6, color: 'text.disabled', fontSize: 12, userSelect: 'none' }}>
-                  <Divider sx={{ flex: 1 }} />或者<Divider sx={{ flex: 1 }} />
-                </Box>
-              </Reveal>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1.6, color: 'text.disabled', fontSize: 12, userSelect: 'none' }}>
+                <Divider sx={{ flex: 1 }} />或者<Divider sx={{ flex: 1 }} />
+              </Box>
             </>
           )}
-          <Reveal show={!!shareCode}>
-            <TextField {...field} label="主机备注" placeholder={`如 bro2（用于 ssh bro2，留空用 ${shareCode}）`} value={f.alias} onChange={set('alias')} disabled={!!busy || loginBusy}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !busy && !loginBusy) { e.preventDefault(); connectShare() } }} />
-            <Reveal show={busy === 'share' && shareStep === 'approve'}>
-              <Alert severity="info" sx={{ borderRadius: 2, mb: 1 }}>正在等待对方在码境工具箱中点击「允许」确认授权…</Alert>
-            </Reveal>
-          </Reveal>
-          <Reveal show={!shareCode}>
           {edit && <TextField {...field} label="别名" placeholder="比如 nas、公司服务器" value={f.alias} onChange={set('alias')} />}
           <Reveal show={!(adv && edit)}>
             <Box sx={{ display: 'flex', gap: 1.5 }}>
@@ -341,19 +291,9 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
             </TextField>
           </Reveal>
           <Reveal show={!!res}><Alert severity={res?.ok ? 'success' : 'error'} sx={{ borderRadius: 2, mb: 1 }}>{res?.text}</Alert></Reveal>
-          </Reveal>
-          <Reveal show={needLogin}>
-            <Alert severity="warning" sx={{ borderRadius: 2, mb: 1 }} action={
-              <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
-                登录
-              </Button>
-            }>
-              {err || '连别人的电脑要先登录。'}
-            </Alert>
-          </Reveal>
-          <Reveal show={!needLogin && !!err}><Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert></Reveal>
+          <Reveal show={!!err}><Alert severity="error" sx={{ borderRadius: 2, mb: 1 }}>{err}</Alert></Reveal>
         </Box>
-        <AskDialog open={delAsk} onClose={() => setDelAsk(false)} title={`删除 ${host?.alias || ''}？`} text={deleteEffect(!!host?.synced)} ok="删除" okColor="error" onOk={del} />
+        <AskDialog open={delAsk} onClose={() => setDelAsk(false)} title={`删除 ${host?.alias || ''}？`} text={DELETE_EFFECT} ok="删除" okColor="error" onOk={del} />
     </HostDialogLayout>
   )
 }

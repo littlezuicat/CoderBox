@@ -18,7 +18,7 @@ const S: any = {
   settings: {}, busy: false, autoKey: true, key: { exists: false },
   hosts: [
     { alias: 'nas', host: '192.168.1.20', user: 'demo', port: 22, identity: '', has_password: true, managed: true, os: { family: 'linux', name: 'Debian 12' } },
-    { alias: 'workstation', host: '192.168.1.50', user: 'demo', port: 22, identity: '~/.ssh/id_ed25519', has_password: false, managed: false, same_account: true, os: { family: 'windows', name: 'Windows 11' } },
+    { alias: 'workstation', host: '192.168.1.50', user: 'demo', port: 22, identity: '~/.ssh/id_ed25519', has_password: false, managed: false, os: { family: 'windows', name: 'Windows 11' } },
     { alias: 'cloud-hk', host: 'hk.example.com', user: 'root', port: 2222, identity: '', has_password: true, managed: true },
     { alias: 'a100-lab', host: '10.0.0.8', user: 'demo', port: 22, identity: '', has_password: true, managed: true, os: { family: 'linux', name: 'Ubuntu 22.04' } },
     { alias: '4090-box', host: '10.0.0.9', user: 'demo', port: 22, identity: '', has_password: false, managed: true, os: { family: 'linux', name: 'Ubuntu 24.04' } },
@@ -204,14 +204,7 @@ if __name__ == "__main__":
 })()
 
 const mockRev = (t: string) => `${t.length}:${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}`
-// 工具箱账号：登录前是随机名，登录后是演示账号
-S.nick = 'happypotato27'
-let A: any = { username: 'demo', bio: '', pw: true, links: { phone: '138****0000', coderland: 'demo' } }
-const maskTo = (k: string, t: string) => (k === 'phone' ? `${t.slice(0, 3)}****${t.slice(-4)}` : t.replace(/^(..).*(@.*)$/, '$1****$2'))
-const acctStatus = () => (S.acct ? { bound: true, name: A.username, username: A.username, avatar: '' } : { bound: false, name: S.nick })
-const acctView = () => ({ ok: true, ...acctStatus(), bio: A.bio, has_password: A.pw, need_old: A.pw, links: A.links })
-const tellAcct = () => emitLocal('account:event', { state: 'ok', status: acctStatus(), skipped: [] })
-const enter = (a: any) => { if (a) A = { bio: '', ...a }; S.acct = true; tellAcct(); emitLocal('hosts:synced', {}); setTimeout(() => emitLocal('hostsync:ask', {}), 900); return { ok: true, status: acctStatus() } }
+S.nick = 'happypotato27'      // 这台电脑显示给别人看的名字
 
 export const mock: any = {
   autostart_get: () => ({ enabled: !!S.autostart, supported: true, exe: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox\\ClaudeToolbox.exe' }),
@@ -292,7 +285,7 @@ export const mock: any = {
     return true
   },
   pdf_fix_stop: () => true,
-  ssh_hosts: () => ({ ok: true, hosts: S.hosts.map((h: any) => ({ ...h, same_account: !!S.acct && !!h.same_account, synced: !!S.acct && (h.synced || !!h.same_account) })), key: S.key, auto_key: !!S.autoKey, status: windowsPreview ? Object.fromEntries(S.hosts.map(({ alias }: { alias: string }) => [alias, mockSshStatus(alias)])) : undefined, config: 'C:\\Users\\demo\\.ssh\\config' }),
+  ssh_hosts: () => ({ ok: true, hosts: S.hosts, key: S.key, auto_key: !!S.autoKey, status: windowsPreview ? Object.fromEntries(S.hosts.map(({ alias }: { alias: string }) => [alias, mockSshStatus(alias)])) : undefined, config: 'C:\\Users\\demo\\.ssh\\config' }),
   ssh_extract: async (_a: string, parent: string, names: string[], here: boolean) => { await sleep(1200); return { ok: true, count: names.length, created: here ? [] : names.map((n) => parent + '/' + n.replace(/\.(zip|tar\.gz|tgz|7z|rar)$/i, '')) } },
   ssh_archive: async (_a: string, parent: string, names: string[], kind: string) => { await sleep(1200); VFS.set(vfsNorm(parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')), { dir: false, size: 12345 }); return { ok: true, count: names.length, created: [parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')] } },
   ssh_check: async (alias: string) => { await sleep(300 + Math.random() * 900); return mockSshStatus(alias) },
@@ -318,7 +311,6 @@ export const mock: any = {
   ssh_delete_batch: (aliases: string[]) => { const s = new Set(aliases || []); S.hosts = S.hosts.filter((x: any) => !s.has(x.alias)); return { ok: true, deleted: [...s] } },
   ssh_set_remark: (a: string, remark: string) => { const h = S.hosts.find((x: any) => x.alias === a); if (h) (h as any).remark = (remark || '').trim(); return { ok: true, host: h } },
   ssh_set_pinned: (a: string, pinned: boolean) => { const h = S.hosts.find((x: any) => x.alias === a); if (h) { (h as any).pinned = !!pinned; (h as any).pinned_at = pinned ? Math.floor(Date.now() / 1000) : 0 } return { ok: true, host: h } },
-  ssh_share_send: (aliases: string[], target: string) => ({ ok: true, to_user: target, to_name: target, online_devices: 1, count: (aliases || []).length }),
   ssh_key_all: async () => {
     for (let i = 0; i < S.hosts.length; i++) { emitLocal('ssh:keyprogress', { i, n: S.hosts.length, alias: S.hosts[i].alias }); await sleep(400) }
     S.key = { exists: true, path: 'C:\\Users\\demo\\.ssh\\claude_toolbox_ed25519', fingerprint: 'SHA256:q3fQ0m8mT2yX1nB7cJz9L4v5R6s8wKpA2dEh0uYtGgI' }
@@ -482,7 +474,7 @@ export const mock: any = {
   log_js: () => true,
   log_info: () => ({ level: S.logLevel || 'off', path: 'C:\\Users\\demo\\AppData\\Roaming\\MajingToolbox\\app.log', size: 183000 }),
   log_set_level: (v: string) => { S.logLevel = v; return { ok: true, level: v, path: 'C:\\Users\\demo\\AppData\\Roaming\\MajingToolbox\\app.log', size: 183000 } },
-  log_upload: async () => { await sleep(1200); return { ok: true, id: 'demo-20261205-1', chars: 183000 } },
+  log_save: async () => { await sleep(600); return { ok: true, path: 'C:\\Users\\demo\\Downloads\\log.txt', chars: 183000 } },
   log_open: () => true,
   devsec_exit_ips: async () => { await sleep(500); return { ok: true, data: { cn: { ip: '203.0.113.8', source: 'ip138' }, cf: { ip: '198.51.100.7', loc: 'jp' }, claude: { ip: '198.51.100.7', loc: 'jp', ms: 180 } } } },
   devsec_geoip: async () => { await sleep(300); return { ok: true, data: { country: 'Japan', region: 'Tokyo', city: 'Tokyo', isp: 'Example ISP', country_code: 'jp' } } },
@@ -513,9 +505,8 @@ export const mock: any = {
   ssh_download: async (alias: string, _items?: any) => { ;(async () => { for (let k = 1; k <= 8; k++) { await sleep(250); emitLocal('ssh:progress', { kind: 'down', sent: k * 4e6, total: 32e6, speed: 16e6, file: 'notes.txt' }) } emitLocal('ssh:done', { ok: true, kind: 'down', alias, count: 1, secs: 2, dest: 'C:\\Users\\demo\\Downloads' }) })(); return { ok: true } },
   share_device_id: () => ({ ok: true, id: '100200300' }),
   share_info: () => S.share || {
-    on: true, port: 41873, user: 'demo', device_id: '100200300', device_code: '100200300',
-    enabled_pref: true, sharing: false, temp_pw: '',
-    public: { host: 'code.zuicat.cn', port: 41764, user: '100200300', code: '100200300', username: S.acct ? 'demo' : '' },
+    on: true, device_id: '100200300', sharing: false, temp_pw: '',
+    public: { host: 'code.zuicat.cn', port: 41764, user: '100200300' },
     rdesk: { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
     approved: [], pending: [], sessions: [],
   },
@@ -530,7 +521,6 @@ export const mock: any = {
     setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },
-  share_set_auto: (on: boolean) => ({ ok: true, ...(S.share || {}), enabled_pref: !!on }),
   rdesk_status: () => (S.share?.rdesk) || { available: true, host_running: false, tun_active: false, tun_bypassed: true, phys_alias: 'WLAN', server: 'todesk.zuicat.cn', version: '1.5.5' },
   rdesk_open: async (alias: string) => {
     if ((window as any).__mockSetup) return { ok: false, need_setup: true, alias, ...(window as any).__mockSetup }      // 调试时在控制台设成 { platform: 'windows', installed: false }，看安装提示
@@ -559,7 +549,7 @@ export const mock: any = {
     const req = pend.find((x) => x.id === id)
     const rest = pend.filter((x) => x.id !== id)
     const approved = [...(S.share?.approved || [])]
-    if (allow && req && !approved.some((u) => u.uid === req.uid)) approved.push({ uid: req.uid, username: req.username, name: req.name, avatar: req.avatar, ts: Date.now() / 1000 })
+    if (allow && req && !approved.some((u) => u.uid === req.uid)) approved.push({ uid: req.uid, name: req.name, ts: Date.now() / 1000 })
     S.share = { ...(S.share || {}), pending: rest, approved }
     setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
@@ -575,19 +565,18 @@ export const mock: any = {
     setTimeout(() => emitLocal('share:state', S.share), 20)
     return { ok: true, ...S.share }
   },
-  share_member_risk: () => ({ logged_in: !!S.acct, passwords: 3 }),
+  share_member_risk: () => ({ passwords: 3 }),
   share_kick: () => true,
   ssh_connect_share: async (code: string, alias = '', _pw = '') => {
-    if (!S.acct) return { ok: false, need_login: true, error: '连别人的电脑要先登录。' }
     emitLocal('ssh:sharestep', { step: 'approve' }); await sleep(600)
+    if (!_pw) { emitLocal('ssh:sharestep', { step: 'approve', code: '408172' }); await sleep(2500) }
     if (_pw === '000000') return { ok: false, error: '密码不对，还能再试 4 次' }      // 看密码错的样子
     if (/reject/.test(location.search) && !_pw) { await sleep(6000); return { ok: false, error: '对方拒绝了连接申请' } }      // 看等待/被拒绝的样子
-    emitLocal('ssh:sharestep', { step: 'save' }); await sleep(200)
-    emitLocal('ssh:sharestep', { step: 'key' }); await sleep(500)
+    emitLocal('ssh:sharestep', { step: 'save' }); await sleep(400)
     const al = alias.trim() || code
     const h = { alias: al, host: 'code.zuicat.cn', user: code, port: 41764, identity: '~/.ssh/claude_toolbox_ed25519', has_password: false, common_key: true, managed: true }
     S.hosts = [...S.hosts.filter((x: any) => x.alias !== al), h]
-    return { ok: true, host: h, alias: al, code, account: 'demo', key_ok: true, key_error: '', note: `已连接并配好免密密钥，可直接 ssh ${al}` }
+    return { ok: true, host: h, alias: al, code, share_mode: 'temp' }
   },
   ssh_cancel: () => true,
   term_open: async (alias: string) => {
@@ -636,30 +625,7 @@ export const mock: any = {
   win_dim: () => true,
   win_splash: () => true,
   win_glass_rects: () => false,
-  account_status: () => acctStatus(),
-  account_providers: () => ({ ok: true, phone: true, email: true, coderland: true, github: true, google: true }),
-  account_register: async (u: string, p: string) => (/^[A-Za-z][\w.-]{2,31}$/.test(u.trim()) ? enter({ username: u.trim(), pw: !!p, links: {} }) : { ok: false, error: '用户名要 3–32 位，字母开头，只能用字母、数字、点、横线和下划线。' }),
-  account_signin: async (_u: string, p: string) => { await sleep(400); return p === 'wrong' ? { ok: false, error: '账号或密码不对。' } : enter(null) },
-  account_code_send: async (_k: string, _t: string) => { await sleep(500); return { ok: true, expires_in: 300, resend_in: 60 } },
-  account_code_signin: async (k: string, t: string, c: string) => { await sleep(400); return c === '123456' ? enter({ username: 'happypotato27', pw: false, links: { [k]: maskTo(k, t) } }) : { ok: false, error: '验证码不对，还能试 4 次。' } },
-  account_web: async (p: string, bind?: boolean) => {
-    S.webJob = window.setTimeout(() => {
-      if (bind) { A.links = { ...A.links, [p]: 'demo' }; tellAcct() } else enter(null)
-    }, 4000)
-    return { ok: true, user_code: p === 'coderland' ? 'K7XM-4P9Q' : '', url: 'https://example.com' }
-  },
-  account_cancel: () => { window.clearTimeout(S.webJob); return true },
-  account_detail: async () => { await sleep(250); return acctView() },
-  account_nickname: async (n?: string) => { S.nick = n || ['happypotato27', 'cleverotter58', 'sleepycat316', 'jollypanda42'].filter((x) => x !== S.nick)[Math.floor(Math.random() * 3)]; tellAcct(); return { ok: true } },
-  account_set_username: async (n: string) => { A.username = n.trim(); tellAcct(); return acctView() },
-  account_set_bio: async (b: string) => { A.bio = b.trim(); return acctView() },
-  account_set_password: async (old: string, _p: string) => { if (A.pw && old === 'wrong') return { ok: false, error: '旧密码不对。' }; A.pw = true; return acctView() },
-  account_link: async (k: string, t: string, c: string) => { await sleep(300); if (c !== '123456') return { ok: false, error: '验证码不对，还能试 4 次。' }; A.links = { ...A.links, [k]: maskTo(k, t) }; return acctView() },
-  account_unlink: async (k: string) => { const { [k]: _, ...rest } = A.links; if (!A.pw && !Object.keys(rest).length) return { ok: false, error: '这是唯一的登录方式，先设个密码再解绑。' }; A.links = rest; return acctView() },
-  account_avatar_pick: async () => acctView(),
-  account_leaving: () => S.hosts.filter((h: any) => h.synced).map((h: any) => ({ alias: h.alias, name: h.remark || h.alias })),
-  account_unbind: async (wipe?: boolean) => { await sleep(wipe ? 1200 : 200); if (wipe) S.hosts = S.hosts.filter((h: any) => !h.synced); S.acct = false; S.localOnly = []; tellAcct(); emitLocal('hosts:synced', {}); return { ok: true, left: [], jumps: [], keys: [] } },
-  host_sync_pending: () => (S.acct ? S.hosts.filter((h: any) => !h.synced && !h.same_account && !(S.localOnly || []).includes(h.alias)).map((h: any) => ({ alias: h.alias, name: h.remark || h.alias })) : []),
-  host_sync_choose: (aliases: string[], up: boolean) => { if (up) S.hosts = S.hosts.map((h: any) => (aliases.includes(h.alias) ? { ...h, synced: true } : h)); else S.localOnly = [...(S.localOnly || []), ...aliases]; emitLocal('hosts:synced', {}); return { ok: true, aliases } },
+  my_name: () => S.nick,
+  my_name_set: (n = '') => (S.nick = n.trim() || ['happypotato27', 'cleverotter58', 'sleepycat31', 'jollypanda42'].filter((x) => x !== S.nick)[Math.floor(Math.random() * 3)]),
 }
 setTimeout(() => emitLocal('remote:event', remoteState), 500)

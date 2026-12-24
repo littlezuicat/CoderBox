@@ -13,13 +13,12 @@ import TextFieldsRounded from '@mui/icons-material/TextFieldsRounded'
 import { alpha, Avatar, Box, Button, ButtonBase, IconButton, MenuItem, Select, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useState, type ReactNode } from 'react'
 
-import { api, emitLocal } from '../bridge'
-import { AccountDialog } from '../components/account-dialog'
-import { SignOutDialog } from '../components/account-hosts'
+import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { Switch } from '../components/base-switch'
-import { AskDialog, rounded, Segment } from '../components/common'
+import { rounded, Segment } from '../components/common'
 import { useEvent } from '../hooks'
+import { useMyName } from '../components/my-name'
 import { codeFonts, type EditorPrefs, getPrefs, setPref } from '../ide/editor-prefs'
 
 const MONO = 'Consolas, Menlo, Monaco, monospace'
@@ -28,43 +27,26 @@ const soft = { ...rounded, px: 1.6, minWidth: 0, whiteSpace: 'nowrap', bgcolor: 
 // 一组选项：一张卡，行之间细线隔开
 const group = { ...card, px: 1.2, py: 0.4, '& > * + *': { borderTop: '1px solid', borderColor: 'divider' } }
 
-// 左边一栏：头像和名字、设备 ID、登录。没登录时是随机起的名字，点名字能改、骰子换一个
-function Account() {
-  const [st, setSt] = useState<any>(null)
-  const [mine, setMine] = useState(false)
-  const [askOut, setAskOut] = useState(false)
+// 左边一栏：这台电脑的名字和设备 ID。名字一开始是随机起的，点名字能改、骰子换一个
+function Me() {
+  const [name, setName] = useMyName()
   const [edit, setEdit] = useState<string | null>(null)
-  useEffect(() => { api.account_status().then(setSt) }, [])
-  useEvent('account:event', (r: any) => { if (r?.state === 'ok') setSt(r.status) })
-  const inn = !!st?.bound, name = st?.offline ? '账号暂离线' : st?.name || ''
-  const keep = () => { const v = (edit || '').trim(); setEdit(null); if (v && v !== st.name) void api.account_nickname(v) }
-  const sub = st?.expired ? '登录已过期' : inn && st.username && st.username !== st.name ? `@${st.username}` : ''
+  const keep = () => { const v = (edit || '').trim(); setEdit(null); if (v && v !== name) setName(v) }
   return (
     <Box sx={{ ...card, display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', px: 2, pt: 3.2, pb: 2, minWidth: 0 }}>
-      <Avatar src={(inn && st.avatar) || undefined} sx={{ width: 84, height: 84, fontWeight: 700, fontSize: 32, ...(inn ? { bgcolor: 'primary.main', color: '#fff' } : { bgcolor: (th) => alpha(th.palette.primary.main, 0.12), color: 'primary.main' }) }}>{name[0]?.toUpperCase()}</Avatar>
+      <Avatar sx={{ width: 84, height: 84, fontWeight: 700, fontSize: 32, bgcolor: 'primary.main', color: '#fff' }}>{name[0]?.toUpperCase()}</Avatar>
       <Box sx={{ mt: 1.4, width: '100%', minWidth: 0 }}>
         {edit !== null ? (
           <TextField autoFocus fullWidth size="small" variant="standard" value={edit} onChange={(e) => setEdit(e.target.value)} onBlur={keep} onFocus={(e) => e.target.select()}
-            onKeyDown={(e) => { if (e.key === 'Enter') keep(); if (e.key === 'Escape') { e.stopPropagation(); setEdit(null) } }} inputProps={{ maxLength: 24, spellCheck: false, 'aria-label': '名字', style: { textAlign: 'center', fontSize: 18, fontWeight: 700 } }} />
-        ) : inn || !st ? (
-          <Typography noWrap title={name} sx={{ fontSize: 20, fontWeight: 700, lineHeight: 1.4, minHeight: 28 }}>{name}</Typography>
+            onKeyDown={(e) => { if (e.key === 'Enter') keep(); if (e.key === 'Escape') { e.stopPropagation(); setEdit(null) } }} inputProps={{ maxLength: 24, spellCheck: false, 'aria-label': '名字', style: { textAlign: 'center', fontSize: 16, fontWeight: 700 } }} />
         ) : (
           <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.2, ml: 3.4 }}>
-            <ButtonBase onClick={() => setEdit(st.name)} title="改名" sx={{ minWidth: 0, borderRadius: 1.5, px: 0.6, fontFamily: 'inherit', '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}><Typography noWrap sx={{ fontSize: 18, fontWeight: 700, lineHeight: 1.55 }}>{name}</Typography></ButtonBase>
-            <IconButton size="small" title="换一个" aria-label="换一个名字" onClick={() => void api.account_nickname()} sx={{ color: 'text.secondary' }}><CasinoOutlined sx={{ fontSize: 18 }} /></IconButton>
+            <ButtonBase onClick={() => setEdit(name)} title="改名" sx={{ minWidth: 0, borderRadius: 1.5, px: 0.6, fontFamily: 'inherit', '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}><Typography noWrap sx={{ fontSize: 16, fontWeight: 700, lineHeight: 1.75 }}>{name}</Typography></ButtonBase>
+            <IconButton size="small" title="换一个" aria-label="换一个名字" onClick={() => setName()} sx={{ color: 'text.secondary' }}><CasinoOutlined sx={{ fontSize: 18 }} /></IconButton>
           </Box>
         )}
-        {sub && <Typography noWrap title={sub} sx={{ fontSize: 12.5, color: st?.expired ? 'warning.main' : 'text.secondary', userSelect: 'text' }}>{sub}</Typography>}
       </Box>
       <DeviceId />
-      <Box sx={{ flex: 1, minHeight: 16 }} />
-      <Box sx={{ display: 'flex', gap: 1, width: '100%', '& > *': { flex: 1 } }}>
-        {inn && !st.offline && <Button color="inherit" sx={soft} onClick={() => setMine(true)}>账号</Button>}
-        {inn && <Button color="error" sx={soft} onClick={() => setAskOut(true)}>退出登录</Button>}
-        {st && !inn && <Button variant="contained" disableElevation sx={{ ...rounded, py: 0.8 }} onClick={() => emitLocal('ui:open', 'login')}>登录 / 注册</Button>}
-      </Box>
-      <AccountDialog open={mine} onClose={() => setMine(false)} />
-      <SignOutDialog open={askOut} onClose={() => setAskOut(false)} />
     </Box>
   )
 }
@@ -151,7 +133,7 @@ function DownloadItem() {
 function LogItem() {
   const [d, setD] = useState<{ level: string; size: number } | null>(null)
   const [changing, setChanging] = useState(false)
-  const [uploading, setUploading] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null)
   useEffect(() => { api.log_info().then(setD) }, [])
 
@@ -163,17 +145,17 @@ function LogItem() {
       else setMsg({ ok: false, t: r?.error || '设置日志失败' })
     } catch { setMsg({ ok: false, t: '设置日志失败' }) } finally { setChanging(false) }
   }
-  const upload = async () => {
-    setUploading(true); setMsg(null)
+  const save = async () => {
+    setSaving(true); setMsg(null)
     try {
-      const r = await api.log_upload()
-      setMsg(r?.ok ? { ok: true, t: `已上传（编号 ${r.id}）` } : { ok: false, t: r?.error || '上传失败' })
-    } catch { setMsg({ ok: false, t: '上传失败' }) } finally { setUploading(false) }
+      const r = await api.log_save()
+      setMsg(r?.ok ? { ok: true, t: '已导出，密码已抹掉' } : { ok: false, t: r?.error || '导出失败' })
+    } catch { setMsg({ ok: false, t: '导出失败' }) } finally { setSaving(false) }
   }
   return (
     <Item icon={<BugReportOutlined />} label="日志" sub={msg?.t} bad={msg ? !msg.ok : false}>
       <Button size="small" color="inherit" sx={soft} onClick={() => api.log_open()}>打开位置</Button>
-      <Button size="small" color="inherit" sx={soft} disabled={uploading || !d?.size} onClick={upload}>{uploading ? '上传中…' : '上传'}</Button>
+      <Button size="small" color="inherit" sx={soft} disabled={saving || !d?.size} onClick={save}>{saving ? '导出中…' : '导出'}</Button>
       <Switch checked={!!d && d.level !== 'off'} disabled={!d || changing} slotProps={{ input: { 'aria-label': '开启调试日志' } }} onChange={(_, enabled) => setEnabled(enabled)} />
     </Item>
   )
@@ -196,7 +178,7 @@ export default function SettingsPage({ pref, setPref }: { pref: 'light' | 'dark'
   return (
     <BasePage title="设置">
       <Box sx={{ display: 'grid', gridTemplateColumns: '208px minmax(0, 1fr)', gap: 1.5 }}>
-        <Account />
+        <Me />
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, minWidth: 0 }}>
           <Box sx={group}>
             <Item icon={<ContrastRounded />} label="界面主题"><Segment value={pref === 'dark' ? 1 : pref === 'system' ? 2 : 0} options={['浅色', '深色', '系统']} onChange={(i) => setPref(i === 1 ? 'dark' : i === 2 ? 'system' : 'light')} /></Item>

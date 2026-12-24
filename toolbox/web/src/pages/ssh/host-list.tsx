@@ -1,20 +1,17 @@
-// 左栏的主机列表：多选条、主机卡片，账号里的和只在本机的都有时分「已同步」「仅本机」两组；添加、收起按钮挂在顶栏 LOGO 右边。收起后是 host-rail.tsx 的窄边
+// 左栏的主机列表：多选条、主机卡片；添加、收起按钮挂在顶栏 LOGO 右边。收起后是 host-rail.tsx 的窄边
 import AddRounded from '@mui/icons-material/AddRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import EditOutlined from '@mui/icons-material/EditOutlined'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
-import CloudOutlined from '@mui/icons-material/CloudOutlined'
-import ComputerRounded from '@mui/icons-material/ComputerRounded'
-import ShareOutlined from '@mui/icons-material/ShareOutlined'
 import { alpha, Box, Checkbox, IconButton, Tooltip, Typography } from '@mui/material'
-import { Fragment, memo, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { memo, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useFlip } from '../../components/glide'
 import { Reveal } from '../../components/reveal'
 import { GpuLine, type Sample, type useGpu } from '../../components/gpu-board'
 import { ActiveRdeskIcon } from '../../components/remote-desktop-pane'
 import PanelToggleButton from '../../ide/panel-toggle'
-import { MateBadge, OsIcon, RELAY, soft, type Host } from './shared'
+import { OsIcon, RELAY, soft, type Host } from './shared'
 import { ShareLeft } from './share-left'
 import type { HostManage } from './host-manage'
 import type { Chk } from './use-host-check'
@@ -39,7 +36,6 @@ export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active
   const list = useFlip(hosts.map((h) => h.alias).join('\n'))      // 置顶、删除后其余的平滑移过去
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   useLayoutEffect(() => setSlot(document.getElementById('mj-bar-list')), [])
-  const split = hosts.some((h) => h.synced) && hosts.some((h) => !h.synced)      // 只有一种时不用标
   const allSelectableAliases = hosts.map((h) => h.alias)
   const allChecked = allSelectableAliases.length > 0 && allSelectableAliases.every((a) => multiSel.includes(a))
   const body = (
@@ -56,18 +52,6 @@ export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active
                 <Typography variant="caption" sx={{ fontWeight: 700, flex: 1, minWidth: 0 }} noWrap>
                   已选 {multiSel.length}
                 </Typography>
-                <Tooltip title="分享选中主机">
-                  <span>
-                    <IconButton
-                      size="small"
-                      color="primary"
-                      disabled={multiSel.length === 0}
-                      onClick={() => m.askShare(multiSel)}
-                    >
-                      <ShareOutlined sx={{ fontSize: 16 }} />
-                    </IconButton>
-                  </span>
-                </Tooltip>
                 <Tooltip title="删除选中主机">
                   <span>
                     <IconButton
@@ -89,19 +73,10 @@ export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active
             </Reveal>
             <Box ref={list} className={macGlass ? 'lg-sidebar-scroll' : undefined} sx={{ flex: 1, minHeight: 60, overflow: 'hidden auto', ml: macGlass ? 0 : -0.25, mr: macGlass ? 0 : -0.5, pr: 0, scrollbarGutter: macGlass ? 'auto' : 'stable',      // Windows 用 stable 预留滚动条防卡片抖动；macOS 原生侧栏不预留右侧空白沟槽，让主机项左右对称撑满侧栏
               '&::-webkit-scrollbar': { width: macGlass ? 5 : 6 }, '&::-webkit-scrollbar-thumb': { borderWidth: '0 1px' } }}>
-              {hosts.map((h, i) => {
-                return (
-                  <Fragment key={h.alias}>
-                  {split && (i === 0 || !!hosts[i - 1].synced !== !!h.synced) && (
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1, pt: i ? 0.9 : 0, pb: 0.6, color: 'text.secondary', '& svg': { fontSize: 14 } }}>
-                      {h.synced ? <CloudOutlined /> : <ComputerRounded />}<Typography noWrap sx={{ fontSize: macGlass ? 11.5 : 12, fontWeight: 600, lineHeight: '16px', letterSpacing: macGlass ? '0.02em' : undefined }}>{h.synced ? '已同步' : '仅本机'}</Typography>
-                    </Box>
-                  )}
-                  <HostCard macGlass={macGlass} h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={multiMode ? multiSel.includes(h.alias) : sel === h.alias} multi={multiMode} active={active} preview={preview} act={act}
-                    live={!!(deskPopWins[h.alias] || deskSessions[h.alias])} again={!!deskReconn[h.alias]?.active} still={!!(deskSessions[sel] && desk.deskView[sel])} />
-                  </Fragment>
-                )
-              })}
+              {hosts.map((h) => (
+                <HostCard key={h.alias} macGlass={macGlass} h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={multiMode ? multiSel.includes(h.alias) : sel === h.alias} multi={multiMode} active={active} preview={preview} act={act}
+                  live={!!(deskPopWins[h.alias] || deskSessions[h.alias])} again={!!deskReconn[h.alias]?.active} still={!!(deskSessions[sel] && desk.deskView[sel])} />
+              ))}
             </Box>
           </>
   )
@@ -129,10 +104,6 @@ const HostCard = memo(function HostCard({ macGlass, h, c, sample, on, multi, act
   macGlass?: boolean; h: Host; c?: Chk; sample?: Sample; on: boolean; multi: boolean; active: boolean; preview: boolean; live: boolean; again: boolean; still: boolean; act: RefObject<Act>
 }) {
   const titleText = h.remark || h.alias
-  const mate = h.same_account ? '同账号设备 · ' : ''
-  const back = macGlass ? (th: any) => (th.palette.mode === 'dark' ? '#24262e' : '#eff1f5') : (th: any) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff')
-  // 同账号设备连上的是公网中转才算慢；借内网里的主机转的不算
-  const slow = c?.st === 'ok' && c.addr?.host === RELAY && !!h.auto
   return (
     <Box
       className={macGlass ? 'lg-host-card' : undefined}
@@ -162,18 +133,17 @@ const HostCard = memo(function HostCard({ macGlass, h, c, sample, on, multi, act
         />
       )}
       {live ? (
-        <Tooltip title={mate + (again ? '远程桌面重连中…' : '桌面连着（双击切过去）')}>
+        <Tooltip title={again ? '远程桌面重连中…' : '桌面连着（双击切过去）'}>
           <Box component="span" sx={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-            <ActiveRdeskIcon reconnecting={again} still={still} />{h.same_account && <MateBadge bg={back} />}
+            <ActiveRdeskIcon reconnecting={again} still={still} />
           </Box>
         </Tooltip>
       ) : (
-        <Tooltip title={`${mate}${h.os ? h.os.name + ' · ' : ''}${!c ? '还没测试' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? (slow ? '公网中转，限速 1 Mbps' : '公网中转') : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}`}>
+        <Tooltip title={`${h.os ? h.os.name + ' · ' : ''}${!c ? '还没测试' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? '公网中转' : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}`}>
           <Box aria-label={h.os?.name} sx={{ position: 'relative', flexShrink: 0, mr: macGlass ? 1.05 : 0.7, color: 'text.secondary', opacity: c?.st === 'bad' ? 0.55 : 1 }}>
-            {h.os ? <OsIcon os={h.os} size={macGlass ? 24 : 18} /> : h.same_account && <ComputerRounded sx={{ display: 'block', fontSize: macGlass ? 24 : 18 }} />}
-            {h.same_account && <MateBadge bg={back} />}
-            <Box sx={{ width: 9, height: 9, borderRadius: '50%', bgcolor: slow ? 'warning.main' : c?.st === 'ok' ? 'success.main' : 'text.disabled', animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } },
-              ...((h.os || h.same_account) && (macGlass
+            {h.os ? <OsIcon os={h.os} size={macGlass ? 24 : 18} /> : null}
+            <Box sx={{ width: 9, height: 9, borderRadius: '50%', bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled', animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } },
+              ...(h.os && (macGlass
                 ? { position: 'absolute', right: -2, bottom: -2, width: 8.5, height: 8.5, border: '2px solid', borderColor: (th: any) => (th.palette.mode === 'dark' ? '#24262e' : '#eff1f5'), boxSizing: 'content-box' }
                 : { position: 'absolute', right: -3, bottom: -2, width: 8, height: 8, border: '1.5px solid', borderColor: 'background.paper', boxSizing: 'content-box' })) }} />
           </Box>

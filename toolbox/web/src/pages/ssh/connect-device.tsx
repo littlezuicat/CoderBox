@@ -1,20 +1,21 @@
-// 用码境设备 ID / 码境用户名连对方的电脑（在「添加主机」里用）：设备 ID 是主角；密码可不填，不填就发申请等对方点「允许」，填了就直接核对密码；连上后 SSH 和远程桌面一起就绪
+// 用码境设备 ID 连对方的电脑（在「添加主机」里用）：设备 ID 是主角；密码可不填，不填就发申请等对方点「允许」（两边显示同一个核对码），填了就直接核对密码；连上后 SSH 和远程桌面一起就绪
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
 import LockOutlined from '@mui/icons-material/LockOutlined'
 import { alpha, Alert, Box, Button, CircularProgress, Dialog, IconButton, InputAdornment, LinearProgress, TextField, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
-import { api, emitLocal } from '../../bridge'
+import { api } from '../../bridge'
 import { DialogClose, rounded } from '../../components/common'
+import { codeText } from '../../components/my-name'
 import { useMorph } from '../../components/morph'
 import { notify } from '../../components/notice'
 import { Reveal } from '../../components/reveal'
 import { useEvent } from '../../hooks'
-import { type Host } from './shared'
+import { isShared, type Host } from './shared'
 import { parseShareTarget, parseSshCmd } from './parse'
 
 const MONO = 'Consolas, Menlo, Monaco, monospace'
-/** 纯数字按设备 ID 的样子三位一组，用户名原样。 */
+/** 按设备 ID 的样子三位一组。 */
 const group = (v: string) => (/^[\d\s]+$/.test(v) ? v.replace(/\s/g, '').replace(/(\d{3})(?=\d)/g, '$1 ') : v)
 
 export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: boolean; hosts: Host[]; onSsh: (cmd: string) => void; onConnected: (h: Host, rdesk?: any) => void }) {
@@ -28,8 +29,7 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
   const [pwErr, setPwErr] = useState('')
   const [ctlProg, setCtlProg] = useState<{ pct: number; text: string } | null>(null)
   const [ctlErr, setCtlErr] = useState('')
-  const [needLogin, setNeedLogin] = useState(false)
-  const [loginBusy, setLoginBusy] = useState(false)
+  const [code, setCode] = useState('')                         // 核对码：和对方屏幕上的一样，才说明中间没人冒充
   const waitPhaseRef = useRef<'idle' | 'waiting' | 'connecting'>('idle'); waitPhaseRef.current = waitPhase
   const waitTargetRef = useRef(''); waitTargetRef.current = waitTarget
   const waitGenRef = useRef(0)
@@ -47,53 +47,24 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
     handledRef.current = false
     setInputId(''); setWaitTarget(''); setWaitPhase('idle'); setWaitEndedMsg('')
     setCtlPw(''); setCtlPwShow(false); setPwBusy(false); setPwErr('')
-    setCtlProg(null); setCtlErr(''); setNeedLogin(false); setLoginBusy(false)
+    setCtlProg(null); setCtlErr(''); setCode('')
   }, [open])
-
-  useEffect(() => {
-    if (!open || !ctlErr) return
-    const m = ctlErr.match(/(\d+)\s*秒后再试/)
-    if (!m) return
-    const sec = parseInt(m[1], 10)
-    if (!(sec > 0)) return
-    const id = window.setTimeout(() => {
-      if (sec <= 1) setCtlErr('')
-      else setCtlErr(ctlErr.replace(/(\d+)(\s*秒后再试)/, `${sec - 1}$2`))
-    }, 1000)
-    return () => window.clearTimeout(id)
-  }, [open, ctlErr])
-
-  useEffect(() => {
-    if (!open || !pwErr) return
-    const m = pwErr.match(/(\d+)\s*秒后再试/)
-    if (!m) return
-    const sec = parseInt(m[1], 10)
-    if (!(sec > 0)) return
-    const id = window.setTimeout(() => {
-      if (sec <= 1) setPwErr('')
-      else setPwErr(pwErr.replace(/(\d+)(\s*秒后再试)/, `${sec - 1}$2`))
-    }, 1000)
-    return () => window.clearTimeout(id)
-  }, [open, pwErr])
 
   const parsedTarget = parseShareTarget(inputId)
   const onIdChange = (e: any) => {
     const v = e.target.value
-    setCtlErr(''); setNeedLogin(false)
+    setCtlErr('')
     setInputId(e.target.selectionStart === v.length ? group(v) : v)      // 在中间改的时候不重新分组，光标不会跳
   }
 
   useEvent('ssh:sharestep', (d: any) => {
     if (!open || waitPhaseRef.current === 'idle' || !d?.step) return
     const s = String(d.step)
+    if (s === 'approve') setCode(d.code || '')
     if (s !== 'approve') setWaitPhase('connecting')
     const map: Record<string, { pct: number; text: string }> = {
       approve: { pct: 12, text: '正在等待对方点击「允许」…' },
       save: { pct: 28, text: '正在保存主机配置…' },
-      key: { pct: 36, text: '正在配置 SSH 免密登录…' },
-      key_login: { pct: 40, text: '正在登录对方并检测系统环境…' },
-      key_write: { pct: 48, text: '正在写入免密公钥…' },
-      key_verify: { pct: 54, text: '正在验证免密密钥…' },
       rdesk: { pct: 58, text: 'SSH 已就绪，正在启动远程桌面…' },
     }
     const next = map[s]
@@ -129,24 +100,14 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
 
   const startApprovalWait = async (targetCode: string, gen: number) => {
     asked.current = true
-    const existingHost = hosts.find((h) => h.host === 'code.zuicat.cn' && h.port === 41764 && h.user.split('+')[0].toLowerCase() === targetCode.toLowerCase())
+    const existingHost = hosts.find((h) => isShared(h) && h.user === targetCode)
     const r = await api.rdesk_connect_share(targetCode, existingHost?.alias || '', '')
     if (gen !== waitGenRef.current || handledRef.current) return
     if (r?.cancelled) return
     if (!r?.ok) {
-      if (r?.need_login) {
-        setWaitPhase('idle'); setWaitTarget(''); setCtlProg(null)
-        setNeedLogin(true); setCtlErr(r.error || '连别人的电脑要先登录。')
-        return
-      }
-      const errMsg = String(r?.error || '对方未同意或暂未响应')
-      if (errMsg.includes('限流') || errMsg.includes('秒后再试') || errMsg.includes('登录') || errMsg.includes('格式不对')) {
-        setWaitPhase('idle'); setWaitTarget(''); setCtlProg(null)
-        setCtlErr(errMsg)
-        return
-      }
+      setCode('')
       // 弹窗超时/被拒绝时保留等待弹窗，方便用户继续输入密码直连或重新发送申请
-      setWaitEndedMsg(errMsg)
+      setWaitEndedMsg(String(r?.error || '对方未同意或暂未响应'))
       return
     }
     finishConnected(r)
@@ -154,10 +115,10 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
 
   const doConnect = async () => {
     const targetCode = parseShareTarget(inputId)
-    if (!targetCode) { setCtlErr('请输入对方的码境设备 ID 或用户名。'); return }
+    if (!targetCode) { setCtlErr('请输入对方的 9 位码境设备 ID。'); return }
     const gen = ++waitGenRef.current
     handledRef.current = false
-    setCtlErr(''); setNeedLogin(false); setPwErr(''); setWaitEndedMsg('')
+    setCtlErr(''); setCode(''); setPwErr(''); setWaitEndedMsg('')
     setCtlPwShow(false); setPwBusy(false); asked.current = false
     setWaitTarget(targetCode)
     setWaitPhase('waiting')
@@ -182,44 +143,28 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
   const tryPassword = async (targetCode: string, gen: number) => {
     const pw = ctlPw.replace(/\s/g, '')
     setPwBusy(true); setPwErr('')
-    const existingHost = hosts.find((h) => h.host === 'code.zuicat.cn' && h.port === 41764 && h.user.split('+')[0].toLowerCase() === targetCode.toLowerCase())
+    const existingHost = hosts.find((h) => isShared(h) && h.user === targetCode)
     const r = await api.rdesk_connect_share(targetCode, existingHost?.alias || '', pw)
     if (gen !== waitGenRef.current || handledRef.current) return
     setPwBusy(false)
     if (r?.cancelled) return
     if (!r?.ok) {
-      if (r?.need_login) {
-        setWaitPhase('idle'); setWaitTarget(''); setCtlProg(null)
-        setNeedLogin(true); setCtlErr(r.error || '连别人的电脑要先登录。')
-        return
-      }
       setPwErr(r?.error || '密码不正确，请重试。')
       if (!asked.current) setWaitEndedMsg('没连上')
       return
     }
     finishConnected(r)
   }
-  const doConnectRef = useRef(doConnect); doConnectRef.current = doConnect
-  const loginBusyRef = useRef(loginBusy); loginBusyRef.current = loginBusy
-  useEvent('login:closed', () => setLoginBusy(false))
-  useEvent('account:event', (r: any) => {
-    if (!open || !loginBusyRef.current || r?.state !== 'ok' || !r.status?.bound) return
-    setLoginBusy(false)
-    if (r?.state === 'ok') { setNeedLogin(false); setCtlErr(''); doConnectRef.current() }
-  })
-  const startLogin = () => { setLoginBusy(true); emitLocal('ui:open', 'login') }
-
-  const locked = busy || loginBusy
-  const enter = (e: React.KeyboardEvent) => { if (e.key === 'Enter' && !locked && parsedTarget) { e.preventDefault(); doConnect() } }
+  const enter = (e: React.KeyboardEvent) => { if (e.key === 'Enter' && !busy && parsedTarget) { e.preventDefault(); doConnect() } }
   const form = (
     <Box>
-      <TextField fullWidth autoFocus label="对方的码境设备 ID 或用户名" placeholder="000 000 000" value={inputId} onChange={onIdChange} onKeyDown={enter} disabled={locked}
+      <TextField fullWidth autoFocus label="对方的码境设备 ID" placeholder="000 000 000" value={inputId} onChange={onIdChange} onKeyDown={enter} disabled={busy}
         onPaste={(e) => { const t = e.clipboardData.getData('text'); if (/^\s*ssh\s|@|^\s*\d+(\.\d+){3}/.test(t) && parseSshCmd(t)) { e.preventDefault(); onSsh(t.trim()) } }}      // 贴进来的是 SSH 地址：换到 SSH 那边
         InputLabelProps={{ shrink: true }}
         inputProps={{ spellCheck: false, autoComplete: 'off', style: { fontFamily: MONO, fontSize: 20, fontWeight: 700, height: 24, paddingTop: 12, paddingBottom: 12 } }}
         sx={(th) => ({ '& .MuiOutlinedInput-root': { borderRadius: 2, bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.1 : 0.05) }, '& .MuiInputLabel-root:not(.Mui-disabled)': { color: 'primary.main', fontWeight: 600 },
           '& .MuiOutlinedInput-root:not(.Mui-disabled) .MuiOutlinedInput-notchedOutline': { borderColor: 'primary.main' }, '& input::placeholder': { opacity: 0.22 } })} />
-      <TextField fullWidth size="small" placeholder="一次性密码，可不填" value={ctlPw} disabled={locked} type={ctlPwShow ? 'text' : 'password'} autoComplete="new-password"
+      <TextField fullWidth size="small" placeholder="一次性密码，可不填" value={ctlPw} disabled={busy} type={ctlPwShow ? 'text' : 'password'} autoComplete="new-password"
         onChange={(e) => { setCtlPw(e.target.value); setPwErr('') }} onKeyDown={enter}
         inputProps={{ spellCheck: false, 'aria-label': '一次性密码，可不填' }}
         sx={{ mt: 1.4, '& .MuiOutlinedInput-root': { borderRadius: 2, fontSize: 14 }, '& input::-ms-reveal, & input::-ms-clear': { display: 'none' } }}
@@ -233,16 +178,7 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
             </InputAdornment>
           ) : undefined,
         }} />
-      <Reveal show={needLogin}>
-        <Alert severity="warning" sx={{ borderRadius: 2, mt: 1.4 }} action={
-          <Button size="small" color="inherit" disabled={loginBusy} onClick={startLogin} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
-            登录
-          </Button>
-        }>
-          {ctlErr || '连别人的电脑要先登录。'}
-        </Alert>
-      </Reveal>
-      <Reveal show={!needLogin && !!ctlErr}><Alert severity="error" sx={{ borderRadius: 2, mt: 1.4 }}>{ctlErr}</Alert></Reveal>
+      <Reveal show={!!ctlErr}><Alert severity="error" sx={{ borderRadius: 2, mt: 1.4 }}>{ctlErr}</Alert></Reveal>
     </Box>
   )
   const waiting = shown.current.phase === 'waiting', who = shown.current.target
@@ -251,7 +187,7 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
     <Dialog open={waitPhase !== 'idle'} onClose={() => { if (waitPhase === 'waiting') cancelWait() }} aria-labelledby="wait-title"
       PaperProps={{ ref: paperRef, sx: { borderRadius: 3, width: 350, maxWidth: 'calc(100vw - 64px)', boxSizing: 'border-box', px: 2.5, pt: 2.8, pb: 2.4, m: 2 } }}>
       {waiting && <DialogClose corner onClick={cancelWait} />}
-      <Typography id="wait-title" noWrap sx={{ textAlign: 'center', fontSize: 26, fontWeight: 700, lineHeight: 1.3, fontFamily: 'Consolas, Menlo, Monaco, monospace' }}>{/^\d{9}$/.test(who) ? who.replace(/(\d{3})(?=\d)/g, '$1 ') : who}</Typography>
+      <Typography id="wait-title" noWrap sx={{ textAlign: 'center', fontSize: 26, fontWeight: 700, lineHeight: 1.3, fontFamily: 'Consolas, Menlo, Monaco, monospace' }}>{group(who)}</Typography>
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1, mt: 0.8, minHeight: 24 }}>
         {waiting && (pwBusy || !waitEndedMsg) && <CircularProgress size={14} thickness={5} />}
         <Typography sx={{ fontSize: 14, fontWeight: 600, textAlign: 'center', color: waiting && waitEndedMsg && !pwBusy ? 'warning.main' : 'text.secondary' }}>
@@ -260,6 +196,12 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
       </Box>
       {waiting ? (
         <Box data-morph-in>
+          <Reveal show={!!code && !waitEndedMsg}>
+            <Box sx={(th) => ({ mt: 1.8, px: 2, py: 1.4, borderRadius: 2.5, textAlign: 'center', bgcolor: alpha(th.palette.text.primary, th.palette.mode === 'dark' ? 0.06 : 0.04) })}>
+              <Typography sx={{ fontSize: 30, fontWeight: 700, lineHeight: 1.2, fontFamily: MONO }}>{codeText(code)}</Typography>
+              <Typography sx={{ mt: 0.5, fontSize: 12.5, color: 'text.secondary' }}>核对码，要和对方屏幕上的一样</Typography>
+            </Box>
+          </Reveal>
           <TextField
             fullWidth
             autoFocus
@@ -290,5 +232,5 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
       ) : <LinearProgress variant="determinate" value={ctlProg?.pct ?? 20} sx={{ borderRadius: 1, height: 6, mt: 2.4, mb: 0.6 }} />}
     </Dialog>
   )
-  return { form, dialog, busy, fill: (id: string) => setInputId(group(id)), connect: doConnect, canConnect: !busy && !loginBusy && !!parsedTarget }
+  return { form, dialog, busy, fill: (id: string) => setInputId(group(id)), connect: doConnect, canConnect: !busy && !!parsedTarget }
 }

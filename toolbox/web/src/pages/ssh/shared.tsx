@@ -1,11 +1,10 @@
 // 主机页各部分共用的类型、小工具和图标
 import AppleIcon from '@mui/icons-material/Apple'
-import PersonRounded from '@mui/icons-material/PersonRounded'
 import { Box } from '@mui/material'
 
 type Addr = { host: string; port: number; internal?: boolean | null }
 export type HostOs = { family: 'linux' | 'windows' | 'macos'; name: string }
-export type Host = { os?: HostOs | null; jump?: string; common_key?: boolean; auto?: boolean; temp_share?: boolean; self_host?: boolean; same_account?: boolean; synced?: boolean; remark?: string; pinned?: boolean; pinned_at?: number; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
+export type Host = { os?: HostOs | null; jump?: string; common_key?: boolean; temp_share?: boolean; self_host?: boolean; remark?: string; pinned?: boolean; pinned_at?: number; alias: string; host: string; user: string; port: number; identity: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
 
 // 顶部栏“共享设备/远控”图标：圆角显示器 + 居中指针箭头 + 底座
 export function RemoteControlIcon({ color = 'inherit', size = 19 }: { color?: 'inherit' | 'success'; size?: number }) {
@@ -35,13 +34,9 @@ export function OsIcon({ os, size = 18 }: { os: HostOs; size?: number }) {
     </svg>
   )
 }
-/** 同账号设备：系统图标右上角的小人。bg 是它底下那块的颜色，用来和图标隔开。 */
-export const MateBadge = ({ bg = 'background.paper', size = 11 }: { bg?: any; size?: number }) => (
-  <Box aria-hidden="true" sx={{ position: 'absolute', top: -5, right: -6, width: size, height: size, borderRadius: '50%', bgcolor: bg, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', '& svg': { fontSize: size + 1 } }}><PersonRounded /></Box>
-)
 export const RELAY = 'code.zuicat.cn'          // 码境公网中转
-/** 别人共享给我的电脑（自己账号的设备不算）。 */
-export const isShared = (h: Host) => h.host === RELAY && !h.auto && !h.same_account
+/** 别人共享给我的电脑。 */
+export const isShared = (h: Host) => h.host === RELAY
 export const isPrivate = (h: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h.trim())
 export const field = { size: 'small' as const, fullWidth: true, sx: { mb: 1.2, '& .MuiOutlinedInput-root': { borderRadius: 2 } } }
 export const fmtDate = (t: number) => (t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false, year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '')
@@ -55,5 +50,5 @@ export const arcStem = (n: string) => n.replace(ARC_RE, '') || n
 export const target = (h: Host) => `${h.user ? h.user + '@' : ''}${h.host}${h.port !== 22 ? ':' + h.port : ''}`
 export type PaneResult = (alias: string, ok: boolean, conn: boolean, error?: string, addr?: any) => void
 
-/** 删除主机的后果，两处确认窗共用。sync：在账号里的，云端和其他设备跟着删。 */
-export const deleteEffect = (sync: boolean) => (sync ? '同账号的其他设备上也会删除，服务器上的文件不受影响。' : '只删除这条主机记录，服务器上的文件不受影响。')
+/** 删除主机的后果，两处确认窗共用。 */
+export const DELETE_EFFECT = '只删除这条主机记录，服务器上的文件不受影响。'

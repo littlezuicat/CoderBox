@@ -14,6 +14,8 @@ const { matchFiles, score } = await load('src/ide/fuzzy.ts')
 const { readFileSync } = await import('node:fs')
 for (const [cmd, want] of JSON.parse(readFileSync('../tests/ssh_cmds.json', 'utf8'))) assert.deepEqual(parseSshCmd(cmd), want, cmd)
 assert.equal(parseShareTarget('coderland -ssh 482910374'), '482910374')
+assert.equal(parseShareTarget(' 482 910 374 '), '482910374')
+for (const bad of ['zhangsan', 'coderland -ssh zhangsan', '012345678', '10.0.0.5', '']) assert.equal(parseShareTarget(bad), null, bad)
 
 const files = ['src/model.py', 'src/data/my_model_utils.py', 'configs/model/base.yaml', 'README.md', 'train.py', 'tools/test_remote_save.py']
 assert.equal(matchFiles(files, 'model', 9)[0], 'src/model.py')

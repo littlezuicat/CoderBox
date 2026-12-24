@@ -277,6 +277,14 @@ def main():
                 return
         if show_after_update:
             api.win_front()
+        if mode == "app" and sys.platform == "win32" and installer.is_installed_run():
+            threading.Thread(target=confirm_firewall, daemon=True).start()
+
+    def confirm_firewall():
+        """防火墙还没放行过：窗口一出来就弹系统的管理员确认，点了“否”就退出。开机自启收在托盘里时，等打开窗口才弹。"""
+        from majing import firewall
+        if firewall.ask(os.path.abspath(sys.executable)) == "refused":
+            really_quit()
 
     def reveal_when_ready():
         if autostart_bg or sys.platform != "win32":          # 开机自启静默；macOS 窗口创建即可见无需轮询 WinForms 句柄
@@ -333,8 +341,6 @@ def main():
             window.destroy()
         except Exception:                                    # noqa: BLE001
             os._exit(0)
-
-    api._quit_cb = really_quit
 
     def on_closing():
         if state["quit"]:

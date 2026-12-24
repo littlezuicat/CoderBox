@@ -10,8 +10,6 @@
 用户点的（刷新、改了主机、打开文件）一律马上真测，并把退避清零。"""
 import logging
 import os
-import socket
-import sys
 import threading
 import time
 
@@ -44,8 +42,7 @@ def _net_changed(now):
         return False
     _NET["t"] = now
     try:
-        # Mac/Linux 上按主机名查自己的地址在 DNS 异常时可能卡几十秒，直接读网卡
-        ips = tuple(sorted(sshserver.local_ips() if sys.platform != "win32" else socket.gethostbyname_ex(socket.gethostname())[2]))
+        ips = tuple(sorted(sshserver.local_ips()))           # 直接读网卡：按主机名查，DNS 坏了时会卡很久
     except OSError:
         return False
     old, _NET["ips"] = _NET["ips"], ips

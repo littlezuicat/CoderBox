@@ -30,7 +30,7 @@ class CheckTest(unittest.TestCase):
             return dict(self.result)
         for obj, name, val in ((hostcheck, "time", self.clock), (sshhosts, "check", check), (sshhosts, "_params", lambda a: dict(self.params)),
                                (sshhosts, "_put_status", lambda *a: None), (hostcheck, "_live", lambda a: self.live), (sshhosts, "_alive", lambda c: True),
-                               (hostcheck.socket, "gethostbyname_ex", lambda h: (h, [], list(self.ips)))):
+                               (hostcheck.sshserver, "local_ips", lambda: list(self.ips))):
             p = mock.patch.object(obj, name, val)
             p.start()
             self.addCleanup(p.stop)

@@ -505,6 +505,11 @@ def uninstall(opts, emit):
             cli_setup.uninstall(d)                   # 删 coderland.exe 并从用户 PATH 摘掉安装目录
         except Exception:                            # noqa: BLE001
             pass
+        try:
+            from majing.core import sshconf
+            sshconf.drop_link()                      # ssh 配置里共享主机那行换回只用系统 ssh 的写法
+        except Exception:                            # noqa: BLE001
+            pass
         emit(40, "清理卸载项…")
         if sys.platform == "win32":
             try:
@@ -524,6 +529,7 @@ def uninstall(opts, emit):
         local = os.environ.get("LOCALAPPDATA")
         if local:                                         # 负载包（程序本体的一部分）总是删；ffmpeg 等下载的组件跟着“删除数据”走
             shutil.rmtree(os.path.join(local, "MajingToolbox", "payload"), ignore_errors=True)
+            shutil.rmtree(os.path.join(local, "MajingToolbox", "ssh"), ignore_errors=True)
         emit(85, "删除程序文件…")
         if sys.platform == "win32":      # 自己正在运行，删不了自己：交给一个延迟几秒的独立命令，等本进程退出后再删
             os.chdir(os.path.dirname(d))                  # 删除命令会沿用当前目录，占着安装目录就删不掉

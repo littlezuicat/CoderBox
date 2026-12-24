@@ -20,7 +20,7 @@ import paramiko
 from majing.core import sshagent
 from majing.core.sshconf import _LOCK, _data_dir, _put_status
 from majing.core.sshconn import _login_stop, _params, _run, _run_long, connect, detect_os
-from majing.core.sshpool import NoSftp, _drop, _lease, _link_lost, _session, exec_client
+from majing.core.sshpool import NoSftp, _drop, _lease, _link_lost, _session, err_text, exec_client
 
 CMD_CLOSE, CMD_NAME, CMD_OPENDIR, CMD_READDIR, CMD_STATUS = (getattr(paramiko.sftp, "CMD_" + n) for n in ("CLOSE", "NAME", "OPENDIR", "READDIR", "STATUS"))      # 不写成 import：运行时编号会变，所有人要重下整包
 
@@ -128,7 +128,7 @@ def fs_list(alias, path="", deep=False):
     except FileNotFoundError:
         return {"ok": False, "error": "目录不存在。"}
     except Exception as e:
-        return {"ok": False, "error": "读取目录失败：%s" % e}
+        return {"ok": False, "error": err_text(e) if _link_lost(e) else "读取目录失败：%s" % e}
     ents = []
     for a in items:
         if _SAVE_TMP.match(a.filename):                  # 保存时的临时文件，一闪而过，不显示

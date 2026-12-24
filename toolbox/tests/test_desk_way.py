@@ -126,6 +126,98 @@ class DeadControllerTest(unittest.TestCase):
         self._run(start)
 
 
+class RestartingPeerTest(unittest.TestCase):
+    """Linux 上的 RustDesk 每次远控结束都会重启自己：关了马上再开、掉线重连都会撞上。"""
+
+    def _bridge(self):
+        b = rdesk.RevBridge()
+        self.addCleanup(b.close)
+        host, _, port = b.target.partition(":")
+        return b, (host, int(port or rdesk.DIRECT_PORT))
+
+    def _peer(self, say):
+        """一条已经接到对方桌面的连接；say=None 表示对方马上断开。返回交给桥的那头和对方那头。"""
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        if say is None:
+            b.close()
+        else:
+            b.sendall(say)
+        return a, b
+
+    def _open(self, addr):
+        c = socket.create_connection(addr, 3)
+        self.addCleanup(c.close)
+        c.settimeout(6)
+        return c
+
+    def test_dead_on_arrival_is_not_given_to_viewer(self):
+        b, addr = self._bridge()
+        b.put_ready(self._peer(None)[0], "10.0.0.1")
+        b.redial = lambda: b.put_ready(self._peer(b"hello")[0], "10.0.0.1")
+        self.assertEqual(self._open(addr).recv(16), b"hello")
+
+    def test_quick_hangup_keeps_window(self):
+        b, addr = self._bridge()
+        b.viewer = mock.Mock(poll=lambda: None)
+        near, far = self._peer(b"hi")
+        b.put_ready(near, "10.0.0.1")
+        c = self._open(addr)
+        self.assertEqual(c.recv(16), b"hi")
+        far.close()
+        self.assertEqual(c.recv(16), b"", "客户端要收到普通的断开，才会自己重连")
+        time.sleep(0.2)
+        self.assertFalse(b.closed)
+        b.viewer.terminate.assert_not_called()
+
+    def test_linux_helper_waits_for_port(self):
+        lan, hold = socket.create_server(("127.0.0.1", 0)), socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(lan.close)
+        port = hold.getsockname()[1]
+        hold.close()                                         # 端口现在没人听：正在重启
+        p = subprocess.Popen([sys.executable, "-c", sshdesk._LINUX_REV_PY, "127.0.0.1", str(lan.getsockname()[1]), "t" * 32, str(port), "5", "mjrd-test2"])
+        self.addCleanup(p.wait, 5)
+        self.addCleanup(p.kill)
+        lan.settimeout(8)
+        me, _ = lan.accept()
+        self.addCleanup(me.close)
+        me.settimeout(12)
+        me.sendall(b"\x01")
+        time.sleep(1)
+        desk = socket.create_server(("127.0.0.1", port))
+        self.addCleanup(desk.close)
+        desk.settimeout(12)
+        d, _ = desk.accept()
+        self.addCleanup(d.close)
+        d.sendall(b"hi")
+        got = b""
+        while not got.endswith(b"hi"):
+            got += me.recv(64)
+
+
+class LinuxPasswordTest(unittest.TestCase):
+    """往 Linux 上的 RustDesk 下发会话密码：退出码不可信，只认它说的 Done。"""
+
+    def _go(self, says):
+        sh = shutil.which("sh") or r"C:\Program Files\Git\bin\sh.exe"
+        if not os.path.isfile(sh):
+            self.skipTest("没有 sh")
+        fake = "N=0; id() { echo 0; }; sleep() { :; }; rustdesk() { echo x >>n; case $(wc -l <n) in *%d) echo 'Done!';; *) echo '%s';; esac; }; " % says
+        r = subprocess.run([sh, "-c", fake + sshdesk._linux_set_pw("pw") + "echo $PWOK $(wc -l <n)"], cwd=self.d, capture_output=True, text=True, timeout=20)
+        return r.stdout.split()
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def test_waits_for_restart(self):
+        self.assertEqual(self._go((3, "Failed to connect to ipc")), ["1", "3"])
+
+    def test_no_right(self):
+        self.assertEqual(self._go((9, "Installation and administrative privileges required!")), ["0", "1"])
+
+
 class ViaTest(unittest.TestCase):
     def setUp(self):
         for d in (sshdesk._VIA, sshdesk._NO_VIA):

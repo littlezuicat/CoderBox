@@ -10,7 +10,7 @@ import threading
 import time
 
 import paramiko
-from majing.core import account
+from majing.core import account, linkwatch
 from majing.core.sshconf import (
     _LOCK, _at, _is_rev, _key_candidates, _known_hosts, _load_pw, _norm_addrs, _put_status, is_internal, key_path, list_hosts,
     ssh_dir)
@@ -107,6 +107,22 @@ def ordered_addrs(p):
     return inner + rev + [a for a in addrs if is_internal(a["host"]) is not True and not _is_rev(a["host"])]
 
 
+INNER_RETRY = 120                         # 内网地址没连上：同一个网络里这么久不再先试它
+_INNER_BAD = {}                           # (地址, 端口) -> (什么时候再试, 当时本机的内网地址)
+
+
+def _my_ips():
+    from majing.core import devdisco
+    return devdisco._my_lan_ips()
+
+
+def _skip_inner(a):
+    """刚试过连不上、本机也没换网：直接走公网，别每开一个终端都先白等 2 秒。换了网、到了时间就重新试；
+    后台检测每次都会把所有地址真测一遍，内网一通就清掉这条记录（见 probe_all）。"""
+    bad = _INNER_BAD.get((a["host"], int(a["port"])))
+    return bool(bad) and time.time() < bad[0] and bad[1] == _my_ips()
+
+
 def connect(p, timeout=10, use_password=True, use_key=True, on_better=None):
     """p: {host,port,user,identity,password,addrs?}。**内网优先，内网不行再走公网**（2026-12-06 用户要求）：
     1) 先试内网地址：不做单独的 TCP 探测（Clash/Mihomo TUN 会对任何地址假成功，且会给对方 sshd 多造一条未认证连接），
@@ -120,8 +136,11 @@ def connect(p, timeout=10, use_password=True, use_key=True, on_better=None):
         raise ConnectionError("没有可用的地址。")
     inner = [i for i, a in enumerate(addrs) if is_internal(a["host"]) is True]
     if inner and len(inner) < len(addrs):
-        inner_err = None
+        inner_err, skipped = None, []
         for i in inner:
+            if _skip_inner(addrs[i]):
+                skipped.append(addrs[i])
+                continue
             a = addrs[i]
             jump = (_at(p, a).get("jump") or "").strip().lower() not in ("", "none")
             t0 = time.time()
@@ -136,6 +155,8 @@ def connect(p, timeout=10, use_password=True, use_key=True, on_better=None):
                 log.info("内网 %s:%s 没连上（%.1fs），改走公网：%s", a["host"], a["port"], time.time() - t0, e)
                 if isinstance(e, AuthError):
                     inner_err = e
+                elif not isinstance(e, JumpError):
+                    _INNER_BAD[(a["host"], int(a["port"]))] = (time.time() + INNER_RETRY, _my_ips())
                 continue
             log.info("连接 %s:%s 成功（内网，%.1fs，%s 登录）", a["host"], a["port"], time.time() - t0, via)
             _tag(c, a, via, i)
@@ -145,6 +166,10 @@ def connect(p, timeout=10, use_password=True, use_key=True, on_better=None):
         except AuthError:
             raise
         except Exception:
+            if skipped:                                              # 公网也不行，刚才跳过的内网地址还是要试
+                for a in skipped:
+                    _INNER_BAD.pop((a["host"], int(a["port"])), None)
+                return connect({**p, "addrs": skipped}, timeout, use_password, use_key)
             if inner_err is not None:                                # 公网连不上、内网是密码不对：报密码不对更有用
                 raise inner_err
             raise
@@ -373,21 +398,26 @@ def _jump_channel(p, host, port, timeout):
         raise JumpError("跳板主机“%s”不在主机列表里（ssh config 的 ProxyJump 目前只支持写另一台主机的别名）。" % jump)
     stack.append(jump)
     try:
-        try:
-            jc = exec_client(jump)
-        except Exception as e:                                   # noqa: BLE001
-            raise JumpError("连不上跳板主机“%s”：%s" % (jump, e))
-        if p.get("dial_back"):                                   # 同账号设备借道：先让跳板从内网连回来，不行再走普通转发
-            from majing.core import devsame
-            s = devsame.dial_back(jc, jump, host, port)
-            if s is not None:
-                return s
-        try:
-            return jc.get_transport().open_channel("direct-tcpip", (host, port), ("127.0.0.1", 0), timeout=timeout)
-        except Exception as e:                                   # noqa: BLE001
-            if isinstance(e, paramiko.ChannelException):
-                raise JumpError("跳板主机“%s”没能转发到 %s:%d（对方端口没开、不通，或跳板的 sshd 禁止了端口转发 AllowTcpForwarding）。" % (jump, host, port))
-            raise JumpError("经跳板主机“%s”转发到 %s:%d 失败：%s" % (jump, host, port, e))
+        for again in (True, False):
+            try:
+                jc = exec_client(jump)
+            except Exception as e:                               # noqa: BLE001
+                raise JumpError("连不上跳板主机“%s”：%s" % (jump, e))
+            if p.get("dial_back"):                               # 同账号设备借道：先让跳板从内网连回来，不行再走普通转发
+                from majing.core import devsame
+                s = devsame.dial_back(jc, jump, host, port)
+                if s is not None:
+                    return s
+            try:
+                return _transport(jc).open_channel("direct-tcpip", (host, port), ("127.0.0.1", 0), timeout=timeout)
+            except Exception as e:                               # noqa: BLE001
+                if isinstance(e, paramiko.ChannelException):
+                    raise JumpError("跳板主机“%s”没能转发到 %s:%d（对方端口没开、不通，或跳板的 sshd 禁止了端口转发 AllowTcpForwarding）。" % (jump, host, port))
+                if again and not linkwatch.alive(jc.get_transport()):       # 到跳板的老连接已经死了（换网、睡眠之后）：换一条再来
+                    log.info("到跳板 %s 的连接断了，重连再试", jump)
+                    jc.close()
+                    continue
+                raise JumpError("经跳板主机“%s”转发到 %s:%d 失败：%s" % (jump, host, port, e))
     finally:
         stack.pop()
 
@@ -575,7 +605,7 @@ def _connect_try(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                 except Exception:
                     pass
                 tr = c.get_transport()
-                tr.set_keepalive(20)
+                linkwatch.watch(tr, "%s:%s" % (host, port))
                 if relay:
                     _trust_openssh_known_host(host, port, tr.get_remote_server_key())
                 if jump:
@@ -787,6 +817,7 @@ def probe_all(p, timeout=6):
             except Exception:
                 internal = bool(is_internal(a["host"]))
         c.tb_internal, c.tb_addr = internal, a
+        _INNER_BAD.pop((a["host"], int(a["port"])), None)
         clients[i] = c
         rows[i] = {**a, "ok": True, "via": via, "ms": int((time.time() - t0) * 1000), "internal": internal}
 

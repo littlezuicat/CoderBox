@@ -400,6 +400,25 @@ class Api:
         r = self._window.create_file_dialog(mode, directory=self.download_dir())
         return r[0] if r else None
 
+    def pick_ssh_file(self, kind="key", current=""):
+        """选择 SSH 私钥或公钥/证书文件，默认打开 ~/.ssh 目录。"""
+        import webview
+        types = (("公钥 / 证书 (*.pub;*.crt;*.cer;*.pem)", "所有文件 (*.*)")
+                 if kind == "pub"
+                 else ("所有文件 (*.*)", "私钥文件 (*.pem;*.key;*.ppk)"))
+        start = ""
+        cur = os.path.expanduser(str(current or "").strip())
+        if cur:
+            d = cur if os.path.isdir(cur) else os.path.dirname(cur)
+            if d and os.path.isdir(d):
+                start = d
+        if not start:
+            start = sshhosts.ssh_dir()
+        dlg = getattr(webview, "FileDialog", None)
+        mode = dlg.OPEN if dlg else webview.OPEN_DIALOG
+        r = self._window.create_file_dialog(mode, directory=start, allow_multiple=False, file_types=types)
+        return (list(r or []) or [""])[0]
+
     def open_path(self, path):
         """用系统默认程序打开文件，或直接打开文件夹（带多级兜底）。"""
         from majing.core import winopen
@@ -2303,10 +2322,11 @@ class Api:
     def _maybe_auto_key(self, alias, via=None):
         if not alias:
             return
-        if via == "key":
-            h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
-            if not h or h.get("common_key") or h.get("temp_share"):
-                return
+        h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
+        if not h or h.get("temp_share") or h.get("cert") or (h.get("identity") and not h.get("common_key")):
+            return
+        if via == "key" and h.get("common_key"):
+            return
         self._thread(self._auto_setup_key, alias)
 
     def _auto_setup_key(self, alias):
@@ -2315,7 +2335,7 @@ class Api:
         if not alias:
             return
         h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
-        if not h or h.get("temp_share"):
+        if not h or h.get("temp_share") or h.get("cert") or (h.get("identity") and not h.get("common_key")):
             return
         now = time.time()
         st = self._key_auto.get(alias)
@@ -2408,7 +2428,7 @@ class Api:
                 p = sshhosts._params(alias)
             except ConnectionError:
                 return None
-            return [p.get(k) for k in ("addrs", "host", "port", "user", "password", "identity", "jump")]
+            return [p.get(k) for k in ("addrs", "host", "port", "user", "password", "identity", "cert", "jump")]
 
         before = login(old_alias or (h or {}).get("alias") or "")
         new = not old_alias and before is None
@@ -2426,7 +2446,8 @@ class Api:
         self._key_auto.pop(saved.get("alias") or "", None)
         if old_alias and old_alias != saved.get("alias"):
             self._key_auto.pop(old_alias, None)
-        if saved.get("alias") and not saved.get("temp_share") and not saved.get("common_key"):
+        custom_key = bool(saved.get("cert") or (saved.get("identity") and not saved.get("common_key")))
+        if saved.get("alias") and not saved.get("temp_share") and not saved.get("common_key") and not custom_key:
             self._thread(self._auto_setup_key, saved["alias"])
         return {"ok": True, "host": saved, "note": note}
 
@@ -3368,10 +3389,14 @@ class Api:
                 rd["temp_share"] = bool(r.get("temp_share"))
         return {**r, "rdesk": rd}
 
-    def ssh_connect_share(self, code, alias="", password=""):
+    def ssh_connect_share(self, code, alias="", password="", old_alias=""):
         """主控连接共享设备（coderland -ssh <设备 ID>）：核对一次性密码，或等对方点允许 → 保存备注。"""
         try:
-            return sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}))
+            r = sshhosts.connect_share(code, alias, password, on_step=lambda s: self._emit("ssh:sharestep", {"step": s}), old_alias=old_alias)
+            if r and r.get("ok"):
+                for a in {old_alias, r.get("alias")} - {None, ""}:
+                    sshhosts.host_changed(a)
+            return r
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": "连接失败：%s" % e}
 

@@ -221,6 +221,7 @@ export const mock: any = {
   installer_launch: () => true, installer_exit: () => true,
   settings_set: (k: string, v: any) => { S.settings[k] = v; return true },
   pick_files: () => [],
+  pick_ssh_file: (kind = 'key') => (kind === 'pub' ? '~/.ssh/id_ed25519.pub' : '~/.ssh/id_ed25519'),
   pick_folder: () => 'C:\\Users\\demo\\Downloads',
   history_list: (kind: string) => (S.history || (S.history = [
     { id: 'a1', kind: 'ppt', name: '期末答辩.pptx', output: 'C:\\Users\\demo\\Downloads\\期末答辩_定图.pptx', ok: true, detail: '32 页 · 3840×2160', size: 48_300_000, time: 1795270000, exists: true },
@@ -303,7 +304,7 @@ export const mock: any = {
   ssh_test: async (h: any) => { await sleep(500); return h.password === 'bad' ? { ok: false, error: '认证失败：密码或密钥不对。' } : { ok: true, via: h.password ? 'password' : 'key', os: 'Linux' } },
   ssh_save: (h: any, old?: string) => {
     const i = S.hosts.findIndex((x: any) => x.alias === (old || h.alias))
-    const n = { alias: h.alias, host: h.addrs?.[0]?.host || h.host, user: h.user, port: h.addrs?.[0]?.port || h.port || 22, identity: h.identity || '', has_password: !!h.password || (i >= 0 && S.hosts[i].has_password), managed: true, ...(i >= 0 ? {} : { added: true, synced: !!S.acct, os: { family: 'linux', name: 'Ubuntu 24.04' } }) }
+    const n = { alias: h.alias, host: h.addrs?.[0]?.host || h.host, user: h.user, port: h.addrs?.[0]?.port || h.port || 22, identity: h.identity || '', cert: h.cert || '', has_password: !!h.password || (i >= 0 && !h.clear_password && S.hosts[i].has_password), managed: true, ...(i >= 0 ? {} : { added: true, synced: !!S.acct, os: { family: 'linux', name: 'Ubuntu 24.04' } }) }
     if (i >= 0) S.hosts[i] = { ...S.hosts[i], ...n }; else { S.hosts.push(n); void mock.gpu_sample_now() }
     return { ok: true, host: n, note: S.autoKey ? '已自动配置密钥。' : '' }
   },
@@ -567,7 +568,7 @@ export const mock: any = {
   },
   share_member_risk: () => ({ passwords: 3 }),
   share_kick: () => true,
-  ssh_connect_share: async (code: string, alias = '', _pw = '') => {
+  ssh_connect_share: async (code: string, alias = '', _pw = '', oldAlias = '') => {
     emitLocal('ssh:sharestep', { step: 'approve' }); await sleep(600)
     if (!_pw) await sleep(2500)
     if (_pw === '000000') return { ok: false, error: '密码不对，还能再试 4 次' }      // 看密码错的样子
@@ -575,7 +576,7 @@ export const mock: any = {
     emitLocal('ssh:sharestep', { step: 'save' }); await sleep(400)
     const al = alias.trim() || code
     const h = { alias: al, host: 'code.zuicat.cn', user: code, port: 41764, identity: '~/.ssh/claude_toolbox_ed25519', has_password: false, common_key: true, managed: true }
-    S.hosts = [...S.hosts.filter((x: any) => x.alias !== al), h]
+    S.hosts = [...S.hosts.filter((x: any) => x.alias !== al && x.alias !== oldAlias), h]
     return { ok: true, host: h, alias: al, code, share_mode: 'temp' }
   },
   ssh_cancel: () => true,

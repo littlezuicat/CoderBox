@@ -27,11 +27,31 @@ class _TOFU(paramiko.MissingHostKeyPolicy):
         client.get_host_keys().add(hostname, key.get_name(), key)
 
 
-def _load_key(path):
+def _load_key(path, cert_path=None):
     try:
-        return paramiko.PKey.from_path(path)
+        pk = paramiko.PKey.from_path(path)
     except paramiko.PasswordRequiredException:
-        raise ValueError("私钥 %s 有密码短语，暂时不支持，请用没有密码短语的私钥，或点“一键创建密钥”。" % os.path.basename(path))
+        raise ValueError("私钥 %s 有密码短语，暂时不支持，请用没有密码短语的私钥。" % os.path.basename(path))
+    if cert_path:
+        cp = os.path.expanduser(cert_path)
+        if not os.path.isfile(cp):
+            raise ValueError("找不到公钥或证书文件：%s" % os.path.basename(cp))
+        try:
+            pk.load_certificate(cp)
+        except Exception:                                    # noqa: BLE001
+            raise ValueError("公钥或证书 %s 与私钥不匹配，或格式无效。" % os.path.basename(cp))
+    return pk
+
+
+def _cert_for(p, kp):
+    """只有加载主机自己配置的那把私钥时才带上配套的公钥/证书，回退通用密钥时不带。"""
+    cert = (p.get("cert") or "").strip()
+    ident = (p.get("identity") or "").strip()
+    if not (cert and ident and kp):
+        return None
+    if os.path.normcase(os.path.abspath(os.path.expanduser(ident))) == os.path.normcase(os.path.abspath(kp)):
+        return cert
+    return None
 
 
 def _winerr(e):
@@ -432,7 +452,7 @@ _LOGIN_LOCKS = {}                         # 指纹 -> 锁：没成功过的先�
 
 
 def _login_sig(p):
-    return hash((p["host"], int(p.get("port") or 22), p.get("user"), p.get("jump"), p.get("identity"), p.get("password")))
+    return hash((p["host"], int(p.get("port") or 22), p.get("user"), p.get("jump"), p.get("identity"), p.get("cert"), p.get("password")))
 
 
 def _login_stop(e):
@@ -549,13 +569,13 @@ def _connect_try(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                     chan = _jump_channel(p, host, port, timeout)       # 每次登录尝试要一条新通道（通道只能用一次）
                     kw["sock"] = chan
                 if via == "key":
-                    kw["pkey"] = _load_key(kp)
+                    kw["pkey"] = _load_key(kp, _cert_for(p, kp))
                 elif via == "key+password":
                     kw["password"] = p["password"]
                     try:
-                        kw["pkey"] = _load_key(kp[0])
+                        kw["pkey"] = _load_key(kp[0], _cert_for(p, kp[0]))
                     except ValueError:
-                        pass                                       # 有密码短语的钥跳过，只用密码
+                        pass                                       # 有密码短语或证书不匹配的钥跳过，改试密码
                     if len(kp) > 1:
                         kw["key_filename"] = list(kp[1:])
                 else:

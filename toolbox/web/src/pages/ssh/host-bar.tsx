@@ -41,10 +41,12 @@ function Tool({ tip, on, open, disabled, danger, prominent, macGlass, onClick, c
     </span></Tooltip>
   )
 }
-// 圆柱形的盘（MUI 自带的那个像一列清单）
-const DiskIcon = ({ size = 19 }: { size?: number }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={size > 19 ? 1.9 : 2} strokeLinecap="round" aria-hidden="true">
-    <ellipse cx="12" cy="5.6" rx="7.4" ry="2.9" /><path d="M4.6 5.6v12.8c0 1.600 3.300 2.900 7.400 2.900s7.400-1.300 7.400-2.900V5.600M4.600 12c0 1.600 3.300 2.900 7.400 2.900s7.400-1.300 7.400-2.900" />
+// 服务器状态（CPU、内存、硬盘）：仪表盘
+const StatusIcon = ({ size = 19 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={size > 19 ? 1.9 : 2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M5.12 18.24a8.3 8.3 0 1 1 13.76 0" />
+    <path d="M12 13.6l3.6-3.6" />
+    <circle cx="12" cy="13.6" r="1.45" fill="currentColor" stroke="none" />
   </svg>
 )
 const Dot = ({ color }: { color: string }) => <Box component="span" sx={{ position: 'absolute', right: 3, bottom: 3, width: 7, height: 7, borderRadius: '50%', bgcolor: color, border: '1.5px solid', borderColor: 'background.paper', boxSizing: 'content-box' }} />
@@ -106,7 +108,7 @@ export function HostBar({ macGlass = false, desk, cur, addr, sysInfo, sample, da
             <Box className="lg-pill-group">
               {sample?.state !== 'nogpu' && <Tool macGlass tip={runs.length ? `训练${f !== null ? ` · ${Math.floor(f * 100)}%` : ''}` : '训练'} open={pop?.k === 'train'} onClick={toggle('train')}><TrainIcon runs={runs} macGlass /></Tool>}
               {sample?.state !== 'nogpu' && <Tool macGlass tip="曲线" on={!!curves[a] && !onDesk} disabled={checking} onClick={() => showCurves()}><ShowChartRounded sx={{ fontSize: '21px !important' }} /></Tool>}
-              <Tool macGlass tip="CPU、内存、硬盘" open={pop?.k === 'status'} onClick={toggle('status')}><DiskIcon size={20} />{full && <Dot color={full} />}</Tool>
+              <Tool macGlass tip="CPU、内存、硬盘" open={pop?.k === 'status'} onClick={toggle('status')}><StatusIcon size={20} />{full && <Dot color={full} />}</Tool>
             </Box>
             <Box className="lg-pill-group">
               <Tool macGlass tip={vscBusy ? '正在准备环境…' : '用 VS Code 打开'} disabled={checking || vscBusy} onClick={onVscode}>{vscBusy ? <CircularProgress size={17} color="inherit" /> : <VsCodeIcon sx={{ fontSize: '19px !important' }} />}</Tool>
@@ -123,7 +125,7 @@ export function HostBar({ macGlass = false, desk, cur, addr, sysInfo, sample, da
           <Box role="toolbar" aria-label={`${cur.remark || a} 的工具`} sx={{ display: 'flex', alignItems: 'center', gap: 0.35 }}>
             {sample?.state !== 'nogpu' && <Tool tip={runs.length ? `训练${f !== null ? ` · ${Math.floor(f * 100)}%` : ''}` : '训练'} open={pop?.k === 'train'} onClick={toggle('train')}><TrainIcon runs={runs} /></Tool>}
             {sample?.state !== 'nogpu' && <Tool tip="曲线" on={!!curves[a] && !onDesk} disabled={checking} onClick={() => showCurves()}><ShowChartRounded sx={{ fontSize: '21px !important' }} /></Tool>}
-            <Tool tip="CPU、内存、硬盘" open={pop?.k === 'status'} onClick={toggle('status')}><DiskIcon />{full && <Dot color={full} />}</Tool>
+            <Tool tip="CPU、内存、硬盘" open={pop?.k === 'status'} onClick={toggle('status')}><StatusIcon />{full && <Dot color={full} />}</Tool>
             <Box sx={{ width: '1px', height: 18, bgcolor: 'divider', mx: 0.6 }} />
             <Tool tip={vscBusy ? '正在准备环境…' : '用 VS Code 打开'} disabled={checking || vscBusy} onClick={onVscode}>{vscBusy ? <CircularProgress size={16} color="inherit" /> : <VsCodeIcon />}</Tool>
             {!noDesk && <Tool tip={again ? '远控 · 正在重连' : onDesk ? '回到文件' : live ? '远控 · 还连着' : '远控'} on={onDesk} disabled={!onDesk && (checking || !!desk.rdBusy[a] || closing)} onClick={() => void desk.openDesktop(a)}>

@@ -91,7 +91,7 @@ def steady(alias, fn):
         if not _link_lost(e) or isinstance(e, TimeoutError):     # 超时的不重来：对方可能还在跑，再来一遍只会更慢
             raise
         log.info("%s 的连接中途断了（%s），重连再试一次", alias, e)
-        drop_exec(alias)
+        drop_exec(alias, soft=True)
         return fn()
 
 
@@ -102,18 +102,24 @@ def err_text(e, fallback=""):
     return "连接断开了，请再试一次" if _link_lost(e) else str(e)[:200] or fallback
 
 
-def _drop(alias, c=None):
-    """关掉浏览用的长连接。给了 c 就只关这一条：可能别的线程已经重新连好了，别把新的也关了。"""
+def _put_down(c, sftp, soft):
+    """soft：出错的可能只是其中一条通道。连接还活着就别硬关（别的操作正用着它，会一起报“连接断开”），等它们做完再关。"""
+    t = c.get_transport()
+    if soft and t is not None and t.is_active():
+        _retire(c, sftp)
+    else:
+        _close_quiet(c)
+
+
+def _drop(alias, c=None, soft=False):
+    """丢掉浏览用的长连接。给了 c 就只丢这一条：可能别的线程已经重新连好了，别把新的也关了。"""
     with _LOCK:
         ent = _POOL.get(alias)
         if ent and c is not None and ent[0] is not c:
             return
         ent = _POOL.pop(alias, None)
     if ent:
-        try:
-            ent[0].close()
-        except Exception:
-            pass
+        _put_down(ent[0], ent[1], soft)
 
 
 _EXEC = {}                                # 只跑命令的长连接（不开 SFTP）：有的服务器（容器里的 sshd）没装 sftp 子系统，open_sftp 会报 “EOF during negotiation”，但命令照样能跑
@@ -178,14 +184,11 @@ def py_paths(alias, refresh=False):
         return {"ok": False, "error": str(e), "paths": []}
 
 
-def drop_exec(alias):
+def drop_exec(alias, soft=False):
     with _LOCK:
         c = _EXEC.pop(alias, None)
     if c:
-        try:
-            c.close()
-        except Exception:                 # noqa: BLE001
-            pass
+        _put_down(c, None, soft)
 
 
 _AUTOFIX = {}                             # alias -> {t, running, ok, error}：自动修复 SFTP 的记录

@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from majing import APP_VERSION, history, installer
-from majing.core import clashfix, devsec, ffsetup, fswatch, gpumon, hostcheck, lanpath, media, myname, noaccount, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
+from majing.core import devsec, ffsetup, fswatch, gpumon, hostcheck, lanpath, media, myname, noaccount, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -3458,16 +3458,6 @@ class Api:
 
     def devsec_dns(self):
         return self._dev(devsec.dns_leak)
-
-    def devsec_fix(self, kind):
-        """一键修复 DNS / WebRTC 泄露（改本机 Clash Verge 的配置，会先备份）。"""
-        try:
-            return {"ok": True, "data": clashfix.fix(kind)}
-        except clashfix.ClashFixError as e:
-            return {"ok": False, "error": str(e)}
-        except Exception as e:                           # noqa: BLE001
-            logging.getLogger("majing.api").exception("一键修复失败")
-            return {"ok": False, "error": "修复失败：%s" % e}
 
     def devsec_avail(self):
         return self._dev(devsec.avail)

@@ -3,6 +3,8 @@
 // “通过 / 注意 / 未通过”的判断都在这个文件里。
 import CancelRounded from '@mui/icons-material/CancelRounded'
 import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded'
+import CheckRounded from '@mui/icons-material/CheckRounded'
+import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import DevicesOutlined from '@mui/icons-material/DevicesOutlined'
 import DnsOutlined from '@mui/icons-material/DnsOutlined'
 import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded'
@@ -20,6 +22,7 @@ import { api } from '../bridge'
 import { BasePage } from '../components/base-page'
 import { rounded } from '../components/common'
 import { EASE } from '../components/motion'
+import { notify } from '../components/notice'
 import { Reveal } from '../components/reveal'
 import { DoneTick } from '../components/glide'
 
@@ -107,14 +110,18 @@ const ICON: Record<St, ReactElement> = {
 type GKey = 'exit' | 'quality' | 'leak' | 'avail' | 'env'
 const GKEYS: GKey[] = ['exit', 'quality', 'leak', 'avail', 'env']
 const QUALITY_IDS = ['trust', 'region', 'kind', 'vpn', 'proxy', 'tor', 'crawler', 'abuse']
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+// 修复提示词：这里只检测、不改电脑上的任何设置；用户把它粘给自己的 AI 助手去改。不带检测到的 IP，免得贴到别处
+const PROMPT_TAIL = '先查清原因，告诉我打算怎么改，我同意后再动手；改之前备份，不要显示密钥和订阅地址。'
+const PROMPTS: Record<string, string> = {
+  dns: `我的电脑开着代理，但检测到 DNS 泄露：访问国外网站时，域名是由国内 DNS 解析的。请检查代理软件（比如 Clash Verge）的 DNS 设置，让国外域名的解析也走代理，方向可以是改用 fake-ip 模式。${PROMPT_TAIL}`,
+  webrtc: `我的电脑开着代理，但检测到 WebRTC 泄露：它的 UDP 出口和代理的出口不一样，网站能看到我的真实 IP。请检查代理软件（比如 Clash Verge）有没有接管 UDP，方向可以是打开虚拟网卡（TUN）模式，或者屏蔽 STUN 端口（可能影响网页视频会议和远程桌面）。${PROMPT_TAIL}`,
+}
 
 export default function SecurityPage({ active }: { active?: boolean }) {
   const [items, setItems] = useState<Record<string, Item>>(() => Object.fromEntries(ALL.map((k) => [k, { state: 'idle' as St, text: '' }])))
   const [runningKeys, setRunningKeys] = useState<GKey[]>([])
   const [openKeys, setOpenKeys] = useState<GKey[]>([])
-  const [fixing, setFixing] = useState<string | null>(null)
-  const [fixMsg, setFixMsg] = useState<Record<string, { ok: boolean; text: string }>>({})
+  const [copied, setCopied] = useState('')
   const runningRef = useRef(new Set<GKey>())
   // 各分组共用的数据：出口 IP、Claude 出口的地区/时区（单项重测时直接用已有的）
   const ctx = useRef<{ ipsP: Promise<any> | null; qP: Promise<any> | null; cc: string; tz: string }>({ ipsP: null, qP: null, cc: '', tz: '' })
@@ -247,15 +254,11 @@ export default function SecurityPage({ active }: { active?: boolean }) {
   const runAll = async () => {
     if (runningRef.current.size) return
     ctx.current = { ipsP: null, qP: null, cc: '', tz: '' }
-    setFixMsg({})
     await Promise.all(GKEYS.map((k) => runGroup(k, false)))
   }
-  const fix = async (id: 'dns' | 'webrtc') => {
-    setFixing(id)
-    const r = await api.devsec_fix(id)
-    setFixing(null)
-    setFixMsg((m) => ({ ...m, [id]: { ok: !!r?.ok, text: r?.ok ? r.data?.msg || '已修复' : r?.error || '修复没成功' } }))
-    if (r?.ok) { await sleep(id === 'dns' ? 3500 : 2500); runGroup('leak') }
+  const copyPrompt = async (id: string) => {
+    try { await navigator.clipboard.writeText(PROMPTS[id]) } catch { notify('没复制成功，请再点一次'); return }
+    setCopied(id); setTimeout(() => setCopied((v) => (v === id ? '' : v)), 1500)
   }
 
   // 不自动检测：检测会把出口 IP 发给第三方站点，等用户自己点“开始检测”（或某一组右边的刷新）
@@ -270,8 +273,8 @@ export default function SecurityPage({ active }: { active?: boolean }) {
     : warn ? ['warning', `${warn} 项要留意`] as const
     : unknown ? ['warning', `${unknown} 项没测出来`] as const
     : count('idle') ? ['success', '测过的都正常'] as const : ['success', '全部正常'] as const
-  // 有问题的直接列出来（没通过的在前）；刚修复过的也留在这里显示结果
-  const issues = [...ALL.filter((id) => items[id].state === 'fail'), ...ALL.filter((id) => items[id].state === 'warn'), ...ALL.filter((id) => fixMsg[id] && !['fail', 'warn'].includes(items[id].state))]
+  // 有问题的直接列出来（没通过的在前）
+  const issues = [...ALL.filter((id) => items[id].state === 'fail'), ...ALL.filter((id) => items[id].state === 'warn')]
   const card = { borderRadius: 3, bgcolor: (th: any) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff') }
   const summary = (g: typeof GROUPS[number]) => {
     if (runningKeys.includes(g.key)) return '检测中…'
@@ -295,16 +298,15 @@ export default function SecurityPage({ active }: { active?: boolean }) {
       <Reveal show={issues.length > 0}>
         <Box sx={{ ...card, mt: 1.5, px: 2.6, py: 0.6 }}>
           {issues.map((id, i) => {
-            const it = items[id], fm = fixMsg[id]
+            const it = items[id]
             return (
               <Box key={id} className="mj-fade" sx={{ display: 'flex', alignItems: 'center', gap: 1.6, py: 1.5, borderTop: i ? 1 : 0, borderColor: 'divider' }}>
                 <Box sx={{ width: 24, display: 'flex', justifyContent: 'center', flexShrink: 0, '& svg': { fontSize: '24px !important' } }}>{ICON[it.state]}</Box>
                 <Box sx={{ flex: 1, minWidth: 0, userSelect: 'text' }}>
                   <Typography sx={{ fontSize: 15, fontWeight: 700 }}>{LABEL[id]}<Box component="span" sx={{ ml: 1.2, fontSize: 14, fontWeight: 500, wordBreak: 'break-all', color: it.state === 'fail' ? 'error.main' : it.state === 'warn' ? 'warning.main' : 'text.secondary' }}>{it.state === 'run' ? '检测中…' : it.text}</Box></Typography>
                   {it.sub && it.state !== 'run' && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', wordBreak: 'break-all' }}>{it.sub}</Typography>}
-                  {fm && it.state !== 'run' && <Typography variant="caption" color={fm.ok ? 'success.main' : 'error.main'} sx={{ display: 'block', wordBreak: 'break-all' }}>{fm.text}</Typography>}
                 </Box>
-                {(id === 'dns' || id === 'webrtc') && it.state === 'fail' && <Button variant="contained" sx={{ ...rounded, px: 2.4, flexShrink: 0 }} disabled={!!fixing} onClick={() => fix(id)}>{fixing === id ? '修复中…' : '修复'}</Button>}
+                {PROMPTS[id] && it.state === 'fail' && <Button variant="contained" startIcon={copied === id ? <CheckRounded /> : <ContentCopyOutlined />} sx={{ ...rounded, px: 2, flexShrink: 0, minWidth: 160 }} onClick={() => copyPrompt(id)}>{copied === id ? '已复制' : '复制修复提示词'}</Button>}
               </Box>
             )
           })}

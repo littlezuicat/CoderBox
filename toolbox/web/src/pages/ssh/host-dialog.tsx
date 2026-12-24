@@ -273,28 +273,30 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
               <TextField {...field} sx={{ ...field.sx, '& input::-ms-reveal': { display: 'none' } }} label="密码" type={show ? 'text' : 'password'} value={f.password} onChange={set('password')} autoComplete="new-password"
                 InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title={show ? '隐藏密码' : '显示密码'} onClick={() => setShow(!show)}>{show ? <VisibilityRounded fontSize="small" /> : <VisibilityOffRounded fontSize="small" />}</IconButton></InputAdornment> }} />
               <Reveal show={adv}>
-                <TextField {...field} label="私钥地址（可选）" placeholder="如 ~/.ssh/id_ed25519" value={f.identity} onChange={set('identity')}
-                  inputProps={{ spellCheck: false }}
-                  InputProps={{
-                    endAdornment: (
-                      <InputAdornment position="end">
-                        <IconButton size="small" tabIndex={-1} title="选择私钥文件" onClick={() => void pickKey()}><FolderOpenOutlined fontSize="small" /></IconButton>
-                        <InfoTip text="免密登录用的本地私钥，不填则用密码连上后自动配置。" />
-                      </InputAdornment>
-                    ),
-                  }} />
-                <TextField {...field} select label="跳板主机（可选）" value={jumpValid ? jump : '__raw'} disabled={!jumpValid}
-                  onChange={(e) => { setJump(e.target.value); setRes(null) }}
-                  InputProps={{
-                    endAdornment: (
-                      <InputAdornment position="end" sx={{ mr: 2.2 }} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
-                        <InfoTip text="无法直连目标主机时，先经这台主机转发连接。" />
-                      </InputAdornment>
-                    ),
-                  }}
-                  helperText={jumpValid ? undefined : `ssh config 里写的是“${host?.jump}”，在配置文件里改。`}>
-                  {jumpValid ? [<MenuItem key="" value="">不用，直接连</MenuItem>, ...jumpOpts.map((h) => <MenuItem key={h.alias} value={h.alias}>{h.alias}</MenuItem>)] : [<MenuItem key="__raw" value="__raw">{host?.jump}</MenuItem>]}
-                </TextField>
+                <Box sx={{ display: 'flex', alignItems: 'flex-start', mb: 1.2 }}>
+                  <TextField {...field} sx={{ ...field.sx, mb: 0 }} label="私钥地址（可选）" placeholder="如 ~/.ssh/id_ed25519" value={f.identity} onChange={set('identity')}
+                    inputProps={{ spellCheck: false }}
+                    InputProps={{
+                      endAdornment: (
+                        <InputAdornment position="end">
+                          <IconButton size="small" tabIndex={-1} title="选择私钥文件" onClick={() => void pickKey()}><FolderOpenOutlined fontSize="small" /></IconButton>
+                        </InputAdornment>
+                      ),
+                    }} />
+                  <Box sx={{ height: 40, display: 'flex', alignItems: 'center', flexShrink: 0, ml: 0.3 }}>
+                    <InfoTip text="免密登录用的本地私钥，不填则用密码连上后自动配置。" />
+                  </Box>
+                </Box>
+                <Box sx={{ display: 'flex', alignItems: 'flex-start', mb: 1.2 }}>
+                  <TextField {...field} sx={{ ...field.sx, mb: 0 }} select label="跳板主机（可选）" value={jumpValid ? jump : '__raw'} disabled={!jumpValid}
+                    onChange={(e) => { setJump(e.target.value); setRes(null) }}
+                    helperText={jumpValid ? undefined : `ssh config 里写的是“${host?.jump}”，在配置文件里改。`}>
+                    {jumpValid ? [<MenuItem key="" value="">不用，直接连</MenuItem>, ...jumpOpts.map((h) => <MenuItem key={h.alias} value={h.alias}>{h.alias}</MenuItem>)] : [<MenuItem key="__raw" value="__raw">{host?.jump}</MenuItem>]}
+                  </TextField>
+                  <Box sx={{ height: 40, display: 'flex', alignItems: 'center', flexShrink: 0, ml: 0.3 }}>
+                    <InfoTip text="无法直连目标主机时，先经这台主机转发连接。" />
+                  </Box>
+                </Box>
               </Reveal>
             </>
           )}

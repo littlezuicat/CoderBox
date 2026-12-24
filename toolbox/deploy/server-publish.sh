@@ -13,7 +13,7 @@
 set -euo pipefail
 WEBROOT="${WEBROOT:-/var/www/toolbox}"
 SUDO="${SUDO-sudo}"
-VER=""; NOTES=""; PAYLOAD=""; RUNTIME=""; EXE=""; FFMPEG=""; PSIG=""; ESIG=""
+VER=""; NOTES=""; PAYLOAD=""; RUNTIME=""; EXE=""; FFMPEG=""; PSIG=""; ESIG=""; MINVER="__KEEP__"; MINMSG="__KEEP__"
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VER="$2"; shift 2 ;;
@@ -24,10 +24,16 @@ while [ $# -gt 0 ]; do
     --payload-sig) PSIG="$2"; shift 2 ;;
     --exe-sig) ESIG="$2"; shift 2 ;;
     --ffmpeg) FFMPEG="$2"; shift 2 ;;
+    --min-version) MINVER="$2"; shift 2 ;;
+    --min-message) MINMSG="$2"; shift 2 ;;
     *) echo "不认识的参数：$1"; exit 1 ;;
   esac
 done
 case "$NOTES" in b64:*) NOTES=$(printf '%s' "${NOTES#b64:}" | base64 -d) ;; esac
+case "$MINMSG" in b64:*) MINMSG=$(printf '%s' "${MINMSG#b64:}" | base64 -d) ;; esac
+if [ "$MINVER" != "__KEEP__" ] && [ -n "$MINVER" ] && [ "$MINVER" != "none" ]; then
+  [[ "$MINVER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "最低版本号格式不对：$MINVER"; exit 1; }
+fi
 [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "版本号格式不对：$VER"; exit 1; }
 [ -n "$PAYLOAD" ] && [ -f "$PAYLOAD" ] || { echo "缺少负载包：--payload"; exit 1; }
 [[ "$RUNTIME" =~ ^[0-9a-f]{8,64}$ ]] || { echo "运行时 id 格式不对：$RUNTIME"; exit 1; }
@@ -80,10 +86,10 @@ $SUDO install -m 644 "$PAYLOAD" "$WEBROOT/payload/payload-$VER.zip"
 # 负载包只留最近 30 个（约 200 MB）：旧版客户端只在启动时查一次更新，留少了它记住的那个包会先被清掉，怎么点都更新失败
 (cd "$WEBROOT/payload" && ls -1 payload-*.zip | sort -V | head -n -30 | xargs -r $SUDO rm -f)
 
-python3 - "$OLDJSON" "$VER" "$RUNTIME" "$NOTES" "$WEBROOT/MajingToolbox.exe" "$WEBROOT/payload/payload-$VER.zip" "${EXE:+1}" "$PSIG" "$ESIG" <<'PY' > "$WORK/new.json"
+python3 - "$OLDJSON" "$VER" "$RUNTIME" "$NOTES" "$WEBROOT/MajingToolbox.exe" "$WEBROOT/payload/payload-$VER.zip" "${EXE:+1}" "$PSIG" "$ESIG" "$MINVER" "$MINMSG" <<'PY' > "$WORK/new.json"
 import hashlib, json, os, sys
 old = json.load(open(sys.argv[1]))
-ver, runtime, notes, exe_path, pl_path, new_exe, psig, esig = sys.argv[2:10]
+ver, runtime, notes, exe_path, pl_path, new_exe, psig, esig, minver, minmsg = sys.argv[2:12]
 sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
 d = {"version": ver, "exe": "MajingToolbox.exe", "size": os.path.getsize(exe_path), "sha256": sha(exe_path)}
 if new_exe:
@@ -97,6 +103,12 @@ if esig:
     d["exe_sig"] = esig
 d["payload"] = {"file": "payload-%s.zip" % ver, "size": os.path.getsize(pl_path), "sha256": sha(pl_path), "runtime": runtime, "sig": psig}
 d["notes"] = notes
+mv = old.get("min_version", "") if minver == "__KEEP__" else ("" if minver in ("", "none") else minver)
+mm = old.get("min_message", "") if minmsg == "__KEEP__" else ("" if minmsg in ("", "none") else minmsg)
+if mv:
+    d["min_version"] = mv
+if mm:
+    d["min_message"] = mm
 print(json.dumps(d, ensure_ascii=False))
 PY
 $SUDO install -m 644 "$WORK/new.json" "$WEBROOT/version.json"

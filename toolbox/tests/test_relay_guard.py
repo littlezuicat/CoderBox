@@ -160,12 +160,13 @@ class Live(unittest.TestCase):
                 threading.Thread(target=relay.serve, args=(s, a, KEY), daemon=True).start()
         threading.Thread(target=loop, daemon=True).start()
 
-    def device(self, key, tok=""):
+    def device(self, key, tok="", ver=2):
         t = paramiko.Transport(("127.0.0.1", self.port))
         self.addCleanup(t.close)
         t.start_client(timeout=10)
         t.auth_publickey("_device", key)
-        t.request_port_forward("j:" + json.dumps({"s": "secret", "t": tok}), 0, handler=lambda *a: None)
+        body = {"v": 2} if ver == 2 else {"s": "secret", "t": tok}
+        t.request_port_forward("j:" + json.dumps(body), 0, handler=lambda *a: None)
         return t
 
     def test_same_id_other_key_is_refused(self):
@@ -186,11 +187,38 @@ class Live(unittest.TestCase):
         self.assertIn("123456789", relay.DEVICES)
 
     def test_name_that_looks_like_an_id_is_not_an_alias(self):
-        for name in ("987654321", "dabcdef01", "DABCDEF01"):
-            self.device(KEY, name)
-            self.assertNotIn(name.lower(), relay.DEVICES)
-        self.device(KEY, "xiaoming")
-        self.assertIn("xiaoming", relay.DEVICES)
+        with mock.patch.object(relay, "REJECT_LEGACY", False):
+            for name in ("987654321", "dabcdef01", "DABCDEF01"):
+                self.device(KEY, name, ver=1)
+                self.assertNotIn(name.lower(), relay.DEVICES)
+            self.device(KEY, "xiaoming", ver=1)
+            self.assertIn("xiaoming", relay.DEVICES)
+
+    def test_legacy_client_rejected_with_upgrade_banner(self):
+        with mock.patch.object(relay, "REJECT_LEGACY", True):
+            # 1) 旧版密码访客被拒，且收到提示升级的 banner
+            t = paramiko.Transport(("127.0.0.1", self.port))
+            self.addCleanup(t.close)
+            t.start_client(timeout=10)
+            with self.assertRaises(paramiko.AuthenticationException):
+                t.auth_password("123456789", "oldpass")
+            banner = t.get_banner()
+            self.assertIsNotNone(banner)
+            self.assertIn("自动更新", banner.decode("utf-8", "ignore"))
+            self.assertIn("zuicat.cn/download", banner.decode("utf-8", "ignore"))
+            # 2) 旧版 _bindkey 公钥绑定被拒且收到 banner
+            t2 = paramiko.Transport(("127.0.0.1", self.port))
+            self.addCleanup(t2.close)
+            t2.start_client(timeout=10)
+            with self.assertRaises(paramiko.AuthenticationException):
+                t2.auth_publickey("_bindkey", KEY)
+            self.assertIn("自动更新", (t2.get_banner() or b"").decode("utf-8", "ignore"))
+            # 3) 旧版 v1 被控端 port-forward 上线被拒
+            with self.assertRaises(paramiko.SSHException):
+                self.device(KEY, "legacy", ver=1)
+            # 4) 新版 v2 被控端照常上线
+            self.device(KEY, ver=2)
+            self.assertIn("123456789", relay.DEVICES)
 
     def test_idle_connection_is_closed(self):
         with mock.patch.object(relay, "IDLE_NEW", 0.5):

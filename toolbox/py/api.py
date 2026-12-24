@@ -3545,6 +3545,8 @@ class Api:
             info = None
             feed_error = True
         mode = updater.plan(info, cur) if info else None
+        forced = bool(info and updater.is_forced(info, cur))
+        force_msg = (getattr(info, "min_message", "") if info else "") or ""
         if sys.platform == "darwin" and mode != "payload":
             try:
                 release = updater.mac_release(cur)
@@ -3555,12 +3557,17 @@ class Api:
                 return False
             if release:
                 text = "macOS 新版 v%s 可下载" % release["version"]
-                self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"], "version": release["version"]})
+                self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"], "version": release["version"], "force": forced, "force_message": force_msg})
                 self._mac_update_notified = release["version"]
-                if manual:                               # 启动时自动检查只在顶栏版本号处提示；用户点“检查更新”才弹
-                    self._emit("update:mac-release", {"text": text, "url": release["release_url"]})
+                if manual or forced:                     # 启动时自动检查只在顶栏版本号处提示；手动检查或强制更新直接弹窗
+                    self._emit("update:mac-release", {"text": text, "url": release["release_url"], "version": release["version"], "force": forced, "force_message": force_msg})
                 return
             if info or feed_error:
+                if forced:
+                    d = {"state": "download", "text": "当前版本过旧，请更新到最新版", "url": updater.DOWNLOAD_PAGE, "version": info.version if info else "", "force": True, "force_message": force_msg}
+                    self._emit("update:state", d)
+                    self._emit("update:mac-release", d)
+                    return
                 if manual:
                     self._emit("update:state", {"state": "ok", "text": "暂无可下载的 macOS 新版"})
                 return not feed_error
@@ -3574,12 +3581,17 @@ class Api:
                 return False
             if release:
                 text = "Linux 新版 v%s 可下载" % release["version"]
-                self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"], "version": release["version"]})
+                self._emit("update:state", {"state": "download", "text": text, "url": release["release_url"], "version": release["version"], "force": forced, "force_message": force_msg})
                 self._mac_update_notified = release["version"]
-                if manual:                               # 启动时自动检查只在顶栏版本号处提示；用户点“检查更新”才弹
-                    self._emit("update:mac-release", {"text": text, "url": release["release_url"]})
+                if manual or forced:                     # 启动时自动检查只在顶栏版本号处提示；手动检查或强制更新直接弹窗
+                    self._emit("update:mac-release", {"text": text, "url": release["release_url"], "version": release["version"], "force": forced, "force_message": force_msg})
                 return
             if info or feed_error:
+                if forced:
+                    d = {"state": "download", "text": "当前版本过旧，请更新到最新版", "url": updater.DOWNLOAD_PAGE, "version": info.version if info else "", "force": True, "force_message": force_msg}
+                    self._emit("update:state", d)
+                    self._emit("update:mac-release", d)
+                    return
                 if manual:
                     self._emit("update:state", {"state": "ok", "text": "暂无可下载的 Linux 新版"})
                 return not feed_error
@@ -3596,7 +3608,7 @@ class Api:
             self._update_available = None
             self._emit("update:state", {"state": "ok", "text": "最新"})
             return
-        ulog.info("发现新版本 %s（当前 %s），更新方式：%s，等待用户确认", info.version, cur, mode)
+        ulog.info("发现新版本 %s（当前 %s），更新方式：%s，强制：%s", info.version, cur, mode, forced)
         self._update_available = (info, mode)
         if self._inst_lock.locked():                         # 查的时候用户已经点了更新：别用“有新版”盖掉下载进度
             return
@@ -3609,11 +3621,13 @@ class Api:
             "mode": mode or "payload",
             "size": size,
             "can_install": can_install,
+            "force": forced,
+            "force_message": force_msg,
             "text": "有新版 v%s" % info.version,
         }
         self._emit("update:state", payload)
-        if manual:
-            self._emit("update:prompt", payload)         # 启动时自动检查只在版本号那里提示，不弹窗；用户自己点“检查更新”才弹
+        if manual or forced:
+            self._emit("update:prompt", payload)         # 强制更新或用户手动检查时直接弹窗
 
     def _inst(self, state, text, pct=None):
         """报告安装进度，并记住最后一次：界面重复点了或重新打开弹窗时再报一遍。"""

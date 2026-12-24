@@ -133,7 +133,7 @@ class ShareTunnel:
                     break
                 log.warning("公网入口没连上：%s: %s", type(e).__name__, e)
                 if isinstance(e, paramiko.AuthenticationException):
-                    msg = "公网中转拒绝了设备认证（请更新工具箱或稍后重试）"
+                    msg = "当前工具箱版本过旧，请前往官网更新到最新版（这次更新之后就自带自动更新啦～）"
                 else:
                     msg = "公网入口没连上（%s）" % e
                 self._set(None, msg, gen)

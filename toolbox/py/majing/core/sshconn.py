@@ -324,7 +324,11 @@ class _ShareClient(paramiko.SSHClient):
             self.tb_outer.close()
 
 
-_DIAL_WHY = {2: "对方不在线，或设备 ID 不对。", 3: "对方的工具箱版本太旧，请对方更新后再连。", 4: "连得太频繁了，请过一分钟再试。"}
+_DIAL_WHY = {
+    2: "对方不在线，或设备 ID 不对。",
+    3: "对方的工具箱版本太旧啦～求求让对方去官网 https://www.zuicat.cn/download/ 更新一下吧（这次更新之后就自带自动更新了，以后不用再手动折腾重装）！",
+    4: "连得太频繁了，请过一分钟再试。",
+}
 
 
 def _connect_share(p, timeout):

@@ -151,6 +151,21 @@ class FlowTest(unittest.TestCase):
         self.assertGreater(time.time() - t0, 0.2)
         self.assertEqual(self.last()["state"], "available")
 
+    def test_min_version_triggers_forced_prompt_on_auto_check(self):
+        """线上设置了 min_version 且当前版本低于它：连启动自动检查也会直接弹不可关闭的强制更新窗（含 Mac/Linux 热更新）。"""
+        got = []
+        self.api._emit_hook = lambda t, d: got.append((t, d))
+        self.info.min_version = "9.9.0"
+        self.info.min_message = "求求你升个级吧"
+        for plat in ("win32", "darwin", "linux"):
+            del got[:]
+            with mock.patch.object(api.sys, "platform", plat):
+                self.api._update_check_run(manual=False)
+            prompts = [d for t, d in got if t == "update:prompt"]
+            self.assertEqual(len(prompts), 1, plat)
+            self.assertTrue(prompts[0]["force"], plat)
+            self.assertEqual(prompts[0]["force_message"], "求求你升个级吧", plat)
+
 
 if __name__ == "__main__":
     unittest.main()

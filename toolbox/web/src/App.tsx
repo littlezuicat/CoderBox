@@ -38,11 +38,11 @@ export default function App() {
   const [sysDark, setSysDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
   const mode: 'light' | 'dark' = pref === 'system' ? (sysDark ? 'dark' : 'light') : pref
   const [panel, setPanel] = useState<'' | 'tools' | 'settings'>('')
-  const [upd, setUpd] = useState<{ state: string; text: string; pct?: number; version?: string; current?: string; notes?: string; mode?: string; size?: number; can_install?: boolean; url?: string }>({ state: 'ok', text: '最新' })
-  const [updatePrompt, setUpdatePrompt] = useState<{ version: string; current: string; notes: string; mode: string; size: number; can_install: boolean } | null>(null)
+  const [upd, setUpd] = useState<{ state: string; text: string; pct?: number; version?: string; current?: string; notes?: string; mode?: string; size?: number; can_install?: boolean; url?: string; force?: boolean; force_message?: string }>({ state: 'ok', text: '最新' })
+  const [updatePrompt, setUpdatePrompt] = useState<{ version: string; current: string; notes: string; mode: string; size: number; can_install: boolean; force?: boolean; force_message?: string } | null>(null)
   const [updBusy, setUpdBusy] = useState(false)
   const [updErr, setUpdErr] = useState('')
-  const [macRelease, setMacRelease] = useState<{ text: string; url: string } | null>(null)
+  const [macRelease, setMacRelease] = useState<{ text: string; url: string; version?: string; force?: boolean; force_message?: string } | null>(null)
   const [version, setVersion] = useState('')
   const [platform, setPlatform] = useState('')
   const [macNativeGlass, setMacNativeGlass] = useState(false)
@@ -200,7 +200,7 @@ export default function App() {
     else if (d?.state === 'err') { setUpdBusy(false); setUpdErr(d?.text || '更新失败，请稍后重试') }
     else if (d?.state === 'ok') { setUpdBusy(false); setUpdErr('') }
     // 确认窗开着时又出了更新的版本：换成新的，装的就是它
-    else if (d?.state === 'available') setUpdatePrompt((p) => (p && p.version !== d.version ? { ...p, version: String(d.version), notes: String(d.notes || ''), mode: String(d.mode || 'payload'), size: Number(d.size || 0) } : p))
+    else if (d?.state === 'available') setUpdatePrompt((p) => (p && p.version !== d.version ? { ...p, version: String(d.version), notes: String(d.notes || ''), mode: String(d.mode || 'payload'), size: Number(d.size || 0), force: !!(p.force || d.force), force_message: String(d.force_message || p.force_message || '') } : p))
   })
   useEvent('update:prompt', (d: any) => {
     if (!d?.version) return
@@ -212,6 +212,8 @@ export default function App() {
       mode: String(d.mode || 'payload'),
       size: Number(d.size || 0),
       can_install: d.can_install !== false,
+      force: !!d.force,
+      force_message: String(d.force_message || ''),
     })
   })
   useEvent('update:mac-release', (d: any) => setMacRelease(d))
@@ -229,14 +231,20 @@ export default function App() {
     api.update_install().catch(() => { setUpdBusy(false); setUpdErr('发起更新失败，请稍后重试') })
   }
   const notes = String(updatePrompt?.notes || '修复已知问题。').split(/[；\n]/).map((x) => x.trim()).filter(Boolean)
-  const updMorph = useMorph(`${updBusy}${updErr}${updatePrompt?.version}`)
+  const updMorph = useMorph(`${updBusy}${updErr}${updatePrompt?.version}${updatePrompt?.force}`)
+  const forceUpd = !!updatePrompt?.force
   const updateDialog = (
-    <AskDialog open={!!updatePrompt} className="lg-clear-dialog" paperRef={updMorph} width={400} center onClose={() => { if (!updBusy) setUpdatePrompt(null) }}
+    <AskDialog open={!!updatePrompt} className="lg-clear-dialog" paperRef={updMorph} width={410} center onClose={forceUpd ? undefined : () => { if (!updBusy) setUpdatePrompt(null) }}
       top={<Box sx={({ palette }) => ({ width: 60, height: 60, borderRadius: '50%', mx: 'auto', mb: 1.6, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(palette.primary.main, 0.12) })}><SystemUpdateAltRounded sx={{ fontSize: 28 }} /></Box>}
-      title={`新版本 v${updatePrompt?.version}`}
+      title={forceUpd ? `版本过旧，请更新到 v${updatePrompt?.version}` : `新版本 v${updatePrompt?.version}`}
       text={[updatePrompt?.current && `现在是 v${updatePrompt.current}`, updatePrompt && updatePrompt.size > 0 && `下载 ${fmtUpdSize(updatePrompt.size)}`].filter(Boolean).join(' · ')}
-      closeTip={updBusy ? '转到后台更新' : undefined} onCancel={() => setUpdatePrompt(null)}
+      closeTip={!forceUpd && updBusy ? '转到后台更新' : undefined} onCancel={forceUpd ? undefined : () => setUpdatePrompt(null)}
       ok={updBusy ? '更新中…' : updErr ? '重试' : '立即更新'} okDisabled={updBusy || !updatePrompt?.can_install} onOk={startUpdate}>
+      {forceUpd && (
+        <Box sx={({ palette }) => ({ mb: 1.4, px: 1.6, py: 1.15, borderRadius: 2, fontSize: 13, lineHeight: 1.7, color: 'text.primary', bgcolor: alpha(palette.primary.main, palette.mode === 'dark' ? 0.16 : 0.08) })}>
+          {updatePrompt?.force_message || '求求你点一下更新吧 🥺 当前版本已经太旧啦，点一下几秒钟就自动升好，升级完才能继续愉快地用新功能哦～'}
+        </Box>
+      )}
       <Box data-morph-scroll sx={{ maxHeight: 190, overflowY: 'auto', px: 1.8, py: 1.3, borderRadius: 2, bgcolor: 'action.hover', userSelect: 'text' }}>
         {notes.map((t, i) => (
           <Box key={i} sx={{ display: 'flex', gap: 1, py: 0.35, fontSize: 13.5, lineHeight: 1.6 }}>
@@ -257,9 +265,21 @@ export default function App() {
       {updatePrompt && !updatePrompt.can_install && <Typography sx={{ fontSize: 12.5, color: 'warning.main', textAlign: 'center', mt: 1.2 }}>源码版不能自动更新</Typography>}
     </AskDialog>
   )
-  const releaseDialog = <AskDialog open={!!macRelease} className="lg-clear-dialog" onClose={() => setMacRelease(null)} width={380} title={macRelease?.text}
-    text={platform.startsWith('linux') ? '下载最新的 .deb 或 .AppImage 安装。' : '下载后替换「应用程序」里的工具箱。'}
-    ok="打开下载页" onOk={() => { if (macRelease) void api.open_url(macRelease.url); setMacRelease(null) }} />
+  const forceRel = !!macRelease?.force
+  const releaseDialog = (
+    <AskDialog open={!!macRelease} className="lg-clear-dialog" onClose={forceRel ? undefined : () => setMacRelease(null)} width={400} center={forceRel}
+      top={forceRel ? <Box sx={({ palette }) => ({ width: 56, height: 56, borderRadius: '50%', mx: 'auto', mb: 1.4, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(palette.primary.main, 0.12) })}><SystemUpdateAltRounded sx={{ fontSize: 26 }} /></Box> : undefined}
+      title={forceRel ? '当前版本过旧，请更新到最新版' : macRelease?.text}
+      text={platform.startsWith('linux') ? '下载最新的 .deb 或 .AppImage 覆盖安装，装好这一版之后就自带自动更新啦～' : '下载后替换「应用程序」里的工具箱，装好这一版之后就自带自动更新啦～'}
+      ok={forceRel ? '去官网下载新版' : '打开下载页'}
+      onOk={() => { if (macRelease) void api.open_url(macRelease.url); if (!forceRel) setMacRelease(null) }}>
+      {forceRel && (
+        <Box sx={({ palette }) => ({ px: 1.6, py: 1.15, borderRadius: 2, fontSize: 13, lineHeight: 1.7, color: 'text.primary', bgcolor: alpha(palette.primary.main, palette.mode === 'dark' ? 0.16 : 0.08) })}>
+          {macRelease?.force_message || '求求你更新一下吧 🥺 这次升级之后就自带自动更新啦，以后再也不用手动去官网重装了～'}
+        </Box>
+      )}
+    </AskDialog>
+  )
 
   // 拖进窗口的文件：小工具开着就给它（按类型换到对应的那一页），否则上传到当前主机
   useEvent('drop:files', (paths: string[]) => {
@@ -267,10 +287,11 @@ export default function App() {
     else if (!panelRef.current) emitLocal('files:ssh', paths)
   })
   const openUpdate = () => {
-    if (upd.state === 'download') setMacRelease({ text: String(upd.text || ''), url: String(upd.url || '') })
+    if (upd.state === 'download') setMacRelease({ text: String(upd.text || ''), url: String(upd.url || ''), version: upd.version, force: upd.force, force_message: upd.force_message })
     else if (upd.version) setUpdatePrompt({
       version: String(upd.version), current: String(upd.current || version || ''), notes: String(upd.notes || ''),
       mode: String(upd.mode || 'payload'), size: Number(upd.size || 0), can_install: upd.can_install !== false,
+      force: upd.force, force_message: upd.force_message,
     })
   }
   useEvent('ui:open', (k: string) => { if (k === 'update') openUpdate(); else if (k === 'tools' || k === 'settings') setPanel(k) })

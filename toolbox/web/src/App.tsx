@@ -361,6 +361,7 @@ export default function App() {
   }, [macGlass, fs])
   const toggleFs = useCallback(async () => {
     if (document.documentElement.dataset.rdFs) return
+    if (document.fullscreenElement) { await document.exitFullscreen().catch(() => {}); return }      // 视频正全屏：先退出视频
     const cur = !!(await Promise.resolve(api.win_fs?.()).catch(() => false))
     const r = await Promise.resolve(api.win_fullscreen?.(!cur)).catch(() => cur)
     setFs(!!r)
@@ -374,6 +375,22 @@ export default function App() {
     window.addEventListener('keydown', h, true)
     return () => window.removeEventListener('keydown', h, true)
   }, [isRdeskWin, toggleFs])
+  // 视频点了自己的全屏按钮：网页只能铺满工具箱窗口，顶栏挖开的两块（空白处、窗口按钮）还会露在画面上，所以把窗口一起切成整屏；退出时恢复原样（原来就是 F11 全屏的不动）
+  useEffect(() => {
+    if (isRdeskWin || macGlass) return
+    let ours = false, busy = Promise.resolve()
+    const sync = () => {
+      busy = busy.then(async () => {
+        const want = !!document.fullscreenElement
+        if (want === ours) return
+        if (want && (await api.win_fs?.())) return
+        ours = !!(await api.win_fullscreen?.(want))
+        setFs(ours)
+      }).catch(() => {})
+    }
+    document.addEventListener('fullscreenchange', sync)
+    return () => document.removeEventListener('fullscreenchange', sync)
+  }, [isRdeskWin, macGlass])
   const lastBarDown = useRef(0)
   const barDown = useCallback((e: { button: number; target: unknown; currentTarget: unknown }) => {
     if (nativeDrag || e.button !== 0 || e.target !== e.currentTarget) return

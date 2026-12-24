@@ -24,7 +24,7 @@ import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
 import { getPrefs, monacoOptions, monacoTheme, SAVE_DELAY } from './editor-prefs'
 import { getCached, isCacheable, isFresh, putCached, readRemote } from './file-cache'
-import './code-theme'
+import { EDITOR_DARK } from './code-theme'
 import './python-lang'
 import { attachPython, dropTemp } from './pyls'
 import { installPython, setJumpHandler, warmPython } from './pysem-monaco'
@@ -395,7 +395,7 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
           </Box>
         )}
       </Box>
-      <Box sx={{ flex: 1, minHeight: 0, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
+      <Box sx={{ flex: 1, minHeight: 0, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : cur ? EDITOR_DARK : 'transparent') }}>
         <div ref={box} style={{ position: 'absolute', inset: 0, visibility: textShown ? 'visible' : 'hidden' }} />
         {mdPreview && <Box sx={{ position: 'absolute', inset: 0, zoom }}><MdView key={cur} alias={alias} path={cur} text={f!.model.getValue()} dark={dark} /></Box>}
         {csvPreview && <Box sx={{ position: 'absolute', inset: 0, zoom }}><CsvView key={cur} text={f!.model.getValue()} path={cur} dark={dark} onMeta={setMeta} /></Box>}

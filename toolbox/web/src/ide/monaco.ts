@@ -28,6 +28,11 @@ export { monaco }
 let byExt: Map<string, string> | null = null
 let byName: Map<string, string> | null = null
 const EXTRA: Record<string, string> = { '.sh': 'shell', '.bash': 'shell', '.zsh': 'shell', '.yml': 'yaml', '.yaml': 'yaml', '.toml': 'ini', '.conf': 'ini', '.cfg': 'ini', '.log': 'plaintext', '.txt': 'plaintext', '.jsonl': 'json', '.ipynb': 'json', '.cu': 'cpp', '.cuh': 'cpp', '.h': 'cpp', '.hpp': 'cpp' }
+// 没有扩展名的点文件：Monaco 不认，会整篇当纯文本、一点颜色都没有。名单照 VSCode 的 Shell
+const DOT: Record<string, string> = {
+  shell: '.bashrc .bash_profile .bash_login .bash_logout .bash_aliases .profile .zshrc .zshenv .zprofile .zlogin .zlogout .xprofile .xsession .xsessionrc .kshrc .envrc pkgbuild apkbuild',
+  ini: '.env .gitconfig .npmrc .editorconfig .pypirc .wgetrc', yaml: '.condarc .clang-format .clang-tidy',
+}
 function build() {
   byExt = new Map(); byName = new Map()
   for (const l of monaco.languages.getLanguages()) {
@@ -35,6 +40,7 @@ function build() {
     for (const n of l.filenames || []) byName.set(n.toLowerCase(), l.id)
   }
   for (const [k, v] of Object.entries(EXTRA)) byExt.set(k, v)
+  for (const [k, v] of Object.entries(DOT)) for (const n of v.split(' ')) byName.set(n, k)
 }
 export function langOf(path: string): string {
   if (!byExt) build()

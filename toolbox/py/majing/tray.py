@@ -194,6 +194,18 @@ def signal_existing(key):
     return True
 
 
+def quit_existing(key):
+    """叫已经在跑的那个实例自己退出（卸载用）。没在跑，或者版本太旧听不懂，返回 False / 不会有反应，由调用方兜底。"""
+    if sys.platform != "win32":
+        return False
+    u = _u()
+    hwnd = u.FindWindowW(CLASS_NAME, "%s-%s" % (CLASS_NAME, key))
+    if not hwnd:
+        return False
+    u.PostMessageW(hwnd, u.RegisterWindowMessageW("MajingToolbox.Quit"), 0, 0)
+    return True
+
+
 # ------------------------------------------------------------------ 托盘
 class Tray:
     def __init__(self, key, tip, icon_path, on_open, on_quit):
@@ -239,6 +251,7 @@ class Tray:
     def _run(self):
         u = _u()
         self._show_msg = u.RegisterWindowMessageW("MajingToolbox.Show")
+        self._quit_msg = u.RegisterWindowMessageW("MajingToolbox.Quit")
         self._created_msg = u.RegisterWindowMessageW("TaskbarCreated")      # 资源管理器重启后图标会丢，收到这个消息要重新加
         wc = WNDCLASSW()
         wc.lpfnWndProc = self._proc
@@ -265,6 +278,9 @@ class Tray:
                 return 0
             if msg == getattr(self, "_show_msg", -1):                      # 第二次启动让我们把窗口叫出来
                 threading.Thread(target=self.on_open, daemon=True).start()
+                return 0
+            if msg == getattr(self, "_quit_msg", -1):                      # 卸载程序让我们退出
+                threading.Thread(target=self.on_quit, daemon=True).start()
                 return 0
             if msg == getattr(self, "_created_msg", -1):
                 self._add()

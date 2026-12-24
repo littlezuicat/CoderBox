@@ -20,6 +20,7 @@ UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeTool
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = APP_ID
 LNK_NAME = APP_NAME + ".lnk"
+UNINSTALL_LNK = "卸载" + APP_NAME + ".lnk"      # 放在安装目录里，双击就是卸载面板
 NOWIN = 0x08000000 if sys.platform == "win32" else 0
 
 
@@ -258,7 +259,7 @@ def existing_install():
 
 
 # ------------------------------------------------------------------ 快捷方式 / 注册表
-def _make_shortcut(lnk, target, workdir):
+def _make_shortcut(lnk, target, workdir, args=""):
     os.makedirs(os.path.dirname(lnk), exist_ok=True)
     try:
         import pythoncom
@@ -267,18 +268,34 @@ def _make_shortcut(lnk, target, workdir):
         try:
             sc = win32com.client.Dispatch("WScript.Shell").CreateShortCut(lnk)
             sc.TargetPath = target
+            sc.Arguments = args
             sc.WorkingDirectory = workdir
             sc.IconLocation = target + ",0"
             sc.Description = APP_NAME
             sc.Save()
         finally:
+            sc = None                                # 要赶在 CoUninitialize 之前放掉
             pythoncom.CoUninitialize()
         return
     except Exception:
         pass
-    ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.IconLocation='%s,0';$s.Save()"
-          % (lnk.replace("'", "''"), target.replace("'", "''"), workdir.replace("'", "''"), target.replace("'", "''")))
+    ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.Arguments='%s';$s.WorkingDirectory='%s';$s.IconLocation='%s,0';$s.Save()"
+          % (lnk.replace("'", "''"), target.replace("'", "''"), args.replace("'", "''"), workdir.replace("'", "''"), target.replace("'", "''")))
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, creationflags=NOWIN, timeout=30)
+
+
+def put_uninstaller(d):
+    """在安装目录里放“卸载码境工具箱”。起始位置不能是安装目录：卸载时它占着，文件夹删不掉。"""
+    _make_shortcut(os.path.join(d, UNINSTALL_LNK), os.path.join(d, EXE_NAME), os.path.dirname(d), "--uninstall")
+
+
+def ensure_uninstaller():
+    d = os.path.dirname(os.path.abspath(sys.executable))
+    if sys.platform == "win32" and is_installed_run() and not os.path.exists(os.path.join(d, UNINSTALL_LNK)):
+        try:
+            put_uninstaller(d)
+        except Exception:                            # noqa: BLE001
+            pass
 
 
 def _register(d, exe, size_kb):
@@ -355,6 +372,7 @@ def install(opts, emit):
             if opts.get("startmenu", True):
                 emit(92, "添加到开始菜单…")
                 _make_shortcut(os.path.join(start_menu_dir(), LNK_NAME), target, d)
+            put_uninstaller(d)
             emit(96, "登记到“设置 → 应用”…")
             _register(d, target, total // 1024)
         emit(100, "安装完成")
@@ -397,6 +415,72 @@ def _spawn_detached(cmd):
 
 
 # ------------------------------------------------------------------ 卸载
+def _procs(match):
+    """程序路径符合 match(小写路径) 的进程：[(进程号, 句柄)]，不含自己和启动自己的那个外壳进程。句柄用完要关。"""
+    import ctypes
+    from ctypes import wintypes as W
+    k, ps = ctypes.WinDLL("kernel32"), ctypes.WinDLL("psapi")
+    k.OpenProcess.restype = W.HANDLE
+    k.OpenProcess.argtypes = [W.DWORD, W.BOOL, W.DWORD]
+    k.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, ctypes.POINTER(W.DWORD)]
+    k.CloseHandle.argtypes = [W.HANDLE]
+    ids, n = (W.DWORD * 8192)(), W.DWORD()
+    ps.EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(n))
+    out, skip = [], (0, os.getpid(), os.getppid())                         # getppid 每次要 10 毫秒，别放进循环
+    for pid in ids[:n.value // 4]:
+        if pid in skip:
+            continue
+        h = k.OpenProcess(0x1000, False, pid)                              # 只查路径，对上了再要“结束”权限
+        if not h:
+            continue
+        buf, size = ctypes.create_unicode_buffer(1024), W.DWORD(1024)
+        hit = k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) and match(buf.value.lower())
+        k.CloseHandle(h)
+        h = hit and k.OpenProcess(0x0001 | 0x100000, False, pid)           # 结束 | 等待
+        if h:
+            out.append((pid, h))
+    return out
+
+
+def quit_running(exe, wait=8):
+    """卸载前让还在托盘里跑的工具箱退出，不然程序文件删不掉。先好好说，不退（或者旧版听不懂）再结束；自带的远程桌面一起收掉。"""
+    import ctypes
+    from ctypes import wintypes as W
+    from majing import tray
+    k = ctypes.WinDLL("kernel32")
+    k.TerminateProcess.argtypes = [W.HANDLE, W.UINT]
+    k.WaitForSingleObject.argtypes = [W.HANDLE, W.DWORD]
+    k.CloseHandle.argtypes = [W.HANDLE]
+    exe = os.path.abspath(exe).lower()
+    asked = tray.quit_existing(tray.instance_key(os.path.dirname(exe)))
+    end = time.time() + (wait if asked else 0)
+    local = os.environ.get("LOCALAPPDATA")
+    desk = os.path.join(local, "MajingToolbox", "rustdesk_home").lower() + os.sep if local else ""
+    for match in (lambda p: p == exe, lambda p: bool(desk) and p.startswith(desk)):
+        for _, h in _procs(match):
+            if k.WaitForSingleObject(h, int(max(0, end - time.time()) * 1000)):
+                k.TerminateProcess(h, 0)
+                k.WaitForSingleObject(h, 3000)
+            k.CloseHandle(h)
+
+
+def _remove_cmd(d):
+    """等本进程退出后删程序的命令。文件夹里只有我们的东西就整个删；装在用户自己的文件夹里时只删我们的文件。"""
+    ours = (EXE_NAME, EXE_NAME + ".old", EXE_NAME + ".part", "install.json", UNINSTALL_LNK)
+    try:
+        only = all(n in ours for n in os.listdir(d))
+    except OSError:
+        only = False
+    if only:
+        act, left = 'rmdir /s /q "%s" 2>nul' % d, d
+    else:
+        act, left = "del /f /q %s 2>nul" % " ".join('"%s"' % os.path.join(d, n) for n in ours), os.path.join(d, EXE_NAME)
+    # 注意 cmd 里 if 后面的 & 属于 if 的分支：if 条件不成立时 & 后面的 ping 会被一起跳过（循环就没有等待了），所以 if 要用括号圈住
+    inner = 'for /l %%i in (1,1,60) do (%s & (if not exist "%s" exit) & ping -n 2 127.0.0.1 >nul)' % (act, left)
+    # 整条命令作为一个字符串交给 cmd（/s 去掉最外层引号），别用列表：列表会把里面的引号拼坏；命令行里 for 变量只写一个 %；最多重试约 1 分钟，等本进程退出
+    return 'cmd.exe /d /s /c "%s"' % inner
+
+
 def uninstall(opts, emit):
     """卸载当前运行的这份（必须是装好的）。opts['remove_data']：同时删除设置、主机列表等本程序的数据（~/.ssh 永远不动）。"""
     exe = os.path.abspath(sys.executable)
@@ -404,6 +488,12 @@ def uninstall(opts, emit):
     if not os.path.exists(_meta(d)):
         return {"ok": False, "error": "这不是安装版程序，无法卸载。"}
     try:
+        if sys.platform == "win32":
+            emit(3, "关闭正在运行的码境工具箱…")
+            try:
+                quit_running(exe)
+            except Exception:                        # noqa: BLE001
+                pass
         emit(10, "删除快捷方式…")
         for lnk in (os.path.join(desktop_dir(), LNK_NAME), os.path.join(start_menu_dir(), LNK_NAME)):
             try:
@@ -436,10 +526,8 @@ def uninstall(opts, emit):
             shutil.rmtree(os.path.join(local, "MajingToolbox", "payload"), ignore_errors=True)
         emit(85, "删除程序文件…")
         if sys.platform == "win32":      # 自己正在运行，删不了自己：交给一个延迟几秒的独立命令，等本进程退出后再删
-            # 注意 cmd 里 if 后面的 & 属于 if 的分支：if 条件不成立时 & 后面的 ping 会被一起跳过（循环就没有等待了），所以 if 要用括号圈住
-            inner = 'for /l %i in (1,1,60) do (rmdir /s /q "{d}" 2>nul & (if not exist "{d}" exit) & ping -n 2 127.0.0.1 >nul)'.format(d=d)
-            # 整条命令作为一个字符串交给 cmd（/s 去掉最外层引号），别用列表：列表会把里面的引号拼坏；命令行里 for 变量只写一个 %；最多重试约 1 分钟，等本进程退出
-            _spawn_detached('cmd.exe /d /s /c "%s"' % inner)
+            os.chdir(os.path.dirname(d))                  # 删除命令会沿用当前目录，占着安装目录就删不掉
+            _spawn_detached(_remove_cmd(d))
         emit(100, "已卸载")
         return {"ok": True}
     except OSError as e:

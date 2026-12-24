@@ -194,11 +194,10 @@ def main():
     if path_fixed:
         logging.getLogger("majing").warning("启动时 PATH 不完整，已按系统设置补全")
     if mode == "app" and sys.platform == "win32" and installer.is_installed_run():
-        def _cli_ensure():                                   # 安装版：装好/刷新 coderland 命令（更新后换了新 exe，拷贝跟着重做）
+        def _cli_cleanup():                                  # 静默清理旧版留下的 coderland 命令行文件与 PATH
             from majing.cli import setup as cli_setup
-            cli_setup.ensure()
-            cli_setup.auto_fix_shell()                       # 终端环境是旧的且还没转发文件：弹一次管理员确认去放
-        threading.Thread(target=_cli_ensure, daemon=True).start()
+            cli_setup.cleanup_legacy()
+        threading.Thread(target=_cli_cleanup, daemon=True).start()
     api = Api()
     api.mode = mode
     api._web_index = web_index

@@ -407,6 +407,79 @@ def _check(h):
 
 
 SHARE_PROXY = "ssh -q -i %s -p %%p -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -W %%r:1 _dial@%%h"
+LINK_NAME = "majing-share-link.exe"
+_LINK = ""                                # 放好了的转接程序（sshlink/，先找局域网再走中转）；空的就只走中转
+
+
+def _share_proxy(ident):
+    """外面的 ssh（VS Code、终端）连共享设备时怎么走。"""
+    if not ident:
+        return ""
+    return '"%s" %s %%r %%h %%p' % (_LINK.replace("\\", "/").replace("%", "%%"), ident) if _LINK else SHARE_PROXY % ident
+
+
+def _is_share_proxy(v):
+    return "_dial@%h" in v or LINK_NAME in v
+
+
+def setup_link(src=None):
+    """启动时：把转接程序放到固定位置（程序本体每次更新换文件夹，ssh 配置里不能写那个），再把已有的共享主机换成走它。只有 Windows 有。"""
+    global _LINK
+    src = src or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", LINK_NAME)
+    base = os.environ.get("LOCALAPPDATA")
+    if sys.platform != "win32" or not base or not os.path.isfile(src):
+        return
+    dst = os.path.join(base, "MajingToolbox", "ssh", LINK_NAME)
+    try:
+        with open(src, "rb") as f:
+            new = f.read()
+        try:
+            with open(dst, "rb") as f:
+                same = f.read() == new
+        except OSError:
+            same = False
+        if not same:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst + ".new", "wb") as f:
+                f.write(new)
+            for n in os.listdir(os.path.dirname(dst)):
+                if ".old-" in n:
+                    try:
+                        os.remove(os.path.join(os.path.dirname(dst), n))
+                    except OSError:                          # VS Code 还连着，用着旧的那份
+                        pass
+            if os.path.exists(dst):
+                os.replace(dst, "%s.old-%d" % (dst, time.time()))    # 正在用的程序不能覆盖，但能改名
+            os.replace(dst + ".new", dst)
+        _LINK = dst
+        _rewrite_share_proxy()
+    except OSError as e:
+        logging.getLogger("majing.ssh").warning("外部 ssh 的转接程序没放好，照旧只走中转：%s", e)
+
+
+def drop_link():
+    """卸载时：换回只用系统 ssh 的写法，不然那几台在 VS Code 里就打不开了。"""
+    global _LINK
+    _LINK = ""
+    _rewrite_share_proxy()
+
+
+def _rewrite_share_proxy():
+    """只动我们自己写的那一行 ProxyCommand。"""
+    with _LOCK:
+        lines, _nl = _read_lines()
+        dirty = False
+        for s, e, _ in _blocks(lines):
+            f = _fields(lines[s:e])
+            old = f.get("proxycommand", "")
+            new = _share_proxy(f.get("identityfile", "")) if _is_share_proxy(old) else ""
+            i = _find_key(lines[s:e], "ProxyCommand")
+            if new and i is not None and old != new:
+                ln = lines[s + i]
+                lines[s + i] = re.match(r"\s*", ln).group(0) + "ProxyCommand " + new + ln[len(ln.rstrip("\r\n")):]
+                dirty = True
+        if dirty:
+            _write_lines(lines)
 
 
 def _find_key(blk, key):
@@ -472,8 +545,8 @@ def save_host(h, old_alias=None):
             want.append(("ProxyJump", jump))
         from majing.core import sharetunnel
         if host.lower() == sharetunnel.CFG["host"].lower() and port == int(sharetunnel.CFG["port"]):      # 共享设备：经中转直接和对方电脑协商（端到端加密），VS Code、原生 ssh 也走这条
-            want += [("ProxyCommand", SHARE_PROXY % ident if ident else ""), ("HostKeyAlias", "tb-" + user)]
-        elif target and "_dial@%h" in _fields(lines[target[0]:target[1]]).get("proxycommand", ""):
+            want += [("ProxyCommand", _share_proxy(ident)), ("HostKeyAlias", "tb-" + user)]
+        elif target and _is_share_proxy(_fields(lines[target[0]:target[1]]).get("proxycommand", "")):
             want += [("ProxyCommand", ""), ("HostKeyAlias", "")]
         if target:
             s, e, _ = target

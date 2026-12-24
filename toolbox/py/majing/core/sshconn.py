@@ -436,7 +436,7 @@ def _connect_share(p, timeout):
                     return got
 
     # 2) 不在同一局域网（或局域网直连不可达）：走公网中转
-    c, join = _ShareClient(), None
+    c, join, reached = _ShareClient(), None, False
     try:
         try:
             sock = socket.create_connection((host, port), timeout=timeout)
@@ -452,15 +452,16 @@ def _connect_share(p, timeout):
             raise AuthError(_DIAL_WHY.get(e.code, "中转没有接通（%s）。" % e.code))
         except paramiko.AuthenticationException:
             raise ConnectionError("中转拒绝了连接，请更新工具箱后再试。")
+        reached = True                                       # 之后再失败是对方拒绝了，不能换条路拿同一个密码再试一遍
         c, via, join = _handshake_share(c, chan, code, key, pinned, ask, password, timeout, via_lan=False)
         if sharelan.ENABLED and tried_fresh_lan:
             sharelan.mark_miss(code)                         # 已确认走公网可达且刚才局域网没找到：短时间内不再重复广播等待
         return c, via
     except Exception as e:                                   # noqa: BLE001
         c.close()
-        # 如果因为刚才跳过了局域网探测而公网又连不上（比如对方断网/DNS坏了、或刚切回同一路由器），立刻补探一次局域网
-        if sharelan.ENABLED and not tried_fresh_lan and not (cancel_ev is not None and cancel_ev.is_set()):
-            cands = sharelan.discover(code, timeout=0.6)
+        # 公网连不上（对方断网、DNS 坏了，或刚切回同一路由器）：再找一次局域网。人在等着连的多等一会，DNS 坏了的旧版本回话要好几秒
+        if sharelan.ENABLED and (ask or not tried_fresh_lan) and not reached and not (cancel_ev is not None and cancel_ev.is_set()):
+            cands = sharelan.discover(code, timeout=4.0 if ask else 0.6)
             if cands:
                 got = _try_share_lan(code, key, pinned, ask, password, timeout, cancel_ev, socks, cands)
                 if got is not None:

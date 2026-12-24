@@ -223,6 +223,19 @@ def _host_key():
     return paramiko.PKey.from_path(path)
 
 
+def _win_ips():
+    """直接读网卡。按主机名查（getaddrinfo）在 DNS 坏了的电脑上会卡好几秒，局域网里找它的人早就不等了。"""
+    import ctypes
+    f, n = ctypes.WinDLL("iphlpapi").GetIpAddrTable, ctypes.c_ulong(0)
+    f(None, ctypes.byref(n), 0)
+    n.value += 1024                                          # 两次调用之间可能多出一块网卡
+    b = ctypes.create_string_buffer(n.value)
+    if f(b, ctypes.byref(n), 0):
+        return []
+    raw = b.raw
+    return [socket.inet_ntoa(raw[4 + 24 * i:8 + 24 * i]) for i in range(int.from_bytes(raw[:4], "little"))]
+
+
 def local_ips():
     """这台电脑的 IPv4 地址（局域网 / VPN），主出口地址排第一。"""
     ips = []
@@ -255,8 +268,7 @@ def local_ips():
                 pass
     else:
         try:
-            for ai in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-                ips.append(ai[4][0])
+            ips += _win_ips()
         except Exception:
             pass
     out = []

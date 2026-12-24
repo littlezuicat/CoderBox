@@ -495,7 +495,8 @@ export const mock: any = {
   ssh_rm_paths: (_a: string, p: any[]) => { p.forEach((x: string) => vfsDel(vfsNorm(x))); return { ok: true, count: p.length } },
   ssh_rmdir: () => ({ ok: true }),
   ssh_watch: () => ({ ok: true }),
-  ssh_move: (alias: string, paths: string[], dest: string) => {
+  ssh_move: async (alias: string, paths: string[], dest: string) => {
+    const t = (window as any).__mockMv || {}; await sleep(t.ms ?? 60); if (t.error) return { ok: false, error: t.error, pairs: [], dirs: {} }          // 测试用：慢、失败
     const nameOf = (p: string) => p.split('/').pop()!, pairs = paths.map((p) => [p, dest + '/' + nameOf(p)])
     pairs.forEach(([x, y]) => { const a = vfsNorm(x), b = vfsNorm(y); for (const [k, v] of [...VFS.entries()]) if (k === a || k.startsWith(a + '/')) { VFS.delete(k); VFS.set(b + k.slice(a.length), v) } })
     const dirs: Record<string, any> = {}

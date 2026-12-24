@@ -18,7 +18,7 @@ import UnarchiveOutlined from '@mui/icons-material/UnarchiveOutlined'
 import UndoRounded from '@mui/icons-material/UndoRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 import { alpha, Box, Button, IconButton, InputBase, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material'
-import { memo, useEffect, useRef, useState, type RefObject } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 import { api } from '../bridge'
 import { still } from '../components/motion'
@@ -38,7 +38,6 @@ const baseOf = (p: string) => p.replace(/\/+$/, '').split('/').pop() || '/'
 export const ARC = /\.(zip|jar|tar|tgz|tbz2|txz|tar\.(gz|bz2|xz|zst|lz)|7z|rar|gz|bz2|xz)$/i
 // 选中了文件夹又选中了它里面的东西：只动外面那个，里面的会跟着走（不然移完外面的，里面的就“文件不存在”了）
 const tops = (items: Item[]) => { const s = new Set(items.map((i) => i.path)); return items.filter((i) => { for (let p = parentOf(i.path); p !== '/'; p = parentOf(p)) if (s.has(p)) return false; return true }) }
-const byName = (a: Ent, b: Ent) => (a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1)
 const ROW = 24                 // 每一行的高度，拖动时的高亮框、只画一屏时的留白都按它算位置
 const LONG = 400               // 行数超过这么多（数据集文件夹常有几千张图）就只画看得见的那一段
 const groupByDir = (items: Item[]) => { const m = new Map<string, string[]>(); items.forEach((i) => { const d = parentOf(i.path); m.set(d, [...(m.get(d) || []), i.name]) }); return m }
@@ -58,7 +57,7 @@ function saveSnap(alias: string, folder: string, root: string, all: Record<strin
 }
 
 type Edit = null | { kind: 'file' | 'dir' | 'rename'; dir: string; old?: string; isDir?: boolean; text: string; err?: string }      // 树里正在行内输入名字的那一行
-type Undo = { label: string; run: () => Promise<any>; refresh: string[] }
+type Undo = { label: string; run: () => Promise<any>; refresh: string[]; pairs?: string[][] }      // pairs：撤销的是移动时，每一项从哪回到哪
 export const CUR_DIR: Record<string, string> = {}      // 每台主机文件树里“当前所在的目录”（选中的文件夹，没选就是打开的根目录），给“在系统终端打开”用
 let CLIP: null | { alias: string; items: Item[]; cut: boolean } = null      // 树里的剪切/复制板（跨主机不通用）
 
@@ -70,7 +69,7 @@ const TreeRow = memo(function TreeRow({ path, ent, depth, on, open, busy, draggi
   return (
     <Box data-exrow={path} data-dir={ent.dir ? '1' : '0'} onClick={(e) => act.current.click(e, path, ent)} onMouseEnter={() => act.current.rest(path, ent)} onMouseLeave={() => act.current.leave()} onMouseDown={(e) => act.current.drag(e, path, ent)}
       onContextMenu={(e) => act.current.menu(e, path)}
-      sx={{ display: 'flex', alignItems: 'center', height: ROW, position: 'relative', mx: 0.5, borderRadius: '5px', pl: `${4 + depth * 11}px`, pr: 0.8, cursor: 'pointer', userSelect: 'none', fontSize: 12.5, transition: 'background-color .1s', bgcolor: on && !dragging ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'transparent', '&:hover': dragging ? {} : { bgcolor: on ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'action.hover' },
+      sx={{ display: 'flex', alignItems: 'center', height: ROW, position: 'relative', mx: 0.5, borderRadius: '5px', pl: `${4 + depth * 11}px`, pr: 0.8, cursor: 'pointer', userSelect: 'none', fontSize: 12.5, transition: 'background-color .1s, opacity .12s', bgcolor: on && !dragging ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'transparent', '&:hover': dragging ? {} : { bgcolor: on ? (th: any) => alpha(th.palette.primary.main, 0.2) : 'action.hover' },
         opacity: dim ? 0.5 : 1 }}>
       <span style={{ width: 16, flexShrink: 0, display: 'flex' }}>{ent.dir ? <ChevronRightRounded sx={{ fontSize: 16, transition: 'transform .16s ease', transform: open ? 'rotate(90deg)' : 'none' }} /> : null}</span>
       {ent.dir ? <FolderGlyph size={20} mr={0.5} /> : <FileIcon name={ent.name} dark={dark} size={20} mr={0.5} />}
@@ -92,6 +91,9 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const [sftpProg, setSftpProg] = useState<null | { pct: number; text: string }>(null)
   const [info, setInfo] = useState('')
   const [work, setWork] = useState(false)
+  const [slow, setSlow] = useState(false)                                      // 干了一秒还没完才显示顶上的进度条，一下就好的不闪
+  useEffect(() => { if (!work) { setSlow(false); return } const t = window.setTimeout(() => setSlow(true), 1000); return () => window.clearTimeout(t) }, [work])
+  const [moving, setMoving] = useState<Set<string>>(new Set())                  // 正在移走的，行变淡
   const [prog, setProg] = useState<null | { sent: number; total: number; file: string }>(null)
   const [, setClipVer] = useState(0)
   const [menu, setMenu] = useState<null | { x: number; y: number }>(null)
@@ -101,7 +103,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   const dirsRef = useRef(dirs); dirsRef.current = dirs
   const openRef = useRef(open); openRef.current = open
   const anchor = useRef('')
-  const box = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLDivElement>(null), rowsEl = useRef<HTMLDivElement>(null)
   const chord = useRef(0)
   const upDir = useRef('')                    // 正在上传到哪个文件夹（传完刷新它）
   const mine = useRef(false)                  // 这个面板自己发起的传输（别的主机面板收到同样的事件要忽略）
@@ -121,9 +123,13 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     if (d?.alias !== alias || !d.dirs) return
     const now = Date.now()
     for (const p of Object.keys(d.dirs)) stamp.current[p] = now
-    setDirs((m) => { const ch = Object.entries(d.dirs as Record<string, Ent[]>).filter(([p, l]) => !sameList(m[p], l)); return ch.length ? { ...m, ...Object.fromEntries(ch) } : m })
+    const ls = Object.entries(d.dirs as Record<string, Ent[]>).filter(([p, l]) => !hold(p, l))
+    setDirs((m) => { const ch = ls.filter(([p, l]) => !sameList(m[p], l)); return ch.length ? { ...m, ...Object.fromEntries(ch) } : m })
   })
-  const loadEx = async (p: string, silentErr = false, quiet = false) => {
+  // 正在移动的：涉及的文件夹先不换内容（自动刷新推来的收在 got 里），等移完和结果一起换，列表只动一次
+  const moves = useRef(new Set<{ paths: string[]; dirs: Set<string>; got: Record<string, Ent[]> }>())
+  const hold = (p: string, l: Ent[]) => { let h = false; if (dirsRef.current[p]) for (const m of moves.current) if (m.dirs.has(p)) { m.got[p] = l; h = true } return h }
+  const loadEx = async (p: string, silentErr = false, quiet = false, later = false) => {          // later = 只读回来，由调用的地方自己换上
     const t = quiet ? 0 : setTimeout(() => setBusy((b) => new Set(b).add(p)), 500)           // 很快就读完的不显示转圈；等了半秒还没好才出现；quiet = 后台悄悄读，永远不转圈
     let r: any
     try {
@@ -141,7 +147,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     }
     if (!quiet) { setErr(''); setSftpProg(null) }
     if (r.deep) deep.current = true
-    stamp.current[r.path] = Date.now(); setDirs((d) => (sameList(d[r.path], r.entries) ? d : { ...d, [r.path]: r.entries }))
+    stamp.current[r.path] = Date.now(); if (!later && !hold(r.path, r.entries)) setDirs((d) => (sameList(d[r.path], r.entries) ? d : { ...d, [r.path]: r.entries }))
     return { ok: true as const, path: r.path as string, r }
   }
   const load = async (p: string) => {
@@ -201,7 +207,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   useEffect(() => {
     aliveRef.current = true
     setRoot(''); setUndos([]); setEdit(null); setSel(new Set()); setDirs({}); setSftpProg(null)
-    setBusy(new Set()); setWork(false); setProg(null); mine.current = false
+    setBusy(new Set()); setWork(false); setMoving(new Set()); moves.current.clear(); setProg(null); mine.current = false
     loadRoot()
     return () => { aliveRef.current = false }
   }, [alias, startFolder])
@@ -257,7 +263,28 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     return () => window.clearTimeout(t)
   }, [dirs, root, initBusy])
   const refresh = (p: string) => load(p)
-  const reload = (ds: Iterable<string>) => Promise.all([...new Set(ds)].filter((d) => d === root || dirsRef.current[d]).map((d) => loadEx(d, true, true)))
+  // 几个文件夹都读好了再一起换上，不然文件会在一边先消失、过一下才在另一边出现
+  const reload = async (ds: Iterable<string>, before?: () => void) => {
+    const rs = await Promise.all([...new Set(ds)].filter((d) => d === root || dirsRef.current[d]).map((d) => loadEx(d, true, true, true)))
+    before?.()
+    const ls = rs.flatMap((x) => (x.ok && !hold(x.path, x.r.entries) ? [[x.path, x.r.entries] as [string, Ent[]]] : []))
+    setDirs((m) => { const ch = ls.filter(([p, l]) => !sameList(m[p], l)); return ch.length ? { ...m, ...Object.fromEntries(ch) } : m })
+  }
+  // 移好了换位置的那一下：移过来的淡入，旁边的行滑一格补上（文件夹是刚展开的就不滑，免得整个列表都在动）
+  const flip = useRef<null | { tops: Map<string, number>; fresh: string[] }>(null)
+  const settle = (fresh: string[], slide: boolean) => {
+    if (still() || !rowsEl.current) return
+    flip.current = { fresh, tops: new Map(slide ? [...rowsEl.current.querySelectorAll<HTMLElement>('[data-exrow]')].map((e) => [e.dataset.exrow!, e.offsetTop]) : []) }
+  }
+  useLayoutEffect(() => {
+    const f = flip.current; if (!f) return
+    flip.current = null
+    rowsEl.current?.querySelectorAll<HTMLElement>('[data-exrow]').forEach((e) => {
+      const p = e.dataset.exrow!, y = f.tops.get(p)
+      if (f.fresh.some((q) => p === q || p.startsWith(q + '/'))) e.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' })
+      else if (y !== undefined && y !== e.offsetTop) e.animate([{ transform: `translateY(${y - e.offsetTop}px)` }, { transform: 'none' }], { duration: 150, easing: 'ease-out' })
+    })
+  })
   // 文件夹换了位置：它和它里面已经读好的内容、展开状态跟着走
   const relocate = (pairs: string[][]) => {
     const to = (p: string) => { for (const [a, b] of pairs) if (p === a || p.startsWith(a + '/')) return b + p.slice(a.length); return p }
@@ -268,7 +295,8 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   // ---- 盯着展开的文件夹：服务器上多了、少了文件，后端推 fs:sub 过来；文件夹没了推 fs:chg
   useEvent('fs:chg', (d: any) => {
     if (d?.alias !== alias || !d.gone?.length) return
-    const dead = (p: string) => d.gone.some((g: string) => p !== root && (p === g || p.startsWith(g + '/')))
+    const going = (g: string) => [...moves.current].some((m) => m.paths.some((q) => g === q || g.startsWith(q + '/')))      // 自己正在移走的不算没了，移完展开状态要跟着走
+    const dead = (p: string) => d.gone.some((g: string) => p !== root && !going(g) && (p === g || p.startsWith(g + '/')))
     setDirs((m) => (Object.keys(m).some(dead) ? Object.fromEntries(Object.entries(m).filter(([p]) => !dead(p))) : m))
     setOpen((o) => ([...o].some(dead) ? new Set([...o].filter((p) => !dead(p))) : o))
   })
@@ -409,24 +437,31 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     const picked = tops(all).filter((it) => parentOf(it.path) !== dest)
     if (!picked.length) return true
     for (const it of picked) if (it.dir && (dest === it.path || dest.startsWith(it.path + '/'))) { setInfo('不能把文件夹移动到它自己里面。'); return false }
+    const paths = picked.map((it) => it.path)
+    if ([...moves.current].some((m) => m.paths.some((p) => paths.includes(p)))) return false          // 还在移，别再移一次
     picked.forEach((it) => dropCached(alias, it.path, it.dir))           // 文件要换位置了：旧位置的缓存作废
-    const from = [...new Set(picked.map((it) => parentOf(it.path)))], was = dirsRef.current, wasOpen = open
-    // 松手就先挪过去，不等服务器；目标里有重名的（服务器会加序号）、或者还没读过的，等结果回来再换
-    const names = new Set((was[dest] || []).map((e) => e.name))
-    const early = !!was[dest] && picked.every((it) => !names.has(it.name)) && new Set(picked.map((it) => it.name)).size === picked.length
-    if (early) {
-      const gone = new Set(picked.map((it) => it.path)), moved = from.flatMap((d) => (was[d] || []).filter((e) => gone.has(join(d, e.name))))
-      setDirs((m) => { const n = { ...m }; for (const d of from) if (n[d]) n[d] = n[d].filter((e) => !gone.has(join(d, e.name))); n[dest] = [...(n[dest] || []), ...moved].sort(byName); return n })
-      relocate(picked.map((it) => [it.path, join(dest, it.name)]))
-    }
-    setOpen((o) => new Set(o).add(dest)); setSel(new Set()); setInfo('')
-    const slow = window.setTimeout(() => setWork(true), 400)
+    const from = [...new Set(paths.map(parentOf))], seq = runSeq.current
+    // 先不挪：原来那行变淡，服务器真移好了再一次换到位（用户嫌秒移看不出成没成，中间也不许反复刷新列表）。太快也停一小下
+    const mv = { paths, dirs: new Set([dest, ...from]), got: {} as Record<string, Ent[]> }
+    moves.current.add(mv); setMoving((m) => new Set([...m, ...paths])); setWork(true); setInfo('')
+    const pause = new Promise((ok) => setTimeout(ok, 220))
     let r: any
-    try { r = await api.ssh_move(alias, picked.map((it) => it.path), dest) } catch (err: any) { r = { ok: false, error: String(err?.message || err) } } finally { clearTimeout(slow); setWork(false) }
-    const pairs: string[][] = r.pairs || []
-    if (early && pairs.length < picked.length) { setDirs(was); setOpen(new Set(wasOpen).add(dest)); relocate(pairs) } else if (!early) relocate(pairs)
-    if (r.dirs && Object.keys(r.dirs).length) { const t = Date.now(); for (const d of Object.keys(r.dirs)) stamp.current[d] = t; setDirs((m) => ({ ...m, ...r.dirs })) } else void reload([dest, ...from])
-    if (pairs.length) pushUndo({ label: `${label} ${pairs.length} 项`, run: () => api.ssh_mv_paths(alias, pairs.map(([a, b]) => [b, a])), refresh: [dest, ...from] })
+    try { r = await api.ssh_move(alias, paths, dest); if (r.dirs && Object.keys(r.dirs).length) mv.got = {} } catch (err: any) { r = { ok: false, error: String(err?.message || err) } }
+    await pause
+    moves.current.delete(mv)
+    if (!aliveRef.current || seq !== runSeq.current) return !!r.ok
+    const pairs: string[][] = r.pairs || [], lists: Record<string, Ent[]> = { ...r.dirs, ...mv.got }, t = Date.now()
+    for (const d of Object.keys(r.dirs || {})) stamp.current[d] = t
+    setWork(false); setMoving((m) => new Set([...m].filter((p) => !paths.includes(p))))
+    if (pairs.length) {
+      const now = pairs.map((p) => p[1])
+      settle(now, openRef.current.has(dest))
+      relocate(pairs); setOpen((o) => new Set(o).add(dest))
+      setSel((s) => ([...s].every((p) => paths.includes(p)) ? new Set(now) : s))          // 移过去的接着选中，一眼看得到放哪了；这期间点了别的就不动
+      pushUndo({ label: `${label} ${pairs.length} 项`, run: () => api.ssh_mv_paths(alias, pairs.map(([a, b]) => [b, a])), refresh: [dest, ...from], pairs: pairs.map(([a, b]) => [b, a]) })
+    }
+    setDirs((m) => ({ ...m, ...lists }))
+    if (!r.dirs?.[dest]) void reload([dest, ...from])
     setInfo(r.ok ? `已移动 ${pairs.length} 项到 ${baseOf(dest)}` : r.error || '移动失败')
     return !!r.ok
   }
@@ -509,7 +544,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
     let r: any
     try { r = await u.run() } catch (e: any) { r = { ok: false, error: String(e?.message || e) } } finally { setWork(false) }
     setInfo(r?.ok ? '已撤销：' + u.label : r?.error || '撤销失败')
-    await reload(u.refresh)
+    await reload(u.refresh, () => { if (r?.ok && u.pairs) { settle(u.pairs.map((p) => p[1]), true); relocate(u.pairs) } })
   }
   // 行内新建 / 重命名（像 VS Code：树里直接出现一行输入框）
   const startCreate = async (kind: 'file' | 'dir') => {
@@ -602,7 +637,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
   }
   const termDir = single ? (single.dir ? single.path : parentOf(single.path)) : items.length ? '' : root      // “在此打开终端”打开哪个目录
   // 手动刷新时列表闪一下：先暗下去，内容回来再亮（最多等 0.45 秒），看得出刷过了。自动更新不闪
-  const rowsEl = useRef<HTMLDivElement>(null), blink = useRef(false)
+  const blink = useRef(false)
   const refreshAll = async () => {
     const done = Promise.all([...open].map((p) => refresh(p))), n = rowsEl.current
     if (!n || blink.current || still()) return
@@ -713,8 +748,9 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
       {root && <Box ref={rootEl} data-exrow={root} data-dir="1" onClick={() => toggle(root)} sx={{ '&[data-drop]': { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.3) }, display: 'flex', alignItems: 'center', px: 0.8, height: 25, flexShrink: 0, cursor: 'pointer', fontSize: 12, fontWeight: 700, '&:hover': { bgcolor: 'action.hover' } }}>
         <ChevronRightRounded sx={{ fontSize: 16, transition: 'transform .16s ease', transform: open.has(root) ? 'rotate(90deg)' : 'none' }} /><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{baseOf(root).toUpperCase()}</span>
       </Box>}
-      {prog ? <LinearProgress variant={prog.total ? 'determinate' : 'indeterminate'} value={pct} sx={{ height: 2, flexShrink: 0 }} />
-        : (root && (busy.size > 0 || work)) && <LinearProgress sx={{ height: 2, flexShrink: 0 }} />}
+      <Box sx={{ position: 'relative', height: 0, flexShrink: 0, zIndex: 2, '& > *': { position: 'absolute', top: 0, left: 0, right: 0, height: 2 } }}>   {/* 盖在列表上面，不占高度：出现、消失时列表不能跟着上下跳 */}
+        {prog ? <LinearProgress variant={prog.total ? 'determinate' : 'indeterminate'} value={pct} /> : (root && (busy.size > 0 || slow)) && <LinearProgress />}
+      </Box>
       <Box ref={listEl} data-exblank="1" onScroll={onScroll} onClick={(e) => { if (e.target === e.currentTarget) { setSel(new Set()); anchor.current = ''; box.current?.focus() } }} sx={{ flex: 1, minHeight: 0, overflow: 'auto', pb: 1, '&[data-drop]': { bgcolor: (th: any) => alpha(th.palette.primary.main, 0.1) } }}>   {/* 点空白处 = 取消选中，新建/粘贴就落在最外层 */}
         {!root && (initBusy || sftpProg) ? (
           <Box sx={{ px: 2, py: 4, display: 'flex', flexDirection: 'column', gap: 1 }}>
@@ -733,7 +769,7 @@ const Explorer = memo(function Explorer({ alias, active, compact = false, cloudP
         {[zoneEl, headEl].map((r, i) => <Box key={i} ref={r} sx={{ display: 'none', position: 'absolute', left: 4, right: 4, borderRadius: '5px', pointerEvents: 'none', bgcolor: (th: any) => alpha(th.palette.primary.main, [0.12, 0.3][i]) }} />)}
         {shown.flatMap((vi, n) => { const v = view[vi]; return [...gap(vi - (n ? shown[n - 1] + 1 : 0), 'gap' + n), 'edit' in v ? editRow(v.depth, edit?.kind === 'dir', 'edit' + vi) : (edit?.kind === 'rename' && edit.dir === parentOf(v.path) && edit.old === v.ent.name) ? editRow(v.depth, v.ent.dir, v.path) : (
           <TreeRow key={v.path} path={v.path} ent={v.ent} depth={v.depth} on={sel.has(v.path)} open={v.ent.dir && open.has(v.path)} busy={busy.has(v.path)} dragging={!!ghost} dark={dark} act={rowAct}
-            dim={!!ghost?.paths.has(v.path) || !!(CLIP?.cut && CLIP.alias === alias && CLIP.items.some((i) => i.path === v.path))} />
+            dim={!!ghost?.paths.has(v.path) || moving.has(v.path) || !!(CLIP?.cut && CLIP.alias === alias && CLIP.items.some((i) => i.path === v.path))} />
         )] })}
         {gap(view.length - 1 - (shown[shown.length - 1] ?? -1), 'tail')}
         </Box>

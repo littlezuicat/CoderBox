@@ -112,6 +112,58 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(self.chg[0][0], j(d, "a.py"))
         self.assertEqual(self.gone, [j(d, "pkg", "sub")])
 
+    def test_watch_deleted_file(self):
+        d, j = self.d, os.path.join
+        a, never = j(d, "a.py"), j(d, "没有这个文件夹", "LICENSE")
+        self.a.call("watch", ds=[], fs=[a, never])
+        for _ in range(80):
+            if self.chg:
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.chg, [[never, 0, -1]], "本来就没有的也要说一声")
+        self.chg.clear()
+        os.remove(a)
+        for _ in range(80):
+            if self.chg:
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.chg, [[a, 0, -1]])
+        time.sleep(1.3)
+        self.assertEqual(len(self.chg), 1, "没了只报一次")
+        self.chg.clear()
+        with open(a, "w") as f:
+            f.write("back\n")
+        for _ in range(60):
+            if self.chg:
+                break
+            time.sleep(0.05)
+        self.assertEqual((self.chg[0][0], self.chg[0][2] > 0), (a, True), "又有了要说")
+
+    def test_poll_deleted_file(self):
+        from majing.core import fswatch
+        e = {"name": "a.py", "mtime": 5, "size": 9}
+        tree, got = {"/d": [e]}, []
+
+        def ls(_alias, p):
+            v = tree.get(p, "目录不存在。")
+            return {"ok": True, "entries": v} if isinstance(v, list) else {"ok": False, "error": v}
+        with mock.patch.object(fswatch, "_live", lambda a: 1), mock.patch.object(fswatch.sshfs, "fs_list", ls), \
+                mock.patch.object(sshagent, "on_change", lambda _a, f, _g: got.append(f)), mock.patch.object(sshagent, "on_sub", None):
+            def step(old):
+                got.clear()
+                return fswatch._poll("h", [], ["/d/a.py", "/x/b"], old), [x for f in got for x in f]
+            old, out = step({})
+            self.assertEqual(out, [["/x/b", 0, -1]])
+            tree["/d"] = []
+            old, out = step(old)
+            self.assertEqual(out, [["/d/a.py", 0, -1]])
+            tree["/d"] = "没有权限。"
+            old, out = step(old)
+            self.assertEqual(out, [], "读不到文件夹时不改口")
+            tree["/d"] = [e]
+            old, out = step(old)
+            self.assertEqual(out, [["/d/a.py", 5, 9]])
+
     def test_move_picks_outer_folder_only(self):
         self.assertEqual(sshfs._tops(["/a/.git", "/a/.git/hooks", "/a/.git/hooks/x", "/a/.gitx", "/b"]), ["/a/.git", "/a/.gitx", "/b"])
         self.assertFalse(sshfs.fs_move_to("h", ["/a/b"], "/a/b/c")["ok"])

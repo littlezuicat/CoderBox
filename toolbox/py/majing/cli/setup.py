@@ -496,16 +496,17 @@ def env_stale(d=None):
         return None
 
 
-def run_admin_shim():
-    """拉起 UAC，以管理员身份运行本程序的命令行入口，在 Windows 目录放 coderland.cmd。返回 {ok, cancelled?, error?}。"""
+def run_admin(argv):
+    """拉起 UAC，以管理员身份跑一条自己的命令行（如 ["self", "admin-shim"]），等它结束。返回 {ok, code} / {ok: False, cancelled} / {ok: False, error}。"""
     import ctypes
     from ctypes import wintypes as wt
     if sys.platform != "win32":
         return {"ok": False, "error": "只支持 Windows"}
     if getattr(sys, "frozen", False):
-        exe, params = sys.executable, "--cli self admin-shim"
+        exe, params = sys.executable, ["--cli"] + argv
     else:
-        exe, params = sys.executable, '"%s" self admin-shim' % os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "coderland.py")
+        exe, params = sys.executable, [os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "coderland.py")] + argv
+    params = subprocess.list2cmdline(params)
 
     class SEI(ctypes.Structure):
         _fields_ = [("cbSize", wt.DWORD), ("fMask", wt.ULONG), ("hwnd", wt.HWND), ("lpVerb", wt.LPCWSTR), ("lpFile", wt.LPCWSTR), ("lpParameters", wt.LPCWSTR),
@@ -528,8 +529,15 @@ def run_admin_shim():
     code = wt.DWORD(1)
     k.GetExitCodeProcess(e.hProcess, ctypes.byref(code))
     k.CloseHandle(e.hProcess)
-    st = shim_cmd_status()
-    return {"ok": True} if st["current"] else {"ok": False, "error": "没有写成功（退出码 %s）" % code.value}
+    return {"ok": code.value == 0, "code": code.value}
+
+
+def run_admin_shim():
+    """以管理员身份在 Windows 目录放 coderland.cmd。返回 {ok, cancelled?, error?}。"""
+    r = run_admin(["self", "admin-shim"])
+    if "code" not in r:
+        return r
+    return {"ok": True} if shim_cmd_status()["current"] else {"ok": False, "error": "没有写成功（退出码 %s）" % r["code"]}
 
 
 def auto_fix_shell(delay=8):

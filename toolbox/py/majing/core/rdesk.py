@@ -541,6 +541,14 @@ def check_inbound_loopback(caller_machine_id="", caller_chain=None, caller_lan_i
     return None
 
 
+def forwarded_loopback(addr, jump=""):
+    """写的是 127.0.0.1，其实是别的电脑：经跳板连反向隧道、或本机端口转发。连上后还会核对机器编号，真连到自己照样拦。"""
+    h = str(addr.get("host") or "").strip().lower()
+    if h not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    return bool(addr.get("via") if "via" in addr else jump) or int(addr.get("port") or 22) != 22
+
+
 def check_outbound_loopback(target_addrs=None, target_meta=None):
     """主控端发起远控前/拿到目标元数据后校验：
     1) 当本机当前正被远程桌面控制时，禁止再去远控任何其他主机（SSH 仍可正常使用）；

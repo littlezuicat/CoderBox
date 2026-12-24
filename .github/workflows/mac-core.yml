@@ -1,0 +1,38 @@
+# 编 Mac 的远控核心（主控端内嵌画面用），两种芯片合成一个文件；产物放进 toolbox/py/majing/bin/ 随负载包发出去
+name: Mac 远控核心
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['mac-core']
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: 编译
+        working-directory: toolbox/rdesk_core
+        run: |
+          set -eu
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p out
+          lipo -create -output out/majing_rdesk_core target/{aarch64,x86_64}-apple-darwin/release/majing_rdesk_core
+          codesign --force --sign - --identifier cn.zuicat.coderbox.rdesk-core out/majing_rdesk_core
+          codesign -dv out/majing_rdesk_core; lipo -info out/majing_rdesk_core; otool -L out/majing_rdesk_core
+          ls -l out; shasum -a 256 out/majing_rdesk_core
+          ./out/majing_rdesk_core --help 2>&1 | head -5 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-core
+          path: toolbox/rdesk_core/out/majing_rdesk_core

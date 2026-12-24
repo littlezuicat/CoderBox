@@ -1486,7 +1486,7 @@ def _setup_remote_mac(c, alias, emit):
             rc, arch, err = _run(c, "/usr/bin/uname -m", timeout=8)
             if rc or arch.strip() not in ("arm64", "x86_64"):
                 return {"ok": False, "error": "无法识别远端 Mac 的架构。"}
-            release = updater.mac_release(arch=arch.strip(), require_digest=True)
+            release = updater.mac_release(arch=arch.strip())
             if not release:
                 return {"ok": False, "error": "当前架构的 macOS 安装包尚未发布。"}
             emit(30, "正在远端 Mac 下载并校验安装包…")

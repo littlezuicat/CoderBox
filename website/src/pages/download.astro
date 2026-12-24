@@ -11,11 +11,10 @@ const metadata = {
 };
 
 const REPO = 'https://github.com/littlezuicat/CoderBox';
-// 兜底版本：网页脚本没跑起来时用。真正的版本号由页面读我们服务器上的 macos.json（国内常常连不上 GitHub 的接口，
-// 以前只问 GitHub，连不上就一直给两周前的 2.0.207）。
+// 兜底版本：网页脚本没跑起来时用。Mac 安装包放在我们自己的服务器上，版本号读同一处的 macos.json，不走 GitHub（国内常常下不动）。
 const FALLBACK_VER = '2.1.21';
-const FALLBACK_ARM_URL = `${REPO}/releases/download/v${FALLBACK_VER}/CoderBox-${FALLBACK_VER}-macos-arm64.dmg`;
-const FALLBACK_X64_URL = `${REPO}/releases/download/v${FALLBACK_VER}/CoderBox-${FALLBACK_VER}-macos-x86_64.dmg`;
+const FALLBACK_ARM_URL = `/toolbox/CoderBox-${FALLBACK_VER}-macos-arm64.dmg`;
+const FALLBACK_X64_URL = `/toolbox/CoderBox-${FALLBACK_VER}-macos-x86_64.dmg`;
 const FALLBACK_LINUX_DEB_URL = `${REPO}/releases/download/v${FALLBACK_VER}/CoderBox-${FALLBACK_VER}-linux-x86_64.deb`;
 const FALLBACK_LINUX_APPIMAGE_URL = `${REPO}/releases/download/v${FALLBACK_VER}/CoderBox-${FALLBACK_VER}-linux-x86_64.AppImage`;
 ---
@@ -288,34 +287,37 @@ const FALLBACK_LINUX_APPIMAGE_URL = `${REPO}/releases/download/v${FALLBACK_VER}/
       $('dl-notes').textContent = '暂时读取不到更新说明。';
     });
 
-  // macOS 与 Linux 安装包放在 GitHub Releases，三种包同一次发布、同一个版本号。
-  // 先按服务器上的 macos.json 给链接，再问 GitHub 有没有更新的；GitHub 连不上也不会给到旧版。
-  let shown = '';
+  // macOS 只从官网下：安装包和清单都在 /toolbox/。Linux 的包和 Mac 同一次发布，先按同一个版本号给，再问 GitHub 有没有更新的
+  const VER = /^\d+\.\d+\.\d+$/;
+  let linuxVer = '';
   const newer = (a, b) => {
     const [x, y] = [a, b].map((v) => (v || '0').split('.').map(Number));
     for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
     return false;
   };
-  function useVersion(ver) {
-    if (!/^\d+\.\d+\.\d+$/.test(ver) || !newer(ver, shown)) return;
-    shown = ver;
-    const file = (tail) => `${REPO}/releases/download/v${ver}/CoderBox-${ver}-${tail}`;
-    macUrls.arm64 = file('macos-arm64.dmg');
-    macUrls.x86_64 = file('macos-x86_64.dmg');
-    applyMacSelection();
-    if ($('dl-linux')) $('dl-linux').href = file('linux-x86_64.deb');
-    if ($('dl-linux-alt')) $('dl-linux-alt').href = file('linux-x86_64.AppImage');
+  function useLinux(ver) {
+    if (!VER.test(ver) || !newer(ver, linuxVer)) return;
+    linuxVer = ver;
+    const base = `${REPO}/releases/download/v${ver}/CoderBox-${ver}-linux-x86_64`;
+    if ($('dl-linux')) $('dl-linux').href = base + '.deb';
+    if ($('dl-linux-alt')) $('dl-linux-alt').href = base + '.AppImage';
   }
   fetch('/toolbox/macos.json', { cache: 'no-store' })
     .then((r) => r.json())
-    .then((m) => useVersion(m.version))
+    .then(({ version }) => {
+      if (!VER.test(version)) return;
+      macUrls.arm64 = `/toolbox/CoderBox-${version}-macos-arm64.dmg`;
+      macUrls.x86_64 = `/toolbox/CoderBox-${version}-macos-x86_64.dmg`;
+      applyMacSelection();
+      useLinux(version);
+    })
     .catch(() => {});
   fetch('https://api.github.com/repos/littlezuicat/CoderBox/releases/latest')
     .then((r) => r.json())
     .then((rel) => {
       const ver = (rel.tag_name || '').replace(/^v/, '');
-      const has = (tail) => (rel.assets || []).some((a) => a.name === `CoderBox-${ver}-${tail}`);
-      if (['macos-arm64.dmg', 'macos-x86_64.dmg', 'linux-x86_64.deb', 'linux-x86_64.AppImage'].every(has)) useVersion(ver);
+      const has = (tail) => (rel.assets || []).some((a) => a.name === `CoderBox-${ver}-linux-x86_64.${tail}`);
+      if (has('deb') && has('AppImage')) useLinux(ver);
     })
     .catch(() => {});
 </script>

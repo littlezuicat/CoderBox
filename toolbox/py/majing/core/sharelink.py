@@ -21,13 +21,12 @@ import re
 import secrets
 
 import paramiko
-from paramiko.kex_group14 import KexGroup14SHA256
 
 log = logging.getLogger("majing.share")
 
 V = 1
 USER = "majing-join"                      # 加入时用的用户名；普通 ssh 客户端用的是设备 ID，不会走到这里看到一堆 JSON（paramiko 服务端读不到 submethods，只能靠用户名分）
-P = KexGroup14SHA256.P                    # RFC 3526 的 2048 位安全素数
+P = paramiko.transport.KexGroup14SHA256.P      # RFC 3526 的 2048 位安全素数
 _LBL = b"majing-share-v1"
 
 

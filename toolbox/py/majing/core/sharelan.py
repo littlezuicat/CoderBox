@@ -275,8 +275,10 @@ class LanShareServer:
                 cl, addr = tcp.accept()
             except socket.timeout:
                 continue
-            except OSError:
-                break
+            except OSError:                                  # 对方刚连上就断了也会报到这里，不能当成端口坏了
+                if self._stop.wait(0.05):
+                    break
+                continue
             _tune_tcp(cl)
             try:
                 self._on_socket(cl, addr[0])
@@ -293,8 +295,10 @@ class LanShareServer:
                 data, addr = udp.recvfrom(512)
             except socket.timeout:
                 continue
-            except OSError:
-                break
+            except OSError:                                  # Windows：上一个问的人没等回话就走了，下一次收会报 10054；一停就再也找不到这台了
+                if self._stop.wait(0.05):
+                    break
+                continue
             if not data.startswith(MAGIC_REQ) or len(data) > 256:
                 continue
             try:

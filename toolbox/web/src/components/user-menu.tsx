@@ -10,8 +10,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, emitLocal } from '../bridge'
 import { useEvent } from '../hooks'
 import { RemoteControlIcon } from '../pages/ssh/shared'
+import { SignOutDialog } from './account-hosts'
 import { Bubble } from './bubble'
-import { AskDialog } from './common'
 
 function Row({ icon, text, side, sideColor = 'text.secondary', onClick }: { icon: ReactNode; text: string; side?: ReactNode; sideColor?: string; onClick: () => void }) {
   return (
@@ -49,7 +49,6 @@ export function UserMenu({ macGlass = false, compact, sharing, people, onShare }
     api.update_check().catch(() => { asked.current = false; tell('检查失败', 3500) })
   }
   const go = (f: () => void) => () => { setAt(null); f() }
-  const signOut = () => { setAskOut(false); void api.account_unbind() }
   const inn = !!acct?.bound
   const name = !acct ? '' : acct.name || acct.username || '码境用户'
   const face = (size: number) => (
@@ -88,7 +87,7 @@ export function UserMenu({ macGlass = false, compact, sharing, people, onShare }
           {inn && <Row icon={<LogoutRounded />} text="退出登录" onClick={go(() => setAskOut(true))} />}
         </Box>
       </Bubble>
-      <AskDialog open={askOut} onClose={() => setAskOut(false)} title="退出登录？" text="这台电脑不再同步主机和密码，已有的主机会留着。" ok="退出登录" okColor="error" onOk={signOut} />
+      <SignOutDialog open={askOut} onClose={() => setAskOut(false)} />
     </>
   )
 }

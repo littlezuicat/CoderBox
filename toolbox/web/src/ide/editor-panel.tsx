@@ -46,6 +46,7 @@ type F = {
   rev?: string                // 打开（或上次保存）时的版本号，保存时拿去和服务器上的核对
   error?: string
   why?: string                // 打不开的原因：big 太大、bin 不是文本、view 预览不了（都还能下载）；空 = 没读到
+  gone?: boolean              // 服务器上已经没有这个文件了
   loadId?: number
   timer?: number
   applying?: boolean          // 正在把服务器上的新内容套进编辑器（这时的“修改”不是用户改的，不要触发自动保存）
@@ -123,8 +124,8 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
     const text = f.model.getValue()
     try { r = await api.ssh_write_file(alias, path, text, f.enc, force ? '' : f.rev || '') } catch (e) { r = { ok: false, error: String(e) } }
     f.saving = false
-    if (!r.ok) { f.saveErr = r.error || '保存失败'; f.saveAsk = r.conflict ? 'conflict' : r.unencodable ? 'unencodable' : undefined; bump(); say(f.saveErr!); return false }
-    f.saved = ver; f.saveErr = ''; f.rev = r.rev; f.mtime = r.mtime; syncTabs(); bump(); say(`已保存 ${base(path)}`)
+    if (!r.ok) { f.saveErr = r.error || '保存失败'; f.saveAsk = r.conflict ? 'conflict' : r.unencodable ? 'unencodable' : undefined; if (r.why === 'gone') f.gone = true; bump(); say(f.saveErr!); return false }
+    f.saved = ver; f.saveErr = ''; f.gone = false; f.rev = r.rev; f.mtime = r.mtime; syncTabs(); bump(); say(`已保存 ${base(path)}`)
     if (isCacheable(base(path))) putCached(alias, path, { text, enc: f.enc, size: text.length, mtime: r.mtime ?? 0, rev: r.rev })
     if (files.current.get(path) === f && f.model.getAlternativeVersionId() !== f.saved) { f.timer = window.setTimeout(() => saveFile(path), 600) }      // 保存的过程中又改了
     return true
@@ -146,6 +147,7 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
     const f = files.current.get(path), rev = f?.rev
     const r: any = await readRemote(alias, path).catch(() => null)          // 没读到就继续用手上的
     const same = () => files.current.get(path) === f && f?.model && f.rev === rev && !f.saving && f.model.getAlternativeVersionId() === f.saved
+    if (f && files.current.get(path) === f && (r?.ok || r?.why === 'gone') && !!f.gone !== !r.ok) { f.gone = !r.ok; bump() }
     if (!r?.ok || typeof r.text !== 'string' || !f || !same()) return
     f.rev = r.rev; f.mtime = r.mtime
     if (r.text === f.model.getValue()) return
@@ -158,9 +160,14 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
   // 盯着开着的文件：服务器上变了（训练脚本改写、别处编辑）就跟着更新；自己存的那次不算
   useEvent('fs:chg', (d: any) => {
     if (d?.alias !== alias) return
-    for (const [path, mtime] of (d.files || []) as [string, number, number][]) {
+    for (const [path, mtime, size] of (d.files || []) as [string, number, number][]) {
       const f = files.current.get(path)
       if (!f || f.saving) continue
+      if (size === -1) { if (!f.gone) { f.gone = true; bump() } continue }
+      if (f.gone) {                                        // 又有了
+        f.gone = false; bump()
+        if (f.kind === 'error') { if (curRef.current === path) openFile(path, true); else f.kind = 'lazy'; continue }
+      }
       if (f.model) { if (f.mtime !== mtime && f.model.getAlternativeVersionId() === f.saved) void recheck(path) }
       else if (f.kind === 'image') void loadPreview(alias, path, 'image').then((r) => {
         if (files.current.get(path) !== f || !('pv' in r)) { if ('pv' in r) freePreview(r.pv); return }
@@ -168,7 +175,8 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
       }).catch(() => {})
     }
   })
-  const eyes = visible && connected ? tabs.map((t) => t.path).filter((p) => { const f = files.current.get(p); return !!f?.model || f?.kind === 'image' }).join('\n') : ''
+  const live = (p: string) => { const f = files.current.get(p); return !!f?.model || f?.kind === 'image' }
+  const eyes = visible && connected ? [...tabs.filter((t) => live(t.path)), ...tabs.filter((t) => !live(t.path))].map((t) => t.path).join('\n') : ''      // 开着内容的排前面（盯的个数有上限）；没点开过的也盯，删掉了要划掉
   useEffect(() => {
     if (!eyes) return
     const go = () => { if (!document.hidden) void api.ssh_watch(alias, null, eyes.split('\n')).catch(() => {}) }
@@ -258,7 +266,7 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
     const existing = files.current.get(path)
     if (existing && !retry && existing.kind !== 'error' && existing.kind !== 'lazy') { show(path); return }
     const lid = ++loadSeq.current
-    files.current.set(path, { kind: 'loading', enc: '', saved: 0, loadId: lid })
+    files.current.set(path, { kind: 'loading', enc: '', saved: 0, loadId: lid, gone: existing?.gone })
     setTabs((t) => (t.some((x) => x.path === path) ? t : [...t, { path, dirty: false }]))
     show(path); bump(); say(`正在打开 ${base(path)}…`)
     const pk = previewKind(path)
@@ -267,7 +275,7 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
         const curEntry = files.current.get(path)
         if (!curEntry || curEntry.loadId !== lid) { if ('pv' in r) freePreview(r.pv); return }
         if ('error' in r) {
-          files.current.set(path, { kind: 'error', error: r.error || '打不开这个文件', why: r.why, enc: '', saved: 0, loadId: lid })
+          files.current.set(path, { kind: 'error', error: r.error || '打不开这个文件', why: r.why, gone: r.why === 'gone', enc: '', saved: 0, loadId: lid })
           bump(); say(r.error || '打不开')
           return
         }
@@ -299,6 +307,7 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
     if (cached) {
       // 小文件有缓存：先用缓存秒开，再悄悄读一遍服务器上的最新内容；内容变了而且用户还没改过，就换成新的（光标、滚动位置保留）
       build(cached.text, cached.enc, cached.rev, cached.mtime)
+      if (existing?.gone) { files.current.get(path)!.gone = true; bump() }
       if (isFresh(alias, path)) return
       void recheck(path)
       return
@@ -308,7 +317,7 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
       if (!curEntry || curEntry.loadId !== lid) return
       if (!r?.ok) {
         const msg = r?.error || '打不开这个文件'
-        files.current.set(path, { kind: 'error', error: msg, why: r?.why, enc: '', saved: 0, loadId: lid })
+        files.current.set(path, { kind: 'error', error: msg, why: r?.why, gone: r?.why === 'gone', enc: '', saved: 0, loadId: lid })
         bump(); say(msg)
         return
       }
@@ -372,7 +381,7 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <Box className="lg-tab-bar" sx={{ display: 'flex', flex: '0 0 36px', zoom, minWidth: 0, bgcolor: 'background.default', borderBottom: 1, borderColor: 'divider' }}>
-        <TabStrip tabs={tabs} cur={cur} dark={dark} onShow={show} onClose={(ps) => void closeAll(ps)} />
+        <TabStrip tabs={tabs.map((t) => ({ ...t, gone: files.current.get(t.path)?.gone }))} cur={cur} dark={dark} onShow={show} onClose={(ps) => void closeAll(ps)} />
         {py && (
           <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', px: 0.6, bgcolor: 'background.default' }}>
             <Tooltip title={running ? '' : '运行'}><span><IconButton size="small" aria-label="运行" disabled={running} onClick={() => void run(cur)} sx={{ width: 28, height: 28, color: 'success.main' }}>
@@ -404,9 +413,9 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
         {cur && f?.kind === 'error' && (
           <Box sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 1.1, px: 3, userSelect: 'none' }}>
             <FileIcon name={base(cur)} dark={dark} size={52} mr={0} />
-            <Typography sx={{ fontSize: 15, fontWeight: 700, color: 'text.primary', maxWidth: 460, wordBreak: 'break-all', textAlign: 'center' }}>{base(cur)}</Typography>
+            <Typography sx={{ fontSize: 15, fontWeight: 700, color: 'text.primary', maxWidth: 460, wordBreak: 'break-all', textAlign: 'center', textDecoration: f.gone ? 'line-through' : 'none' }}>{base(cur)}</Typography>
             <Typography sx={{ fontSize: 13.5, color: 'text.secondary', textAlign: 'center', maxWidth: 460, lineHeight: 1.6 }}>{f.error || '读取文件失败'}</Typography>
-            {f.why && <Box sx={{ mt: 0.6, display: 'flex', gap: 1, '& button': { borderRadius: 2 } }}>
+            {f.why && !f.gone && <Box sx={{ mt: 0.6, display: 'flex', gap: 1, '& button': { borderRadius: 2 } }}>
               {f.why === 'big' && <Button size="small" variant="outlined" startIcon={<ArticleOutlined />} onClick={() => emitLocal('ide:log', { alias, path: cur, name: base(cur) })}>看末尾</Button>}
               {ARC.test(cur) && <Button size="small" variant="outlined" startIcon={<UnarchiveOutlined />} onClick={() => emitLocal('ide:file', { alias, path: cur, act: 'extract' })}>解压</Button>}
               <Button size="small" variant="outlined" startIcon={<FileDownloadOutlined />} onClick={() => emitLocal('ide:file', { alias, path: cur, act: 'download' })}>下载</Button>
@@ -425,8 +434,8 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
               {f.saveAsk && (
                 <Box sx={{ display: 'flex', gap: 1, mt: 0.6, '& button': { fontWeight: 700, whiteSpace: 'nowrap' } }}>
                   {f.saveAsk === 'conflict' ? <>
-                    <Button size="small" color="inherit" variant="outlined" onClick={() => takeRemote(cur)}>用服务器上的</Button>
-                    <Button size="small" color="inherit" onClick={() => saveFile(cur, true)}>用我的覆盖</Button>
+                    {!f.gone && <Button size="small" color="inherit" variant="outlined" onClick={() => takeRemote(cur)}>用服务器上的</Button>}
+                    <Button size="small" color="inherit" variant={f.gone ? 'outlined' : 'text'} onClick={() => saveFile(cur, true)}>{f.gone ? '重新保存' : '用我的覆盖'}</Button>
                   </> : <Button size="small" color="inherit" variant="outlined" onClick={() => toUtf8(cur)}>改成 UTF-8 保存</Button>}
                 </Box>
               )}

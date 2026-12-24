@@ -225,6 +225,7 @@ export const mock: any = {
   installer_pick_dir: () => 'D:\\软件\\ClaudeToolbox',
   installer_run: async () => { ;(async () => { for (let k = 1; k <= 10; k++) { await sleep(250); emitLocal('inst:progress', { pct: k * 10, text: k < 9 ? '正在复制程序文件…' : '创建桌面快捷方式…' }) } emitLocal('inst:done', { ok: true, exe: 'C:\\x\\ClaudeToolbox.exe' }) })(); return true },
   uninstall_run: async () => { ;(async () => { for (let k = 1; k <= 5; k++) { await sleep(300); emitLocal('inst:progress', { pct: k * 20, text: '删除程序文件…' }) } emitLocal('inst:done', { ok: true }) })(); return true },
+  fw_need: () => new URLSearchParams(location.search).has('fw'), fw_confirm: async (yes: boolean) => { await sleep(1200); return yes ? 'ok' : 'refused' },
   installer_launch: () => true, installer_exit: () => true,
   settings_set: (k: string, v: any) => { S.settings[k] = v; return true },
   pick_files: () => [],

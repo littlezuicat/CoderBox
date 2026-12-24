@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""安装 / 卸载。下载下来的就是安装包：直接运行会出现安装面板，把程序装到用户自己的目录（默认 %LOCALAPPDATA%\\Programs\\ClaudeToolbox，
-不需要管理员权限），建桌面和开始菜单快捷方式，在“设置 → 应用”里登记卸载项。装好之后从安装目录运行的就是正式的程序。
+"""安装 / 卸载。下载下来的就是安装包：直接运行会出现安装面板，把程序装到用户自己的目录（默认 %LOCALAPPDATA%\\Programs\\ClaudeToolbox；
+要管理员确认一次，用来放行防火墙，见 firewall.py），建桌面和开始菜单快捷方式，在“设置 → 应用”里登记卸载项。装好之后从安装目录运行的就是正式的程序。
 
 怎么区分“安装包”和“装好的程序”：安装目录里有一个 install.json（安装时写入）。exe 旁边有它 = 已安装的程序；没有 = 安装包。
 用户的数据（设置、主机列表、加密的密码）在 %APPDATA%\\MajingToolbox，不在安装目录里：覆盖安装、更新、卸载（默认）都不动它。
@@ -298,6 +298,11 @@ def install(opts, emit):
         return {"ok": False, "error": str(e)}
     src = os.path.abspath(sys.executable)
     target = os.path.join(d, EXE_NAME)
+    if sys.platform == "win32":
+        from majing import firewall
+        emit(1, "等待管理员确认…")
+        if firewall.ask(target) in ("refused", "timeout"):
+            return {"ok": False, "error": "没有管理员确认，没有安装。"}
     try:
         emit(3, "准备安装目录…")
         os.makedirs(d, exist_ok=True)

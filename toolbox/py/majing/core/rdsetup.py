@@ -84,6 +84,13 @@ function Download-Checked([string]$url, [string]$dest, [string]$expectSha, [int6
   Move-Item -Force $part $dest
 }
 
+# 不用 Get-FileHash：对方 SSH 默认命令行是 PowerShell 7 时，这里会继承它的模块路径，找不到这个命令
+function Get-Sha([string]$p) {
+  $f = [System.IO.File]::OpenRead($p)
+  $h = [System.Security.Cryptography.SHA256]::Create()
+  try { return ([System.BitConverter]::ToString($h.ComputeHash($f)) -replace '-', '').ToLowerInvariant() } finally { $f.Dispose(); $h.Dispose() }
+}
+
 try {
   if (-not (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) { throw '那台电脑还没登录 Windows 桌面，登录后再试。' }
   Emit-Prog 4 '正在检查对方电脑…'
@@ -97,7 +104,7 @@ try {
   $installed = Test-Path $exePath
   $needExe = $true
   if ($installed -and $ExeSha) {
-    $curSha = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $curSha = Get-Sha $exePath
     if ($curSha -eq $ExeSha.ToLowerInvariant()) { $needExe = $false }
   }
 
@@ -110,7 +117,7 @@ try {
     $dlExe = Join-Path $updDir ("MajingToolbox-{0}.exe" -f $ExeVer)
     $useCache = $false
     if (Test-Path $dlExe) {
-      $cSha = (Get-FileHash $dlExe -Algorithm SHA256).Hash.ToLowerInvariant()
+      $cSha = Get-Sha $dlExe
       if ($cSha -eq $ExeSha.ToLowerInvariant()) { $useCache = $true }
     }
     if (-not $useCache) {

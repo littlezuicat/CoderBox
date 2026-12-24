@@ -18,6 +18,7 @@ import time
 
 import paramiko
 
+import majing
 from majing.core import linkwatch
 
 log = logging.getLogger("majing.devdisco")
@@ -186,6 +187,8 @@ def dial_back(client, via, host, port, mark=True, idle=0):
     mark=False：没成也不记下来（远程桌面借道用：多半是对方端口没开，不能连累 SSH 那边也不再借道）。
     idle：本机这么多秒没发过东西就断开（远程桌面一直有心跳；SSH 可以整天没动静，不能设）。"""
     from majing.core import devdisco
+    if majing.IN_CLI:                                        # 等人连回来要开对外端口，Windows 会弹防火墙提示；命令行直接用普通跳板
+        return None
     ips = devdisco._my_lan_ips()
     k = (via, tuple(ips))
     if not ips or time.time() < _NO_BACK.get(k, 0):

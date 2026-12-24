@@ -1,6 +1,5 @@
 // 头像菜单「让别人连这台电脑」的对话框：让别人连这台电脑。先是一个小确认窗，点「开始共享」后变形展开成面板，这时才有密码，开到点「结束共享」为止。每个人连上后各用一小时（倒计时在对方那边看），密码用掉一次就换；加成「成员」的人不限时，随时能连。去连别人在「添加主机」里（connect-device.tsx）
 import CheckRounded from '@mui/icons-material/CheckRounded'
-import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
 import StopCircleRounded from '@mui/icons-material/StopCircleRounded'
@@ -12,6 +11,7 @@ import { AskDialog, DialogClose, rounded } from '../../components/common'
 import { useMorph } from '../../components/morph'
 import { Reveal } from '../../components/reveal'
 import { notify } from '../../components/notice'
+import { MacAccess } from './mac-access'
 import { groupSessions } from '../../components/share-people'
 
 // 能连这台电脑的人：长期成员在前（没在共享时也列着），后面是这次临时连上的
@@ -119,7 +119,6 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
   const [showHostPw, setShowHostPw] = useState(true)
   const [copiedKey, setCopiedKey] = useState<'' | 'id' | 'pw'>('')
   const copyTimerRef = useRef<number | null>(null)
-  const [macPerms, setMacPerms] = useState<{ supported: boolean; screen: boolean; accessibility: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const sharing = !!st?.sharing
   const toggle = async () => {
@@ -139,9 +138,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
   }
 
   useEffect(() => {
-    if (open) {
-      api.rdesk_mac_perms?.().then((p: any) => { if (p && typeof p.supported === 'boolean') setMacPerms(p) }).catch(() => {})
-    } else {
+    if (!open) {
       setCopiedKey(''); setShowHostPw(true)
     }
   }, [open])
@@ -156,6 +153,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
       <Typography data-morph-in variant="body2" sx={{ mt: 0.5, lineHeight: 1.75, opacity: 0.8 }}>
         对方能看到你的屏幕、操作鼠标键盘，也能打开和修改你的文件。只让信得过的人连。
       </Typography>
+      <MacAccess on={open} />
       <ShareUsers st={st} sharing={false} />
       <Button data-morph-in fullWidth variant="contained" disabled={busy || !st.on} onClick={toggle} sx={{ ...rounded, mt: 2.2, py: 0.8, fontWeight: 700 }}>开始共享</Button>
     </Box>
@@ -189,18 +187,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
       <Reveal show={!pub && !!st.tunnel_error}>
         <Typography variant="caption" color="warning.main" component="div" sx={{ mt: 1 }}>{st.tunnel_error}</Typography>
       </Reveal>
-      {macPerms?.supported && (!macPerms.screen || !macPerms.accessibility) && (
-        <Alert severity="warning" sx={{ borderRadius: 2, mt: 1.2, py: 0.4, '& .MuiAlert-message': { width: '100%' } }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.6 }}>
-            <Typography variant="caption" sx={{ flex: 1, minWidth: 160 }}>
-              macOS 远程桌面被控需授予{!macPerms.screen ? '「屏幕录制」' : ''}{!macPerms.screen && !macPerms.accessibility ? '和' : ''}{!macPerms.accessibility ? '「辅助功能」' : ''}权限
-            </Typography>
-            {!macPerms.screen && <Button size="small" color="inherit" sx={{ py: 0, fontWeight: 700 }} onClick={() => api.rdesk_open_mac_privacy('screen')}>屏幕录制</Button>}
-            {!macPerms.accessibility && <Button size="small" color="inherit" sx={{ py: 0, fontWeight: 700 }} onClick={() => api.rdesk_open_mac_privacy('accessibility')}>辅助功能</Button>}
-            <IconButton size="small" title="重新检测权限" onClick={() => api.rdesk_mac_perms().then((p: any) => p && setMacPerms(p))}><RefreshRounded sx={{ fontSize: 15 }} /></IconButton>
-          </Box>
-        </Alert>
-      )}
+      <MacAccess on={open} />
       <ShareUsers st={st} sharing />
       <Button data-morph-in fullWidth variant="contained" color="error" disabled={busy} onClick={toggle} startIcon={<StopCircleRounded />} sx={{ ...rounded, mt: 2.2, py: 1.1, fontWeight: 700, fontSize: 15 }}>结束共享</Button>
     </Box>

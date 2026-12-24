@@ -2130,6 +2130,92 @@ def _pid_alive_win(pid):
         return False
 
 
+_TRAY_LOCK = None
+
+
+def _hold_tray_lock():
+    """有人连进来时，原版被控服务会自己再起一个托盘（--tray），和工具箱的托盘重复。它靠一把锁保证只有一个，
+    先占住，它起来就直接退出，图标不会冒出来。用户自己装的 RustDesk 已经有托盘时锁本来就在，用不着占。"""
+    global _TRAY_LOCK
+    if sys.platform != "win32" or _TRAY_LOCK:
+        return
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = wintypes.HANDLE
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    ctypes.set_last_error(0)
+    h = k32.CreateMutexW(None, False, "Local\\RustDesk_tray")
+    if h and ctypes.get_last_error() == 183:                 # ERROR_ALREADY_EXISTS：别攥着，不然人家退出后再开会以为还有一个
+        k32.CloseHandle(h)
+    elif h:
+        _TRAY_LOCK = h
+
+
+def _drop_tray_lock():
+    global _TRAY_LOCK
+    h, _TRAY_LOCK = _TRAY_LOCK, None
+    if h:
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32")
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle(h)
+
+
+def _kill_our_trays():
+    """旧版本留下的托盘进程（只认隔离目录里的那份 rustdesk.exe）。"""
+    if sys.platform != "win32":
+        return
+    try:
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32")
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        want, ids, got = os.path.normcase(os.path.abspath(_unpacked_exe())), (wintypes.DWORD * 8192)(), wintypes.DWORD()
+        k32.K32EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(got))
+        for pid in ids[:got.value // 4]:
+            h = k32.OpenProcess(0x1001, False, pid) if pid else None      # QUERY_LIMITED_INFORMATION | TERMINATE
+            if not h:
+                continue
+            try:
+                buf, n = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+                if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) and os.path.normcase(buf.value) == want \
+                        and "--tray" in (_pid_cmdline_win(pid) or ""):
+                    k32.TerminateProcess(h, 0)
+            finally:
+                k32.CloseHandle(h)
+    except Exception:                                        # noqa: BLE001
+        log.debug("清理旧托盘失败", exc_info=True)
+
+
+def _app_icon(name):
+    for d in (os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), getattr(sys, "_MEIPASS", "")):
+        p = os.path.join(d, "res", name)
+        if d and os.path.isfile(p):
+            return p
+    return ""
+
+
+def _screen_size():
+    """本机主屏的真实像素，连进来的那头用它决定要不要缩放。"""
+    if sys.platform != "win32":
+        return None
+    try:
+        gdi, u = ctypes.WinDLL("gdi32"), ctypes.WinDLL("user32")
+        u.GetDC.restype = ctypes.c_void_p
+        u.GetDC.argtypes = u.ReleaseDC.argtypes = None
+        dc = ctypes.c_void_p(u.GetDC(None))
+        try:
+            return [gdi.GetDeviceCaps(dc, 118), gdi.GetDeviceCaps(dc, 117)]                    # DESKTOPHORZRES / DESKTOPVERTRES，不受缩放影响
+        finally:
+            u.ReleaseDC(None, dc)
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
 def _kill_our_cm_pids():
     if sys.platform != "win32":
         return
@@ -2380,6 +2466,8 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
                 pop_kw["creationflags"] = NOWIN | NEW_PGROUP
             else:
                 pop_kw["start_new_session"] = True
+            _hold_tray_lock()
+            _kill_our_trays()
             _HOST_PROC = subprocess.Popen([exe, "--server"], **pop_kw)
             # 等待直连监听端口就绪并完成 hbbs 注册
             deadline = time.time() + (9.5 if sys.platform == "darwin" else 6.0)
@@ -2431,6 +2519,7 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
             "rev_started": rev_started,
             "tun_active": probe["tun_active"],
             "tun_bypassed": probe["server_bypassed"],
+            "screen": _screen_size(),
         }
         if sys.platform == "darwin":
             res["mac_perms"] = mac_permissions()
@@ -2463,6 +2552,7 @@ def stop_host(keep_pw=False):
                 except Exception:
                     pass
         _kill_our_cm_pids()
+        _drop_tray_lock()
         # 清空隔离 RustDesk.toml 里的密码，防止关闭后还能直连
         if not keep_pw and os.path.isdir(_cfg_dir()):
             try:
@@ -2878,8 +2968,14 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     _prepare_peer_prefs(target, force_relay=bool(force_relay))
     if native:
         close_embedded_client(skey)
+        ico, png = _app_icon("app.ico"), _app_icon("app-256.png")
+        if png:
+            rdesk_viewer.put_logo(exe, png)
+        remote = (target_meta or {}).get("screen") or rdesk_viewer.known_size(home_dir(), skey)
+        view = rdesk_viewer.pick_view(remote, rdesk_viewer.room())
+        log.info("远控画面：对方 %s，显示方式 %s", remote, view)
         try:
-            rdesk_viewer.write_prefs(_cfg_dir(), target, label, mode == "lan")
+            rdesk_viewer.write_prefs(_cfg_dir(), target, label, mode == "lan", view)
         except OSError as e:
             log.warning("写原版远控窗口的设置失败：%s", e)
     _emit(95, "正在打开远程桌面窗口（%s）…" % mode_zh)
@@ -2901,7 +2997,9 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     subprocess.Popen(argv, **pop_kw)
     if native:
         with _LOCK:
-            _EMBED_PROCS[skey] = rdesk_viewer.ViewerSession(exe, target, label)
+            sess = _EMBED_PROCS[skey] = rdesk_viewer.ViewerSession(exe, target, label)
+        if ico:
+            rdesk_viewer.dress(sess, home_dir(), skey, target, ico)
         rec = dict(target_meta or {})
         rec.setdefault("alias", skey)
         rec.setdefault("rd_id", rd_id)

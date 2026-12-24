@@ -54,6 +54,61 @@ class PrefsTest(unittest.TestCase):
             self.assertIn("enable-confirm-closing-tabs = 'N'", f.read())
 
 
+class ViewTest(unittest.TestCase):
+    def test_pick(self):
+        room = (2560, 1486)
+        self.assertEqual(V.pick_view((1920, 1080), room), "original")
+        self.assertEqual(V.pick_view(("3840", "2160"), room), "adaptive")
+        self.assertEqual(V.pick_view((1920, 1080), (1920, 1012)), "adaptive")  # 一样大的屏，标签栏和任务栏一占就放不下
+        self.assertEqual(V.pick_view(None, room), "original")
+        self.assertEqual(V.pick_view((1920, 1080), None), "original")
+
+    def test_written(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for view in ("adaptive", "original"):
+            V.write_prefs(d, "127.0.10.2", "a", True, view)
+            with open(os.path.join(d, "peers", "127.0.10.2.toml"), encoding="utf-8") as f:
+                self.assertIn("view_style = '%s'" % view, f.read())
+
+    def test_learn_size(self):
+        info = 'x handle_peer_info :PeerInfo { username: "u", displays: [DisplayInfo { x: 0, y: -8, width: %d, height: %d, name: "D" }]\n'
+        t = ("Session 127.0.10.2 start, x\n" + info % (1920, 1080) + "Session 127.0.10.3 start, x\n" + info % (3840, 2160)
+             + "Session 127.0.10.4 start, x\n")
+        self.assertEqual(V.size_in_log(t, "127.0.10.2"), (1920, 1080))
+        self.assertEqual(V.size_in_log(t, "127.0.10.3"), (3840, 2160))
+        self.assertIsNone(V.size_in_log(t, "127.0.10.4"))                     # 还没连上，不能拿别台的
+        self.assertIsNone(V.size_in_log("Session 127.0.10.4 start, x\nSession 127.0.10.5 start, x\n" + info % (1, 1), "127.0.10.4"))
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.assertIsNone(V.known_size(d, "622"))
+        V._learn_size(d, "622", (1920, 1080))
+        V._learn_size(d, "worker", (3840, 2160))
+        self.assertEqual((V.known_size(d, "622"), V.known_size(d, "worker")), ((1920, 1080), (3840, 2160)))
+
+
+@unittest.skipUnless(os.name == "nt", "只有 Windows 有")
+class TrayLockTest(unittest.TestCase):
+    def test_hold(self):
+        import ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenMutexW.restype = ctypes.c_void_p
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+
+        def there():
+            h = k.OpenMutexW(0x100000, False, "Local\\RustDesk_tray")
+            if h:
+                k.CloseHandle(h)
+            return bool(h)
+        if there():
+            self.skipTest("本机已经有 RustDesk 托盘")
+        self.addCleanup(rdesk._drop_tray_lock)
+        rdesk._hold_tray_lock()
+        self.assertTrue(there())
+        rdesk._drop_tray_lock()
+        self.assertFalse(there())
+
+
 class WindowTest(unittest.TestCase):
     def setUp(self):
         self.wins = []

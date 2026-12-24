@@ -118,6 +118,7 @@ class Api:
         self._made = set()                # 这个会话里转换生成的输出文件（重新转换时只允许删这些）
         self._dragging = False            # 正在把输出文件拖出窗口
         self._drag_end = 0.0
+        self._desk_swap = set()           # 对方正在换桌面密码、等着自动重新打开的主机
         self._rdesk_wins = {}             # alias -> {win, session, hwnd, fs, fs_saved}：独立弹出的远程桌面窗口
         self._rdesk_win_lock = threading.Lock()
         self._share_in_lock = threading.Lock()            # 分享来的主机一份一份导入
@@ -2930,15 +2931,57 @@ class Api:
         if s is not None:
             def run():
                 code = s.wait()
+                if alias in self._desk_swap:                 # 对方在换密码，马上会自己重新打开
+                    return
                 if rdesk.viewer_session(alias) is None:      # 关了又马上重开的，别把新的标成断开
                     rdesk.close_embedded_client(alias)
                     self._thread(sshhosts.desk_bye, alias)
                     self._emit("rdesk:win-closed", {"alias": alias, "failed": bool(code), "by_peer": s.by_peer})
             threading.Thread(target=run, daemon=True).start()
+            if r.get("desk_swap"):
+                self._thread(sshhosts.desk_watch, alias, r["desk_swap"], lambda: s.poll() is None,
+                             lambda: self._desk_leave(alias, s), lambda: self._desk_back(alias, s, r.get("mode") == "relay"))
         return r
+
+    def _desk_leave(self, alias, s):
+        """别人用完了，对方要换桌面密码：旧窗口先收掉，不然它会拿旧密码一直重连。"""
+        if s.poll() is not None:
+            return False
+        if s.others() and not s.on_kick:                     # 和别的主机合在一个窗口、又不走桥：没法只关这一个标签
+            self._emit("rdesk:swap", {"alias": alias, "stuck": True})
+            return False
+        self._desk_swap.add(alias)
+        self._emit("rdesk:swap", {"alias": alias})
+        s.terminate()
+        return True
+
+    def _desk_back(self, alias, s, relay):
+        """对方换好了：凭自己的授权拿新密码重新打开。到点的那个人没有授权，走到这里也打不开。"""
+        r = {}
+        try:
+            s.wait(3)
+        except subprocess.TimeoutExpired:
+            s.code = 0                                       # 窗口还没出来就要收：当它关了，别让它回头把新窗口关掉
+        for i in range(3):
+            if alias not in self._desk_swap:                 # 等的时候用户关掉了
+                break
+            r = self.rdesk_open(alias, relay, True)
+            if r.get("ok"):
+                break
+            logging.getLogger("majing.rdesk").info("换密码后重新打开 %s 的桌面，第 %d 次没成：%s", alias, i + 1, r.get("error"))
+            time.sleep(1.5)
+        kept = alias in self._desk_swap
+        self._desk_swap.discard(alias)
+        if r.get("ok") and kept:
+            return
+        rdesk.close_embedded_client(alias)
+        self._thread(sshhosts.desk_bye, alias)
+        self._emit("rdesk:win-closed", {"alias": alias, "error": (r.get("error") or "没能重新打开远程桌面") if kept else ""})
 
     def rdesk_show(self, alias):
         """把这台主机的原版远控窗口拿到最前面。"""
+        if alias in self._desk_swap:
+            return {"ok": True}
         s = rdesk.viewer_session(alias)
         return {"ok": bool(s and s.show())}
 
@@ -3357,6 +3400,7 @@ class Api:
     def rdesk_close(self, alias, stop_remote=False, disconnect_temp=False):
         """关闭指定主机的远程桌面通道与独立窗口（保留主机在主机列表，不删除配置与密钥）。"""
         try:
+            self._desk_swap.discard(alias)
             self.rdesk_close_window(alias)
             return {"ok": True}
         except Exception as e:                               # noqa: BLE001

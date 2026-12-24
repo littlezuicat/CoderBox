@@ -19,7 +19,7 @@ os.makedirs(os.environ["CLAUDE_SSH_DIR"])
 
 import sftpstub  # noqa: E402,F401  （把 py 目录放进 sys.path）
 import paramiko  # noqa: E402
-from majing.core import devdisco, rdesk, sharetunnel, sshserver  # noqa: E402
+from majing.core import devdisco, rdesk, sharetunnel, sshserver, sshshare  # noqa: E402
 from majing.settings import settings  # noqa: E402
 
 GUEST, ME = "u-guest", "u-me"
@@ -440,6 +440,69 @@ class Members(Dial):
         r, _, c = ask(GUEST)
         self.assertEqual((r, c.tb_no_limit), ({}, True))        # 成员不限时，之后也不再问
         self.assertEqual(ask(ME)[0], {})
+
+    def watch(self, t, gen=None):
+        """像主控那样等着“要换密码了”。返回 (通道, 收到的行, 换密码那一刻回话)。"""
+        c = mock.Mock()
+        c.get_transport = lambda: t
+        got, end = [], threading.Event()
+        with mock.patch.object(sshshare, "_live_conn", lambda a: c):
+            th = threading.Thread(target=sshshare.desk_watch, args=("lab", self.srv._desk_gen if gen is None else gen, lambda: not end.is_set(),
+                                                                    lambda: got.append(("swap", self.stop_desk.call_count)) or True, lambda: got.append(("ready", self.stop_desk.call_count))))
+            th.start()
+            time.sleep(0.5)
+        self.addCleanup(end.set)
+        return got, th
+
+    def prep(self, t):
+        with mock.patch.object(rdesk, "prepare_host", lambda **k: {"ok": True}):
+            return json.loads(self.run_cmd(t, "__MAJING_RDESK_PREP__ {}"))
+
+    def test_others_are_told_before_and_after_the_desktop_restarts(self):
+        self.srv.open_share()
+        t = self.enter()
+        t2, mine = self.enter("u-two"), self.dial(uid=ME)
+        for x in (t, t2, mine):
+            self.assertEqual(self.prep(x)["desk_swap"], self.srv._desk_gen)
+        (g1, _a), (g2, b), (g3, c) = self.watch(t), self.watch(t2), self.watch(mine)
+        self.hour_is_up()
+        self.assertTrue(self.until(lambda: not b.is_alive() and not c.is_alive()))
+        self.assertEqual((g2, g3), ([("swap", 0), ("ready", 1)],) * 2)      # 先通知，再停，停完才叫回来
+        self.assertEqual(g1, [])                               # 到点的那个人收不到
+        self.assertTrue(t2.is_active() and mine.is_active())
+        self.assertFalse(t.is_active())
+        self.refused()                                         # 也连不回来，拿不到新密码
+        self.assertTrue(self.until(lambda: not self.srv._desk_watch))
+
+    def test_old_password_holders_do_not_restart_it_twice(self):
+        t, _pw = self.join()
+        t2 = self.enter("u-two")
+        self.prep(t), self.prep(t2)
+        self.srv.revoke(GUEST)
+        self.srv.revoke("u-two")
+        self.assertEqual(self.stop_desk.call_count, 1)
+        t3 = self.enter("u-three")
+        self.prep(t3)                                          # 换过之后又拿了新密码的，走时照样要停
+        self.srv.revoke("u-three")
+        self.assertEqual(self.stop_desk.call_count, 2)
+
+    def test_missed_the_notice_while_offline(self):
+        t, _pw = self.join()
+        gen = self.prep(t)["desk_swap"]
+        self.srv._swap_desk("u-x")
+        got, th = self.watch(t, gen)
+        self.assertTrue(self.until(lambda: not th.is_alive()))
+        self.assertEqual([x[0] for x in got], ["swap", "ready"])
+
+    def test_silent_watcher_does_not_hold_it_up(self):
+        t, _pw = self.join()
+        ch = t.open_session(timeout=10)
+        ch.exec_command("__MAJING_DESK_WATCH__ %d" % self.srv._desk_gen)
+        self.assertTrue(self.until(lambda: self.srv._desk_watch))
+        t0 = time.time()
+        self.srv._swap_desk("u-x")
+        self.assertLess(time.time() - t0, 2)
+        self.stop_desk.assert_called()
 
     def test_who_is_on_the_desktop(self):
         def prep(t):

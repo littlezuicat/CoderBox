@@ -40,8 +40,12 @@ export function useDesktop(hostsRef: { current: Host[] }, sel: string) {
     if (!al) return
     setDeskPopWins((m) => { if (!m[al]) return m; const n = { ...m }; delete n[al]; return n })
     setDeskReconn((m) => { if (!m[al]) return m; const n = { ...m }; delete n[al]; return n })
-    if (e.failed) notify('没能打开远控窗口')
+    if (e.error) notify(e.error)
+    else if (e.failed) notify('没能打开远控窗口')
     else if (e.by_peer) notify('对方断开了远控', 'warning')
+  })
+  useEvent('rdesk:swap', (e: any) => {
+    notify(e?.stuck ? '对方的桌面重启了，请关掉这个标签再重新打开' : '对方的桌面重启了，正在重新连接', 'warning')
   })
   useEvent('rdesk:setup', (e: any) => {
     if (e && typeof e.pct === 'number') setRdSetupProg({ pct: e.pct, text: e.text || '' })

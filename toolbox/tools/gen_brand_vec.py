@@ -144,6 +144,15 @@ def main():
         rs.append('    ]),')
     rs.append('];')
     open(os.path.join(ROOT, "rdesk_core", "src", "brand_vec.rs"), "w", encoding="utf-8", newline="\n").write("\n".join(rs) + "\n")
+    py = ['# -*- coding: utf-8 -*-', '"""%s"""' % hdr, 'W, H = %.1f, %.1f' % (W, H),
+          'COLORS = (%s)' % ", ".join("(%d, %d, %d)" % tuple(int(c[k:k + 2], 16) for k in (1, 3, 5)) for c in pal),
+          '# (颜色序号, 轮廓列表；每个轮廓是 x,y 交替的坐标)', 'SHAPES = (']
+    for ci, cs in out:
+        py.append('    (%d, (' % ci)
+        py += ['        (' + ", ".join("%s, %s" % (repr(float(p[0])), repr(float(p[1]))) for p in c) + '),' for c in cs]
+        py.append('    )),')
+    py.append(')')
+    open(os.path.join(ROOT, "py", "majing", "core", "brand_vec.py"), "w", encoding="utf-8", newline="\n").write("\n".join(py) + "\n")
     print("W=%.1f H=%.1f 形状 %d 个，点 %d 个，颜色 %s" % (W, H, len(out), npts, pal))
 
 

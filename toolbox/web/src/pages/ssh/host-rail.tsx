@@ -1,5 +1,6 @@
 // 主机列表收起后的窄边：每台一个系统图标，下面两条小条是负载和显存，悬停看名字
 import AddRounded from '@mui/icons-material/AddRounded'
+import ComputerRounded from '@mui/icons-material/ComputerRounded'
 import DnsOutlined from '@mui/icons-material/DnsOutlined'
 import { alpha, Box, ButtonBase, IconButton, Tooltip } from '@mui/material'
 import { memo, useLayoutEffect, useRef, useState, type RefObject } from 'react'
@@ -7,7 +8,7 @@ import { createPortal } from 'react-dom'
 
 import { barColor, gpuLoad, modelSummary, type Sample } from '../../components/gpu-board'
 import PanelToggleButton from '../../ide/panel-toggle'
-import { OsIcon, type Host } from './shared'
+import { MateBadge, OsIcon, type Host } from './shared'
 import { leftText } from './share-left'
 import type { Desktop } from './use-desktop'
 import type { HostManage } from './host-manage'
@@ -53,7 +54,7 @@ const bar = (v: number) => (
 const RailItem = memo(function RailItem({ macGlass, h, c, sample, on, act }: { macGlass?: boolean; h: Host; c?: Chk; sample?: Sample; on: boolean; act: RefObject<Act> }) {
   const load = c?.st === 'bad' ? null : gpuLoad(sample), g = sample?.gpus
   return (
-    <Tooltip placement="right" disableInteractive title={<Box sx={{ lineHeight: 1.6 }}><b>{h.remark || h.alias}</b>{c?.st === 'bad' ? <div>没连上</div> : load && <><div>{modelSummary(g!)}</div><div>负载 {load.util}% · 显存 {load.mem}%</div></>}{c?.st === 'ok' && !!c.until && c.until > Date.now() / 1000 && <div>{leftText(c.until)}</div>}</Box>}>
+    <Tooltip placement="right" disableInteractive title={<Box sx={{ lineHeight: 1.6 }}><b>{h.remark || h.alias}</b>{h.same_account && <div>同账号设备</div>}{c?.st === 'bad' ? <div>没连上</div> : load && <><div>{modelSummary(g!)}</div><div>负载 {load.util}% · 显存 {load.mem}%</div></>}{c?.st === 'ok' && !!c.until && c.until > Date.now() / 1000 && <div>{leftText(c.until)}</div>}</Box>}>
       <ButtonBase aria-label={h.remark || h.alias} aria-current={on || undefined} onClick={() => act.current.onChoose(h.alias)} onDoubleClick={() => act.current.onOpen(h.alias)}
         onContextMenu={(e) => { e.preventDefault(); act.current.onMenu(h, e.clientX, e.clientY) }}
         sx={(th) => ({ display: 'flex', flexDirection: 'column', gap: '4px', width: 44, minHeight: 44, py: '7px', mx: 'auto', mb: macGlass ? 0.4 : 0.6, borderRadius: macGlass ? '9px' : 2, color: on ? 'primary.main' : 'text.secondary',
@@ -61,7 +62,8 @@ const RailItem = memo(function RailItem({ macGlass, h, c, sample, on, act }: { m
           bgcolor: !macGlass && on ? alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.2 : 0.14) : 'transparent',
           '&:hover': { bgcolor: on ? (macGlass ? 'var(--lg-item-active-hover-bg)' : alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.26 : 0.2)) : macGlass ? 'var(--lg-item-hover-bg)' : 'action.hover' } })}>
         <Box sx={{ position: 'relative', mb: load ? '1px' : 0, opacity: c?.st === 'bad' ? 0.5 : 1 }}>
-          {h.os ? <OsIcon os={h.os} size={macGlass ? 24 : 20} /> : <DnsOutlined sx={{ fontSize: macGlass ? 24 : 20, display: 'block' }} />}
+          {h.os ? <OsIcon os={h.os} size={macGlass ? 24 : 20} /> : h.same_account ? <ComputerRounded sx={{ fontSize: macGlass ? 24 : 20, display: 'block' }} /> : <DnsOutlined sx={{ fontSize: macGlass ? 24 : 20, display: 'block' }} />}
+          {h.same_account && <MateBadge bg="background.default" />}
           <Box sx={{ position: 'absolute', ...(macGlass ? { right: -3, bottom: -2, width: 8.5, height: 8.5 } : { right: -4, bottom: -3, width: 8, height: 8 }), borderRadius: '50%', border: '1.5px solid', borderColor: 'background.default', boxSizing: 'content-box', bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled' }} />
         </Box>
         {load && <>{bar(load.util)}{bar(load.mem)}</>}

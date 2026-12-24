@@ -52,6 +52,11 @@ class Converge(unittest.TestCase):
     """假云端 + 两台设备轮流同步，数上传次数。"""
 
     def setUp(self):
+        d = tempfile.mkdtemp()                                             # 同步时会写归属记录，别写到用户真实的目录里
+        self.addCleanup(shutil.rmtree, d, True)
+        p = mock.patch.dict(os.environ, {"APPDATA": d, "CLAUDE_SSH_DIR": d})
+        p.start()
+        self.addCleanup(p.stop)
         self.cloud = {"rev": 0, "blob": None}
         self.puts = 0
         self.local = {"A": snap(host("fz", 9, use_common_key=True)), "B": snap(host("fz", 9))}
@@ -142,6 +147,7 @@ class Merge(unittest.TestCase):
             with open(p, "w") as f:
                 f.write(t)
         hs.sshhosts.save_host({"alias": "a", "host": "10.0.0.1", "port": 22, "user": "root", "identity": kp, "password": "old"})
+        hs._save_state({"user": "u"})
         hs._save_meta({"updated": {"a": 5}, "deleted": {}})
         self.assertTrue(hs._merge_remote(snap(host("a", 9, password="new"), key=("PRIV", "ssh-ed25519 AAA", 2 ** 31))))
         self.assertTrue(self.hosts()["a"]["common_key"])

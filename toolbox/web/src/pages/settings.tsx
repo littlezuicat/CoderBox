@@ -15,6 +15,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 
 import { api, emitLocal } from '../bridge'
 import { AccountDialog } from '../components/account-dialog'
+import { SignOutDialog } from '../components/account-hosts'
 import { BasePage } from '../components/base-page'
 import { Switch } from '../components/base-switch'
 import { AskDialog, rounded, Segment } from '../components/common'
@@ -37,7 +38,6 @@ function Account() {
   useEvent('account:event', (r: any) => { if (r?.state === 'ok') setSt(r.status) })
   const inn = !!st?.bound, name = st?.offline ? '账号暂离线' : st?.name || ''
   const keep = () => { const v = (edit || '').trim(); setEdit(null); if (v && v !== st.name) void api.account_nickname(v) }
-  const signOut = () => { setAskOut(false); void api.account_unbind() }
   const sub = st?.expired ? '登录已过期' : inn && st.username && st.username !== st.name ? `@${st.username}` : ''
   return (
     <Box sx={{ ...card, display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', px: 2, pt: 3.2, pb: 2, minWidth: 0 }}>
@@ -64,7 +64,7 @@ function Account() {
         {st && !inn && <Button variant="contained" disableElevation sx={{ ...rounded, py: 0.8 }} onClick={() => emitLocal('ui:open', 'login')}>登录 / 注册</Button>}
       </Box>
       <AccountDialog open={mine} onClose={() => setMine(false)} />
-      <AskDialog open={askOut} onClose={() => setAskOut(false)} title="退出登录？" text="这台电脑不再同步主机和密码，已有的主机会留着。" ok="退出登录" okColor="error" onOk={signOut} />
+      <SignOutDialog open={askOut} onClose={() => setAskOut(false)} />
     </Box>
   )
 }

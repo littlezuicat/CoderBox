@@ -11,6 +11,13 @@
   同步绝不读写本机的密钥文件；云端快照里的 ssh_key 字段留空，只为旧版和安卓端能照常解析。
 · 自动触发：应用启动、工具箱账号登录、本地增删改主机/共享设备（防抖），
   以及每 45 秒静默轮询（通过 rev + 内容哈希跳过无效 PUT，远端有变更实时推送 hosts:synced 刷新界面）。
+
+主机跟着账号走（2026-12-24 用户定的，规则见 docs/共享与同步.md）：hostsync_meta.json 里
+· acct 现在是哪个账号（第一次同步成功前不知道，先记成 "*"；登录过期不清，退出登录才清）；
+· owner[主机] 属于哪个账号，没有就是只在本机的，绝不上传、也不受云端的删除影响；
+· orig 登录前就在这台电脑上的，退出时不删；
+· names[本机名字] = 云端名字，只在两台不同的机器重名、本机给后来的加了 -2 时才有；
+· acc[账号] = {deleted 删除记录, stored 云端已经有的主机和时间, local 用户选了只留在本机的}。deleted、stored 按云端名字记，其余按本机名字。
 """
 import base64
 import hashlib
@@ -123,22 +130,52 @@ def _load_meta():
     try:
         with open(_meta_path(), "r", encoding="utf-8") as f:
             d = json.load(f)
-        if isinstance(d, dict):
-            d.setdefault("updated", {})
-            d.setdefault("deleted", {})
-            return d
     except Exception:                                        # noqa: BLE001
-        pass
-    return {"updated": {}, "deleted": {}}
+        d = None
+    d = d if isinstance(d, dict) else {}
+    for k, v in (("updated", {}), ("owner", {}), ("orig", []), ("names", {}), ("jump_hint", {}), ("acct", "")):
+        d.setdefault(k, v)
+    if "acc" not in d:
+        _adopt_old(d)
+    return d
+
+
+def _adopt_old(m):
+    """2.1.47 以前不分账号：登录着升上来的，现有主机和删除记录都算这个账号的；没登录的算本机的，那时的删除记录分不清是谁的，不要了
+    （真在账号里删过的，云端自己有记录）。"""
+    m["acc"] = {}
+    gone = m.pop("deleted", None) or {}
+    uid = str(_load_state().get("user") or "")
+    if uid:
+        m["acct"] = uid
+        m["owner"] = {k: uid for k in m["updated"] if not k.startswith(DEV_PREFIX)}
+        m["acc"][uid] = {"deleted": gone, "stored": {k: 0 for k in m["owner"]}, "local": []}
+
+
+def _me(m):
+    """现在登录的账号；登录了但还没同步过、不知道是谁时是 "*"，没登录是空串。"""
+    return m.get("acct") or ("*" if account.token() else "")
+
+
+def _acc(m, uid):
+    a = m.setdefault("acc", {}).setdefault(uid, {})
+    for k, v in (("deleted", {}), ("stored", {}), ("local", [])):
+        a.setdefault(k, v)
+    return a
+
+
+def _cloud(m, alias):
+    return (m.get("names") or {}).get(alias) or alias
 
 
 def _save_meta(m):
     # 清理过于古老的墓碑，避免体积无限增长
-    del_map = m.get("deleted") or {}
-    if len(del_map) > MAX_TOMBSTONES:
-        cutoff = int(time.time()) - TOMBSTONE_TTL
-        kept = sorted(((k, int(v or 0)) for k, v in del_map.items() if int(v or 0) >= cutoff), key=lambda x: x[1], reverse=True)[:MAX_TOMBSTONES]
-        m["deleted"] = dict(kept)
+    for a in (m.get("acc") or {}).values():
+        del_map = a.get("deleted") or {}
+        if len(del_map) > MAX_TOMBSTONES:
+            cutoff = int(time.time()) - TOMBSTONE_TTL
+            kept = sorted(((k, int(v or 0)) for k, v in del_map.items() if int(v or 0) >= cutoff), key=lambda x: x[1], reverse=True)[:MAX_TOMBSTONES]
+            a["deleted"] = dict(kept)
     tmp = _meta_path() + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(m, f, ensure_ascii=False)
@@ -146,55 +183,132 @@ def _save_meta(m):
     _replace(tmp, _meta_path())
 
 
-def _next_rev(meta, alias):
-    now = int(time.time())
-    u = int((meta.get("updated") or {}).get(alias) or 0)
-    d = int((meta.get("deleted") or {}).get(alias) or 0)
-    return max(now, max(u, d) + 1)
+def _next_rev(m, alias, uid):
+    d = int(_acc(m, uid)["deleted"].get(_cloud(m, alias)) or 0) if uid else 0
+    return max(int(time.time()), max(int(m["updated"].get(alias) or 0), d) + 1)
+
+
+def _real_hosts():
+    """能同步的主机：不算自动发现的同账号设备和临时共享。"""
+    return [h for h in sshhosts.list_hosts() if not h.get("auto") and not h.get("temp_share")]
 
 
 def _ensure_local_baseline(meta):
-    """给尚未登记时间戳的历史本地主机补一个固定基准时间（config mtime 或 1），绝不用 now，防止覆盖其他端的新修改或复活已删主机。"""
-    upd_map = meta.setdefault("updated", {})
-    del_map = meta.setdefault("deleted", {})
-    cfg_p = sshhosts._config_path()
+    """给没登记过的主机补时间。登录期间冒出来的（直接改 ssh config、VS Code 或命令行加的）就是新建的，算这个账号的；
+    其余补一个固定基准时间（config mtime 或 1），绝不用 now，防止覆盖其他端的新修改。返回有没有新归到账号里的。"""
+    upd_map = meta["updated"]
     try:
-        base_ts = max(1, int(os.path.getmtime(cfg_p)))
+        base_ts = max(1, int(os.path.getmtime(sshhosts._config_path())))
     except OSError:
         base_ts = 1
-    dirty = False
-    for h in sshhosts.list_hosts():
-        if h.get("auto") or h.get("temp_share"):
-            continue
+    dirty = took = False
+    for h in _real_hosts():
         alias = h["alias"]
         if alias not in upd_map:
-            # 若该主机存在但曾留有删除记录，保持不高于删除记录除非用户显式重新保存
-            upd_map[alias] = min(base_ts, int(del_map[alias]) - 1) if alias in del_map and int(del_map[alias]) > 1 else base_ts
+            if meta.get("acct"):
+                _take(meta, alias, meta["acct"])
+                took = True
+            else:
+                upd_map[alias] = base_ts
             dirty = True
     if dirty:
         _save_meta(meta)
+    return took
 
 
-def mark_host_updated(alias):
+def _take(m, alias, uid):
+    """这台主机归这个账号。云端名字和本机一样；已经被账号里另一台占着的就换一个。"""
+    a = _acc(m, uid)
+    m["names"].pop(alias, None)
+    m["owner"][alias] = uid
+    used = {_cloud(m, x) for x, o in m["owner"].items() if o == uid and x != alias}
+    if alias in used:
+        m["names"][alias] = sshhosts._unique_alias(alias, used | set(a["stored"]))
+    c = _cloud(m, alias)
+    m["updated"][alias] = _next_rev(m, alias, uid)
+    a["stored"].pop(c, None)                                 # 云端要是已经有一台同名的，合并时会看是不是同一台机器（刚删掉又加回来的有删除记录，不会认错）
+
+
+def _drop(m, alias):
+    for k in ("updated", "owner", "names", "jump_hint"):
+        m[k].pop(alias, None)
+    m["orig"] = [x for x in m["orig"] if x != alias]
+    for a in m["acc"].values():
+        a["local"] = [x for x in a.get("local") or [] if x != alias]
+
+
+def mark_host_updated(alias, new=False):
+    """主机改过了。new：这是刚新建的，登录着就归到账号里。"""
     alias = (alias or "").strip()
     if not alias:
         return
     with _LOCK:
         m = _load_meta()
-        m.setdefault("updated", {})[alias] = _next_rev(m, alias)
-        m.setdefault("deleted", {}).pop(alias, None)
+        me = _me(m)
+        if alias.startswith(DEV_PREFIX):
+            if me:
+                m["updated"][alias] = _next_rev(m, alias, me)
+                _acc(m, me)["deleted"].pop(alias, None)
+        elif me and (new or (me != "*" and alias not in m["updated"])):
+            _take(m, alias, me)
+        else:
+            o = m["owner"].get(alias) or ""
+            m["updated"][alias] = _next_rev(m, alias, o)
+            if o:
+                _acc(m, o)["deleted"].pop(_cloud(m, alias), None)
         _save_meta(m)
     monitor.schedule()
 
 
+def _bury(m, alias, uid):
+    """给账号 uid 留一条删除记录。刚登录还不知道是谁时先记在 "*" 下，连同这台主机原来是谁的，第一次同步时再对。"""
+    c = _cloud(m, alias)
+    ts = _next_rev(m, alias, uid)
+    me = _me(m)
+    a = _acc(m, me)
+    a["deleted"][c] = max(ts, int(a["deleted"].get(c) or 0) + 1)
+    if me == "*":
+        a.setdefault("by", {})[c] = uid
+
+
 def mark_host_deleted(alias):
+    """主机删掉了。只有登录着、并且是这个账号的，云端和其他设备才跟着删；没登录时只删本机的（用户定的）。"""
     alias = (alias or "").strip()
     if not alias:
         return
     with _LOCK:
         m = _load_meta()
-        m.setdefault("deleted", {})[alias] = _next_rev(m, alias)
-        m.setdefault("updated", {}).pop(alias, None)
+        me = _me(m)
+        o = me if alias.startswith(DEV_PREFIX) else m["owner"].get(alias) or ""
+        if me and o and (o == me or me == "*"):
+            _bury(m, alias, o)
+        _drop(m, alias)
+        _save_meta(m)
+    monitor.schedule()
+
+
+def mark_host_renamed(old, new):
+    """主机改名：归谁、是不是原来就有的都跟着走；在账号里的，云端也换成新名字。"""
+    with _LOCK:
+        m = _load_meta()
+        me = _me(m)
+        o = m["owner"].get(old) or ""
+        orig = old in m["orig"]
+        local = [u for u, a in m["acc"].items() if old in (a.get("local") or [])]
+        hint = m["jump_hint"].get(old)
+        if o and me and (o == me or me == "*"):
+            _bury(m, old, o)
+        _drop(m, old)
+        if o:
+            _take(m, new, o)
+        else:
+            m["updated"][new] = int(time.time())
+        if orig:
+            m["orig"].append(new)
+        for u in local:
+            _acc(m, u)["local"].append(new)
+        if hint:
+            m["jump_hint"][new] = hint
         _save_meta(m)
     monitor.schedule()
 
@@ -214,9 +328,97 @@ def mark_device_deleted(dev):
 def hidden_devices():
     """在任意一台同账号设备上删掉过的自动设备 ID（不加锁：元数据文件是整体替换写入的）。"""
     m = _load_meta()
+    me = _me(m)
     upd = m.get("updated") or {}
-    return {k[len(DEV_PREFIX):] for k, v in (m.get("deleted") or {}).items()
+    return {k[len(DEV_PREFIX):] for k, v in (_acc(m, me)["deleted"] if me else {}).items()
             if k.startswith(DEV_PREFIX) and int(v or 0) > int(upd.get(k) or 0)}
+
+
+# ------------------------------------------------------------------ 两堆：已同步的、只在本机的
+def annotate(hosts):
+    """给 list_hosts 的结果加 synced：在账号里的（同账号设备也算）。没登录、或者刚登录还没对上账号时都算本机的。"""
+    m = _load_meta()
+    me = m.get("acct") or ""
+    for h in hosts:
+        h["synced"] = bool(me) and (bool(h.get("auto")) or m["owner"].get(h["alias"]) == me)
+
+
+def signed_in():
+    """有没有账号在用：登录过期不算退出。"""
+    return bool(_me(_load_meta()))
+
+
+def pending():
+    """登录后还没问过用户的本机主机：账号里没有，也没说过只留在本机。第一次同步完才知道有哪些。"""
+    from majing.core import devdisco
+    with _LOCK:
+        m = _load_meta()
+        me = m.get("acct") or ""
+        if not me or not account.token() or _load_state().get("user") != me:
+            return []
+        local = set(_acc(m, me)["local"])
+        return [h for h in _real_hosts() if m["owner"].get(h["alias"]) != me and h["alias"] not in local and not devdisco.is_self_host(h)]
+
+
+def choose(aliases, up):
+    """用户答了：这几台同步到云端，还是只留在本机。"""
+    want = set(aliases or [])
+    with _LOCK:
+        todo = [h["alias"] for h in pending() if h["alias"] in want]
+        m = _load_meta()
+        me = m.get("acct") or ""
+        for alias in todo:
+            if up:
+                _take(m, alias, me)
+                m["orig"] = sorted(set(m["orig"]) | {alias})
+            else:
+                _acc(m, me)["local"].append(alias)
+        if todo:
+            _save_meta(m)
+    if todo:
+        log.info("本机的 %d 台主机%s", len(todo), "同步到云端" if up else "只留在本机")
+        monitor.trigger_now()
+    return todo
+
+
+def leaving():
+    """退出登录时可以从本机删掉的：账号里的，登录前就在这台电脑上的除外。"""
+    m = _load_meta()
+    me = m.get("acct") or ""
+    return [h for h in sshhosts.list_hosts() if me and m["owner"].get(h["alias"]) == me and h["alias"] not in m["orig"] and not h.get("temp_share")]
+
+
+def unsaved(aliases):
+    """其中最新的样子还没存到云端的。"""
+    m = _load_meta()
+    st = _acc(m, m.get("acct") or "*")["stored"]
+    return [a for a in aliases if int(st.get(_cloud(m, a), -1)) < int(m["updated"].get(a) or 1)]
+
+
+def forget_hosts(aliases):
+    """已经从本机删掉的：忘掉归属，但不留删除记录，云端那份还在。"""
+    with _LOCK:
+        m = _load_meta()
+        for a in aliases:
+            _drop(m, a)
+        _save_meta(m)
+
+
+def _enter(m, uid):
+    """同步时才知道登录的是哪个账号。返回是不是刚换过来的。"""
+    star = m["acc"].pop("*", None)
+    if m.get("acct") == uid and not star:
+        return False
+    _ensure_local_baseline({**m, "acct": ""})                # 这时已经在本机的都是登录前的，不能当成登录后新建的
+    m["acct"] = uid
+    a = _acc(m, uid)
+    for c, ts in ((star or {}).get("deleted") or {}).items():
+        if (star.get("by") or {}).get(c, "*") in ("*", uid):
+            a["deleted"][c] = max(int(ts), int(a["deleted"].get(c) or 0))
+    for k in [k for k, o in m["owner"].items() if o == "*"]:
+        _take(m, k, uid)
+    _save_meta(m)
+    return True
 
 
 # ------------------------------------------------------------------ 加密（保持与 Android HostSyncCrypto.kt 字节级兼容）
@@ -322,14 +524,15 @@ def _req(method, body=None, token=None):
 def _export_local_snapshot():
     meta = _load_meta()
     _ensure_local_baseline(meta)
+    me = _me(meta) or "*"
     upd_map = meta.get("updated") or {}
     jump_hint = meta.get("jump_hint") or {}        # 同步下来时本机没有那台跳板而去掉的跳板设置：上传时原样带回去，别让云端那份丢掉
     pw_map = sshhosts._load_pw()
     hosts_out = []
     for h in sorted(sshhosts.list_hosts(), key=lambda x: x["alias"].lower()):
-        if h.get("auto") or h.get("temp_share"):
-            continue                                         # 自动发现的同账号设备及临时共享会话不上云
         alias = h["alias"]
+        if h.get("auto") or h.get("temp_share") or meta["owner"].get(alias) != me:
+            continue                                         # 自动发现的同账号设备、临时共享会话、不是这个账号的不上云
         addrs = h.get("addrs") or []
         extra = []
         for a in addrs[1:]:
@@ -339,13 +542,13 @@ def _export_local_snapshot():
                 extra.append(ah if ap == 22 else "%s:%d" % (ah, ap))
         is_share = (h.get("host") == "code.zuicat.cn" and int(h.get("port") or 22) == 41764)
         hosts_out.append({
-            "alias": alias,
+            "alias": _cloud(meta, alias),
             "host": h.get("host") or "",
             "port": int(h.get("port") or 22),
             "user": h.get("user") or "root",
             "password": pw_map.get(alias) or "",
             "extra_addrs": extra,
-            "proxy_jump": h.get("jump") or jump_hint.get(alias, ""),
+            "proxy_jump": _cloud(meta, h["jump"]) if h.get("jump") else jump_hint.get(alias, ""),
             "note": h.get("remark") or "",
             "pinned": bool(h.get("pinned")),
             "pinned_at": int(h.get("pinned_at") or 0),
@@ -359,7 +562,7 @@ def _export_local_snapshot():
     return {
         "schema": SCHEMA,
         "hosts": hosts_out,
-        "deleted": {k: int(v or 0) for k, v in (meta.get("deleted") or {}).items()},
+        "deleted": {k: int(v or 0) for k, v in _acc(meta, me)["deleted"].items()},
         "ssh_key": dict(NO_KEY),
     }
 
@@ -391,15 +594,77 @@ def _topo_order(remote_hosts, existing_aliases):
     return ordered
 
 
+def _addrs_of(rh):
+    addrs = [{"host": rh.get("host") or "", "port": int(rh.get("port") or 22)}]
+    for ex in (rh.get("extra_addrs") or []):
+        ex = str(ex).strip()
+        if not ex:
+            continue
+        if ":" in ex and not ex.startswith("["):
+            eh, ep = ex.rsplit(":", 1)
+            addrs.append({"host": eh, "port": int(ep) if ep.isdigit() else 22})
+        else:
+            addrs.append({"host": ex, "port": 22})
+    return addrs
+
+
+def _same_machine(h, rh):
+    """同名的本机主机 h 和云端主机 rh 是不是同一台：有共同的地址，登录用户也一样。"""
+    key = lambda a: (str(a["host"]).lower(), int(a.get("port") or 22))
+    mine = {key(a) for a in (h.get("addrs") or []) + [h] if a.get("host")}
+    return (h.get("user") or "root") == (rh.get("user") or "root") and any(key(a) in mine for a in _addrs_of(rh))
+
+
+def _place(meta, remote_hosts, moved):
+    """给云端的每台主机定下在本机叫什么。返回 {云端名字: 本机名字}，本机不该有的不在里面。
+    账号里的对账号里的；本机另有一台同名的：同一台机器就认下来（两边内容都不动），不同的机器两台都留，后来的加 -2。"""
+    me = _me(meta) or "*"
+    a = _acc(meta, me)
+    local = {h["alias"]: h for h in sshhosts.list_hosts()}
+    owned = {_cloud(meta, x): x for x in local if meta["owner"].get(x) == me}
+    clouds = {(rh.get("alias") or "").strip() for rh in remote_hosts}
+    out = {}
+
+    def beside(c):                                           # 本机已有一台不同的机器叫这个名字
+        n = sshhosts._unique_alias(c, set(local) | clouds | set(out.values()))
+        meta["names"][n] = c
+        log.info("本机已有一台不同的主机叫 %s，账号里的那台在这台电脑上叫 %s", c, n)
+        return n
+
+    for rh in remote_hosts:
+        c = (rh.get("alias") or "").strip()
+        al = owned.get(c)
+        if al:
+            if al not in moved and not local[al].get("auto") and c not in a["stored"] and not _same_machine(local[al], rh):
+                # 本机刚新建、还没传上去，别的设备已经有一台同名的
+                meta["names"][al] = sshhosts._unique_alias(c, clouds | set(owned))
+                al = beside(c)
+        elif c not in local:
+            al = c
+            meta["names"].pop(c, None)
+        elif c in moved or local[c].get("auto"):
+            continue                                         # 本机同名的是自动发现的同账号设备，不让云端主机覆盖它
+        elif meta["owner"].get(c) != me and _same_machine(local[c], rh):
+            al = c
+            meta["names"].pop(c, None)
+            meta["owner"][c] = me
+            meta["orig"] = sorted(set(meta["orig"]) | {c})
+            meta["updated"][c] = int(rh.get("updated_at") or 0) or 1
+        else:
+            al = beside(c)
+        out[c] = al
+    return out
+
+
 def _merge_remote(remote):
     """合并远端快照到本地 ~/.ssh/config。返回主机有没有变。云端带来的私钥（旧版传的）一律不用。"""
     if not isinstance(remote, dict) or remote.get("schema") != SCHEMA:
         return False
     meta = _load_meta()
-    _ensure_local_baseline(meta)
-    upd_map = meta.setdefault("updated", {})
-    del_map = meta.setdefault("deleted", {})
-    hosts_changed = False
+    hosts_changed = _ensure_local_baseline(meta)
+    me = _me(meta) or "*"
+    upd_map = meta["updated"]
+    del_map = _acc(meta, me)["deleted"]
 
     # 1) 合并删除墓碑
     for k, ts in (remote.get("deleted") or {}).items():
@@ -409,40 +674,36 @@ def _merge_remote(remote):
 
     # 2) 筛选需要写入的远端主机并按跳板依赖拓扑排序
     kp = sshhosts.key_path()
-    local_by_alias = {h["alias"]: h for h in sshhosts.list_hosts()}
     pw_map = sshhosts._load_pw()
-    to_write = []
     from majing.core import devsame
     moved = devsame.moved_aliases()
+    alive = []
     for rh in (remote.get("hosts") or []):
         alias = (rh.get("alias") or "").strip()
         if not alias:
             continue
         if any(str(x).lower().split(":")[0].endswith(".rev.majing") for x in (rh.get("extra_addrs") or [])):
             continue                                         # 别的版本误传上来的自动设备，不落地
-        if alias in moved or (local_by_alias.get(alias) or {}).get("auto"):
-            continue                                         # 本机同名的是自动发现的同账号设备，不让云端主机覆盖它
-        r_ts = int(rh.get("updated_at") or 0)
         del_ts = int(del_map.get(alias) or 0)
-        if del_ts > 0 and del_ts >= r_ts:
+        if del_ts > 0 and del_ts >= int(rh.get("updated_at") or 0):
             continue
-        l_ts = int(upd_map.get(alias) or 0)
-        if alias not in local_by_alias or r_ts > l_ts:
-            to_write.append(rh)
+        alive.append(rh)
+    before = dict(meta["owner"])
+    place = _place(meta, alive, moved)
+    hosts_changed = hosts_changed or meta["owner"] != before
+    local_by_alias = {h["alias"]: h for h in sshhosts.list_hosts()}
+    to_write = []
+    for rh in alive:
+        al = place.get((rh.get("alias") or "").strip())
+        if not al or al in moved or (local_by_alias.get(al) or {}).get("auto"):
+            continue
+        if al not in local_by_alias or int(rh.get("updated_at") or 0) > int(upd_map.get(al) or 0):
+            jump = (rh.get("proxy_jump") or "").strip()
+            to_write.append({**rh, "alias": al, "proxy_jump": place.get(jump, jump), "cloud_jump": jump})
 
     for rh, keep_jump in _topo_order(to_write, set(local_by_alias.keys())):
-        alias = (rh.get("alias") or "").strip()
+        alias = rh["alias"]
         r_ts = int(rh.get("updated_at") or 0)
-        addrs = [{"host": rh.get("host") or "", "port": int(rh.get("port") or 22)}]
-        for ex in (rh.get("extra_addrs") or []):
-            ex = str(ex).strip()
-            if not ex:
-                continue
-            if ":" in ex and not ex.startswith("["):
-                eh, ep = ex.rsplit(":", 1)
-                addrs.append({"host": eh, "port": int(ep) if ep.isdigit() else 22})
-            else:
-                addrs.append({"host": ex, "port": 22})
         existing = local_by_alias.get(alias)
         # 用哪把密钥是各设备自己的事：已有的主机保持本机原来的；新来的先用密码连，连上后工具箱自己配（没有密码的只能试本机的通用密钥）
         if existing:
@@ -454,8 +715,8 @@ def _merge_remote(remote):
             "host": rh.get("host") or "",
             "port": int(rh.get("port") or 22),
             "user": rh.get("user") or "root",
-            "jump": (rh.get("proxy_jump") or "") if keep_jump else "",
-            "addrs": addrs,
+            "jump": rh["proxy_jump"] if keep_jump else "",
+            "addrs": _addrs_of(rh),
             "identity": ident,
             "remark": str(rh.get("note") or ""),
             "pinned": bool(rh.get("pinned")),
@@ -467,36 +728,55 @@ def _merge_remote(remote):
         try:
             saved = sshhosts.save_host(payload)
             # 跳板是本机没有的主机（常见：另一台电脑把“这台设备自己”设成跳板，本机直连就行）：去掉但记下来，上传时带回去
-            r_jump = (rh.get("proxy_jump") or "").strip()
-            if r_jump and not keep_jump:
-                meta.setdefault("jump_hint", {})[alias] = r_jump
+            if rh["cloud_jump"] and not keep_jump:
+                meta["jump_hint"][alias] = rh["cloud_jump"]
             else:
-                (meta.get("jump_hint") or {}).pop(alias, None)
+                meta["jump_hint"].pop(alias, None)
             if not r_pw and pw_map.get(alias):
                 sshhosts.clear_password(alias)
             local_by_alias[alias] = saved
+            meta["owner"][alias] = me
             upd_map[alias] = r_ts or int(time.time())
             hosts_changed = True
         except Exception as e:                               # noqa: BLE001
             log.warning("合并远端主机 %s 失败：%s", alias, e)
 
-    # 3) 执行远端删除墓碑（同秒删除优先，与 Android isHostDeleted 保持一致）
-    for alias in list(local_by_alias.keys()):
-        if (local_by_alias.get(alias) or {}).get("auto"):
+    # 3) 执行远端删除墓碑（同秒删除优先，与 Android isHostDeleted 保持一致）；只在本机的不受影响
+    for alias, h in list(local_by_alias.items()):
+        if h.get("auto") or meta["owner"].get(alias) != me:
             continue                                         # 自动发现的同账号设备只由本机 devdisco 管
-        del_ts = int(del_map.get(alias) or 0)
-        l_ts = int(upd_map.get(alias) or 0)
-        if del_ts > 0 and del_ts >= l_ts:
+        del_ts = int(del_map.get(_cloud(meta, alias)) or 0)
+        if del_ts > 0 and del_ts >= int(upd_map.get(alias) or 0):
             try:
                 sshhosts.delete_host(alias)
-                upd_map.pop(alias, None)
-                (meta.get("jump_hint") or {}).pop(alias, None)
+                _drop(meta, alias)
                 hosts_changed = True
             except Exception as e:                           # noqa: BLE001
                 log.warning("删除已移除主机 %s 失败：%s", alias, e)
 
+    here = {h["alias"] for h in sshhosts.list_hosts()}
+    meta["names"] = {k: v for k, v in meta["names"].items() if k in here}
     _save_meta(meta)
     return hosts_changed
+
+
+def _collides(remote):
+    """本机有还没传上去的新主机，云端正好也有同名的：版本号没变也得先合并一次，不能直接盖过去。"""
+    m = _load_meta()
+    me = _me(m) or "*"
+    st = _acc(m, me)["stored"]
+    there = {h.get("alias") for h in remote.get("hosts") or []}
+    return any(o == me and _cloud(m, a) in there and _cloud(m, a) not in st for a, o in m["owner"].items())
+
+
+def _note_stored(snap):
+    """记下云端现在有哪些主机。"""
+    m = _load_meta()
+    a = _acc(m, _me(m) or "*")
+    new = {h["alias"]: int(h.get("updated_at") or 0) for h in snap.get("hosts") or [] if h.get("alias")}
+    if a["stored"] != new:
+        a["stored"] = new
+        _save_meta(m)
 
 
 def _has_keys(snap):
@@ -544,17 +824,19 @@ def _sync_once():
             exists = bool(remote.get("exists"))
             rev = int(remote.get("rev") or 0) if exists else 0
 
-            # 切换工具箱账号时重置本地同步游标（保留本地主机，自动合并到新账号）
+            # 换了账号：重置同步游标；上一个账号的主机还是它的，不并进来
             if st.get("user") and user and st.get("user") != user:
                 st = {}
+            hosts_changed = _enter(_load_meta(), user) or hosts_changed
 
             remote_hash = ""
             if exists:
                 remote_snap = unseal(k, remote["blob"])
                 remote_hash = _canonical_hash(remote_snap)
-                if rev != int(st.get("rev") or 0) or st.get("user") != user:
+                if rev != int(st.get("rev") or 0) or st.get("user") != user or _collides(remote_snap):
                     hosts_changed = _merge_remote(remote_snap) or hosts_changed
 
+            hosts_changed = _ensure_local_baseline(_load_meta()) or hosts_changed
             local = _export_local_snapshot()
             snap = _settle(local, remote_snap if exists else None)
             local_hash = _canonical_hash(snap)
@@ -577,6 +859,7 @@ def _sync_once():
             else:
                 st = {"user": user, "rev": rev, "hash": local_hash, "last_ok": now, "stripped": stripped}
             _save_state(st)
+            _note_stored(snap)
             return {
                 "ok": True,
                 "logged_in": True,
@@ -602,6 +885,7 @@ class Monitor:
         self._lock = threading.Lock()
         self._run_lock = threading.Lock()
         self._debounce = None
+        self._asked = []
 
     def start(self, emit):
         self._emit = emit
@@ -658,7 +942,13 @@ class Monitor:
         self._wake.set()
 
     def on_account_unbind(self):
+        """退出登录：主机都变回本机的，归谁的记着，同一个账号再登录就接着同步。"""
         with _LOCK:
+            m = _load_meta()
+            m["acct"] = ""
+            m["acc"].pop("*", None)
+            m["owner"] = {k: o for k, o in m["owner"].items() if o != "*"}
+            _save_meta(m)
             for p in (_state_path(), _legacy_state_path()):
                 try:
                     os.remove(p)
@@ -667,7 +957,15 @@ class Monitor:
         with self._lock:
             self._error = ""
             self._count = 0
+            self._asked = []
         self._emit_status()
+
+    def _ask(self):
+        """本机有不在账号里的主机：让界面问一次。"""
+        names = [h["alias"] for h in pending()]
+        if names and names != self._asked:
+            self._emit("hostsync:ask", {"count": len(names)})
+        self._asked = names
 
     def _emit_status(self):
         try:
@@ -698,6 +996,7 @@ class Monitor:
                         })
                     except Exception:                        # noqa: BLE001
                         pass
+                self._ask()
                 return r
             except Exception as e:                           # noqa: BLE001
                 msg = str(e)

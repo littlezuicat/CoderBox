@@ -17,6 +17,7 @@ import ipaddress
 import json
 import logging
 import os
+import platform
 import queue
 import re
 import secrets
@@ -551,6 +552,14 @@ def check_inbound_loopback(caller_machine_id="", caller_chain=None, caller_lan_i
     return None
 
 
+def forwarded_loopback(addr, jump=""):
+    """写的是 127.0.0.1，其实是别的电脑：经跳板连反向隧道、或本机端口转发。连上后还会核对机器编号，真连到自己照样拦。"""
+    h = str(addr.get("host") or "").strip().lower()
+    if h not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    return bool(addr.get("via") if "via" in addr else jump) or int(addr.get("port") or 22) != 22
+
+
 def check_outbound_loopback(target_addrs=None, target_meta=None):
     """主控端发起远控前/拿到目标元数据后校验：
     1) 当本机当前正被远程桌面控制时，禁止再去远控任何其他主机（SSH 仍可正常使用）；
@@ -629,8 +638,37 @@ def rd_env():
     return env
 
 
+_MAC_FRESH = (0.0, False, False)
+_MAC_JS = """ObjC.bindFunction("CGPreflightScreenCaptureAccess",["bool",[]]);ObjC.bindFunction("AXIsProcessTrusted",["bool",[]]);
+[$.CGPreflightScreenCaptureAccess(),$.AXIsProcessTrusted()].map(Number).join(" ")"""
+
+
+def _mac_fresh_permissions():
+    """新起一个小进程问一遍：刚授权时本进程读到的还是旧结果，要重启才变，而新起的进程（远程桌面被控端也是）马上就有权限。"""
+    global _MAC_FRESH
+    if time.time() - _MAC_FRESH[0] < 1:
+        return _MAC_FRESH[1:]
+    screen = ax = False
+    try:
+        out = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", _MAC_JS], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=5).stdout.split()
+        screen, ax = out[0] == "1", out[1] == "1"
+    except Exception as e:                                   # noqa: BLE001
+        log.info("新进程查 Mac 权限失败：%s", e)
+    _MAC_FRESH = (time.time(), screen, ax)
+    return screen, ax
+
+
+def _mac_version():
+    try:
+        return tuple(int(x) for x in (platform.mac_ver()[0] or "0").split(".")[:2])
+    except ValueError:
+        return (0,)
+
+
 def mac_permissions():
-    """macOS 检查屏幕录制（Screen Recording）和辅助功能（Accessibility）权限；其他平台恒返回 True。"""
+    """macOS 检查屏幕录制和辅助功能权限；其他平台恒返回 True。
+    ax_name / screen_name 是这个系统版本里设置页的名字；ax_add：27.3 起系统不再替程序登记，要用户点「+」自己加。"""
     if sys.platform != "darwin":
         return {"supported": False, "screen": True, "accessibility": True}
     screen = True
@@ -647,7 +685,13 @@ def mac_permissions():
         accessibility = bool(ax.AXIsProcessTrusted())
     except Exception:
         pass
-    return {"supported": True, "screen": screen, "accessibility": accessibility}
+    if not (screen and accessibility):
+        fresh = _mac_fresh_permissions()
+        screen, accessibility = screen or fresh[0], accessibility or fresh[1]
+    ver = _mac_version()
+    return {"supported": True, "screen": screen, "accessibility": accessibility, "ax_add": ver >= (27, 3),
+            "ax_name": "系统与 App 保护覆盖" if ver >= (27, 3) else "辅助功能",
+            "screen_name": "录屏与系统录音" if ver >= (15,) else "屏幕录制"}
 
 
 def open_mac_privacy(kind="screen"):
@@ -667,6 +711,15 @@ def open_mac_privacy(kind="screen"):
                 cg.CGRequestScreenCaptureAccess()
             except Exception:
                 pass
+        else:
+            try:                                             # 27.3 以前：不申请一次，工具箱不会出现在列表里，用户找不到它
+                opts = __import__("Foundation").NSDictionary.dictionaryWithObject_forKey_(True, "AXTrustedCheckOptionPrompt")
+                ax = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+                ax.AXIsProcessTrustedWithOptions.argtypes = [ctypes.c_void_p]
+                ax.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
+                ax.AXIsProcessTrustedWithOptions(__import__("objc").pyobjc_id(opts))
+            except Exception as e:                           # noqa: BLE001
+                log.warning("申请辅助功能权限失败：%s", e)
         subprocess.Popen(["open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"ok": True}
     except Exception as e:
@@ -2266,6 +2319,30 @@ def _app_icon(name):
     return ""
 
 
+def _kill_stray_hosts():
+    """Mac：工具箱崩溃或被强行结束后，被控端会自己留着。它还认旧密码；而且 RustDesk 只许有一个，新起的会马上退出。"""
+    if sys.platform != "darwin" or _host_alive():
+        return
+    try:
+        from majing.core import rdesk_hud_mac as mac
+        find = lambda: mac.our_pids(mac.ps_text(), "--server")          # noqa: E731
+        pids = find()
+        for sig in (15, 9):
+            for pid in pids:
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+            end = time.time() + 2
+            while pids and time.time() < end:
+                time.sleep(0.1)
+                pids = find()
+            if not pids:
+                break
+    except Exception as e:                                   # noqa: BLE001
+        log.info("清理留下的被控端失败：%s", e)
+
+
 def _kill_our_cm_pids():
     if sys.platform != "win32":
         return
@@ -2518,6 +2595,7 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
                 pop_kw["start_new_session"] = True
             _hold_tray_lock()
             _kill_our_trays()
+            _kill_stray_hosts()
             _HOST_PROC = subprocess.Popen([exe, "--server"], **pop_kw)
             # 等待直连监听端口就绪并完成 hbbs 注册
             deadline = time.time() + (9.5 if sys.platform == "darwin" else 6.0)
@@ -2535,17 +2613,15 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
         elif sys.platform == "darwin":
             try:
                 from majing.core import rdesk_hud
-                rpc_port = _LOCAL_RPC_SOCK.getsockname()[1] if _LOCAL_RPC_SOCK is not None else 0
                 rdesk_hud.show_hud(
                     _LAST_CALLER.get("name") or "码境用户",
                     _LAST_CALLER.get("avatar") or "",
                     avatar_rgb=_LAST_CALLER.get("avatar_rgb"),
                     avatar_size=_LAST_CALLER.get("avatar_size") or 0,
-                    rpc_port=rpc_port,
-                    rpc_token=_LOCAL_RPC_TOKEN or "",
+                    on_disconnect=stop_host,
                 )
-            except Exception:                                # noqa: BLE001
-                pass
+            except Exception as e:                           # noqa: BLE001
+                log.warning("Mac 被控悬浮窗没开起来：%s", e)
 
         rev_started = False
         if caller_lan_ips and rev_port and rev_token:

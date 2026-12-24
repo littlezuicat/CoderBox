@@ -66,7 +66,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
   const load = async (keep?: string) => {
     const r = await api.ssh_hosts()
     if (!r.ok) { setErr(r.error); return }
-    setErr(''); setLoaded(true); setHosts((r.hosts as Host[]).filter((h) => !h.self_host))      // 本机自己（如 622 上同步下来的“622”）不显示
+    setErr(''); setLoaded(true); setHosts((r.hosts as Host[]).filter((h) => !h.self_host))      // 本机自己不显示
     seed(r.hosts, r.status)
     // 第一次加载：回到上次用的那台（上次就连不上的不自动选，免得一开就去等超时）
     const last = !restored.current && !keep && !preview ? String(getSetting('ide.last_host', '')) : ''
@@ -76,10 +76,9 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
   }
   useCheckLoop(active, load, hostsRef, checkAll)
   useEvent('share:state', (d: any) => setShare(d))
-  // 多端云同步拉到远端变更后自动无感刷新主机列表
-  useEvent('hosts:merged', (d: any) => setSel((c) => (c === d?.from ? d.to : c)))
+  // 后台动过主机列表（比如升级后收走旧账号带来的设备），重新读一遍
   useEvent('hosts:os', (d: any) => setHosts((l) => l.map((h) => (h.alias === d.alias ? { ...h, os: d.os } : h))))      // 采样时认出了操作系统
-  useEvent('hosts:synced', (d: any) => { if (d?.gone?.length) setIdeHosts((l) => l.filter((x) => !d.gone.includes(x))); load().then((l) => { if (l && active) checkAll(l) }) })
+  useEvent('hosts:synced', () => { load().then((l) => { if (l && active) checkAll(l) }) })
   // 后台自动配好通用密钥后静默刷新主机与密钥徽标
   useEvent('ssh:keyauto', (e: any) => { if (e?.ok && e?.alias) { load().then(() => checkOne(e.alias)) } })
   useEffect(() => { api.share_info().then(setShare) }, [])
@@ -200,11 +199,9 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
     forget([...gone])
     if (gone.has(sel)) setSel('')
   })
-  // 账号里的在前、只在本机的在后；每组里同账号设备在最上面，然后是置顶的（按置顶时间倒序）、测通的，再按总显存与字母
+  // 置顶的（按置顶时间倒序）、测通的，再按总显存与字母
   const vram = (al: string) => { const s = gpuSamples[al]; return s?.state === 'ok' ? s.gpus.reduce((t, g) => t + g.mem_total, 0) : 0 }
-  const sorted = [...hosts].sort((a, b) => ((b.synced ? 1 : 0) - (a.synced ? 1 : 0))
-      || ((b.same_account ? 1 : 0) - (a.same_account ? 1 : 0))
-      || ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0))
+  const sorted = [...hosts].sort((a, b) => ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0))
       || ((b.pinned_at || 0) - (a.pinned_at || 0))
       || ((chk[a.alias]?.st === 'ok' ? 0 : 1) - (chk[b.alias]?.st === 'ok' ? 0 : 1))
       || (vram(b.alias) - vram(a.alias))
@@ -280,7 +277,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
             {isShared(cur) && chk[cur.alias]?.st === 'bad' && (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.6, borderBottom: 1, borderColor: 'divider', bgcolor: 'action.hover', flex: '0 0 auto' }}>
                 <Typography noWrap sx={{ flex: 1, fontSize: 13, color: 'text.secondary' }}>{soft(chk[cur.alias].error)}</Typography>
-                <Button size="small" onClick={() => setDlg({ host: null, way: 'device', code: cur.user.split('+')[0] })} sx={{ borderRadius: 2, py: 0.2, flexShrink: 0, textTransform: 'none', fontWeight: 700 }}>重新连接</Button>
+                <Button size="small" onClick={() => setDlg({ host: null, way: 'device', code: cur.user })} sx={{ borderRadius: 2, py: 0.2, flexShrink: 0, textTransform: 'none', fontWeight: 700 }}>重新连接</Button>
               </Box>
             )}
             <SysInfoBar alias={cur.alias} connected={chk[cur.alias]?.st === 'ok'} info={sysInfo} setInfo={setSysInfo} hidden />
@@ -337,7 +334,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
       <HostDialog open={!!dlg} host={dlg?.host || null} startWay={dlg?.way} startCode={dlg?.code} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
       <ShareDialog open={shareOpen} st={share} onClose={() => setShareOpen(false)} />
       <DesktopSetupDialog {...desk} />
-      <HostManageDialogs m={manage} hosts={hosts} dark={dark} onEdit={(h) => setDlg({ host: h })} />
+      <HostManageDialogs m={manage} dark={dark} onEdit={(h) => setDlg({ host: h })} />
     </Box>
   )
 }

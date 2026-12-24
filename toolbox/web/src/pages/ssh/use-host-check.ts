@@ -14,7 +14,7 @@ export function useHostCheck() {
   const running = useRef(false)
   const chkRef = useRef(chk); chkRef.current = chk
 
-  // 静默测一遍连通性（并发 4 个），保留上次结果直到新结果回来；进入页面、同步到新主机、每 45 秒都会跑，不重叠
+  // 静默测一遍连通性（并发 4 个），保留上次结果直到新结果回来；进入页面、列表变了、每 45 秒都会跑，不重叠
   const checkAll = async (list: Host[]) => {
     if (running.current) return
     running.current = true

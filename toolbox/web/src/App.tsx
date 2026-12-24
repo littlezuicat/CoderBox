@@ -13,7 +13,7 @@ import Logo from './components/logo'
 import { api, emitLocal, isReal } from './bridge'
 import { initSettings, useEvent } from './hooks'
 import { previewExperiment } from './mock'
-import { HostShareNotice, ShareApprovalDialog, ShareToast } from './components/share-people'
+import { ShareApprovalDialog, ShareToast } from './components/share-people'
 import RemoteDesktopWindow from './components/remote-desktop-window'
 import { Reveal } from './components/reveal'
 import { ErrorBoundary } from './components/error-boundary'
@@ -21,8 +21,6 @@ import { NoticeHost } from './components/notice'
 import { AskDialog } from './components/common'
 import { useMorph } from './components/morph'
 import { Installer, Uninstaller } from './pages/installer'
-import { SyncAskDialog } from './components/account-hosts'
-import { LoginDialog } from './components/login-dialog'
 import { PanelDialog } from './components/panel-dialog'
 import SettingsPage from './pages/settings'
 import SshPage from './pages/ssh'
@@ -540,12 +538,9 @@ export default function App() {
           <ErrorBoundary name="设置"><Settings pref={pref} setPref={changePref} version={version} /></ErrorBoundary>
         </PanelDialog>
       </>}
-      {!windowsPreview && <LoginDialog />}
-      {!windowsPreview && <SyncAskDialog />}
       <NoticeHost />
       <ShareToast />
       <ShareApprovalDialog />
-      <HostShareNotice />
     </ThemeProvider>
   )
 }

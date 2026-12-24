@@ -15,17 +15,17 @@ import { MacAccess } from './mac-access'
 import { groupSessions } from '../../components/share-people'
 
 // 能连这台电脑的人：长期成员在前（没在共享时也列着），后面是这次临时连上的
-type Row = { key: string; uid: string; label: string; avatar: string; on: boolean; member: boolean; desk: boolean }
+type Row = { key: string; uid: string; label: string; on: boolean; member: boolean; desk: boolean }
 function ShareUsers({ st, sharing }: { st: any; sharing: boolean }) {
   const [busy, setBusy] = useState('')
-  const [ask, setAsk] = useState<{ r: Row; kind: 'add' | 'drop'; risk?: { logged_in: boolean; passwords: number } } | null>(null)
+  const [ask, setAsk] = useState<{ r: Row; kind: 'add' | 'drop'; risk?: { passwords: number } } | null>(null)
   const [asking, setAsking] = useState(false)               // 和 ask 分开：收起的那一下还画着原来的字和按钮
   const live = groupSessions(st.sessions || [])
   const desk = (uid: string) => !!uid && (st.desk_uids || []).includes(uid)
   const known = new Map<string, any>((st.approved || []).map((u: any) => [u.uid, u]))
   const rows: Row[] = [
-    ...live.map((g) => ({ key: g.key, uid: g.uid, label: known.get(g.uid)?.name || g.label, avatar: g.avatar, on: true, member: !!known.get(g.uid)?.member, desk: desk(g.uid) })),
-    ...(st.approved || []).filter((u: any) => !live.some((g) => g.uid && g.uid === u.uid)).map((u: any) => ({ key: `a:${u.uid}`, uid: u.uid, label: u.name || u.username || '码境用户', avatar: u.avatar, on: false, member: !!u.member, desk: desk(u.uid) })),
+    ...live.map((g) => ({ key: g.key, uid: g.uid, label: known.get(g.uid)?.name || g.label, on: true, member: !!known.get(g.uid)?.member, desk: desk(g.uid) })),
+    ...(st.approved || []).filter((u: any) => !live.some((g) => g.uid && g.uid === u.uid)).map((u: any) => ({ key: `a:${u.uid}`, uid: u.uid, label: u.name || '未命名', on: false, member: !!u.member, desk: desk(u.uid) })),
   ]
   const members = rows.filter((r) => r.member).sort((x, y) => x.label.localeCompare(y.label, 'zh')), guests = sharing ? rows.filter((r) => !r.member) : []
   const run = async (r: Row, call: () => Promise<any>, fail: string) => {
@@ -49,7 +49,7 @@ function ShareUsers({ st, sharing }: { st: any; sharing: boolean }) {
   const line = (r: Row) => (
     <Box key={r.key} sx={{ display: 'flex', alignItems: 'center', gap: 1.2, py: 0.6 }}>
       <Badge variant="dot" color="success" overlap="circular" invisible={!r.on} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}>
-        <Avatar src={r.avatar || undefined} sx={{ width: 30, height: 30, fontSize: 14, fontWeight: 700, bgcolor: 'primary.main' }}>{r.label[0]?.toUpperCase()}</Avatar>
+        <Avatar sx={{ width: 30, height: 30, fontSize: 14, fontWeight: 700, bgcolor: 'primary.main' }}>{r.label[0]?.toUpperCase()}</Avatar>
       </Badge>
       <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600, minWidth: 0 }}>{r.label}</Typography>
       {(r.on || !r.member) && <Typography variant="caption" color={r.desk ? 'success.main' : 'text.secondary'} sx={{ flexShrink: 0 }}>{r.desk ? '正在用桌面' : r.on ? '正连着' : '已允许'}</Typography>}
@@ -69,7 +69,7 @@ function ShareUsers({ st, sharing }: { st: any; sharing: boolean }) {
     </Box>
   )
   const risk = ask?.risk
-  const secrets = risk?.passwords ? `${risk.logged_in ? '这台电脑登录着你的账号，还' : '这台电脑'}存着 ${risk.passwords} 台主机的密码，成员都能看到。` : risk?.logged_in ? '这台电脑登录着你的账号，成员能用它连你的其他设备。' : ''
+  const secrets = risk?.passwords ? `这台电脑存着 ${risk.passwords} 台主机的密码，成员都能看到。` : ''
   return (
     <>
       {group('成员', members)}
@@ -143,8 +143,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
     }
   }, [open])
 
-  const pub = st.public as { host: string; port: number; user: string; code?: string; username?: string } | undefined
-  const uidCode = pub?.code || pub?.user || st.device_id || st.device_code || ''
+  const uidCode = st.device_id || ''
   const tempPw: string = st.temp_pw || ''
   const paperRef = useMorph(sharing, true)
   const ask = (
@@ -184,7 +183,7 @@ export function ShareDialog({ open, st, onClose }: { open: boolean; st: any; onC
         )}
       </Box>
 
-      <Reveal show={!pub && !!st.tunnel_error}>
+      <Reveal show={!st.public && !!st.tunnel_error}>
         <Typography variant="caption" color="warning.main" component="div" sx={{ mt: 1 }}>{st.tunnel_error}</Typography>
       </Reveal>
       <MacAccess on={open} />

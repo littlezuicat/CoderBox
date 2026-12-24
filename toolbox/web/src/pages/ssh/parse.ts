@@ -33,19 +33,17 @@ export function parseSshCmd(text: string): { host: string; port: number; user: s
   return host ? { host, port: port || 22, user, identity } : null
 }
 
-// 彩蛋：兼容粘贴 `coderland -ssh <用户ID或用户名>`（不写在输入框提示里），识别后自动切为填主机备注、等待对方点击允许并自动配密钥
+// 粘贴 `coderland -ssh <设备 ID>` 也认
 export function parseCoderlandShare(text: string): string | null {
-  const m = /^\s*(?:coderland(?:\.exe)?)\s+(?:-ssh|--ssh|ssh)\s+([A-Za-z0-9][A-Za-z0-9._-]{0,31})\s*$/i.exec(text)
+  const m = /^\s*(?:coderland(?:\.exe)?)\s+(?:-ssh|--ssh|ssh)\s+([1-9]\d{8})\s*$/i.exec(text)
   return m ? m[1] : null
 }
-export const isTypingCoderland = (text: string) => /^\s*coderland(?:\.exe)?(?:\s+(?:--?s(?:s(?:h)?)?)?\s*)?$/i.test(text)
+export const isTypingCoderland = (text: string) => /^\s*coderland(?:\.exe)?(?:\s+(?:--?s(?:s(?:h)?)?)?\s*\d{0,8})?$/i.test(text)
 
 // ----------------------------------------------------------------------------------- 共享设备
-// 解析主控页输入：支持 `coderland -ssh 482910374`、`coderland -ssh 用户名`、纯用户 ID 或码境用户名
+// 9 位设备 ID；界面上三位一组显示，照着输「100 200 300」也认
 export function parseShareTarget(text: string): string | null {
   const first = (text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0] || '').replace(/^(?:远控)?命令[:：\s]*/, '')
-  if (!first) return null
   const id = first.replace(/[\s-]/g, '')
-  if (/^\d{9}$/.test(id)) return id                 // 界面上三位一组显示，照着输「100 200 300」也认
-  return parseCoderlandShare(first) || (/^[A-Za-z0-9][A-Za-z0-9._-]{1,31}$/.test(first) ? first : null)
+  return /^[1-9]\d{8}$/.test(id) ? id : parseCoderlandShare(first)
 }

@@ -179,6 +179,11 @@ def annotate_hosts(hosts):
         st = _load_state()
     except Exception:                                        # noqa: BLE001
         st = {"known": [], "hidden": []}
+    from majing.core import hostsync
+    if not hostsync.signed_in():                             # 退出登录后没有“同账号设备”这回事
+        for h in hosts:
+            h["same_account"], h["self_host"] = False, is_self_host(h)
+        return hosts
     same = dict(st.get("same") or {})
     aliases = {h["alias"] for h in hosts}
     for h in hosts:
@@ -533,10 +538,71 @@ def _addrs_for_peer(p, native=None, fresh=False, way=None):
     return out
 
 
-def _sync_hosts(peers, merged=None):
-    """把在线的同账号设备写进主机列表（新增 / 地址变了就更新）。返回是否有改动；merged 给个列表就把“哪两条并成了一条”放进去。"""
+def _part(st, uid):
+    """把跟账号走的两项（认出来的设备、用户删掉不再加的）收起来，换成 uid 的。"""
+    by = st.setdefault("by", {})
+    if st.get("uid"):
+        by[st["uid"]] = {"same": st.get("same") or {}, "hidden": st.get("hidden") or []}
+    old = by.pop(uid, None) or {} if uid else {}
+    st["uid"], st["same"], st["hidden"], st["known"] = uid, old.get("same") or {}, old.get("hidden") or [], []
+
+
+def _take_away(st):
+    """收走自动加的同账号设备；暂时改走设备通道的手动主机，换回它原来的设置。"""
+    from majing.core import devsame, hostsync, sshhosts
+    hosts = [h for h in sshhosts.list_hosts() if h.get("auto")]
+    moved = devsame.moved(st)
+    for h in hosts:
+        o = moved.pop(device_of_host(h), None)
+        if o:
+            devsame._save(h["alias"], o)
+            if o.get("cloud") and o["cloud"] != h["alias"]:
+                hostsync.mark_host_renamed(o["cloud"], h["alias"])
+        else:
+            sshhosts.delete_host(h["alias"])
+    st["moved"] = {}
+    return bool(hosts)
+
+
+_LEFT = [None]                            # 正在退出的那个登录凭证：用它查来的设备列表回来得晚，不能再加进去
+
+
+def leave():
+    """退出登录：同账号设备从列表里消失，再登录就回来。"""
+    with _LOCK:
+        _LEFT[0] = account.token()
+        st = _load_state()
+        st["uid"] = st.get("uid") or monitor._uid
+        _take_away(st)
+        _part(st, "")
+        with _ST_LOCK:
+            _save_state(st)
+
+
+def use_account(uid):
+    """现在登录的是 uid。没退出就直接换了账号（登录过期后登了别的号）的话，上一个账号的设备收走。返回列表有没有变。"""
+    with _LOCK:
+        st = _load_state()
+        if st.get("uid") == uid:
+            return False
+        changed = False
+        if st.get("uid") is None:                            # 老版本升上来的，没记过是谁
+            st["uid"] = uid
+        else:
+            changed = bool(st["uid"]) and _take_away(st)
+            _part(st, uid)
+        with _ST_LOCK:
+            _save_state(st)
+        return changed
+
+
+def _sync_hosts(peers, merged=None, tok=None):
+    """把在线的同账号设备写进主机列表（新增 / 地址变了就更新）。返回是否有改动；merged 给个列表就把“哪两条并成了一条”放进去。
+    tok 是查这份设备列表用的登录凭证：这期间退出了登录就作废。"""
     from majing.core import devsame, sshhosts
     with _LOCK:
+        if tok and (tok == _LEFT[0] or account.token() != tok):
+            return False
         st = _load_state()
         back = devsame.restore(peers, st)                    # 改走设备通道的主机，能直接连了就换回来
         changed = bool(back)
@@ -766,7 +832,7 @@ class Monitor:
         backoff = 5
         while True:
             tok, dev = account.token(), self.device_id()
-            if not tok or not dev:
+            if not tok or not dev or tok == _LEFT[0]:
                 with self._lock:
                     self._peers, self._uid = {}, ""
                 self._share_checked_uid = ""
@@ -808,6 +874,8 @@ class Monitor:
                                 self._emit("hostshare:offer", offer)
                     except Exception:                        # noqa: BLE001
                         pass
+                if cur_uid and account.token() == tok and tok != _LEFT[0] and use_account(cur_uid):
+                    self._emit("hosts:synced", {"auto": True})
                 from majing.core import devsame
                 try:
                     from majing.core import hostsync
@@ -815,14 +883,14 @@ class Monitor:
                 except Exception:                            # noqa: BLE001
                     gone = []
                 sig = json.dumps([sorted((d, p.get("lan_ips"), p.get("lan_port"), p.get("name"), p.get("sshd")) for d, p in peers.items()),
-                                  _my_lan_ips(), gone], sort_keys=True)   # 本机换了网络、别的设备删了某台，也重新整理
+                                  _my_lan_ips(), gone, tok], sort_keys=True)   # 本机换了网络、别的设备删了某台、退出又登录（设备刚被收走），也重新整理
                 recheck = (any((p.get("sshd") or {}).get("key") for p in peers.values()) or devsame.want_retry(peers)) and time.time() - self._native_t > NATIVE_RECHECK
                 if sig != self._last_sig or recheck or any(ev.get("type") == "peers" for ev in j.get("events") or []):
                     self._last_sig = sig
                     self._native_t = time.time()
                     merged = []
                     try:
-                        ok = _sync_hosts(list(peers.values()), merged)
+                        ok = _sync_hosts(list(peers.values()), merged, tok)
                         for m in merged:                     # 界面正选着被并掉的那条：跟过去
                             self._emit("hosts:merged", m)
                         if ok:

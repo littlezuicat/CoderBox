@@ -306,7 +306,7 @@ export const mock: any = {
     const i = S.hosts.findIndex((x: any) => x.alias === (old || h.alias))
     const n = { alias: h.alias, host: h.addrs?.[0]?.host || h.host, user: h.user, port: h.addrs?.[0]?.port || h.port || 22, identity: h.identity || '', cert: h.cert || '', has_password: !!h.password || (i >= 0 && !h.clear_password && S.hosts[i].has_password), managed: true, ...(i >= 0 ? {} : { added: true, synced: !!S.acct, os: { family: 'linux', name: 'Ubuntu 24.04' } }) }
     if (i >= 0) S.hosts[i] = { ...S.hosts[i], ...n }; else { S.hosts.push(n); void mock.gpu_sample_now() }
-    return { ok: true, host: n, note: S.autoKey ? '已自动配置密钥。' : '' }
+    return { ok: true, host: n, note: '' }
   },
   ssh_delete: (a: string) => { S.hosts = S.hosts.filter((x: any) => x.alias !== a); return true },
   ssh_delete_batch: (aliases: string[]) => { const s = new Set(aliases || []); S.hosts = S.hosts.filter((x: any) => !s.has(x.alias)); return { ok: true, deleted: [...s] } },

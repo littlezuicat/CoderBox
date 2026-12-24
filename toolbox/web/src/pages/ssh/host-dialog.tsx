@@ -8,7 +8,7 @@ import { alpha, Alert, Box, Button, ButtonBase, Divider, Fade, IconButton, Input
 import { useEffect, useState } from 'react'
 import { api } from '../../bridge'
 import { Switch } from '../../components/base-switch'
-import { AskDialog, HostDialogLayout } from '../../components/common'
+import { AskDialog, HostDialogLayout, InfoTip } from '../../components/common'
 import { useMorph } from '../../components/morph'
 import { Reveal } from '../../components/reveal'
 import { DELETE_EFFECT, type Host, isShared, field, OsIcon } from './shared'
@@ -96,7 +96,7 @@ const groupId = (v: string) => (/^[\d\s]+$/.test(v) ? v.replace(/\s/g, '').repla
 export function HostDialog({ open, host, startWay = 'device', startCode = '', hosts, onClose, onSaved, onDevice }: { open: boolean; host: Host | null; startWay?: 'ssh' | 'device'; startCode?: string; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
   const edit = !!host
   const isToolbox = edit && isShared(host!)
-  const [f, setF] = useState({ alias: '', host: '', port: '22', user: '', password: '', identity: '', cert: '' })
+  const [f, setF] = useState({ alias: '', host: '', port: '22', user: '', password: '', identity: '' })
   const [jump, setJump] = useState('')                       // 跳板主机的别名（空 = 直连）
   const jumpOpts = hosts.filter((h) => h.alias !== host?.alias)
   const jumpValid = !jump || jumpOpts.some((h) => h.alias === jump)       // ssh config 里手写的 ProxyJump 不是别名时（如 user@host:port），不在这里改它
@@ -122,9 +122,9 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
     const first = host ? (host.addrs?.[0] || { host: host.host, port: host.port }) : { host: '', port: 22 }
     setJump(tb ? '' : (host?.jump || ''))
     setF(host
-      ? { alias: host.alias, host: first.host, port: String(first.port || 22), user: tb ? groupId(host.user) : host.user, password: '', identity: host.identity || '', cert: host.cert || '' }
-      : { alias: '', host: '', port: '22', user: '', password: '', identity: '', cert: '' })
-    setAdv(!tb && (!!host?.jump || !!host?.cert || (!!host?.identity && !host?.common_key)))
+      ? { alias: host.alias, host: first.host, port: String(first.port || 22), user: tb ? groupId(host.user) : host.user, password: '', identity: host.identity || '' }
+      : { alias: '', host: '', port: '22', user: '', password: '', identity: '' })
+    setAdv(!tb && (!!host?.jump || (!!host?.identity && !host?.common_key)))
     setRes(null); setErr(''); setShow(false); setSavedPw('')
     if (!tb && host?.has_password) {
       let live = true
@@ -139,9 +139,9 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
     setF((o) => ({ ...o, user: editing ? v : groupId(parseShareTarget(v) || nine) }))
     setRes(null); setErr('')
   }
-  const pickKey = async (kind: 'key' | 'pub') => {
-    const p = await api.pick_ssh_file(kind, kind === 'key' ? f.identity : f.cert)
-    if (p) { setF((o) => ({ ...o, [kind === 'key' ? 'identity' : 'cert']: p })); setRes(null); setErr('') }
+  const pickKey = async () => {
+    const p = await api.pick_ssh_file('key', f.identity)
+    if (p) { setF((o) => ({ ...o, identity: p })); setRes(null); setErr('') }
   }
   // 使用命令添加：粘贴 ssh -p 端口 用户@主机；贴进来的是码境设备 ID 就换到「用工具箱连」
   const onCmd = (v: string) => {
@@ -170,7 +170,6 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
       user: f.user.trim() || 'root',
       password: f.password,
       identity: f.identity.trim(),
-      cert: f.cert.trim(),
       addrs: [{ host: f.host.trim(), port: Number(f.port) || 22 }],
       old_alias: host?.alias,
       clear_password: !!savedPw && !f.password,
@@ -276,12 +275,23 @@ export function HostDialog({ open, host, startWay = 'device', startCode = '', ho
               <Reveal show={adv}>
                 <TextField {...field} label="私钥地址（可选）" placeholder="如 ~/.ssh/id_ed25519" value={f.identity} onChange={set('identity')}
                   inputProps={{ spellCheck: false }}
-                  InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title="选择私钥文件" onClick={() => void pickKey('key')}><FolderOpenOutlined fontSize="small" /></IconButton></InputAdornment> }} />
-                <TextField {...field} label="公钥地址（可选）" placeholder="如 ~/.ssh/id_ed25519.pub 或 *-cert.pub" value={f.cert} onChange={set('cert')}
-                  inputProps={{ spellCheck: false }}
-                  InputProps={{ endAdornment: <InputAdornment position="end"><IconButton size="small" tabIndex={-1} title="选择公钥或证书文件" onClick={() => void pickKey('pub')}><FolderOpenOutlined fontSize="small" /></IconButton></InputAdornment> }} />
+                  InputProps={{
+                    endAdornment: (
+                      <InputAdornment position="end">
+                        <IconButton size="small" tabIndex={-1} title="选择私钥文件" onClick={() => void pickKey()}><FolderOpenOutlined fontSize="small" /></IconButton>
+                        <InfoTip text="免密登录用的本地私钥，不填则用密码连上后自动配置。" />
+                      </InputAdornment>
+                    ),
+                  }} />
                 <TextField {...field} select label="跳板主机（可选）" value={jumpValid ? jump : '__raw'} disabled={!jumpValid}
                   onChange={(e) => { setJump(e.target.value); setRes(null) }}
+                  InputProps={{
+                    endAdornment: (
+                      <InputAdornment position="end" sx={{ mr: 2.2 }} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+                        <InfoTip text="无法直连目标主机时，先经这台主机转发连接。" />
+                      </InputAdornment>
+                    ),
+                  }}
                   helperText={jumpValid ? undefined : `ssh config 里写的是“${host?.jump}”，在配置文件里改。`}>
                   {jumpValid ? [<MenuItem key="" value="">不用，直接连</MenuItem>, ...jumpOpts.map((h) => <MenuItem key={h.alias} value={h.alias}>{h.alias}</MenuItem>)] : [<MenuItem key="__raw" value="__raw">{host?.jump}</MenuItem>]}
                 </TextField>

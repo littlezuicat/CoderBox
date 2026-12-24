@@ -135,11 +135,15 @@ def _verify_key(p):
 
 
 def setup_key_for(alias, on_step=None):
-    """给一个主机配上通用密钥：写公钥、验证能用密钥登录、把 ssh config 里的 IdentityFile 指向它。返回 {ok, error, note}。"""
+    """给还没有配置密钥的主机配上通用密钥：写公钥、验证能用密钥登录、把 ssh config 里的 IdentityFile 指向它。
+    主机已有私钥或已通过现有密钥登录时直接跳过，绝不覆盖旧密钥。返回 {ok, error, note}。"""
     log.info("配置通用密钥 [%s] 开始", alias)
     p = _params(alias)
+    if p.get("identity"):
+        log.info("  主机 [%s] 已配置私钥 %s，跳过自动配置（不覆盖旧密钥）", alias, p.get("identity"))
+        return {"ok": True, "key_added": False}
     st = ensure_key()
-    log.info("  通用密钥：%s 指纹 %s；该主机地址池 %s，当前 identity=%r", st.get("path"), st.get("fingerprint"), [(x["host"], x["port"]) for x in p.get("addrs", [])], p.get("identity"))
+    log.info("  通用密钥：%s 指纹 %s；该主机地址池 %s", st.get("path"), st.get("fingerprint"), [(x["host"], x["port"]) for x in p.get("addrs", [])])
     if on_step:
         on_step("key_login")
     try:
@@ -148,8 +152,8 @@ def setup_key_for(alias, on_step=None):
         log.warning("  第1步 用现有凭据登录失败：%s", e)
         return {"ok": False, "error": "先要能登录这台主机才能配密钥：%s" % e}
     log.info("  第1步 已用 %s 登录（走 %s:%s）", via, c.tb_addr["host"], c.tb_addr["port"])
-    if is_share_relay(c.tb_addr["host"], c.tb_addr["port"]):
-        c.close()                              # 共享设备：身份就是这把钥，能连上就说明对方已经认得它，不往对方那里写东西
+    if is_share_relay(c.tb_addr["host"], c.tb_addr["port"]) or via == "key":
+        c.close()                              # 共享设备或已用现有密钥登录：不覆盖旧密钥
         return {"ok": True, "key_added": False}
     p = {**p, "addrs": [c.tb_addr]}            # 后面的验证只走刚才连上的这个地址，不再重复等内网超时
     try:

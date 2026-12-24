@@ -2310,7 +2310,9 @@ class Api:
 
     def _on_ssh_session(self, alias):
         self._thread(self._auto_vsc, alias)
-        self._thread(self._auto_setup_key, alias)
+        ent = sshhosts._POOL.get(alias)
+        via = getattr(ent[0], "tb_via", None) if ent else None
+        self._maybe_auto_key(alias, via)
         self._thread(self._auto_pyls, alias)
 
     def _auto_pyls(self, alias, again=False):
@@ -2320,22 +2322,20 @@ class Api:
             pylsetup.auto(alias, again)
 
     def _maybe_auto_key(self, alias, via=None):
-        if not alias:
+        if not alias or via == "key":
             return
         h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
-        if not h or h.get("temp_share") or h.get("cert") or (h.get("identity") and not h.get("common_key")):
-            return
-        if via == "key" and h.get("common_key"):
+        if not h or h.get("temp_share") or h.get("identity") or h.get("cert"):
             return
         self._thread(self._auto_setup_key, alias)
 
     def _auto_setup_key(self, alias):
-        """主机连接成功后静默配好本机的 SSH 密钥（不打扰用户）。同步只带密码不带私钥，新电脑就靠这里自己配上。"""
+        """没有密钥的主机用密码连接成功后，静默在后台配好本机的通用 SSH 密钥（不打扰用户，且绝不覆盖已有密钥）。"""
         alias = (alias or "").strip()
         if not alias:
             return
         h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
-        if not h or h.get("temp_share") or h.get("cert") or (h.get("identity") and not h.get("common_key")):
+        if not h or h.get("temp_share") or h.get("identity") or h.get("cert"):
             return
         now = time.time()
         st = self._key_auto.get(alias)
@@ -2446,8 +2446,7 @@ class Api:
         self._key_auto.pop(saved.get("alias") or "", None)
         if old_alias and old_alias != saved.get("alias"):
             self._key_auto.pop(old_alias, None)
-        custom_key = bool(saved.get("cert") or (saved.get("identity") and not saved.get("common_key")))
-        if saved.get("alias") and not saved.get("temp_share") and not saved.get("common_key") and not custom_key:
+        if saved.get("alias") and not saved.get("temp_share") and not saved.get("identity") and not saved.get("cert") and saved.get("has_password"):
             self._thread(self._auto_setup_key, saved["alias"])
         return {"ok": True, "host": saved, "note": note}
 

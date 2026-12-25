@@ -1,4 +1,5 @@
 // 主机的管理操作：右键菜单、备注、置顶、删除、多选
+import ShareOutlined from '@mui/icons-material/ShareOutlined'
 import EditOutlined from '@mui/icons-material/EditOutlined'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
 import DriveFileRenameOutline from '@mui/icons-material/DriveFileRenameOutline'
@@ -15,6 +16,7 @@ import { notify } from '../../components/notice'
 
 export function useHostManage(load: () => Promise<any>, onGone: (gone: Set<string>) => void) {
   const [ctxMenu, setCtxMenu] = useState<{ host: Host; left: number; top: number } | null>(null)
+  const [shareAliases, setShareAliases] = useState<string[]>([])
   const [multiMode, setMultiMode] = useState(false)
   const [multiSel, setMultiSel] = useState<string[]>([])
   const [remarkDlg, setRemarkDlg] = useState<{ host: Host; value: string; busy: boolean; err: string } | null>(null)
@@ -70,7 +72,7 @@ export function useHostManage(load: () => Promise<any>, onGone: (gone: Set<strin
       notify(!h.pinned ? `已置顶 ${h.remark || h.alias}` : `已取消置顶 ${h.remark || h.alias}`, 'success')
     } else notify(r?.error || '置顶失败')
   }
-  return { ctxMenu, setCtxMenu, multiMode, setMultiMode, multiSel, setMultiSel, remarkDlg, setRemarkDlg, delBatchDlg, setDelBatchDlg, openMenu, toggleMulti, exitMulti, askDelete, confirmDeleteBatch, submitRemark, togglePinHost }
+  return { shareAliases, setShareAliases, ctxMenu, setCtxMenu, multiMode, setMultiMode, multiSel, setMultiSel, remarkDlg, setRemarkDlg, delBatchDlg, setDelBatchDlg, openMenu, toggleMulti, exitMulti, askDelete, confirmDeleteBatch, submitRemark, togglePinHost }
 }
 export type HostManage = ReturnType<typeof useHostManage>
 
@@ -107,6 +109,14 @@ export function HostManageDialogs({ m, dark, onEdit }: { m: HostManage; dark: bo
           <ListItemText>编辑</ListItemText>
         </MenuItem>
         <Divider sx={{ my: 0.5, mx: 1.2 }} />
+        <MenuItem onClick={() => {
+          const alias = ctxMenu!.host.alias
+          setCtxMenu(null)
+          m.setShareAliases(m.multiMode && m.multiSel.includes(alias) ? [...m.multiSel] : [alias])
+        }}>
+          <ListItemIcon><ShareOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText>{m.multiMode && ctxMenu && m.multiSel.includes(ctxMenu.host.alias) ? '分享选中主机' : '分享主机'}</ListItemText>
+        </MenuItem>
         <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); setMultiMode(true); setMultiSel((prev) => (prev.includes(h.alias) ? prev : [...prev, h.alias])) }}>
           <ListItemIcon><ChecklistRounded fontSize="small" /></ListItemIcon>
           <ListItemText>多选</ListItemText>

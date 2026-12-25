@@ -1,6 +1,7 @@
 // 左栏的主机列表：多选条、主机卡片；添加、收起按钮挂在顶栏 LOGO 右边。收起后是 host-rail.tsx 的窄边
 import AddRounded from '@mui/icons-material/AddRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
+import ShareOutlined from '@mui/icons-material/ShareOutlined'
 import EditOutlined from '@mui/icons-material/EditOutlined'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
 import { alpha, Box, Checkbox, IconButton, Tooltip, Typography } from '@mui/material'
@@ -52,6 +53,13 @@ export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active
                 <Typography variant="caption" sx={{ fontWeight: 700, flex: 1, minWidth: 0 }} noWrap>
                   已选 {multiSel.length}
                 </Typography>
+                <Tooltip title="分享选中主机">
+                  <span>
+                    <IconButton size="small" color="primary" aria-label="分享选中主机" disabled={!multiSel.length} onClick={() => m.setShareAliases([...multiSel])}>
+                      <ShareOutlined sx={{ fontSize: 17 }} />
+                    </IconButton>
+                  </span>
+                </Tooltip>
                 <Tooltip title="删除选中主机">
                   <span>
                     <IconButton

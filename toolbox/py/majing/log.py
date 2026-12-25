@@ -143,7 +143,7 @@ def wrap_api(api):
     """给 Api 实例的所有公开方法套上日志：调试档记每次调用；任何档位下，返回 ok:false 和抛异常都会记（关闭档除外）。"""
     lg = logging.getLogger("majing.api")
     for name, fn in inspect.getmembers(api, inspect.ismethod):
-        if name.startswith("_") or name in _SKIP:
+        if name.startswith(("_", "host_share_")) or name in _SKIP:  # 分享码和预览数据不能进日志
             continue
 
         def make(name, fn):

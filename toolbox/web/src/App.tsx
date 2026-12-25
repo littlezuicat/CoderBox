@@ -81,18 +81,6 @@ export default function App() {
       setReady(true)
     })
   }, [windowsPreview])
-  // 浏览器里第一次 new RTCPeerConnection 要初始化 WebRTC，实测约 700ms 会卡住主线程；设备安全页要用它测 WebRTC 泄露。
-  // 启动后等用户停手几秒再热身一次，避免第一次点“设备安全”时卡住切页，也别正好卡在用户刚打开软件点来点去的时候。
-  useEffect(() => {
-    if (!ready || windowsPreview || isRdeskWin) return
-    let last = performance.now()
-    const touch = () => { last = performance.now() }
-    const names = ['pointermove', 'pointerdown', 'keydown', 'wheel']
-    names.forEach((n) => window.addEventListener(n, touch, { capture: true, passive: true }))
-    const stop = () => { clearInterval(t); names.forEach((n) => window.removeEventListener(n, touch, true)) }
-    const t = setInterval(() => { if (performance.now() - last < 5000) return; stop(); try { new RTCPeerConnection({}).close() } catch { /* */ } }, 1000)
-    return stop
-  }, [ready, windowsPreview, isRdeskWin])
   const isMac = platform === 'darwin'
   const macGlass = isMac && !windowsPreview && !isRdeskWin && appMode === 'app'
   const theme = useMemo(() => buildTheme(mode, macGlass), [mode, macGlass])

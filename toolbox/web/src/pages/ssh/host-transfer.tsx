@@ -1,60 +1,31 @@
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
 import LockOutlined from '@mui/icons-material/LockOutlined'
-import { Alert, Box, TextField, Typography } from '@mui/material'
-import { useEffect, useState } from 'react'
+import { Alert, Box, Checkbox, TextField, Typography } from '@mui/material'
+import { useEffect, useState, type ReactNode } from 'react'
 import { api, isReal } from '../../bridge'
 import { AskDialog } from '../../components/common'
 import { isShared, type Host } from './shared'
+import { findHostCode, isHostCode, needsJump, pickShare } from './host-share'
 
-export const isHostCode = (v: string) => /^(?=.*[A-Z])(?=.*[2-9])[A-HJ-NP-Z2-9]{8}$/i.test(v.trim())
-
-// 与 hosttransfer._targets 一致，多选整条链时只显示和提交末端目标。
-function shareTargets(hosts: Host[], aliases: string[]) {
-  const index = new Map(hosts.map(h => [h.alias.toLowerCase(), h]))
-  const jumps = new Set<string>()
-  const pending = aliases.map(n => n.toLowerCase())
-  const seen = new Set<string>()
-  while (pending.length) {
-    const name = pending.pop()!
-    const h = index.get(name)
-    if (!h || seen.has(name)) continue
-    seen.add(name)
-    for (const via of [h.jump, ...(h.addrs || []).map(a => a.via)]) {
-      for (const part of (via || '').split(',')) {
-        const hop = part.trim().replace(/^.*@/, '').split(':')[0].toLowerCase()
-        if (hop) { jumps.add(hop); pending.push(hop) }
-      }
-    }
-  }
-  return hosts.filter(h => aliases.includes(h.alias) && !jumps.has(h.alias.toLowerCase()))
-}
-
-type Row = Pick<Host, 'alias' | 'user' | 'remark' | 'has_password' | 'addrs'> & { source?: string }
-type Offer = { id: string; code: string }
+type Row = Pick<Host, 'alias' | 'user' | 'remark' | 'has_password' | 'addrs'> & { source?: string; same?: string }
+type Offer = { id: string; code: string; seconds: number }
 type Preview = { id: string; hosts: Row[] }
 
-function HostRows({ rows, preview = false }: { rows: Row[]; preview?: boolean }) {
-  return (
-    <Box sx={{ maxHeight: '35vh', overflow: 'auto', border: 1, borderColor: 'divider', borderRadius: 2 }}>
-      {rows.map((h) => (
-        <Box key={h.alias} sx={{ px: 1.5, py: 1.15, '& + &': { borderTop: 1, borderColor: 'divider' }, overflowWrap: 'anywhere' }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <Typography sx={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600 }}>
-              {h.source && h.source !== h.alias ? h.source + ' → ' : ''}{h.alias}{h.remark && ' · ' + h.remark}
-            </Typography>
-            <Typography sx={{ fontSize: 12, color: h.has_password ? 'text.secondary' : 'warning.main' }}>
-              {h.has_password ? '含密码' : '未存密码'}
-            </Typography>
-          </Box>
-          {preview && <Typography component="div" sx={{ fontSize: 12.5, color: 'text.secondary', mt: 0.35 }}>
-            {h.addrs?.map((a) => <div key={a.host + ':' + a.port}>{h.user && h.user + '@'}{a.host}:{a.port}</div>)}
-          </Typography>}
-        </Box>
-      ))}
-    </Box>
-  )
+const ENDED: Record<string, [string, string?]> = {
+  claimed: ['对方已领取'],
+  expired: ['分享码已过期'],
+  locked: ['分享码已失效', '输错了 3 次。'],
+  lost: ['分享码已失效', '和中转的连接断了。'],
 }
+
+const ListBox = ({ children }: { children: ReactNode }) => (
+  <Box sx={{ maxHeight: '35vh', overflow: 'auto', border: 1, borderColor: 'divider', borderRadius: 2, '& > * + *': { borderTop: 1, borderColor: 'divider' } }}>{children}</Box>
+)
+const Tag = ({ warn, children }: { warn?: boolean; children: ReactNode }) => (
+  <Typography sx={{ flexShrink: 0, fontSize: 12, color: warn ? 'warning.main' : 'text.secondary' }}>{children}</Typography>
+)
+const nameSx = { flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, overflowWrap: 'anywhere' } as const
 
 function ErrorText({ text }: { text: string }) {
   return text ? <Alert severity="error" sx={{ mt: 1.5, borderRadius: 2 }}>{text}</Alert> : null
@@ -63,25 +34,30 @@ function ErrorText({ text }: { text: string }) {
 export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases: string[]; onClose: () => void }) {
   const [offer, setOffer] = useState<Offer | null>(null)
   const [status, setStatus] = useState('active')
+  const [until, setUntil] = useState(0)
+  const [left, setLeft] = useState(0)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const rows = shareTargets(hosts, aliases)
-  const invalid = rows.some(h => h.temp_share || isShared(h)) ? '通过设备 ID 连接的电脑不能转分享。'
-    : !rows.length || aliases.some(a => !hosts.some(h => h.alias === a)) ? '所选主机已变动，请重新选择。' : ''
-  const active = offer && status === 'active'
+  const { send, skip } = pickShare(hosts, aliases, isShared)
+  const invalid = aliases.some(a => !hosts.some(h => h.alias === a)) ? '所选主机已变动，请重新选择。' : !send.length ? '选中的主机都不能分享。' : ''
+  const active = !!offer && status === 'active'
+  const again = !!offer && !active && status !== 'claimed'
 
   useEffect(() => {
     if (!offer || status !== 'active') return
     let live = true
-    const timer = window.setInterval(async () => {
+    const tick = window.setInterval(() => setLeft(Math.max(0, Math.ceil((until - Date.now()) / 1000))), 500)
+    const poll = window.setInterval(async () => {
       try {
         const state = await api.host_share_status(offer.id)
-        if (live && state !== 'active') setStatus(state)
+        if (!live) return
+        setError(e => e === '无法获取分享状态。' ? '' : e)
+        if (state !== 'active') setStatus(state)
       } catch { if (live) setError('无法获取分享状态。') }
     }, 2000)
-    return () => { live = false; clearInterval(timer) }
-  }, [offer, status])
+    return () => { live = false; clearInterval(tick); clearInterval(poll) }
+  }, [offer, status, until])
 
   const close = async () => {
     if (busy) return
@@ -95,86 +71,130 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
   }
   const submit = async () => {
     if (busy) return
-    if (offer && !active) return close()
+    if (offer && status === 'claimed') return close()
     setError(''); setBusy(true)
     try {
-      if (offer) {
-        await navigator.clipboard.writeText(offer.code)
+      if (active) {
+        await navigator.clipboard.writeText(offer!.code)
         setCopied(true)
         window.setTimeout(() => setCopied(false), 1800)
       } else {
-        const r = await api.host_share_create(rows.map(h => h.alias))
-        if (r?.ok) setOffer(r)
+        const r = await api.host_share_create(send.map(h => h.alias))
+        if (r?.ok) { setUntil(Date.now() + r.seconds * 1000); setLeft(r.seconds); setStatus('active'); setCopied(false); setOffer(r) }
         else setError(r?.error || '生成分享码失败。')
       }
-    } catch { setError(offer ? '复制失败，可选中分享码手动复制。' : '生成分享码失败。') }
+    } catch { setError(active ? '复制失败，可选中分享码手动复制。' : '生成分享码失败。') }
     finally { setBusy(false) }
   }
 
-  return <AskDialog open width={448} title={!offer ? '分享 ' + rows.length + ' 台主机？' : active ? '一次性分享码' : status === 'claimed' ? '分享码已领取' : '分享码已失效'}
-    text={!offer ? '包含已保存的密码，不含私钥和跳板机。领取后无法撤回。'
-      : active ? '3 分钟内可领取一次，输错 3 次或关闭窗口即失效。' : undefined}
-    onClose={() => void close()} cancelDisabled={busy} okDisabled={busy || (!offer && !!invalid)} onOk={() => void submit()}
-    ok={!offer ? '生成分享码' : !active ? '完成' : <>{copied ? <CheckRounded fontSize="small" /> : <ContentCopyRounded fontSize="small" />}&nbsp;{copied ? '已复制' : '复制分享码'}</>}>
-    {!offer && <HostRows rows={rows} />}
+  const [endTitle, endText] = ENDED[status] || ENDED.expired
+  // 分享码还有效时，点到窗口外面或按 Esc 都不关：一关码就作废，对方手里那个也没用了
+  return <AskDialog open width={448} title={!offer ? '分享 ' + send.length + ' 台主机？' : active ? '一次性分享码' : endTitle}
+    text={!offer ? '包含已保存的密码，不含私钥和跳板机。领取后无法撤回。' : active ? '只能领取一次，输错 3 次或关闭窗口即失效。' : endText}
+    onClose={active ? undefined : () => void close()} onCancel={() => void close()} cancelDisabled={busy}
+    okDisabled={busy || ((!offer || again) && !!invalid)} onOk={() => void submit()}
+    ok={!offer ? busy ? '生成中…' : '生成分享码' : again ? busy ? '生成中…' : '重新生成' : !active ? '完成'
+      : <>{copied ? <CheckRounded fontSize="small" /> : <ContentCopyRounded fontSize="small" />}&nbsp;{copied ? '已复制' : '复制分享码'}</>}>
+    {!offer && (send.length + skip.length > 0) && <ListBox>
+      {send.map(h => (
+        <Box key={h.alias} sx={{ display: 'flex', alignItems: 'center', gap: 1.2, px: 1.5, py: 1.15 }}>
+          <Typography sx={nameSx}>{h.alias}{h.remark && ' · ' + h.remark}</Typography>
+          {needsJump(h) && <Tag warn>要经跳板机</Tag>}
+          <Tag warn={!h.has_password}>{h.has_password ? '含密码' : '未存密码'}</Tag>
+        </Box>
+      ))}
+      {skip.map(({ host: h, why }) => (
+        <Box key={h.alias} sx={{ display: 'flex', alignItems: 'center', gap: 1.2, px: 1.5, py: 1.15 }}>
+          <Typography sx={{ ...nameSx, color: 'text.disabled' }}>{h.alias}{h.remark && ' · ' + h.remark}</Typography>
+          <Tag>{why}</Tag>
+        </Box>
+      ))}
+    </ListBox>}
     {active && <>
-      <Typography sx={{ py: 1.6, bgcolor: 'action.hover', borderRadius: 2, userSelect: 'all', textAlign: 'center',
+      <Typography aria-label={offer!.code} sx={{ py: 1.6, bgcolor: 'action.hover', borderRadius: 2, userSelect: 'all', textAlign: 'center',
         fontFamily: 'monospace', fontWeight: 700, fontSize: 'clamp(20px, 6vw, 32px)', letterSpacing: '0.13em', color: 'primary.main' }}>
-        {offer.code}
+        {offer!.code.slice(0, 4)}<Box component="span" sx={{ ml: '0.45em' }}>{offer!.code.slice(4)}</Box>
       </Typography>
       <Box sx={{ display: 'flex', gap: 0.6, alignItems: 'center', mt: 1.2, color: 'text.secondary', fontSize: 12.5 }}>
-        <LockOutlined sx={{ fontSize: 15 }} />{isReal() ? '端到端加密 · ' + (rows.some(h => h.has_password) ? '含已保存的密码' : '不含密码') : '演示数据 · 分享码仅供预览'}
+        <LockOutlined sx={{ fontSize: 15 }} />{isReal() ? '端到端加密 · ' + (send.some(h => h.has_password) ? '含已保存的密码' : '不含密码') : '演示数据 · 分享码仅供预览'}
+        <Box sx={{ ml: 'auto', fontVariantNumeric: 'tabular-nums', color: left <= 30 ? 'warning.main' : undefined }}>剩余 {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</Box>
       </Box>
     </>}
-    <ErrorText text={error || (!offer ? invalid : '')} />
+    <ErrorText text={error || (!offer || again ? invalid : '')} />
   </AskDialog>
 }
 
-export function ReceiveHosts({ initialCode, onClose, onImported }: { initialCode: string; onClose: () => void; onImported: () => void }) {
+export function ReceiveHosts({ initialCode, onClose, onImported }: { initialCode: string; onClose: () => void; onImported: (saved: string[]) => void }) {
   const [code, setCode] = useState(initialCode.trim().toUpperCase())
   const valid = isHostCode(code)
   const [preview, setPreview] = useState<Preview | null>(null)
+  const [off, setOff] = useState<string[]>([])                 // 不导入的（对方的别名）；本机已经有的默认不勾
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const src = (h: Row) => h.source || h.alias
+  const chosen = (preview?.hosts || []).filter(h => !off.includes(src(h)))
   const close = () => {
     if (busy) return
     if (preview) void api.host_share_discard(preview.id).catch(() => {})
     onClose()
   }
   const submit = async () => {
-    if (busy || (!preview && !valid)) return
+    if (busy || (preview ? !chosen.length : !valid)) return
     setError(''); setBusy(true)
     try {
       if (!preview) {
         const r = await api.host_share_preview(code)
-        if (r?.ok) { setCode(''); setPreview(r) }
+        if (r?.ok) { setCode(''); setOff(r.hosts.filter((h: Row) => h.same).map(src)); setPreview(r) }
         else setError(r?.error || '领取失败。')
       } else {
-        const r = await api.host_share_import(preview.id)
-        if (r?.ok || r?.saved?.length) onImported()
+        const r = await api.host_share_import(preview.id, chosen.map(src))
+        if (r?.saved?.length) onImported(r.saved)
         if (r?.ok) onClose()
-        else { setError(r?.error || '导入失败。'); setPreview(null); void api.host_share_discard(preview.id) }
+        else {
+          setError(r?.error || '导入失败。')
+          if (r?.hosts) setPreview({ ...preview, hosts: r.hosts })      // 没导成的留着，分享码已经用掉了
+        }
       }
     } catch { setError('无法完成操作，请重试。') }
     finally { setBusy(false) }
   }
-  return <AskDialog open width={448} title={preview ? '导入 ' + preview.hosts.length + ' 台主机？' : '用分享码导入'}
+  // 预览时点到窗口外面不关：分享码已经用掉，关了只能让对方重新生成
+  return <AskDialog open width={448} title={preview ? '导入 ' + chosen.length + ' 台主机？' : '用分享码导入'}
     text={preview ? '只导入可信来源。密码会明文保存在本机，不覆盖已有主机。' : '领取后分享码立即失效，输错 3 次也会失效。'}
-    onClose={close} cancelDisabled={busy} okDisabled={busy || (!preview && !valid)} onOk={() => void submit()}
+    onClose={preview ? undefined : close} onCancel={close} cancelDisabled={busy} okDisabled={busy || (preview ? !chosen.length : !valid)} onOk={() => void submit()}
     ok={preview ? busy ? '导入中…' : '导入主机' : busy ? '领取中…' : '领取并预览'}>
-    {preview ? <HostRows preview rows={preview.hosts} /> :
+    {preview ? <ListBox>
+      {preview.hosts.map(h => {
+        const on = !off.includes(src(h))
+        return (
+          <Box component="label" key={src(h)} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, px: 1.2, py: 1, cursor: 'pointer' }}>
+            <Checkbox size="small" checked={on} disabled={busy} onChange={() => setOff(l => on ? [...l, src(h)] : l.filter(x => x !== src(h)))} sx={{ p: 0.25 }} />
+            <Box sx={{ flex: 1, minWidth: 0, opacity: on ? 1 : 0.6, overflowWrap: 'anywhere' }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2, minHeight: 24 }}>
+                <Typography sx={nameSx}>{src(h) !== h.alias ? src(h) + ' → ' : ''}{h.alias}{h.remark && ' · ' + h.remark}</Typography>
+                <Tag warn={!h.has_password}>{h.has_password ? '含密码' : '未存密码'}</Tag>
+              </Box>
+              <Typography component="div" sx={{ fontSize: 12.5, color: 'text.secondary', mt: 0.2 }}>
+                {h.addrs?.map((a) => <div key={a.host + ':' + a.port}>{h.user && h.user + '@'}{a.host}:{a.port}</div>)}
+                {h.same && <div>和本机的 {h.same} 地址相同</div>}
+              </Typography>
+            </Box>
+          </Box>
+        )
+      })}
+    </ListBox> :
       <TextField fullWidth autoFocus name="shareCode" autoComplete="off" value={code} disabled={busy} placeholder="8 位字母数字分享码"
-        inputProps={{ 'aria-label': '分享码', maxLength: 8, spellCheck: false, autoCapitalize: 'characters' }}
+        inputProps={{ 'aria-label': '分享码', spellCheck: false, autoCapitalize: 'characters' }}
         sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input': { fontFamily: 'monospace', textAlign: 'center', fontSize: 22, letterSpacing: '0.12em' },
           '& input::placeholder': { fontFamily: 'inherit', fontSize: 15, letterSpacing: 0 } }}
         onPaste={e => {
-          const v = e.clipboardData.getData('text').trim()
+          const v = findHostCode(e.clipboardData.getData('text'))
           e.preventDefault()
-          if (isHostCode(v)) { setCode(v.toUpperCase()); setError('') }
-          else { setCode(''); setError('请输入 8 位字母数字分享码。') }
+          if (v) { setCode(v); setError('') }
+          else setError('粘贴的内容里没有认出分享码。')
         }}
         onChange={e => {
-          const v = e.target.value.toUpperCase()
+          const v = e.target.value.toUpperCase().replace(/[\s-]/g, '').slice(0, 8)
           setCode(v)
           setError(/[^A-HJ-NP-Z2-9]/.test(v) || (v.length === 8 && !isHostCode(v)) ? '分享码格式不对。' : '')
         }}

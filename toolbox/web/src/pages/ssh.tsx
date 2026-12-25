@@ -197,6 +197,12 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
     if (h.alias) load(h.alias).then(() => { setSel(h.alias); checkOne(h.alias); emitLocal('host:saved', { alias: h.alias }) })
     else load()
   }
+  // 用分享码导入的：马上测一遍能不能连，只有一台就直接打开
+  const onImported = async (saved: string[]) => {
+    manage.exitMulti()
+    await load(saved.length === 1 ? saved[0] : undefined)
+    for (const a of saved) await checkOne(a)
+  }
   const manage = useHostManage(load, (gone) => {
     setIdeHosts((l) => l.filter((x) => !gone.has(x)))
     forget([...gone])
@@ -336,7 +342,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
       </Box>
       </Box>
       {manage.shareAliases.length > 0 && <SendHosts hosts={hosts} aliases={manage.shareAliases} onClose={() => manage.setShareAliases([])} />}
-      {importCode !== null && <ReceiveHosts initialCode={importCode} onClose={() => setImportCode(null)} onImported={() => { manage.exitMulti(); void load() }} />}
+      {importCode !== null && <ReceiveHosts initialCode={importCode} onClose={() => setImportCode(null)} onImported={onImported} />}
       <HostDialog onImport={openImport} open={!!dlg} host={dlg?.host || null} disconnected={!!dlg?.host && chk[dlg.host.alias]?.st === 'bad'} startWay={dlg?.way} startCode={dlg?.code} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
       <ShareDialog open={shareOpen} st={share} onClose={() => setShareOpen(false)} />
       <DesktopSetupDialog {...desk} />

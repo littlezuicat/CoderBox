@@ -17,6 +17,20 @@ assert.equal(parseShareTarget('coderland -ssh 482910374'), '482910374')
 assert.equal(parseShareTarget(' 482 910 374 '), '482910374')
 for (const bad of ['zhangsan', 'coderland -ssh zhangsan', '012345678', '10.0.0.5', '']) assert.equal(parseShareTarget(bad), null, bad)
 
+// 分享主机：认分享码、挑出能分享的
+const { findHostCode, pickShare, needsJump } = await load('src/pages/ssh/host-share.ts')
+for (const ok of ['K7M2R8Q5', ' k7m2r8q5\n', 'K7M2 R8Q5', 'k7m2-r8q5', '分享码：K7M2R8Q5，三分钟内有效', '分享码：k7m2-r8q5', '分享码 K7M2 R8Q5 快用', '用 K7M2R8Q5 导入 K7M2R8Q5']) assert.equal(findHostCode(ok), 'K7M2R8Q5', ok)
+for (const bad of ['', '12345678', 'ABCDEFGH', 'K7M2R8Q', 'K7M2R8Q55', 'K7M2R8Q5 A2B3C4D5', 'ssh root@10.0.0.8']) assert.equal(findHostCode(bad), '', bad)
+{
+  const H = (alias, x = {}) => ({ alias, user: 'u', host: alias, port: 22, addrs: [{ host: alias, port: 22, ...x.addr }], ...x })
+  const list = [H('edge'), H('mid', { jump: 'edge' }), H('gpu', { addr: { via: 'mid' } }), H('dev', { device: true }), H('odd', { addr: { user: 'x' } }), H('lan', { jump: 'edge', addr: { via: '' } })]
+  const pick = (...n) => { const r = pickShare(list, n, (h) => !!h.device); return [r.send.map((h) => h.alias), r.skip.map((x) => x.host.alias)] }
+  assert.deepEqual(pick('edge', 'gpu'), [['gpu'], ['edge']])
+  assert.deepEqual(pick('edge'), [['edge'], []])
+  assert.deepEqual(pick('mid', 'dev', 'odd'), [['mid'], ['dev', 'odd']])
+  assert.deepEqual(list.filter(needsJump).map((h) => h.alias), ['mid', 'gpu'])
+}
+
 const files = ['src/model.py', 'src/data/my_model_utils.py', 'configs/model/base.yaml', 'README.md', 'train.py', 'tools/test_remote_save.py']
 assert.equal(matchFiles(files, 'model', 9)[0], 'src/model.py')
 assert.equal(matchFiles(files, 'trs', 9)[0], 'tools/test_remote_save.py')

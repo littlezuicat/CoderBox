@@ -290,11 +290,12 @@ export const mock: any = {
   host_share_status: () => 'active',
   host_share_discard: () => undefined,
   host_share_preview: (code: string) => code === 'K7M2R8Q5'
-    ? { ok: true, id: 'mock-receive', hosts: [{ alias: 'demo-node', user: 'demo', addrs: [{ host: 'node.example.org', port: 22 }], has_password: true }] }
+    ? { ok: true, id: 'mock-receive', hosts: [{ alias: 'demo-node', user: 'demo', addrs: [{ host: 'node.example.org', port: 22 }], has_password: true }, { alias: 'nas-2', source: 'nas', same: 'nas', user: 'demo', addrs: [{ host: '192.168.1.20', port: 22 }], has_password: true }] }
     : { ok: false, error: '演示页不能领取真实主机。' },
-  host_share_import: () => {
-    if (!S.hosts.some((h: any) => h.alias === 'demo-node')) S.hosts.push({ alias: 'demo-node', host: 'node.example.org', user: 'demo', port: 22, identity: '', has_password: true, managed: true })
-    return { ok: true, saved: ['demo-node'] }
+  host_share_import: (_id: string, names: string[] = ['demo-node']) => {
+    const saved = names.map((n) => (n === 'nas' ? 'nas-2' : n))
+    for (const alias of saved) if (!S.hosts.some((h: any) => h.alias === alias)) S.hosts.push({ alias, host: alias === 'nas-2' ? '192.168.1.20' : 'node.example.org', user: 'demo', port: 22, identity: '', has_password: true, managed: true })
+    return { ok: true, saved }
   },
   ssh_hosts: () => ({ ok: true, hosts: S.hosts, key: S.key, auto_key: !!S.autoKey, status: windowsPreview ? Object.fromEntries(S.hosts.map(({ alias }: { alias: string }) => [alias, mockSshStatus(alias)])) : undefined, config: 'C:\\Users\\demo\\.ssh\\config' }),
   ssh_extract: async (_a: string, parent: string, names: string[], here: boolean) => { await sleep(1200); return { ok: true, count: names.length, created: here ? [] : names.map((n) => parent + '/' + n.replace(/\.(zip|tar\.gz|tgz|7z|rar)$/i, '')) } },

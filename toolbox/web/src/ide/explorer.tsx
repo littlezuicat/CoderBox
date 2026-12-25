@@ -1,6 +1,6 @@
 // 资源管理器：VS Code 那样的可展开文件树，点文件夹才去服务器读它。
 // 支持多选（Ctrl/Shift+点击）、右键菜单和快捷键：剪切/复制/粘贴、下载、复制路径、重命名、删除、压缩、解压。
-// “复制”会把文件下载到本机临时目录并放上 Windows 的文件剪贴板，之后在资源管理器/桌面里直接 Ctrl+V 就是粘贴出来；也可以在树里 Ctrl+V 粘贴到服务器的另一个文件夹。
+// “复制”会把文件下载到本机临时目录并放上 Windows 的文件剪贴板，之后在资源管理器/桌面里直接 Ctrl+V 就是粘贴出来；也可以在树里 Ctrl+V 粘贴到服务器的另一个文件夹，或者另一台主机上。
 import ChevronRightRounded from '@mui/icons-material/ChevronRightRounded'
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded'
@@ -61,7 +61,7 @@ function saveSnap(alias: string, folder: string, root: string, all: Record<strin
 type Edit = null | { kind: 'file' | 'dir' | 'rename'; dir: string; old?: string; isDir?: boolean; text: string; err?: string }      // 树里正在行内输入名字的那一行
 type Undo = { label: string; run: () => Promise<any>; refresh: string[]; pairs?: string[][] }      // pairs：撤销的是移动时，每一项从哪回到哪
 export const CUR_DIR: Record<string, string> = {}      // 每台主机文件树里“当前所在的目录”（选中的文件夹，没选就是打开的根目录），给“在系统终端打开”用
-let CLIP: null | { alias: string; items: Item[]; cut: boolean } = null      // 树里的剪切/复制板（跨主机不通用）
+let CLIP: null | { alias: string; items: Item[]; cut: boolean } = null      // 树里的剪切/复制板，所有主机共用一份：在这台复制，到另一台能粘贴
 
 type RowAct = { click: (e: React.MouseEvent, path: string, ent: Ent) => void; rest: (path: string, ent: Ent) => void; leave: () => void; drag: (e: React.MouseEvent, path: string, ent: Ent) => void; menu: (e: React.MouseEvent, path: string) => void }
 type RowProps = { path: string; ent: Ent; depth: number; on: boolean; open: boolean; busy: boolean; dragging: boolean; dim: boolean; dark: boolean; act: RefObject<RowAct> }
@@ -369,6 +369,7 @@ const Explorer = memo(function Explorer({ alias, active, connected = true, compa
   useEvent('ssh:done', (d: any) => {
     if (!mine.current || d.alias !== alias) return
     mine.current = false; setProg(null)
+    if (d.kind === 'copy') return pasted(d)
     if (!d.ok && d.kind === 'up' && upDir.current) void reload([upDir.current])       // 传了一半：已经上去的也要看得到
     if (!d.ok) return setInfo(d.cancelled ? '已取消。' : d.error || '传输失败。')
     if (d.kind === 'up') { const to = upDir.current; setInfo(`已上传 ${d.count} 个文件到 ${baseOf(to)}。`); if (to) void loadEx(to, true, true).then(() => setOpen((o) => new Set(o).add(to))); return }
@@ -703,10 +704,28 @@ const Explorer = memo(function Explorer({ alias, active, connected = true, compa
     const r = await api.ssh_download(alias, which).catch((e: any) => ({ ok: false, error: String(e?.message || e) }))
     if (!r.ok) { mine.current = false; setProg(null); setInfo(r.error || '下载失败') }
   }
+  // 从另一台主机粘贴过来：后台传，传完发 ssh:done（kind = copy）。剪切的也只是复制，绝不去删那台主机上的东西
+  const across = useRef({ dest: '', cut: false })
+  const pasteAcross = async (c: NonNullable<typeof CLIP>, dest: string) => {
+    if (mine.current) return
+    across.current = { dest, cut: c.cut }; mine.current = true; progAt.current = Date.now(); setProg({ sent: 0, total: 0, file: '' }); setInfo(`正在复制到 ${baseOf(dest)}…`)
+    const r = await api.ssh_copy_across(alias, c.alias, tops(c.items), dest).catch((e: any) => ({ ok: false, error: String(e?.message || e) }))
+    if (!r.ok) { mine.current = false; setProg(null); setInfo(r.error || '复制失败') }
+  }
+  const pasted = (d: any) => {
+    const { dest, cut } = across.current, made: string[] = d.created || []
+    if (made.length) {                                    // 没复制完的也算：已经过去的看得到、能撤销
+      settle(made, openRef.current.has(dest))
+      pushUndo({ label: `复制 ${made.length} 项`, run: () => api.ssh_rm_paths(alias, made), refresh: [dest] })
+      setSel(new Set(made))
+    }
+    setInfo(d.cancelled ? '已取消。' : !d.ok ? d.error || '复制失败' : cut ? '复制好了，原来那台主机上的没有删除。' : `已复制 ${d.count} 个文件到 ${baseOf(dest)}`)
+    void reload([dest]).then(() => setOpen((o) => new Set(o).add(dest)))
+  }
   const doPaste = async () => {
     const c = CLIP; if (!c || !root) return
-    if (c.alias !== alias) return setInfo('暂不支持跨主机粘贴：请先“下载”，再把文件拖进这台主机。')
     const dest = pasteDir()
+    if (c.alias !== alias) return void pasteAcross(c, dest || root)
     if (c.cut) { if (await moveTo(c.items, dest)) { CLIP = null; setClipVer((v) => v + 1) } return }
     await copyTo(c.items, dest)
   }
@@ -875,7 +894,7 @@ const Explorer = memo(function Explorer({ alias, active, connected = true, compa
         [
           items.length > 0 && { icon: ContentCutRounded, label: '剪切', key: keys('Ctrl+X'), run: doCut },
           items.length > 0 && { icon: ContentCopyRounded, label: '复制', key: keys('Ctrl+C'), run: () => void doCopy() },
-          !!CLIP && { icon: ContentPasteRounded, label: '粘贴', key: keys('Ctrl+V'), disabled: CLIP.alias !== alias, run: () => void doPaste() },
+          !!CLIP && { icon: ContentPasteRounded, label: '粘贴', key: keys('Ctrl+V'), run: () => void doPaste() },
           !items.length && undos.length > 0 && { icon: UndoRounded, label: `撤销${undos[undos.length - 1].label}`, key: keys('Ctrl+Z'), run: () => void doUndo() },
         ],
         [

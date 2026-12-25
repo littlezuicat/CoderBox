@@ -65,6 +65,7 @@ def _monitorinfo_cls():
 class Api:
     def __init__(self):
         self._window = None
+        self._linux_frame = None
         self._emit_hook = None            # 测试时可替换：收集事件
         self._busy = {}                   # 名称 -> 提示文字；有任务在跑就非空
         self._vsc_auto = {}               # 主机别名 -> {ok, t}：自动安装 VS Code Server 的结果（失败 30 分钟后才重试）
@@ -269,6 +270,8 @@ class Api:
     def app_info(self):
         info = {"version": APP_VERSION, "platform": sys.platform, "settings": {k: v for k, v in settings.data.items() if k != "lit_key"}, "mode": self.mode,
                 "installed": installer.is_installed_run(), "remote": {}}
+        if self._linux_frame is not None:
+            info["linux_frame"] = self._linux_frame.ready
         if sys.platform == "darwin":
             info["system_dark"] = self._mac_system_dark()
         return info
@@ -1403,7 +1406,10 @@ class Api:
 
     def win_cmd(self, cmd):
         """min / max / restore / toggle / close。用系统自带的最大化/还原（有 Windows 的放大动画），范围由钩子里的 WM_GETMINMAXINFO 限制在工作区。
-        close 发 WM_CLOSE，会照常走“有任务在跑要确认”的关闭流程。返回是否处于最大化。"""
+        close 走正常的关闭流程。返回是否处于最大化。"""
+        if sys.platform.startswith("linux") and self._linux_frame is not None:
+            self._linux_frame.command(cmd)
+            return self._linux_frame.zoomed
         if sys.platform == "darwin":
             try:
                 nswin = getattr(self._window, "native", None)
@@ -1781,6 +1787,8 @@ class Api:
         return True
 
     def win_zoomed(self):
+        if sys.platform.startswith("linux") and self._linux_frame is not None:
+            return self._linux_frame.zoomed
         if sys.platform == "darwin":
             try:
                 nswin = getattr(self._window, "native", None)
@@ -1796,6 +1804,8 @@ class Api:
         """按住顶部栏空白处拖动窗口：后端直接读鼠标的物理坐标，不受 150% 这类缩放影响，也不用网页一直发消息。松开左键就结束。
         还原：最大化或贴边状态下，鼠标动了几个像素就还原成原来的大小，并让鼠标留在窗口里按比例对应的位置，接着往下拖（和系统标题栏一样）。
         贴边（Win11 Snap）：鼠标顶到屏幕左/右边缘停一会儿出半透明预览，松开就贴成半屏；顶到上边缘预览全屏，松开就最大化。"""
+        if sys.platform.startswith("linux") and self._linux_frame is not None:
+            return self._linux_frame.command("drag")
         if sys.platform == "darwin":
             try:
                 appkit = __import__("AppKit")

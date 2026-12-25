@@ -214,6 +214,10 @@ def main():
         window = webview.create_window("安装 " + APP_NAME if mode == "installer" else "卸载 " + APP_NAME, web_index(), js_api=api, width=760, height=520,
                                        resizable=False, background_color="#FFFFFF", text_select=False)
     api._set_window(window)
+    if mode == "app" and sys.platform.startswith("linux"):
+        from majing.linuxframe import LinuxFrame
+        api._linux_frame = LinuxFrame(window)
+        window.events.before_show += api._linux_frame.install
     if mode == "app":
         api._cap_dark = _dark_theme()
         # 把深浅色带给页面：开屏动画不用再按系统深浅色猜（设置是深色而系统是浅色时，开屏会先亮一下再变暗）

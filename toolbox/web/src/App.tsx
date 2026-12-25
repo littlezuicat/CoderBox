@@ -45,6 +45,7 @@ export default function App() {
   const [macRelease, setMacRelease] = useState<{ text: string; url: string; version?: string; force?: boolean; force_message?: string } | null>(null)
   const [version, setVersion] = useState('')
   const [platform, setPlatform] = useState('')
+  const [linuxFrame, setLinuxFrame] = useState(false)
   const [macNativeGlass, setMacNativeGlass] = useState(false)
   const [macNativePills, setMacNativePills] = useState(false)
   const [appMode, setAppMode] = useState<'app' | 'installer' | 'uninstaller'>('app')
@@ -72,6 +73,7 @@ export default function App() {
   useEffect(() => {
     api.app_info().then((i: any) => {
       initSettings(i.settings); setVersion(i.version); setPlatform(i.platform || ''); setAppMode(i.mode || 'app')
+      setLinuxFrame(i.platform === 'linux' && (i.linux_frame ?? !isReal()))
       if (typeof i.system_dark === 'boolean') setSysDark(i.system_dark)
       const q = new URLSearchParams(location.search)
       const t = i.settings?.theme
@@ -424,7 +426,7 @@ export default function App() {
   if (!ready) return null
   if (isRdeskWin) return <ThemeProvider theme={theme}><RemoteDesktopWindow alias={rdeskWinAlias} dark={mode === 'dark'} /></ThemeProvider>
   if (appMode !== 'app') return <ThemeProvider theme={theme}>{appMode === 'installer' ? <Installer /> : <Uninstaller />}</ThemeProvider>
-  const showWinBtns = windowsPreview || (isReal() && !cap && platform === 'win32')
+  const showWinBtns = linuxFrame || windowsPreview || (isReal() && !cap && platform === 'win32')
   // macOS 26/27 原生 SDK 下红绿灯为 close(19..33) mini(42..56) zoom(65..79) cy=26，右沿 79px + 13px 呼吸安全区 = 92px
   const macTrafficW = fs ? 14 : 92
   return (
@@ -522,12 +524,17 @@ export default function App() {
             </Box>
           )}
           {showWinBtns && !fs && (
-            <Box className="btns" aria-hidden={windowsPreview || undefined} sx={{ display: 'flex', alignSelf: 'stretch', flexShrink: 0 }}>
+            <Box className="btns" aria-hidden={windowsPreview || undefined} sx={{ display: 'flex', alignSelf: 'stretch', flexShrink: 0,
+              ...(linuxFrame && { alignItems: 'center', gap: 1, pl: 0.75, pr: 1.25 }) }}>
               {[
                 { t: '最小化', f: () => api.win_cmd('min'), i: <HorizontalRuleRounded sx={{ fontSize: 18 }} /> },
                 { t: zoomed ? '还原' : '最大化', f: () => api.win_cmd('toggle'), i: zoomed ? <FilterNoneRounded sx={{ fontSize: 14 }} /> : <CropSquareRounded sx={{ fontSize: 16 }} /> },
                 { t: '关闭', f: () => api.win_cmd('close'), i: <CloseRounded sx={{ fontSize: 17 }} />, close: true },
               ].map((b) => (
+                linuxFrame ? <Box component="button" type="button" key={b.t} title={b.t} aria-label={b.t} onClick={b.f}
+                  sx={{ width: 25, height: 25, p: 0, border: 0, borderRadius: '50%', display: 'grid', placeItems: 'center',
+                    color: 'text.primary', bgcolor: 'action.selected', cursor: 'default', '& svg': { fontSize: 16 },
+                    '&:hover': { bgcolor: b.close ? 'error.main' : 'action.disabledBackground', ...(b.close && { color: '#fff' }) } }}>{b.i}</Box> :
                 <Box key={b.t} title={windowsPreview ? undefined : b.t} onClick={windowsPreview ? undefined : b.f}
                   sx={{ width: 46, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'default', color: 'text.secondary',
                     ...(!windowsPreview && { '&:hover': { bgcolor: b.close ? '#e81123' : 'action.hover', color: b.close ? '#fff' : 'text.primary' } }) }}>{b.i}</Box>

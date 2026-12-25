@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from majing import APP_VERSION, history, installer
-from majing.core import devsec, ffsetup, fswatch, gpumon, hostcheck, lanpath, media, myname, noaccount, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
+from majing.core import ffsetup, fswatch, gpumon, hostcheck, lanpath, media, myname, noaccount, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -3445,29 +3445,6 @@ class Api:
             if os.path.exists(p):
                 return p
         return None
-
-    # ------------------------------------------------------------------ 自动更新
-    # ------------------------------------------------------------------ 设备安全（出口 IP / IP 质量 / DNS 泄露 / 可用性）
-    def _dev(self, fn, *a):
-        try:
-            return {"ok": True, "data": fn(*a)}
-        except Exception as e:                           # noqa: BLE001
-            return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
-
-    def devsec_exit_ips(self):
-        return self._dev(devsec.exit_ips)
-
-    def devsec_geoip(self, ip):
-        return self._dev(devsec.geoip, ip)
-
-    def devsec_risk(self, ip):
-        return self._dev(devsec.iprisk, ip)
-
-    def devsec_dns(self):
-        return self._dev(devsec.dns_leak)
-
-    def devsec_avail(self):
-        return self._dev(devsec.avail)
 
     # ------------------------------------------------------------------ 这台电脑的名字
     def my_name(self):

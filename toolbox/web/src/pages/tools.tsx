@@ -2,7 +2,6 @@
 import LibraryBooksOutlined from '@mui/icons-material/LibraryBooksOutlined'
 import PictureAsPdfOutlined from '@mui/icons-material/PictureAsPdfOutlined'
 import PublicOutlined from '@mui/icons-material/PublicOutlined'
-import ShieldOutlined from '@mui/icons-material/ShieldOutlined'
 import SlideshowOutlined from '@mui/icons-material/SlideshowOutlined'
 import SwapHorizRounded from '@mui/icons-material/SwapHorizRounded'
 import { alpha, Box, ButtonBase } from '@mui/material'
@@ -19,17 +18,15 @@ import LibraryPage from './library'
 import OnlinePage from './online'
 import PdfFixPage from './pdffix'
 import PptPage from './ppt'
-import SecurityPage from './security'
 
 // 图书馆页（检索 + 服务器取 PDF）先关闭：页面还在，要恢复把它改成 true
 const SHOW_LIBRARY = false
 
-export type ToolKey = 'ppt' | 'convert' | 'pdf' | 'security' | 'online' | 'library'
+export type ToolKey = 'ppt' | 'convert' | 'pdf' | 'online' | 'library'
 const TABS: { key: ToolKey; label: string; icon: ReactNode; info?: string; Page: React.ComponentType<any> }[] = [
   { key: 'ppt', label: 'PPT 定图', icon: <SlideshowOutlined />, info: '把每页变成高清图片装回 PPT，换电脑也不会乱版。', Page: memo(PptPage) },
   { key: 'convert', label: '格式转换', icon: <SwapHorizRounded />, Page: memo(ConvertPage) },
   { key: 'pdf', label: 'PDF 修复', icon: <PictureAsPdfOutlined />, info: '修复 WPS 里选 PDF 文字会跳行的问题，外观不变。', Page: memo(PdfFixPage) },
-  { key: 'security', label: '安全检测', icon: <ShieldOutlined />, info: '检测时会把出口 IP 发给 ip.net.coffee。', Page: memo(SecurityPage) },
   { key: 'online', label: '网页工具', icon: <PublicOutlined />, Page: memo(OnlinePage) },
   ...(SHOW_LIBRARY ? [{ key: 'library' as const, label: '图书馆', icon: <LibraryBooksOutlined />, Page: memo(LibraryPage) }] : []),
 ]

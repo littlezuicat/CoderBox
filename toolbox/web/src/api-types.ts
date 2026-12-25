@@ -18,11 +18,6 @@ export interface Api {
   convert_start(items: any, quality?: string, vscale?: string, iscale?: string, replace?: any): Promise<any>
   convert_stop(): Promise<any>
   convert_targets(): Promise<any>
-  devsec_avail(): Promise<any>
-  devsec_dns(): Promise<any>
-  devsec_exit_ips(): Promise<any>
-  devsec_geoip(ip: any): Promise<any>
-  devsec_risk(ip: any): Promise<any>
   /** 所有输出（PPT 定图、格式转换、SSH 下载、导出密钥）默认存到这里：设置里改过就用设置的，否则是系统的“下载”文件夹。 */
   download_dir(): Promise<any>
   download_dir_info(): Promise<any>

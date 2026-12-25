@@ -19,6 +19,7 @@ _PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE
 
 
 def scrub(text):
+    text = re.sub(r"MJ1-[A-Za-z0-9_-]{43}", "[分享码已抹去]", text)
     text = _PEM.sub("[私钥已抹去]", text)
     return _SECRET_KV.sub(lambda m: m.group(1) + m.group(2) + "***", text)
 

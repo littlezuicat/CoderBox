@@ -143,6 +143,23 @@ class Base(unittest.TestCase):
             c.close()
 
 
+class TransferLogging(unittest.TestCase):
+    def test_code_is_not_logged_or_exported(self):
+        from majing import log
+        from majing.core import logsave
+
+        class FakeApi:
+            def host_share_preview(self, code):
+                return {"ok": True, "code": code}
+
+        api = FakeApi()
+        log.wrap_api(api)
+        code = "MJ1-" + "a" * 43
+        with self.assertNoLogs("majing.api", level="DEBUG"):
+            self.assertEqual(api.host_share_preview(code)["code"], code)
+        self.assertNotIn(code, logsave.scrub("领取 " + code))
+
+
 class HostTransfer(Base):
     def offer(self, aliases):
         return self.srv.transfers.create(self.srv._hostkey, aliases)

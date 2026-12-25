@@ -1,4 +1,4 @@
-"""一次性分享 SSH 主机。设备 ID 只管路由，四位分享码只在两端核对。"""
+"""一次性分享 SSH 主机。中转只分配三位路由，完整八位分享码只在两端核对。"""
 import json
 import re
 import secrets
@@ -10,14 +10,15 @@ import paramiko
 
 from majing.core import sharelink, sharetunnel, sshconf
 
-USER = "majing-host-pickup-v2"
+USER = "majing-host-pickup-v3"
 REQUEST = "hosts-v1@majing"
 TTL = 600  # 接收端预览
 CODE_TTL = 180
 MAX_ERRORS = 3
+ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 MAX_BYTES = 512 * 1024
 CHUNK = 24000
-INVALID = "设备 ID 或分享码有误，或分享已失效。"
+INVALID = "分享码有误或已失效。"
 
 
 class TransferError(Exception):
@@ -26,12 +27,34 @@ class TransferError(Exception):
 
 def _password(code):
     # 与设备连接的六位临时密码分开，沿用 sharelink 的双向核对。
-    return "hosts-v2/" + code
+    return "hosts-v3/" + code
 
 
-def _authenticate(inner, device, code):
-    if sharetunnel.device_id(inner.get_remote_server_key()) != device:
-        raise TransferError("分享方设备 ID 不匹配，已停止接收。")
+def _invite(tunnel):
+    chan = None
+    try:
+        chan = tunnel.open_host_offer()
+        chan.settimeout(6)
+        buf = bytearray()
+        while len(buf) < 3:
+            part = chan.recv(3 - len(buf))
+            if not part:
+                raise EOFError
+            buf.extend(part)
+        route = buf.decode("ascii")
+        if any(c not in ALPHABET for c in route):
+            raise ValueError
+        while True:
+            code = route + "".join(secrets.choice(ALPHABET) for _ in range(5))
+            if not code.isalpha() and not code.isdigit():
+                return chan, code
+    except (OSError, EOFError, ValueError, paramiko.SSHException):
+        if chan is not None:
+            chan.close()
+        raise TransferError("暂时无法生成分享码，请检查中转连接后重试。") from None
+
+
+def _authenticate(inner, code):
     join = sharelink.ClientJoin(inner, paramiko.ECDSAKey.generate(), "", _password(code))
     inner.auth_interactive(USER, join)
     if not join.verified or not inner.is_authenticated():
@@ -72,13 +95,13 @@ def _require(ok):
 def _clean(rows):
     """只接收白名单字段，不接受文件路径、命令、额外路由或本地已存在的跳板引用。"""
     _require(isinstance(rows, list) and 0 < len(rows) <= 256)
-    pending = {}
+    seen = set()
     for row in rows:
-        _require(isinstance(row, dict) and set(row) == {"alias", "user", "addrs", "password", "remark", "jump"})
+        _require(isinstance(row, dict) and set(row) == {"alias", "user", "addrs", "password", "remark"})
         _require(all(isinstance(v, str) for k, v in row.items() if k != "addrs"))
         name = row["alias"]
         _require(sshconf._ALIAS.fullmatch(name) and not name.startswith("-") and not sshconf._hidden(name)
-                 and name not in (".", "..", "__proto__", "prototype", "constructor") and name not in pending)
+                 and name not in (".", "..", "__proto__", "prototype", "constructor") and name not in seen)
         _require(re.fullmatch(r"[\w.][\w.\\@+$-]{0,127}", row["user"]) or not row["user"])
         _require(len(row["password"]) <= 8192 and len(row["remark"]) <= 80)
         _require(not re.search(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]", row["remark"]))
@@ -91,16 +114,28 @@ def _clean(rows):
             _require(type(port) is int and 1 <= port <= 65535)
             if host.lower().rstrip(".") == sharetunnel.CFG["host"].lower() and port == int(sharetunnel.CFG["port"]):
                 raise TransferError("通过设备 ID 连接的电脑不能转分享。")
-        pending[name] = row
-    # 跳板先于目标机。不能引用接收方本机的别名。
-    ordered = []
+        seen.add(name)
+    return rows
+
+
+def _targets(hosts, aliases):
+    # 多选时即便勾了整条链，也只发末端目标。单独选择一台则按目标机处理。
+    index = {h["alias"].lower(): h for h in hosts}
+    pending = [name.lower() for name in aliases]
+    seen, jumps = set(), set()
     while pending:
-        ready = [h for h in pending.values() if not h["jump"] or h["jump"] not in pending]
-        _require(ready)
-        for h in ready:
-            _require(not h["jump"] or any(x["alias"] == h["jump"] for x in ordered))
-            ordered.append(pending.pop(h["alias"]))
-    return ordered
+        name = pending.pop()
+        if name in seen or name not in index:
+            continue
+        seen.add(name)
+        h = index[name]
+        for via in [h["jump"], *(a.get("via") for a in h["addrs"])]:
+            for part in (via or "").split(","):
+                hop = part.strip().rsplit("@", 1)[-1].split(":", 1)[0].lower()
+                if hop:
+                    jumps.add(hop)
+                    pending.append(hop)
+    return [n for n in dict.fromkeys(aliases) if n.lower() not in jumps]
 
 
 def _export(aliases):
@@ -109,18 +144,16 @@ def _export(aliases):
         hosts = sshconf.list_hosts()
         passwords = sshconf._load_pw()
         rows = []
-        for name in dict.fromkeys(aliases):
+        for name in _targets(hosts, aliases):
             matches = [h for h in hosts if h["alias"] == name]
             if len(matches) != 1:
                 raise TransferError("所选主机已不存在或别名重复，请刷新列表。")
             h = matches[0]
             if h["temp_share"]:
                 raise TransferError("临时共享的电脑不能转分享。")
-            if h["jump"] and h["jump"] not in aliases:
-                raise TransferError("请在多选里同时选中 %s 的跳板机 %s。" % (name, h["jump"]))
-            if any(a.get("user", h["user"]) != h["user"] or a.get("via", h["jump"]) != h["jump"] for a in h["addrs"]):
-                raise TransferError("主机 %s 的地址有独立的用户或跳板，暂不能分享。" % name)
-            rows.append({"alias": name, "user": h["user"], "remark": h["remark"], "jump": h["jump"],
+            if any(a.get("user", h["user"]) != h["user"] for a in h["addrs"]):
+                raise TransferError("主机 %s 的地址有独立的用户，暂不能分享。" % name)
+            rows.append({"alias": name, "user": h["user"], "remark": h["remark"],
                          "password": passwords.get(name, ""),
                          "addrs": [{"host": a["host"], "port": a["port"]} for a in h["addrs"]]})
     data = json.dumps(_clean(rows), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -138,7 +171,6 @@ def _plan(rows):
     for meta in sshconf._load_host_meta().values():
         taken.update(a.lower() for a in meta)
     taken.update(h["jump"].lower() for h in sshconf.list_hosts() if h["jump"])
-    names = {}
     result = []
     for h in rows:
         src = name = h["alias"]
@@ -148,27 +180,27 @@ def _plan(rows):
             suffix = "-%d" % i
             name = src[:64 - len(suffix)] + suffix
         taken.add(name.lower())
-        names[src] = name
-        result.append({**h, "alias": name, "jump": names.get(h["jump"], "")})
+        result.append({**h, "alias": name})
     return result
 
 
-def _receive(device, code):
-    if not isinstance(device, str) or not re.fullmatch("[1-9][0-9]{8}", device):
-        raise TransferError("请输入分享方的 9 位设备 ID。")
-    if not isinstance(code, str) or not re.fullmatch("[0-9]{4}", code):
-        raise TransferError("请输入 4 位数字分享码。")
+def _receive(code):
+    if not isinstance(code, str) or not code.isascii():
+        raise TransferError("请输入 8 位字母数字分享码。")
+    code = code.strip().upper()
+    if len(code) != 8 or any(c not in ALPHABET for c in code) or code.isalpha() or code.isdigit():
+        raise TransferError("请输入 8 位字母数字分享码。")
     cfg = sharetunnel.CFG
     try:
         with socket.create_connection((cfg["host"], int(cfg["port"])), timeout=10) as sock, paramiko.Transport(sock) as outer:
             outer.banner_timeout = outer.auth_timeout = 10
             outer.start_client(timeout=10)
             outer.auth_publickey("_dial", paramiko.ECDSAKey.generate())
-            chan = outer.open_channel("direct-tcpip", (device, 1), ("127.0.0.1", 0), timeout=12)
+            chan = outer.open_channel("direct-tcpip", ("hosts:" + code[:3], 1), ("127.0.0.1", 0), timeout=12)
             with paramiko.Transport(chan) as inner:
                 inner.banner_timeout = inner.auth_timeout = 10
                 inner.start_client(timeout=10)
-                _authenticate(inner, device, code)
+                _authenticate(inner, code)
                 # global_request 自身没有超时；限定整次传输的等待时间和包大小。
                 timer = threading.Timer(25, inner.close)
                 timer.daemon = True
@@ -186,7 +218,7 @@ def _receive(device, code):
                             break
                 finally:
                     timer.cancel()
-    except paramiko.AuthenticationException:
+    except (paramiko.AuthenticationException, paramiko.ChannelException):
         raise TransferError(INVALID) from None
     except (OSError, EOFError, paramiko.SSHException):
         raise TransferError("分享方不在线或连接失败，请检查分享码和网络。") from None
@@ -200,28 +232,36 @@ class Transfers:
         self._lock = threading.Lock()
         self._out = self._in = None
 
+    def _end(self):
+        if self._out:
+            self._out["channel"].close()
+            self._out = None
+
+    @staticmethod
+    def _expired(o):
+        return time.monotonic() >= o["until"] or ("data" in o and o["channel"].closed)
+
     def expire(self, clear=False):
         with self._lock:
-            now = time.monotonic()
-            if clear or (self._out and now >= self._out["until"]):
-                self._out = None
-            if clear or (self._in and now >= self._in["until"]):
+            if clear or (self._out and self._expired(self._out)):
+                self._end()
+            if clear or (self._in and time.monotonic() >= self._in["until"]):
                 self._in = None
 
-    def create(self, key, aliases):
+    def create(self, tunnel, aliases):
         data = _export(aliases)
-        device = sharetunnel.device_id(key)
         with self._lock:
-            code = "%04d" % secrets.randbelow(10000)
+            self._end()
+            chan, code = _invite(tunnel)
             ticket = secrets.token_hex(12)
-            self._out = {"id": ticket, "until": time.monotonic() + CODE_TTL,
+            self._out = {"id": ticket, "until": time.monotonic() + CODE_TTL, "channel": chan,
                          "password": _password(code), "data": data, "errors": 0}
-            return {"id": ticket, "device": device, "code": code, "seconds": CODE_TTL}
+            return {"id": ticket, "code": code, "seconds": CODE_TTL}
 
     def challenge(self):
         with self._lock:
             o = self._out
-            if o and "data" in o and time.monotonic() < o["until"]:
+            if o and "data" in o and not self._expired(o):
                 return o["id"], o["password"]
             return None, None
 
@@ -229,32 +269,33 @@ class Transfers:
         # 只对发起核对时那一份计数和消费。重新生成、关闭或超时均作废，包括并发中的请求。
         with self._lock:
             o = self._out
-            if not o or ticket != o["id"] or "data" not in o or time.monotonic() >= o["until"]:
+            if not o or ticket != o["id"] or "data" not in o or self._expired(o):
                 return None
             if not verified:
                 o["errors"] += 1
                 if o["errors"] >= MAX_ERRORS:
-                    self._out = None
+                    self._end()
                 return None
+            o["channel"].close()
             del o["password"]
             return o.pop("data")
 
     def status(self, ticket):
         with self._lock:
             o = self._out
-            if not o or o["id"] != ticket or time.monotonic() >= o["until"]:
+            if not o or o["id"] != ticket or self._expired(o):
                 return "expired"
             return "active" if "data" in o else "claimed"
 
     def discard(self, ticket):
         with self._lock:
             if self._out and self._out["id"] == ticket:
-                self._out = None
+                self._end()
             if self._in and self._in["id"] == ticket:
                 self._in = None
 
-    def preview(self, device, code):
-        rows = _receive(device, code)
+    def preview(self, code):
+        rows = _receive(code)
         with sshconf._LOCK:
             planned = _plan(rows)
         ticket = secrets.token_hex(12)

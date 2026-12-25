@@ -101,8 +101,19 @@ class ShareTunnel:
             except Exception:                        # noqa: BLE001
                 pass
 
+    def open_host_offer(self):
+        # 登记与共享设备共用已认证的隧道，不重连，也不与 linkwatch 共用 global_request。
+        client = self._client
+        tr = client and client.get_transport()
+        if not self.public or not tr or not tr.is_authenticated():
+            raise OSError("尚未连上中转")
+        return tr.open_channel("host-offer-v1@majing", timeout=8)
+
     def _handler(self, chan, origin, server):
-        self._serve(chan)
+        if server[1] == 2:
+            self._serve(chan, pickup_only=True)
+        else:
+            self._serve(chan)
 
     def _loop(self, gen, stop_ev):
         delay = 3

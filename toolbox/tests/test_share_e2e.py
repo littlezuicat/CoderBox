@@ -157,39 +157,42 @@ class TransferLogging(unittest.TestCase):
         code = "MJ1-" + "a" * 43
         with self.assertNoLogs("majing.api", level="DEBUG"):
             self.assertEqual(api.host_share_preview(code)["code"], code)
-            self.assertEqual(api.host_share_preview("0007")["code"], "0007")
+            self.assertEqual(api.host_share_preview("78ABC23D")["code"], "78ABC23D")
         self.assertNotIn(code, logsave.scrub("领取 " + code))
 
 
 class HostTransfer(Base):
     def offer(self, aliases):
-        return self.srv.transfers.create(self.srv._hostkey, aliases)
+        return self.srv.transfers.create(self.srv.tunnel, aliases)
 
     def test_roundtrip(self):
         sshconf.save_host({"alias": "jump", "host": "192.0.2.1", "user": "demo", "password": "fake-pass",
                            "identity": "~/.ssh/test-key", "remark": "入口"})
         sshconf.save_host({"alias": "gpu", "addrs": [{"host": "192.0.2.2", "port": 2222},
-                           {"host": "gpu.example.org", "port": 22}], "jump": "jump", "user": "demo"})
-        with self.assertRaises(hosttransfer.TransferError):
-            self.offer(["gpu"])
-        x = self.offer(["gpu", "jump"])
+                           {"host": "gpu.example.org", "port": 22, "via": "jump"}], "jump": "jump",
+                           "user": "demo", "identity": "~/.ssh/target-key", "password": "gpu-pass"})
+        data = hosttransfer._export(["gpu"])
+        self.assertEqual(data, hosttransfer._export(["jump", "gpu"]))
+        for field in (b"fake-pass", b"jump", b"via", b"192.0.2.1", b"test-key", b"target-key"):
+            self.assertNotIn(field, data)
+        x = self.offer(["gpu"])
         inbox = hosttransfer.Transfers()
-        view = inbox.preview(x["device"], x["code"])
-        self.assertNotIn("fake-pass", str(view))
-        self.assertNotIn("test-key", str(view))
-        self.assertEqual([h["has_password"] for h in view["hosts"]], [True, False])
+        view = inbox.preview(x["code"].lower())
+        self.assertNotIn("gpu-pass", str(view))
+        self.assertEqual([h["has_password"] for h in view["hosts"]], [True])
         self.assertEqual(self.srv.transfers.status(x["id"]), "claimed")
         with self.assertRaises(hosttransfer.TransferError):
-            inbox.preview(x["device"], x["code"])
+            inbox.preview(x["code"])
         self.assertFalse(self.srv.share_on or self.srv.sessions or self.asked)
         self.assertEqual(len(sshconf.list_hosts()), 2)
-        self.assertEqual(inbox.accept(view["id"])["saved"], ["jump-2", "gpu-2"])
+        self.assertEqual(inbox.accept(view["id"])["saved"], ["gpu-2"])
         rows = {h["alias"]: h for h in sshconf.list_hosts()}
-        self.assertEqual(rows["gpu-2"]["jump"], "jump-2")
-        self.assertEqual(rows["gpu-2"]["addrs"], rows["gpu"]["addrs"])
-        self.assertEqual(rows["jump-2"]["identity"], "")
-        self.assertEqual(rows["jump-2"]["remark"], "入口")
-        self.assertEqual(sshconf.get_password("jump-2"), "fake-pass")
+        self.assertEqual(rows["gpu-2"]["jump"], "")
+        self.assertTrue(all("via" not in a for a in rows["gpu-2"]["addrs"]))
+        self.assertEqual(len(rows["gpu-2"]["addrs"]), 2)
+        self.assertEqual(rows["gpu-2"]["identity"], "")
+        self.assertEqual(sshconf.get_password("gpu-2"), "gpu-pass")
+        self.assertEqual(rows["gpu"]["jump"], "jump")
         self.assertEqual(rows["jump"]["identity"], "~/.ssh/test-key")
         with self.assertRaises(hosttransfer.TransferError):
             inbox.accept(view["id"])
@@ -200,10 +203,10 @@ class HostTransfer(Base):
         with socket.create_connection(("127.0.0.1", self.port), 5) as sock, paramiko.Transport(sock) as outer:
             outer.start_client(timeout=5)
             outer.auth_publickey("_dial", new_key())
-            chan = outer.open_channel("direct-tcpip", (self.id, 1), ("127.0.0.1", 0), timeout=5)
+            chan = outer.open_channel("direct-tcpip", ("hosts:" + x["code"][:3], 1), ("127.0.0.1", 0), timeout=5)
             with paramiko.Transport(chan) as inner:
                 inner.start_client(timeout=5)
-                hosttransfer._authenticate(inner, self.id, x["code"])
+                hosttransfer._authenticate(inner, x["code"])
                 with self.assertRaises(paramiko.ChannelException):
                     inner.open_session(timeout=3)
                 self.assertFalse(self.srv.sessions or self.srv.share_on or self.srv._approved)
@@ -224,37 +227,59 @@ class HostTransfer(Base):
         self.assertIsNone(tx.claim(x["id"], True))
         tx.expire()
         self.assertIsNone(tx._out)
-        for bad in ("", "123456789", "000", "12345", "abcd", "１２３４", 1234, "MJ1-invalid"):
-            with self.assertRaisesRegex(hosttransfer.TransferError, "4 位"):
-                tx.preview(self.id, bad)
-        with self.assertRaisesRegex(hosttransfer.TransferError, "9 位"):
-            tx.preview("1234", "0000")
+        until(lambda: x["code"][:3] not in relay.OFFERS)
+        for bad in ("", "12345678", "ABCDZXYA", "0000", "A2345", "ABCD123456", "ＡB123456", 1234, "MJ1-invalid"):
+            with self.assertRaisesRegex(hosttransfer.TransferError, "8 位"):
+                tx.preview(bad)
 
-    def test_four_digits_and_limit(self):
+    def test_eight_chars_and_limit(self):
         sshconf.save_host({"alias": "box", "host": "192.0.2.3", "user": "demo"})
         tx = self.srv.transfers
-        with mock.patch.object(hosttransfer.secrets, "randbelow", return_value=7):
-            x = self.offer(["box"])
-        self.assertEqual((x["device"], x["code"]), (self.id, "0007"))
+        x = self.offer(["box"])
+        code = x["code"]
+        self.assertNotIn("device", x)
+        self.assertRegex(code, r"^(?=.*[A-Z])(?=.*[2-9])[A-Z2-9]{8}$")
+        self.assertIn(code[:3], relay.OFFERS)
+        self.assertNotIn(code, str(relay.OFFERS))
+        wrong = code[:3] + ("A2B4E" if code[3:] != "A2B4E" else "A2B4F")
         for i in range(3):
             with self.assertRaises(hosttransfer.TransferError):
-                tx.preview(self.id, "0008")
+                tx.preview(wrong)
             self.assertEqual(tx.status(x["id"]), "active" if i < 2 else "expired")
         with self.assertRaises(hosttransfer.TransferError):
-            tx.preview(self.id, "0007")
+            tx.preview(code)
         self.assertFalse(self.srv.share_on or self.srv.sessions or self.asked)
-        with mock.patch.object(hosttransfer.secrets, "randbelow", return_value=0):
-            self.offer(["box"])
-        self.assertEqual(tx.preview(self.id, "0000")["hosts"][0]["source"], "box")
 
-    def test_reject_wrong_device_and_unverified_reply(self):
+    def test_reject_unverified_reply(self):
         t = mock.Mock()
-        t.get_remote_server_key.return_value = self.srv._hostkey
-        with self.assertRaisesRegex(hosttransfer.TransferError, "不匹配"):
-            hosttransfer._authenticate(t, "invalid", "0000")
-        t.auth_interactive.assert_not_called()
         with self.assertRaises(hosttransfer.TransferError):
-            hosttransfer._authenticate(t, self.id, "0000")
+            hosttransfer._authenticate(t, "A23BCD78")
+
+    def test_close_route_and_expire(self):
+        sshconf.save_host({"alias": "box", "host": "192.0.2.3", "user": "demo"})
+        tx = self.srv.transfers
+        x = self.offer(["box"])
+        route = x["code"][:3]
+        tx.discard(x["id"])
+        until(lambda: route not in relay.OFFERS)
+        with self.assertRaises(hosttransfer.TransferError):
+            tx.preview(x["code"])
+        x = self.offer(["box"])
+        route = x["code"][:3]
+        with relay.DLOCK:
+            dev, chan, _ = relay.OFFERS[route]
+            relay.OFFERS[route] = (dev, chan, time.monotonic() - 1)
+        until(lambda: tx.status(x["id"]) == "expired")
+        self.assertNotIn(route, relay.OFFERS)
+        self.assertTrue(self.srv.tunnel.public)
+
+    def test_jump_chain_and_address_route(self):
+        hosts = [{"alias": "edge", "jump": "", "addrs": []},
+                 {"alias": "middle", "jump": "edge", "addrs": []},
+                 {"alias": "final", "jump": "", "addrs": [{"via": "middle"}]}]
+        self.assertEqual(hosttransfer._targets(hosts, ["edge", "final"]), ["final"])
+        self.assertEqual(hosttransfer._targets(hosts, ["middle", "final", "edge"]), ["final"])
+        self.assertEqual(hosttransfer._targets(hosts, ["edge"]), ["edge"])
 
     def test_concurrent_claim_only_once(self):
         sshconf.save_host({"alias": "box", "host": "192.0.2.3", "user": "demo"})
@@ -274,7 +299,7 @@ class HostTransfer(Base):
             sshconf.save_host({"alias": name, "host": "example.org", "user": "a", "password": "x" * 6000})
         x = self.offer(names)
         rx = hosttransfer.Transfers()
-        view = rx.preview(x["device"], x["code"])
+        view = rx.preview(x["code"])
         self.assertEqual(len(view["hosts"]), 5)
         rx.discard(view["id"])
         with self.assertRaises(hosttransfer.TransferError):
@@ -287,7 +312,7 @@ class HostTransfer(Base):
                        {"alias": "-bad"}, {"user": "a\nb"}, {"addrs": [{"host": "a b", "port": 22}]}):
             with self.assertRaises(hosttransfer.TransferError):
                 hosttransfer._clean([{**row, **change}])
-        view = self.srv.transfers.preview(self.id, self.offer(["box"])["code"])
+        view = self.srv.transfers.preview(self.offer(["box"])["code"])
         sshconf.save_host({"alias": "box-2", "host": "other.example.org", "user": "owner"})
         with self.assertRaises(hosttransfer.TransferError):
             self.srv.transfers.accept(view["id"])

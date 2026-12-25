@@ -2294,7 +2294,7 @@ class Api:
         with srv._lock:
             if not srv.on or not srv.tunnel.public:
                 return {"ok": False, "error": "尚未连上中转，请稍后重试。"}
-            return self._host_transfer(srv.transfers.create, srv._hostkey, aliases)
+        return self._host_transfer(srv.transfers.create, srv.tunnel, aliases)
 
     def host_share_status(self, ticket):
         return self._share.transfers.status(ticket)
@@ -2302,8 +2302,8 @@ class Api:
     def host_share_discard(self, ticket):
         self._share.transfers.discard(ticket)
 
-    def host_share_preview(self, device, code):
-        return self._host_transfer(self._share.transfers.preview, device, code)
+    def host_share_preview(self, code):
+        return self._host_transfer(self._share.transfers.preview, code)
 
     def host_share_import(self, ticket):
         with self._key_lock:

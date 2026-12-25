@@ -286,6 +286,16 @@ export const mock: any = {
     return true
   },
   pdf_fix_stop: () => true,
+  host_share_create: () => ({ ok: true, id: 'mock-send', code: 'MJ-DEMO', seconds: 600 }),
+  host_share_status: () => 'active',
+  host_share_discard: () => undefined,
+  host_share_preview: (code: string) => code === 'MJ-DEMO'
+    ? { ok: true, id: 'mock-receive', hosts: [{ alias: 'demo-node', user: 'demo', addrs: [{ host: 'node.example.org', port: 22 }], has_password: true }] }
+    : { ok: false, error: '演示页不能领取真实主机。' },
+  host_share_import: () => {
+    if (!S.hosts.some((h: any) => h.alias === 'demo-node')) S.hosts.push({ alias: 'demo-node', host: 'node.example.org', user: 'demo', port: 22, identity: '', has_password: true, managed: true })
+    return { ok: true, saved: ['demo-node'] }
+  },
   ssh_hosts: () => ({ ok: true, hosts: S.hosts, key: S.key, auto_key: !!S.autoKey, status: windowsPreview ? Object.fromEntries(S.hosts.map(({ alias }: { alias: string }) => [alias, mockSshStatus(alias)])) : undefined, config: 'C:\\Users\\demo\\.ssh\\config' }),
   ssh_extract: async (_a: string, parent: string, names: string[], here: boolean) => { await sleep(1200); return { ok: true, count: names.length, created: here ? [] : names.map((n) => parent + '/' + n.replace(/\.(zip|tar\.gz|tgz|7z|rar)$/i, '')) } },
   ssh_archive: async (_a: string, parent: string, names: string[], kind: string) => { await sleep(1200); VFS.set(vfsNorm(parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')), { dir: false, size: 12345 }); return { ok: true, count: names.length, created: [parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')] } },

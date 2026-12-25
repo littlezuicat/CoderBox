@@ -14,6 +14,7 @@ import { UserMenu } from '../components/user-menu'
 import { groupSessions } from '../components/share-people'
 import { getSetting, putSetting, useEvent } from '../hooks'
 import { isShared, soft, type Host, type PaneResult, target } from './ssh/shared'
+import { ReceiveHosts, SendHosts } from './ssh/host-transfer'
 import { FirstHost, HostDialog, PickHost } from './ssh/host-dialog'
 import { TermPane } from './ssh/term-pane'
 import { ShareDialog } from './ssh/share-dialog'
@@ -54,6 +55,8 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
   const [sysInfo, setSysInfo] = useState<SysInfo | null>(null)     // 当前主机的系统信息（头部名称 + 下面一行的 CPU/内存/硬盘）
   const [dlg, setDlg] = useState<null | { host: Host | null; way?: 'ssh' | 'device'; code?: string }>(null)
   const [share, setShare] = useState<any>({ on: false })
+  const [importCode, setImportCode] = useState<string | null>(null)
+  const openImport = (code = '') => { setDlg(null); setImportCode(code) }
   const [shareOpen, setShareOpen] = useState(false)
   const people = groupSessions(share.sessions || []).length          // 现在连着的人数（不是连接数）
   const hostsRef = useRef(hosts); hostsRef.current = hosts
@@ -199,6 +202,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
     forget([...gone])
     if (gone.has(sel)) setSel('')
   })
+  useEffect(() => { if (manage.multiMode) setHostListOpen(true) }, [manage.multiMode])
   // 置顶的（按置顶时间倒序）、测通的，再按总显存与字母
   const vram = (al: string) => { const s = gpuSamples[al]; return s?.state === 'ok' ? s.gpus.reduce((t, g) => t + g.mem_total, 0) : 0 }
   const sorted = [...hosts].sort((a, b) => ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0))
@@ -271,7 +275,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
           </Box>
         )}
         {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
-        {!cur ? (loaded && !hosts.length && !preview ? <FirstHost onPick={(way) => setDlg({ host: null, way })} />
+        {!cur ? (loaded && !hosts.length && !preview ? <FirstHost onImport={() => openImport()} onPick={(way) => setDlg({ host: null, way })} />
           : loaded && !preview && sorted.every((h) => chk[h.alias] && chk[h.alias].st !== 'checking') ? <PickHost hosts={sorted} live={(a) => chk[a]?.st === 'ok'} onPick={setSel} /> : null) : (
           <>
             {isShared(cur) && chk[cur.alias]?.st === 'bad' && (
@@ -331,7 +335,9 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
         )}
       </Box>
       </Box>
-      <HostDialog open={!!dlg} host={dlg?.host || null} disconnected={!!dlg?.host && chk[dlg.host.alias]?.st === 'bad'} startWay={dlg?.way} startCode={dlg?.code} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
+      {manage.shareAliases.length > 0 && <SendHosts hosts={hosts} aliases={manage.shareAliases} onClose={() => manage.setShareAliases([])} />}
+      {importCode !== null && <ReceiveHosts initialCode={importCode} onClose={() => setImportCode(null)} onImported={() => { manage.exitMulti(); void load() }} />}
+      <HostDialog onImport={openImport} open={!!dlg} host={dlg?.host || null} disconnected={!!dlg?.host && chk[dlg.host.alias]?.st === 'bad'} startWay={dlg?.way} startCode={dlg?.code} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
       <ShareDialog open={shareOpen} st={share} onClose={() => setShareOpen(false)} />
       <DesktopSetupDialog {...desk} />
       <HostManageDialogs m={manage} dark={dark} onEdit={(h) => setDlg({ host: h })} />

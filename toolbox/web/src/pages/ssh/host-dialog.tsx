@@ -1,4 +1,5 @@
 // 添加 / 编辑主机的对话框
+import MoveToInboxOutlined from '@mui/icons-material/MoveToInboxOutlined'
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
@@ -13,6 +14,7 @@ import { useMorph } from '../../components/morph'
 import { Reveal } from '../../components/reveal'
 import { DELETE_EFFECT, type Host, isShared, field, OsIcon } from './shared'
 import { parseSshCmd, parseShareTarget, isTypingCoderland } from './parse'
+import { isHostCode } from './host-transfer'
 import { useConnectDevice } from './connect-device'
 
 const WAYS = [
@@ -71,7 +73,7 @@ export function PickHost({ hosts, live, onPick }: { hosts: Host[]; live: (alias:
 }
 
 /** 还没有主机时，右边整块就是这两张卡，点了直接打开对应的填写框。 */
-export function FirstHost({ onPick }: { onPick: (w: 'ssh' | 'device') => void }) {
+export function FirstHost({ onPick, onImport }: { onImport: () => void; onPick: (w: 'ssh' | 'device') => void }) {
   return (
     <Box sx={{ flex: 1, minHeight: 0, zoom: 'var(--mj-zoom, 1)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, p: 3, overflow: 'auto' }}>
       <Typography sx={{ fontSize: 22, fontWeight: 700 }}>添加第一台主机</Typography>
@@ -87,13 +89,14 @@ export function FirstHost({ onPick }: { onPick: (w: 'ssh' | 'device') => void })
           </ButtonBase>
         ))}
       </Box>
+      <Button startIcon={<MoveToInboxOutlined />} onClick={onImport}>用分享码导入</Button>
     </Box>
   )
 }
 
 const groupId = (v: string) => (/^[\d\s]+$/.test(v) ? v.replace(/\s/g, '').replace(/(\d{3})(?=\d)/g, '$1 ') : v)
 
-export function HostDialog({ open, host, disconnected = false, startWay = 'device', startCode = '', hosts, onClose, onSaved, onDevice }: { open: boolean; host: Host | null; disconnected?: boolean; startWay?: 'ssh' | 'device'; startCode?: string; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
+export function HostDialog({ open, host, disconnected = false, startWay = 'device', startCode = '', hosts, onClose, onSaved, onDevice, onImport }: { onImport: (code?: string) => void; open: boolean; host: Host | null; disconnected?: boolean; startWay?: 'ssh' | 'device'; startCode?: string; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
   const edit = !!host
   const isToolbox = edit && isShared(host!)
   const [f, setF] = useState({ alias: '', host: '', port: '22', user: '', password: '', identity: '' })
@@ -140,6 +143,7 @@ export function HostDialog({ open, host, disconnected = false, startWay = 'devic
   }
   // 使用命令添加：粘贴 ssh -p 端口 用户@主机；贴进来的是码境设备 ID 就换到「用工具箱连」
   const onCmd = (v: string) => {
+    if (isHostCode(v)) { onImport(v.trim()); return }
     const id = parseShareTarget(v)
     if (id) { setCmd(''); setCmdHint(''); setErr(''); setWay('device'); dev.fill(id); return }
     setCmd(v)
@@ -222,7 +226,10 @@ export function HostDialog({ open, host, disconnected = false, startWay = 'devic
 
   return (
     <HostDialogLayout open={open} paperRef={paperRef} onClose={() => { if (!busy && !dev.busy) onClose() }} closeDisabled={!!busy || dev.busy} heading={edit ? '编辑主机' : startCode ? '重新连接' : '添加主机'}
-      headingAction={<Fade in={!byId && !isToolbox} timeout={180}>{advSwitch}</Fade>}
+      headingAction={<>
+        {!edit && !startCode && <Button size="small" disabled={!!busy || dev.busy} onClick={() => onImport()} startIcon={<MoveToInboxOutlined />}>用分享码导入</Button>}
+        {!byId && !isToolbox && <Fade in timeout={180}>{advSwitch}</Fade>}
+      </>}
       actions={byId ? <>
         <Button variant="contained" onClick={dev.connect} disabled={!dev.canConnect}>连接</Button>
       </> : <>
@@ -234,7 +241,12 @@ export function HostDialog({ open, host, disconnected = false, startWay = 'devic
         </Button>
       </>}>
         <Reveal show={!edit}><WayPicker way={way} disabled={!!busy || dev.busy} onPick={setWay} /></Reveal>
-        {byId && <Box data-morph-in>{dev.form}</Box>}
+        {byId && <Box data-morph-in onPasteCapture={(e) => {
+          const code = e.clipboardData.getData('text').trim()
+          if (isHostCode(code)) {
+            e.preventDefault(); e.stopPropagation(); onImport(code)
+          }
+        }}>{dev.form}</Box>}
         {dev.dialog}
         <Box data-morph-in sx={{ pt: edit ? 1 : 0, display: byId ? 'none' : 'block' }}>
           {!edit && !byId && (

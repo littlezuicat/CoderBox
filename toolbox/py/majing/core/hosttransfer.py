@@ -184,10 +184,26 @@ def _plan(rows):
     return result
 
 
+def _same(rows):
+    """每一行在本机有没有登录用户和地址都相同的主机，有就给出别名。只是提醒：两个内网里可能有同样的地址。"""
+    have = {}
+    for h in sshconf.list_hosts():
+        if not h["temp_share"]:
+            for a in h["addrs"]:
+                have.setdefault((a.get("user", h["user"]), a["host"].lower(), a["port"]), h["alias"])
+    return [next((have[k] for k in ((h["user"], a["host"].lower(), a["port"]) for a in h["addrs"]) if k in have), "") for h in rows]
+
+
+def _view(rows, planned):
+    same = _same(rows)
+    return [{**{k: v for k, v in h.items() if k != "password"}, "has_password": bool(h["password"]),
+             "source": rows[i]["alias"], "same": same[i]} for i, h in enumerate(planned)]
+
+
 def _receive(code):
     if not isinstance(code, str) or not code.isascii():
         raise TransferError("请输入 8 位字母数字分享码。")
-    code = code.strip().upper()
+    code = re.sub(r"[\s-]", "", code).upper()
     if len(code) != 8 or any(c not in ALPHABET for c in code) or code.isalpha() or code.isdigit():
         raise TransferError("请输入 8 位字母数字分享码。")
     cfg = sharetunnel.CFG
@@ -231,11 +247,18 @@ class Transfers:
     def __init__(self):
         self._lock = threading.Lock()
         self._out = self._in = None
+        self._why = ("", "expired")            # 上一份分享是怎么失效的：(id, 原因)
 
-    def _end(self):
+    def _end(self, why="expired"):
         if self._out:
+            self._why = (self._out["id"], why if "data" in self._out else "claimed")
             self._out["channel"].close()
             self._out = None
+
+    @staticmethod
+    def _reason(o):
+        # 中转到点也会关通道，前后差一两秒；离到期还早就断了，才是连接断了
+        return "lost" if o["channel"].closed and o["until"] - time.monotonic() > 5 else "expired"
 
     @staticmethod
     def _expired(o):
@@ -243,8 +266,8 @@ class Transfers:
 
     def expire(self, clear=False):
         with self._lock:
-            if clear or (self._out and self._expired(self._out)):
-                self._end()
+            if self._out and (clear or self._expired(self._out)):
+                self._end("lost" if clear else self._reason(self._out))
             if clear or (self._in and time.monotonic() >= self._in["until"]):
                 self._in = None
 
@@ -274,17 +297,20 @@ class Transfers:
             if not verified:
                 o["errors"] += 1
                 if o["errors"] >= MAX_ERRORS:
-                    self._end()
+                    self._end("locked")
                 return None
             o["channel"].close()
             del o["password"]
             return o.pop("data")
 
     def status(self, ticket):
+        """active 等人领 / claimed 领走了 / expired 到点或作废 / locked 输错太多次 / lost 和中转的连接断了"""
         with self._lock:
             o = self._out
-            if not o or o["id"] != ticket or self._expired(o):
-                return "expired"
+            if not o or o["id"] != ticket:
+                return self._why[1] if self._why[0] == ticket else "expired"
+            if self._expired(o):
+                return self._reason(o) if "data" in o else "claimed"
             return "active" if "data" in o else "claimed"
 
     def discard(self, ticket):
@@ -298,28 +324,37 @@ class Transfers:
         rows = _receive(code)
         with sshconf._LOCK:
             planned = _plan(rows)
+            view = _view(rows, planned)
         ticket = secrets.token_hex(12)
         with self._lock:
             self._in = {"id": ticket, "until": time.monotonic() + TTL, "rows": rows, "planned": planned}
-        return {"id": ticket, "hosts": [{**{k: v for k, v in h.items() if k != "password"},
-                                        "has_password": bool(h["password"]), "source": rows[i]["alias"]}
-                                       for i, h in enumerate(planned)]}
+        return {"id": ticket, "hosts": view}
 
-    def accept(self, ticket):
+    def accept(self, ticket, names=None):
+        """导入预览里的主机。names 是勾选的那几台（对方的别名），不给就是全部。没导成的留在预览里：分享码已经用掉，不能让用户重新去要。"""
         with self._lock:
             item = self._in
             if not item or item["id"] != ticket or time.monotonic() >= item["until"]:
-                raise TransferError("预览已失效，请重新领取。")
+                raise TransferError("预览已失效，请让对方重新生成分享码。")
+            _require(names is None or isinstance(names, list))
+            rows = item["rows"]
+            pick = [i for i, h in enumerate(rows) if names is None or h["alias"] in names]
+            _require(pick)
             with sshconf._LOCK:
-                planned = item["planned"]
-                if _plan(item["rows"]) != planned:
-                    raise TransferError("本机主机列表有变动，请重新领取。")
-                self._in = None
+                planned = _plan(rows)
+                if any(planned[i] != item["planned"][i] for i in pick):
+                    item["planned"] = planned
+                    return {"ok": False, "hosts": _view(rows, planned), "error": "本机主机列表有变动，导入后的名字已更新，请再确认一次。"}
                 saved = []
-                for h in planned:
+                for i in pick:
                     try:
-                        sshconf.save_host(h)
+                        sshconf.save_host(planned[i])
                     except Exception:
-                        return {"ok": False, "saved": saved, "error": "已导入 %d 台，写入 %s 失败，请检查本机 SSH 配置。" % (len(saved), h["alias"])}
-                    saved.append(h["alias"])
+                        done = set(pick[:len(saved)])
+                        item["rows"] = rest = [h for k, h in enumerate(rows) if k not in done]
+                        item["planned"] = _plan(rest)
+                        return {"ok": False, "saved": saved, "hosts": _view(rest, item["planned"]),
+                                "error": "已导入 %d 台，写入 %s 失败，请检查本机 SSH 配置。" % (len(saved), planned[i]["alias"])}
+                    saved.append(planned[i]["alias"])
+                self._in = None
                 return {"saved": saved}

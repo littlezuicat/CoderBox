@@ -14,7 +14,7 @@ import { useMorph } from '../../components/morph'
 import { Reveal } from '../../components/reveal'
 import { DELETE_EFFECT, type Host, isShared, field, OsIcon } from './shared'
 import { parseSshCmd, parseShareTarget, isTypingCoderland } from './parse'
-import { isHostCode } from './host-transfer'
+import { isHostCode } from './host-share'
 import { useConnectDevice } from './connect-device'
 
 const WAYS = [

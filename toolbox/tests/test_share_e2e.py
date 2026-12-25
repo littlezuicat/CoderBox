@@ -245,7 +245,7 @@ class HostTransfer(Base):
         for i in range(3):
             with self.assertRaises(hosttransfer.TransferError):
                 tx.preview(wrong)
-            self.assertEqual(tx.status(x["id"]), "active" if i < 2 else "expired")
+            self.assertEqual(tx.status(x["id"]), "active" if i < 2 else "locked")
         with self.assertRaises(hosttransfer.TransferError):
             tx.preview(code)
         self.assertFalse(self.srv.share_on or self.srv.sessions or self.asked)
@@ -269,7 +269,7 @@ class HostTransfer(Base):
         with relay.DLOCK:
             dev, chan, _ = relay.OFFERS[route]
             relay.OFFERS[route] = (dev, chan, time.monotonic() - 1)
-        until(lambda: tx.status(x["id"]) == "expired")
+        until(lambda: tx.status(x["id"]) == "lost")          # 离到期还早就断了
         self.assertNotIn(route, relay.OFFERS)
         self.assertTrue(self.srv.tunnel.public)
 
@@ -314,9 +314,67 @@ class HostTransfer(Base):
                 hosttransfer._clean([{**row, **change}])
         view = self.srv.transfers.preview(self.offer(["box"])["code"])
         sshconf.save_host({"alias": "box-2", "host": "other.example.org", "user": "owner"})
-        with self.assertRaises(hosttransfer.TransferError):
-            self.srv.transfers.accept(view["id"])
+        r = self.srv.transfers.accept(view["id"])                # 名字被占了：换个名字再给用户看一遍，不作废
+        self.assertFalse(r["ok"])
+        self.assertEqual([h["alias"] for h in r["hosts"]], ["box-3"])
         self.assertEqual(sshconn._params("box-2")["host"], "other.example.org")
+        self.assertEqual(self.srv.transfers.accept(view["id"])["saved"], ["box-3"])
+
+    def test_status_reasons(self):
+        sshconf.save_host({"alias": "box", "host": "192.0.2.3", "user": "demo"})
+        tx = self.srv.transfers
+        x = self.offer(["box"])
+        tx._out["until"] = time.monotonic() - 1
+        self.assertEqual(tx.status(x["id"]), "expired")
+        tx.expire()
+        self.assertEqual(tx.status(x["id"]), "expired")
+        x = self.offer(["box"])
+        hosttransfer.Transfers().preview(x["code"][:4] + " " + x["code"][4:])
+        tx._out["until"] = time.monotonic() - 1
+        self.assertEqual(tx.status(x["id"]), "claimed")
+        tx.expire()
+        self.assertEqual(tx.status(x["id"]), "claimed")         # 领走以后过了时间也还是“已领取”
+        x = self.offer(["box"])
+        tx.expire(clear=True)
+        self.assertEqual(tx.status(x["id"]), "lost")
+
+    def test_pick_some_and_same(self):
+        for name, host in (("a", "192.0.2.1"), ("b", "192.0.2.2"), ("c", "192.0.2.3")):
+            sshconf.save_host({"alias": name, "host": host, "user": "demo", "password": "p-" + name})
+        x = self.offer(["a", "b", "c"])
+        sshhosts.delete_host("b")
+        sshconf.save_host({"alias": "c", "host": "192.0.2.3", "user": "other"}, "c")
+        rx = hosttransfer.Transfers()
+        view = rx.preview(x["code"])
+        self.assertEqual({h["source"]: h["same"] for h in view["hosts"]}, {"a": "a", "b": "", "c": ""})      # 用户不同不算同一台
+        for bad in ([], ["没有"], "b"):
+            with self.assertRaises(hosttransfer.TransferError):
+                rx.accept(view["id"], bad)
+        self.assertEqual(rx.accept(view["id"], ["b"])["saved"], ["b"])
+        self.assertEqual(sorted(h["alias"] for h in sshconf.list_hosts()), ["a", "b", "c"])
+        self.assertEqual(sshconf.get_password("b"), "p-b")
+
+    def test_failed_write_keeps_the_rest(self):
+        names = ["a", "b", "c"]
+        for n in names:
+            sshconf.save_host({"alias": n, "host": n + ".example.org", "user": "demo", "password": "p-" + n})
+        x = self.offer(names)
+        for n in names:
+            sshhosts.delete_host(n)
+        rx = hosttransfer.Transfers()
+        view = rx.preview(x["code"])
+        real = sshconf.save_host
+
+        def broken(h, *a):
+            if h["alias"] == "b":
+                raise OSError("只读")
+            return real(h, *a)
+        with mock.patch.object(sshconf, "save_host", broken):
+            r = rx.accept(view["id"])
+        self.assertEqual((r["ok"], r["saved"], [h["source"] for h in r["hosts"]]), (False, ["a"], ["b", "c"]))
+        self.assertNotIn("p-b", str(r))
+        self.assertEqual(rx.accept(view["id"])["saved"], ["b", "c"])
+        self.assertEqual(sshconf.get_password("c"), "p-c")
 
 
 class Flood(Base):

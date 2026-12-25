@@ -2305,9 +2305,9 @@ class Api:
     def host_share_preview(self, code):
         return self._host_transfer(self._share.transfers.preview, code)
 
-    def host_share_import(self, ticket):
+    def host_share_import(self, ticket, names=None):
         with self._key_lock:
-            return self._host_transfer(self._share.transfers.accept, ticket)
+            return self._host_transfer(self._share.transfers.accept, ticket, names)
 
     def ssh_password(self, alias):
         """编辑主机时显示已保存的密码（明文保存，用户要求能反复看到）。"""

@@ -37,7 +37,7 @@ export interface Api {
   gpu_training_now(alias: any): Promise<any>
   host_share_create(aliases: any): Promise<any>
   host_share_discard(ticket: any): Promise<any>
-  host_share_import(ticket: any): Promise<any>
+  host_share_import(ticket: any, names?: any): Promise<any>
   host_share_preview(code: any): Promise<any>
   host_share_status(ticket: any): Promise<any>
   installer_exit(): Promise<any>

@@ -456,8 +456,8 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
         )}
         </Box>
         {/* 终端收起时，终端那一行并进这一行：展开箭头放在最右边，宽度从 0 长出来，左边的文字跟着平滑往左挪 */}
-        <Box sx={{ flexShrink: 0, width: !dockOpen && onOpenDock ? 26 : 0, ml: !dockOpen && onOpenDock ? 0.3 : 0, overflow: 'hidden', display: 'flex', justifyContent: 'center', transition: `width .24s ${EASE}, margin .24s ${EASE}` }}>
-          <Tooltip title="展开终端"><IconButton size="small" tabIndex={dockOpen ? -1 : 0} onClick={onOpenDock} sx={{ p: 0.15 }}><KeyboardArrowUpRounded sx={{ fontSize: 17 }} /></IconButton></Tooltip>
+        <Box sx={{ flexShrink: 0, width: dockOpen ? 0 : onOpenDock ? 26 : 64, ml: dockOpen ? 0 : 0.3, overflow: 'hidden', display: 'flex', justifyContent: 'center', transition: `width .24s ${EASE}, margin .24s ${EASE}` }}>
+          {onOpenDock && <Tooltip title="展开终端"><IconButton size="small" tabIndex={dockOpen ? -1 : 0} onClick={onOpenDock} sx={{ p: 0.15 }}><KeyboardArrowUpRounded sx={{ fontSize: 17 }} /></IconButton></Tooltip>}
         </Box>
       </Box>
       <Bubble anchor={visible ? envAnchor : null} onClose={() => setEnvAnchor(null)} up width={310} label="环境">

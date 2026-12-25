@@ -73,6 +73,7 @@ export default function App() {
   useEffect(() => {
     api.app_info().then((i: any) => {
       initSettings(i.settings); setVersion(i.version); setPlatform(i.platform || ''); setAppMode(i.mode || 'app')
+      document.documentElement.dataset.platform = i.platform || ''
       setLinuxFrame(i.platform === 'linux' && (i.linux_frame ?? !isReal()))
       if (typeof i.system_dark === 'boolean') setSysDark(i.system_dark)
       const q = new URLSearchParams(location.search)

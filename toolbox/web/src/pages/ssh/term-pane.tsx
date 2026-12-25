@@ -123,7 +123,11 @@ function TermSession({ alias, shown, visible, onResult, initCd, initRun, runners
   }
   useEffect(() => {
     const term = new Terminal({
-      fontFamily: 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace', fontSize: Math.max(9, Math.round(13.5 * zoomRef.current * 10) / 10), cursorBlink: true, scrollback: 5000, allowProposedApi: true,
+      // WebKitGTK 若回退到比例字体，xterm 会用较宽的 W 给每个字符分配一格。
+      fontFamily: document.documentElement.dataset.platform === 'linux'
+        ? '"DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", monospace'
+        : 'Menlo, Monaco, "SF Mono", Consolas, "Cascadia Mono", "PingFang SC", "Microsoft YaHei UI", monospace',
+      fontSize: Math.max(9, Math.round(13.5 * zoomRef.current * 10) / 10), cursorBlink: true, scrollback: 5000, allowProposedApi: true,
       theme: TERM_THEME[darkRef.current ? 'dark' : 'light'],
     })
     const fit = new FitAddon(); term.loadAddon(fit); term.open(box.current!)

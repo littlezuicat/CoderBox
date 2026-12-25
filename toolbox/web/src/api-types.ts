@@ -137,6 +137,8 @@ export interface Api {
   ssh_clip_copy(alias: any, items: any): Promise<any>
   /** 主控连接共享设备（coderland -ssh <设备 ID>）：核对一次性密码，或等对方点允许 → 保存备注。 */
   ssh_connect_share(code: any, alias?: string, password?: string, old_alias?: string): Promise<any>
+  /** 把 src 主机上复制的 items 粘贴到这台（alias）的 dest 文件夹里，数据经本机内存中转。进度和结果同上传下载，kind = copy。 */
+  ssh_copy_across(alias: any, src: any, items: any, dest: any): Promise<any>
   ssh_cp(alias: any, parent: any, names: any, dest: any): Promise<any>
   /** 读一次训练记下的全部数值；more=True 表示还没读完，接着再调；rev 没变只回 same。view = 横轴、分多少段、只要哪个指标、放大的范围。 */
   ssh_curve_read(alias: any, path: any, rev?: string, view?: any): Promise<any>

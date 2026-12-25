@@ -436,16 +436,22 @@ def _safe_name(n):
     return out if out not in ("", ".", "..") else "untitled"
 
 
-def _remote_tree(c, sftp, path):
+def _remote_tree(c, sftp, path, denied=None):
     """列出 path 下的所有东西：[(相对路径, 是目录, 大小, mtime)]（不含起点自己）。先用一条 find（快几十倍，Linux/macOS），失败退回逐层 listdir。
-    符号链接会跟随（和 scp -r 一样）。"""
+    符号链接会跟随（和 scp -r 一样）。denied：给个列表就把没权限进去的地方记进去（不给就悄悄跳过）。"""
     import shlex
-    cmd = "find -L %s -printf '%%y\\t%%s\\t%%T@\\t%%P\\0' 2>/dev/null" % shlex.quote(path)
+    cmd = "LC_ALL=C find -L %s -printf '%%y\\t%%s\\t%%T@\\t%%P\\0'%s" % (shlex.quote(path), " 2>/dev/null" if denied is None else "")
     try:
-        _i, so, _e = c.exec_command(cmd, timeout=900)
+        _i, so, se = c.exec_command(cmd, timeout=900)
+        said = []
+        t = threading.Thread(target=lambda: said.append(se.read()), daemon=True)     # 和标准输出同时读：报错多了不读走，对方会卡住
+        t.start()
         raw = so.read()
         code = so.channel.recv_exit_status()
         if code in (0, 1) and raw:
+            if denied is not None:
+                t.join(10)
+                denied += [x for x in b"".join(said).decode("utf-8", "replace").split("\n") if x.endswith("Permission denied")]
             out = []
             for rec in raw.split(b"\x00"):
                 if not rec:
@@ -475,6 +481,8 @@ def _remote_tree(c, sftp, path):
                 try:
                     a = sftp.stat(p)
                     mode = a.st_mode or 0
+                    if statmod.S_ISDIR(mode) and (sftp.normalize(rp).rstrip("/") + "/").startswith(sftp.normalize(p).rstrip("/") + "/"):
+                        continue                                             # 链接指回自己的上层：跟进去就绕圈了（find -L 也会跳过）
                 except IOError:
                     continue
             if statmod.S_ISDIR(mode):

@@ -2666,6 +2666,11 @@ class Api:
         dest = self.download_dir()
         return self._ssh_transfer("down", alias, lambda emit, cancelled: {**sshhosts.download(alias, items, dest, emit, cancelled), "dest": dest})
 
+    def ssh_copy_across(self, alias, src, items, dest):
+        """把 src 主机上复制的 items 粘贴到这台（alias）的 dest 文件夹里，数据经本机内存中转。进度和结果同上传下载，kind = copy。"""
+        from majing.core import hostcopy
+        return self._ssh_transfer("copy", alias, lambda emit, cancelled: hostcopy.copy(src, items, alias, dest, emit, cancelled))
+
     def _mac_drag(self, **kwargs):
         from majing.core import macfiles
 

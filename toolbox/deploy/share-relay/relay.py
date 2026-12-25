@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import socket
 import struct
 import threading
@@ -67,6 +68,66 @@ log = logging.getLogger("tb-relay")
 
 DEVICES = {}                  # 用户ID / 旧设备码 / 码境用户名(小写) -> {"t": Transport, "since": 时间, "dev_id": 主ID, "uid": 标识, "secret": 内部秘钥}
 DLOCK = threading.Lock()
+# 只在内存里保留随机的三位路由和在线通道，不接收完整分享码，不写入设备登记表或日志。
+OFFER_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+OFFERS = {}  # prefix -> (device, channel, deadline)，与 DEVICES 共用 DLOCK
+OFFER_CHANNEL = "host-offer-v1@majing"
+
+
+def _drop_offer(route):
+    with DLOCK:
+        item = OFFERS.pop(route, None)
+    if item:
+        _close_quiet(item[1])
+
+
+def _register_offer(iface, chan):
+    with DLOCK:
+        dev = DEVICES.get(iface.cuser)
+        if not dev or dev["t"] is not iface.transport or dev["ver"] != 2:
+            return None
+        for _ in range(32):
+            route = "".join(secrets.choice(OFFER_ALPHABET) for _ in range(3))
+            if route not in OFFERS:
+                OFFERS[route] = (dev, chan, time.monotonic() + 180)
+                return route
+    return None
+
+
+def _device_loop(iface, t):
+    # 用独立通道登记，避免和共享隧道的保活请求串线。每台在线设备最多一个有效路由。
+    start = time.monotonic()
+    route = None
+    try:
+        while t.is_active() and (iface.aliases or time.monotonic() - start < 30):
+            chan = t.accept(1)
+            if route:
+                with DLOCK:
+                    _, offer, deadline = OFFERS[route]
+                if chan is not None or offer.closed or time.monotonic() >= deadline:
+                    _drop_offer(route)
+                    route = None
+            if chan is not None:
+                route = _register_offer(iface, chan)
+                if not route:
+                    _close_quiet(chan)
+                    continue
+                try:
+                    chan.settimeout(3)
+                    chan.sendall(route.encode("ascii"))
+                except Exception:
+                    _drop_offer(route)
+                    route = None
+    finally:
+        if route:
+            _drop_offer(route)
+        with DLOCK:
+            for k in iface.aliases or [iface.cuser]:
+                if DEVICES.get(k, {}).get("t") is t:
+                    DEVICES.pop(k, None)
+
+
+
 CACHE = {}                    # 凭证哈希 -> (过期时间, uid, username, name, avatar)
 FAILS = {}                    # (访客uid或目标) -> (次数, 解锁时间)
 BOUND_KEYS = {}               # "<key_type> <base64>" -> {"uid": uid, "username": uname, "name": display_name, "avatar": avatar_url, "ts": 时间}
@@ -841,6 +902,10 @@ class Iface(paramiko.ServerInterface):
             return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
         if len(self.transport._channels) >= 100:        # 一条连接开太多通道
             return paramiko.OPEN_FAILED_RESOURCE_SHORTAGE
+        if self.role == "device" and kind == OFFER_CHANNEL and self.aliases:
+            if not _allow({("offer", self.uid): 30}):
+                return paramiko.OPEN_FAILED_RESOURCE_SHORTAGE
+            return paramiko.OPEN_SUCCEEDED
         if self.role in ("visitor", "bindkey") and kind == "session":
             return paramiko.OPEN_SUCCEEDED
         return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
@@ -861,6 +926,26 @@ class Iface(paramiko.ServerInterface):
 
     def _dial(self, target):
         """v2：在设备那条连接上开一条通道。返回通道，或者拒绝的原因（对方按原因提示）。"""
+        if target.startswith("hosts:"):
+            # 找不到的路由也限速。通道只进入接收主机专用入口，不授权普通 SSH。
+            limits = {("pickup", self.uid): 12}
+            if self.ip:
+                limits[("pickup-ip", self.ip)] = 90
+            if not _allow(limits):
+                return paramiko.OPEN_FAILED_RESOURCE_SHORTAGE
+            with DLOCK:
+                item = OFFERS.get(target[6:])
+                if not item or item[1].closed or time.monotonic() >= item[2]:
+                    return paramiko.OPEN_FAILED_CONNECT_FAILED
+                dev = item[0]
+                if DEVICES.get(dev["dev_id"]) is not dev or not dev["t"].is_active():
+                    return paramiko.OPEN_FAILED_CONNECT_FAILED
+            if not _allow({("pickup-device", dev["dev_id"]): 30}):
+                return paramiko.OPEN_FAILED_RESOURCE_SHORTAGE
+            try:
+                return dev["t"].open_channel("forwarded-tcpip", ("127.0.0.1", 2), ("127.0.0.1", 0), timeout=10)
+            except Exception:
+                return paramiko.OPEN_FAILED_CONNECT_FAILED
         with DLOCK:
             dev = DEVICES.get(target)
         if not dev or dev.get("ver") != 2 or not dev["t"].is_active():
@@ -1060,13 +1145,7 @@ def _serve(iface, t, hostkey):
         ok = True
         GATE.authed(iface)
         if iface.role == "device":
-            t0 = time.time()
-            while t.is_active() and (iface.aliases or time.time() - t0 < 30):      # 登录了却不登记（或冒充别人被拒）的不留着
-                time.sleep(1)
-            with DLOCK:
-                for k in (iface.aliases or [iface.cuser]):
-                    if DEVICES.get(k, {}).get("t") is t:
-                        DEVICES.pop(k, None)
+            _device_loop(iface, t)
             log.info("设备下线：%s", iface.cuser)
         elif iface.role == "bindkey":
             deadline = time.time() + 15

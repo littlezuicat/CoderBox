@@ -510,7 +510,8 @@ class _Limiter:
 
 
 class _Iface(paramiko.ServerInterface):
-    def __init__(self, srv, ip, sid, t=None):
+    def __init__(self, srv, ip, sid, t=None, pickup_only=False):
+        self.pickup_only = pickup_only
         self.srv, self.ip, self.sid, self.t = srv, ip, sid, t
         self.size = {}
         self.join = None
@@ -518,7 +519,7 @@ class _Iface(paramiko.ServerInterface):
         self._payload = b""
 
     def get_allowed_auths(self, username):
-        return "keyboard-interactive" if username == hosttransfer.USER else "publickey,keyboard-interactive"
+        return "keyboard-interactive" if self.pickup_only else "publickey,keyboard-interactive"
 
     def check_global_request(self, kind, msg):
         if not self.pickup or kind != hosttransfer.REQUEST or not self._payload:
@@ -527,16 +528,16 @@ class _Iface(paramiko.ServerInterface):
         return bool(self._payload), part
 
     def check_auth_publickey(self, username, key):
-        if username == hosttransfer.USER:
+        if self.pickup_only or username == hosttransfer.USER:
             return paramiko.AUTH_FAILED
         # 验签之前就会问到这里；每条能登录成功的路都会在成功前重写 _pend_meta，拿别人的公钥来问一句不会留下别人的身份
         return paramiko.AUTH_SUCCESSFUL if self.srv.key_login(key, self.sid) else paramiko.AUTH_FAILED
 
     def check_auth_interactive(self, username, submethods):
         self.join = None
-        if username == hosttransfer.USER and self.srv.on:
+        if self.pickup_only and username == hosttransfer.USER and self.srv.on:
             target = hosttransfer.Pickup(self.srv.transfers)
-        elif username == sharelink.USER:
+        elif not self.pickup_only and username == sharelink.USER:
             target = self.srv
         else:
             return paramiko.AUTH_FAILED
@@ -1087,12 +1088,12 @@ class ShareServer:
                 log.exception("检查授权是否到期时出错")
 
     # ------------------------------------------------------------ 连接
-    def serve_channel(self, chan):
+    def serve_channel(self, chan, pickup_only=False):
         """中转递来一条通道：里面是对方电脑直接跟本机协商的 SSH。超过连接数上限就直接关掉。"""
         if not self.on or not self._limiter.acquire("127.0.0.1"):
             chan.close()
             return
-        threading.Thread(target=self._serve_limited, args=(chan, "127.0.0.1"), daemon=True).start()
+        threading.Thread(target=self._serve_limited, args=(chan, "127.0.0.1", pickup_only), daemon=True).start()
 
     def serve_socket(self, sock, ip):
         """局域网直连进来的 TCP 套接字：走同一套端到端加密 SSH 与授权流程，超过连接数上限直接关掉。"""
@@ -1104,18 +1105,18 @@ class ShareServer:
             return
         threading.Thread(target=self._serve_limited, args=(sock, ip), daemon=True).start()
 
-    def _serve_limited(self, cl, ip):
+    def _serve_limited(self, cl, ip, pickup_only=False):
         settled = []
 
         def settle():
             self._limiter.settle(ip)
             settled.append(1)
         try:
-            self._serve(cl, ip, settle)
+            self._serve(cl, ip, settle, pickup_only)
         finally:
             self._limiter.release(ip, bool(settled))
 
-    def _serve(self, cl, ip, settle):
+    def _serve(self, cl, ip, settle, pickup_only=False):
         with self._lock:
             self._sid += 1
             sid = self._sid
@@ -1124,7 +1125,7 @@ class ShareServer:
             t.add_server_key(self._hostkey)
             t.set_subsystem_handler("sftp", paramiko.SFTPServer, _SFTP)
             t.tb_sid = sid
-            iface = _Iface(self, ip, sid, t)
+            iface = _Iface(self, ip, sid, t, pickup_only)
             t.start_server(server=iface)
         except Exception:
             try:

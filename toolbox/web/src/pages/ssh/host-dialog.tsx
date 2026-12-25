@@ -143,7 +143,6 @@ export function HostDialog({ open, host, disconnected = false, startWay = 'devic
   }
   // 使用命令添加：粘贴 ssh -p 端口 用户@主机；贴进来的是码境设备 ID 就换到「用工具箱连」
   const onCmd = (v: string) => {
-    if (isHostCode(v)) { onImport(v.trim()); return }
     const id = parseShareTarget(v)
     if (id) { setCmd(''); setCmdHint(''); setErr(''); setWay('device'); dev.fill(id); return }
     setCmd(v)
@@ -243,7 +242,7 @@ export function HostDialog({ open, host, disconnected = false, startWay = 'devic
         <Reveal show={!edit}><WayPicker way={way} disabled={!!busy || dev.busy} onPick={setWay} /></Reveal>
         {byId && <Box data-morph-in onPasteCapture={(e) => {
           const code = e.clipboardData.getData('text').trim()
-          if (isHostCode(code)) {
+          if (e.target instanceof HTMLInputElement && e.target.inputMode === 'numeric' && isHostCode(code)) {
             e.preventDefault(); e.stopPropagation(); onImport(code)
           }
         }}>{dev.form}</Box>}
@@ -252,6 +251,7 @@ export function HostDialog({ open, host, disconnected = false, startWay = 'devic
           {!edit && !byId && (
             <>
               <TextField {...field} label="SSH 命令" placeholder="粘贴 ssh 命令，如 ssh -p 2222 用户名@主机" value={cmd} onChange={(e) => onCmd(e.target.value)} autoFocus disabled={!!busy}
+                onPaste={e => { const code = e.clipboardData.getData('text').trim(); if (isHostCode(code)) { e.preventDefault(); onImport(code) } }}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !busy && canSubmit) { e.preventDefault(); connectSave() } }}
                 inputProps={{ spellCheck: false, style: { fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13 } }} />
               <Reveal show={!!cmdHint}><Typography variant="caption" color="error" component="div" sx={{ mt: -0.7, mb: 1.2, ml: 0.5 }}>{cmdHint}</Typography></Reveal>

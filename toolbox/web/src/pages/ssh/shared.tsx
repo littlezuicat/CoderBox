@@ -2,7 +2,7 @@
 import AppleIcon from '@mui/icons-material/Apple'
 import { Box } from '@mui/material'
 
-type Addr = { host: string; port: number; internal?: boolean | null }
+type Addr = { host: string; port: number; via?: string; internal?: boolean | null }
 export type HostOs = { family: 'linux' | 'windows' | 'macos'; name: string }
 export type Host = { os?: HostOs | null; jump?: string; common_key?: boolean; temp_share?: boolean; self_host?: boolean; remark?: string; pinned?: boolean; pinned_at?: number; alias: string; host: string; user: string; port: number; identity: string; cert?: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
 

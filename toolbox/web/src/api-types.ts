@@ -35,6 +35,11 @@ export interface Api {
   gpu_state(): Promise<any>
   /** 刷新正在查看的主机的 W&B 训练进度。 */
   gpu_training_now(alias: any): Promise<any>
+  host_share_create(aliases: any): Promise<any>
+  host_share_discard(ticket: any): Promise<any>
+  host_share_import(ticket: any): Promise<any>
+  host_share_preview(code: any): Promise<any>
+  host_share_status(ticket: any): Promise<any>
   installer_exit(): Promise<any>
   installer_launch(exe: any): Promise<any>
   installer_pick_dir(cur?: string): Promise<any>

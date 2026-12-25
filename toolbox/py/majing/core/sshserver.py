@@ -24,7 +24,7 @@ import time
 
 import paramiko
 
-from majing.core import linkwatch, sharelan, sharelink, sharetunnel
+from majing.core import hosttransfer, linkwatch, sharelan, sharelink, sharetunnel
 from majing.settings import settings
 
 NOWIN = 0x08000000 if sys.platform == "win32" else 0
@@ -514,11 +514,32 @@ class _Iface(paramiko.ServerInterface):
         self.srv, self.ip, self.sid, self.t = srv, ip, sid, t
         self.size = {}
         self.join = None
+        self.pickup = False
+        self._payload = b""
 
     def get_allowed_auths(self, username):
-        return "publickey,keyboard-interactive"
+        return "password" if username == hosttransfer.USER else "publickey,keyboard-interactive"
+
+    def check_auth_password(self, username, password):
+        # 领取凭据只能读下方专用请求。不会创建任何电脑访问授权、会话或成员记录。
+        if username != hosttransfer.USER or not self.srv.on:
+            return paramiko.AUTH_FAILED
+        data = self.srv.transfers.claim(password)
+        if data is None:
+            return paramiko.AUTH_FAILED
+        self.pickup = True
+        self._payload = data
+        return paramiko.AUTH_SUCCESSFUL
+
+    def check_global_request(self, kind, msg):
+        if not self.pickup or kind != hosttransfer.REQUEST or not self._payload:
+            return False
+        part, self._payload = self._payload[:hosttransfer.CHUNK], self._payload[hosttransfer.CHUNK:]
+        return bool(self._payload), part
 
     def check_auth_publickey(self, username, key):
+        if username == hosttransfer.USER:
+            return paramiko.AUTH_FAILED
         # 验签之前就会问到这里；每条能登录成功的路都会在成功前重写 _pend_meta，拿别人的公钥来问一句不会留下别人的身份
         return paramiko.AUTH_SUCCESSFUL if self.srv.key_login(key, self.sid) else paramiko.AUTH_FAILED
 
@@ -532,6 +553,8 @@ class _Iface(paramiko.ServerInterface):
         return self.join.answer(responses) if self.join else paramiko.AUTH_FAILED
 
     def check_channel_request(self, kind, chanid):
+        if self.pickup:
+            return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
         return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
 
     def check_channel_pty_request(self, channel, term, width, height, pw, ph, modes):
@@ -624,6 +647,7 @@ class ShareServer:
         self._pw_bad_all = 0
         self.share_on = False       # 有没有点「开始共享」；没开时别人连不进来
         self.device_code = ""
+        self.transfers = hosttransfer.Transfers()
         self._limiter = _Limiter(self.MAX_CONNECTIONS, self.MAX_PER_IP)
         self.tunnel = sharetunnel.ShareTunnel(lambda: self._changed())      # 公网入口（反向隧道到 code.zuicat.cn，用固定设备 ID 上线）
         self.lan = sharelan.LanShareServer()                                # 局域网直连监听（同路由器下摆脱外网与 DNS 直接连）
@@ -964,6 +988,7 @@ class ShareServer:
                 r["ev"].set()
             self._pending.clear()
             self.on = False
+            self.transfers.expire(clear=True)
             self.lan.stop()
             self.tunnel.stop()
             for v in list(self.sessions.values()):
@@ -1055,6 +1080,7 @@ class ShareServer:
     def _timer(self):
         while not self._stop.wait(1.0):
             try:
+                self.transfers.expire()
                 self._sweep()
             except Exception:                                  # noqa: BLE001
                 log.exception("检查授权是否到期时出错")
@@ -1097,7 +1123,8 @@ class ShareServer:
             t.add_server_key(self._hostkey)
             t.set_subsystem_handler("sftp", paramiko.SFTPServer, _SFTP)
             t.tb_sid = sid
-            t.start_server(server=_Iface(self, ip, sid, t))
+            iface = _Iface(self, ip, sid, t)
+            t.start_server(server=iface)
         except Exception:
             try:
                 t.close()
@@ -1117,6 +1144,14 @@ class ShareServer:
             with self._lock:
                 self._pend_meta.pop(sid, None)
                 self._pend_kinds.pop(sid, None)
+            t.close()
+            return
+        if iface.pickup:
+            with self._lock:
+                self._pend_meta.pop(sid, None)
+            deadline = time.monotonic() + 30
+            while t.is_active() and time.monotonic() < deadline and not self._stop.wait(0.1):
+                pass
             t.close()
             return
         settle()

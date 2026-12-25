@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from majing import APP_VERSION, history, installer
-from majing.core import ffsetup, fswatch, gpumon, hostcheck, lanpath, media, myname, noaccount, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
+from majing.core import ffsetup, fswatch, gpumon, hostcheck, hosttransfer, lanpath, media, myname, noaccount, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -2269,6 +2269,35 @@ class Api:
                     "config": os.path.join(sshhosts.ssh_dir(), "config")}
         except Exception as e:
             return {"ok": False, "error": "读取 ssh 配置失败：%s" % e}
+
+    def _host_transfer(self, fn, *args):
+        try:
+            return {"ok": True, **fn(*args)}
+        except hosttransfer.TransferError as e:
+            return {"ok": False, "error": str(e)}
+        except Exception:
+            # 不把分享码、密码或远端返回的原始内容放进错误消息和日志。
+            return {"ok": False, "error": "分享失败，请检查网络和主机配置。"}
+
+    def host_share_create(self, aliases):
+        srv = self._share
+        with srv._lock:
+            if not srv.on or not srv.tunnel.public:
+                return {"ok": False, "error": "尚未连上中转，请稍后重试。"}
+            return self._host_transfer(srv.transfers.create, srv._hostkey, aliases)
+
+    def host_share_status(self, ticket):
+        return self._share.transfers.status(ticket)
+
+    def host_share_discard(self, ticket):
+        self._share.transfers.discard(ticket)
+
+    def host_share_preview(self, code):
+        return self._host_transfer(self._share.transfers.preview, code)
+
+    def host_share_import(self, ticket):
+        with self._key_lock:
+            return self._host_transfer(self._share.transfers.accept, ticket)
 
     def ssh_password(self, alias):
         """编辑主机时显示已保存的密码（明文保存，用户要求能反复看到）。"""

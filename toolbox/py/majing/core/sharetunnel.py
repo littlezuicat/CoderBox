@@ -29,7 +29,11 @@ ID_RE = re.compile(r"^[1-9]\d{8}$")
 
 def device_id(pkey):
     """由设备持久化 SSH 主机密钥推导出的固定 9 位数字用户 ID（100000000–999999999），和中转侧公式一致。"""
-    n = int.from_bytes(hashlib.sha256(pkey.asbytes()).digest()[:8], "big")
+    return id_from_digest(hashlib.sha256(pkey.asbytes()).digest())
+
+
+def id_from_digest(digest):
+    n = int.from_bytes(digest[:8], "big")
     return str(100_000_000 + (n % 900_000_000))
 
 

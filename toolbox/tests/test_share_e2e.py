@@ -2,6 +2,7 @@
 """共享连接的端到端加密：真的中转程序 + 真的被控服务 + 真的主控代码，都在本机回环上跑。
 重点看中转作恶时会怎样：冒充对方、抄公钥、直接说登录成功，都不能让主控把东西交出去，也不能让它进被控。"""
 import importlib.util
+import json
 import os
 import shutil
 import socket
@@ -22,7 +23,7 @@ os.makedirs(os.environ["DATA_DIR"])
 
 import sftpstub  # noqa: E402,F401
 import paramiko  # noqa: E402
-from majing.core import rdesk, sharelan, sharelink, sharetunnel, sshconf, sshconn, sshhosts, sshserver, sshshare  # noqa: E402
+from majing.core import hosttransfer, rdesk, sharelan, sharelink, sharetunnel, sshconf, sshconn, sshhosts, sshserver, sshshare  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location("tb_relay_e2e", os.path.join(ROOT, "deploy", "share-relay", "relay.py"))
@@ -140,6 +141,101 @@ class Base(unittest.TestCase):
             return via, sshconn._run(c, "echo hi")[1].strip()
         finally:
             c.close()
+
+
+class HostTransfer(Base):
+    def offer(self, aliases):
+        return self.srv.transfers.create(self.srv._hostkey, aliases)
+
+    def test_roundtrip(self):
+        sshconf.save_host({"alias": "jump", "host": "192.0.2.1", "user": "demo", "password": "fake-pass",
+                           "identity": "~/.ssh/test-key", "remark": "入口"})
+        sshconf.save_host({"alias": "gpu", "addrs": [{"host": "192.0.2.2", "port": 2222},
+                           {"host": "gpu.example.org", "port": 22}], "jump": "jump", "user": "demo"})
+        with self.assertRaises(hosttransfer.TransferError):
+            self.offer(["gpu"])
+        x = self.offer(["gpu", "jump"])
+        inbox = hosttransfer.Transfers()
+        view = inbox.preview(x["code"])
+        self.assertNotIn("fake-pass", str(view))
+        self.assertNotIn("test-key", str(view))
+        self.assertEqual([h["has_password"] for h in view["hosts"]], [True, False])
+        self.assertEqual(self.srv.transfers.status(x["id"]), "claimed")
+        with self.assertRaises(hosttransfer.TransferError):
+            inbox.preview(x["code"])
+        self.assertFalse(self.srv.share_on or self.srv.sessions or self.asked)
+        self.assertEqual(len(sshconf.list_hosts()), 2)
+        self.assertEqual(inbox.accept(view["id"])["saved"], ["jump-2", "gpu-2"])
+        rows = {h["alias"]: h for h in sshconf.list_hosts()}
+        self.assertEqual(rows["gpu-2"]["jump"], "jump-2")
+        self.assertEqual(rows["gpu-2"]["addrs"], rows["gpu"]["addrs"])
+        self.assertEqual(rows["jump-2"]["identity"], "")
+        self.assertEqual(rows["jump-2"]["remark"], "入口")
+        self.assertEqual(sshconf.get_password("jump-2"), "fake-pass")
+        self.assertEqual(rows["jump"]["identity"], "~/.ssh/test-key")
+        with self.assertRaises(hosttransfer.TransferError):
+            inbox.accept(view["id"])
+
+    def test_pickup_has_no_session(self):
+        sshconf.save_host({"alias": "box", "host": "192.0.2.3", "user": "demo"})
+        x = self.offer(["box"])
+        with socket.create_connection(("127.0.0.1", self.port), 5) as sock, paramiko.Transport(sock) as outer:
+            outer.start_client(timeout=5)
+            outer.auth_publickey("_dial", new_key())
+            chan = outer.open_channel("direct-tcpip", (self.id, 1), ("127.0.0.1", 0), timeout=5)
+            with paramiko.Transport(chan) as inner:
+                inner.start_client(timeout=5)
+                inner.auth_password(hosttransfer.USER, hosttransfer._parse(x["code"])[1].hex(), fallback=False)
+                with self.assertRaises(paramiko.ChannelException):
+                    inner.open_session(timeout=3)
+                self.assertFalse(self.srv.sessions or self.srv.share_on or self.srv._approved)
+                self.assertIsNotNone(inner.global_request(hosttransfer.REQUEST))
+                self.assertIsNone(inner.global_request(hosttransfer.REQUEST))
+
+    def test_expire_cancel_and_pin(self):
+        sshconf.save_host({"alias": "box", "host": "192.0.2.3", "user": "demo"})
+        tx = self.srv.transfers
+        x = self.offer(["box"])
+        pin, token = hosttransfer._parse(x["code"])
+        with self.assertRaisesRegex(hosttransfer.TransferError, "身份不匹配"):
+            hosttransfer._receive(hosttransfer._code(pin[:8] + b"changed!", token))
+        self.assertIsNone(tx.claim("00" * 16))
+        self.assertEqual(tx.status(x["id"]), "active")
+        tx.discard(x["id"])
+        self.assertIsNone(tx.claim(token.hex()))
+        x = self.offer(["box"])
+        tx._out["until"] = time.monotonic() - 1
+        self.assertIsNone(tx.claim(hosttransfer._parse(x["code"])[1].hex()))
+        tx.expire()
+        self.assertIsNone(tx._out)
+        for bad in ("", "123456789", "MJ1-invalid"):
+            with self.assertRaises(hosttransfer.TransferError):
+                tx.preview(bad)
+
+    def test_chunked_and_cancel_preview(self):
+        names = ["lab%d" % n for n in range(5)]
+        for name in names:
+            sshconf.save_host({"alias": name, "host": "example.org", "user": "a", "password": "x" * 6000})
+        x = self.offer(names)
+        rx = hosttransfer.Transfers()
+        view = rx.preview(x["code"])
+        self.assertEqual(len(view["hosts"]), 5)
+        rx.discard(view["id"])
+        with self.assertRaises(hosttransfer.TransferError):
+            rx.accept(view["id"])
+
+    def test_fields_and_conflict(self):
+        sshconf.save_host({"alias": "box", "host": "192.0.2.3", "user": "demo"})
+        row = json.loads(hosttransfer._export(["box"]))[0]
+        for change in ({"identity": "file"}, {"jump": "unselected"}, {"jump": "box"},
+                       {"alias": "-bad"}, {"user": "a\nb"}, {"addrs": [{"host": "a b", "port": 22}]}):
+            with self.assertRaises(hosttransfer.TransferError):
+                hosttransfer._clean([{**row, **change}])
+        view = self.srv.transfers.preview(self.offer(["box"])["code"])
+        sshconf.save_host({"alias": "box-2", "host": "other.example.org", "user": "owner"})
+        with self.assertRaises(hosttransfer.TransferError):
+            self.srv.transfers.accept(view["id"])
+        self.assertEqual(sshconn._params("box-2")["host"], "other.example.org")
 
 
 class Flood(Base):

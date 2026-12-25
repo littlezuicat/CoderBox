@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/Linux-x86__64-1683f5?style=flat-square" alt="Linux x86_64">
 <a href="LICENSE"><img src="https://img.shields.io/badge/许可证-GPL--3.0-172b4c?style=flat-square" alt="许可证 GPL-3.0"></a>
 
-**[下载](https://www.zuicat.cn/download/)** · **[官网](https://www.zuicat.cn)** · **[命令行](#命令行)** · **[参与开发](#参与开发)**
+**[下载](https://www.zuicat.cn/download/)** · **[官网](https://www.zuicat.cn)** · **[参与开发](#参与开发)**
 
 </div>
 
@@ -28,6 +28,7 @@
 - 每台主机的文件、打开的标签和终端各自保留，切回来还是原样
 - 编辑器有语法高亮、悬停提示、跳转定义和全文搜索
 - 文件拖进来就上传，经过跳板机的主机也一样用
+- 在一台主机上复制文件，到另一台直接粘贴
 - 习惯 VS Code 的话，点一下顶栏图标就用它打开当前文件夹
 
 ## 看训练，不用守着日志
@@ -100,18 +101,6 @@
 
 </details>
 
-## 命令行
-
-装好后，新开的终端里就有 `coderland` 命令，和界面用同一份主机列表。结果可以输出成 JSON，适合写脚本，也适合交给 Claude Code 这类 Agent 用。
-
-```bash
-coderland hosts add gpu4 --cmd "ssh -p 2222 demo@192.0.2.10" --password-env PW   # 加一台主机
-coderland exec gpu4 -- nvidia-smi -L                       # 在主机上跑命令
-coderland fs upload gpu4 ./dataset /data --resume          # 传文件夹，断了能接着传
-coderland exp list --json                                  # 看各台主机上正在跑的训练
-coderland guide                                            # 完整教程
-```
-
 ## 参与开发
 
 界面是 React + MUI，外壳是 pywebview，后端是 Python，远程桌面核心是 Rust。需要 Python 3.11 和 Node 20 以上。
@@ -129,7 +118,7 @@ cd web; npm run build; cd ..                                   # 构建界面
 
 | 目录 | 内容 |
 |---|---|
-| [`toolbox/py`](toolbox/py) | Python 后端和 `coderland` 命令行 |
+| [`toolbox/py`](toolbox/py) | Python 后端 |
 | [`toolbox/web`](toolbox/web) | React 界面 |
 | [`toolbox/rdesk_core`](toolbox/rdesk_core) | 远程桌面核心 |
 | [`toolbox/deploy`](toolbox/deploy) | 服务器侧脚本 |

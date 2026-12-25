@@ -518,18 +518,7 @@ class _Iface(paramiko.ServerInterface):
         self._payload = b""
 
     def get_allowed_auths(self, username):
-        return "password" if username == hosttransfer.USER else "publickey,keyboard-interactive"
-
-    def check_auth_password(self, username, password):
-        # 领取凭据只能读下方专用请求。不会创建任何电脑访问授权、会话或成员记录。
-        if username != hosttransfer.USER or not self.srv.on:
-            return paramiko.AUTH_FAILED
-        data = self.srv.transfers.claim(password)
-        if data is None:
-            return paramiko.AUTH_FAILED
-        self.pickup = True
-        self._payload = data
-        return paramiko.AUTH_SUCCESSFUL
+        return "keyboard-interactive" if username == hosttransfer.USER else "publickey,keyboard-interactive"
 
     def check_global_request(self, kind, msg):
         if not self.pickup or kind != hosttransfer.REQUEST or not self._payload:
@@ -544,13 +533,25 @@ class _Iface(paramiko.ServerInterface):
         return paramiko.AUTH_SUCCESSFUL if self.srv.key_login(key, self.sid) else paramiko.AUTH_FAILED
 
     def check_auth_interactive(self, username, submethods):
-        if username != sharelink.USER:
+        self.join = None
+        if username == hosttransfer.USER and self.srv.on:
+            target = hosttransfer.Pickup(self.srv.transfers)
+        elif username == sharelink.USER:
+            target = self.srv
+        else:
             return paramiko.AUTH_FAILED
-        self.join = sharelink.ServerJoin(self.srv, self.t, self.srv._hostkey)
+        self.join = sharelink.ServerJoin(target, self.t, self.srv._hostkey)
         return self.join.begin()
 
     def check_auth_interactive_response(self, responses):
-        return self.join.answer(responses) if self.join else paramiko.AUTH_FAILED
+        if not self.join:
+            return paramiko.AUTH_FAILED
+        result = self.join.answer(responses)
+        if result == paramiko.AUTH_SUCCESSFUL and isinstance(self.join.srv, hosttransfer.Pickup):
+            self.pickup = True
+            self._payload = self.join.srv.data
+            self.join = None
+        return result
 
     def check_channel_request(self, kind, chanid):
         if self.pickup:

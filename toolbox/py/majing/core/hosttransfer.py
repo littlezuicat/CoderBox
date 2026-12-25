@@ -1,9 +1,4 @@
-"""一次性分享 SSH 主机。分享码由分享方的 SSH 主机公钥指纹和随机领取凭据组成。
-两者都由客户端处理。中转只拿到路由用的设备 ID，不能获得主机列表或领取凭据。
-"""
-import base64
-import hashlib
-import hmac
+"""一次性分享 SSH 主机。设备 ID 只管路由，四位分享码只在两端核对。"""
 import json
 import re
 import secrets
@@ -13,37 +8,60 @@ import time
 
 import paramiko
 
-from majing.core import sharetunnel, sshconf
+from majing.core import sharelink, sharetunnel, sshconf
 
-USER = "majing-host-pickup"
+USER = "majing-host-pickup-v2"
 REQUEST = "hosts-v1@majing"
-TTL = 600
+TTL = 600  # 接收端预览
+CODE_TTL = 180
+MAX_ERRORS = 3
 MAX_BYTES = 512 * 1024
 CHUNK = 24000
-INVALID = "分享码无效、已领取或已过期。"
+INVALID = "设备 ID 或分享码有误，或分享已失效。"
 
 
 class TransferError(Exception):
     pass
 
 
-def _fingerprint(key):
-    return hashlib.sha256(key.asbytes()).digest()[:16]
+def _password(code):
+    # 与设备连接的六位临时密码分开，沿用 sharelink 的双向核对。
+    return "hosts-v2/" + code
 
 
-def _code(pin, token):
-    return "MJ1-" + base64.urlsafe_b64encode(pin + token).decode("ascii").rstrip("=")
+def _authenticate(inner, device, code):
+    if sharetunnel.device_id(inner.get_remote_server_key()) != device:
+        raise TransferError("分享方设备 ID 不匹配，已停止接收。")
+    join = sharelink.ClientJoin(inner, paramiko.ECDSAKey.generate(), "", _password(code))
+    inner.auth_interactive(USER, join)
+    if not join.verified or not inner.is_authenticated():
+        raise TransferError(INVALID)
 
 
-def _parse(code):
-    code = str(code).strip()
-    if not re.fullmatch(r"MJ1-[A-Za-z0-9_-]{43}", code):
-        raise TransferError("分享码格式不对。")
-    data = base64.urlsafe_b64decode(code[4:] + "=")
-    pin, token = data[:16], data[16:]
-    if _code(pin, token) != code:
-        raise TransferError("分享码格式不对。")
-    return pin, token
+class Pickup:
+    """只接受本次分享的密码证明。与共享设备的成员、弹窗和登录授权完全隔离。"""
+
+    def __init__(self, transfers):
+        self.transfers = transfers
+        self.ticket = None
+        self.data = None
+
+    def join_known(self, who):
+        return False
+
+    def join_ask(self, who, t):
+        return False
+
+    def join_pw(self, who):
+        self.ticket, password = self.transfers.challenge()
+        return password
+
+    def join_pw_done(self, who, pw, ok):
+        self.data = self.transfers.claim(self.ticket, ok)
+        return self.data is not None
+
+    def join_enter(self, who, t):
+        return self.data is not None
 
 
 def _require(ok):
@@ -135,9 +153,11 @@ def _plan(rows):
     return result
 
 
-def _receive(code):
-    pin, token = _parse(code)
-    device = sharetunnel.id_from_digest(pin)
+def _receive(device, code):
+    if not isinstance(device, str) or not re.fullmatch("[1-9][0-9]{8}", device):
+        raise TransferError("请输入分享方的 9 位设备 ID。")
+    if not isinstance(code, str) or not re.fullmatch("[0-9]{4}", code):
+        raise TransferError("请输入 4 位数字分享码。")
     cfg = sharetunnel.CFG
     try:
         with socket.create_connection((cfg["host"], int(cfg["port"])), timeout=10) as sock, paramiko.Transport(sock) as outer:
@@ -148,9 +168,7 @@ def _receive(code):
             with paramiko.Transport(chan) as inner:
                 inner.banner_timeout = inner.auth_timeout = 10
                 inner.start_client(timeout=10)
-                if not hmac.compare_digest(_fingerprint(inner.get_remote_server_key()), pin):
-                    raise TransferError("分享方身份不匹配，已停止接收。")
-                inner.auth_password(USER, token.hex(), fallback=False)
+                _authenticate(inner, device, code)
                 # global_request 自身没有超时；限定整次传输的等待时间和包大小。
                 timer = threading.Timer(25, inner.close)
                 timer.daemon = True
@@ -192,28 +210,41 @@ class Transfers:
 
     def create(self, key, aliases):
         data = _export(aliases)
-        token = secrets.token_bytes(16)
+        device = sharetunnel.device_id(key)
         with self._lock:
-            self._out = {"id": secrets.token_hex(12), "until": time.monotonic() + TTL, "token": token, "data": data}
-            return {"id": self._out["id"], "code": _code(_fingerprint(key), token), "seconds": TTL}
+            code = "%04d" % secrets.randbelow(10000)
+            ticket = secrets.token_hex(12)
+            self._out = {"id": ticket, "until": time.monotonic() + CODE_TTL,
+                         "password": _password(code), "data": data, "errors": 0}
+            return {"id": ticket, "device": device, "code": code, "seconds": CODE_TTL}
 
-    def claim(self, token):
+    def challenge(self):
         with self._lock:
             o = self._out
-            if not o or "token" not in o or time.monotonic() >= o["until"] or not isinstance(token, str) or not re.fullmatch("[0-9a-f]{32}", token):
+            if o and "data" in o and time.monotonic() < o["until"]:
+                return o["id"], o["password"]
+            return None, None
+
+    def claim(self, ticket, verified):
+        # 只对发起核对时那一份计数和消费。重新生成、关闭或超时均作废，包括并发中的请求。
+        with self._lock:
+            o = self._out
+            if not o or ticket != o["id"] or "data" not in o or time.monotonic() >= o["until"]:
                 return None
-            if not hmac.compare_digest(o["token"].hex(), token):
+            if not verified:
+                o["errors"] += 1
+                if o["errors"] >= MAX_ERRORS:
+                    self._out = None
                 return None
-            data = o.pop("data")
-            o.pop("token")
-            return data
+            del o["password"]
+            return o.pop("data")
 
     def status(self, ticket):
         with self._lock:
             o = self._out
             if not o or o["id"] != ticket or time.monotonic() >= o["until"]:
                 return "expired"
-            return "active" if "token" in o else "claimed"
+            return "active" if "data" in o else "claimed"
 
     def discard(self, ticket):
         with self._lock:
@@ -222,8 +253,8 @@ class Transfers:
             if self._in and self._in["id"] == ticket:
                 self._in = None
 
-    def preview(self, code):
-        rows = _receive(code)
+    def preview(self, device, code):
+        rows = _receive(device, code)
         with sshconf._LOCK:
             planned = _plan(rows)
         ticket = secrets.token_hex(12)

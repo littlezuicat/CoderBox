@@ -2302,8 +2302,8 @@ class Api:
     def host_share_discard(self, ticket):
         self._share.transfers.discard(ticket)
 
-    def host_share_preview(self, code):
-        return self._host_transfer(self._share.transfers.preview, code)
+    def host_share_preview(self, device, code):
+        return self._host_transfer(self._share.transfers.preview, device, code)
 
     def host_share_import(self, ticket):
         with self._key_lock:

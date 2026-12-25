@@ -1,7 +1,7 @@
 // 一台主机的“VS Code 式”工作区：左边资源管理器，右上编辑器（标签页），下面是终端，中间的分隔线都能拖。
 import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded'
 import KeyboardArrowUpRounded from '@mui/icons-material/KeyboardArrowUpRounded'
-import { Box, CircularProgress, IconButton, Tooltip } from '@mui/material'
+import { Box, ButtonBase, CircularProgress, IconButton, Tooltip } from '@mui/material'
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { EASE, MOVE, quiet, still } from '../components/motion'
@@ -109,6 +109,8 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
   const startFolder = initialFile?.slice(0, initialFile.lastIndexOf('/'))
   const showTerm = useStable((d: string) => { setDockOpen(true); setTermReq({ dir: d, n: ++nt.current }) }), runLine = useStable((line: string) => { setDockOpen(true); setTermReq({ run: line, n: ++nt.current }) })
   const openFile = useStable(openAt), findIn = useStable(openSearch), openDock = useStable(() => setDockOpen(true)), told = useStable((ok: boolean, conn: boolean, err?: string) => onResult?.(alias, ok, conn, err))
+  const linux = document.documentElement.dataset.platform === 'linux'
+  const showRestore = linux && !dockOpen
   const termVisible = dockOpen || dockAnim          // 收起途中内容跟着一起滑下去，滑完再藏
 
   return (
@@ -128,13 +130,19 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' }}>
         <Box sx={{ flex: 1, minHeight: 80, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
           <ErrorBoundary name="编辑器"><Suspense fallback={<Box sx={{ p: 3, display: 'flex', gap: 1, alignItems: 'center', color: 'text.secondary' }}><CircularProgress size={16} />正在加载编辑器…</Box>}>
-            <EditorPanel alias={alias} compact={preview} req={req} visible={active} connected={connected} dark={dark} dockOpen={dockOpen} onOpenDock={openDock} onRun={preview ? undefined : runLine} />
+            <EditorPanel alias={alias} compact={preview} req={req} visible={active} connected={connected} dark={dark} dockOpen={dockOpen} onOpenDock={linux ? undefined : openDock} onRun={preview ? undefined : runLine} />
           </Suspense></ErrorBoundary>
-          {log && <Box sx={{ position: 'absolute', inset: 0, zoom }}><LogPane alias={alias} path={log.path} name={log.name} active={active} onClose={() => setLog(null)} /></Box>}
-          {curves && <Box sx={{ position: 'absolute', inset: 0, zoom }}><ErrorBoundary name="曲线"><CurvesPane alias={alias} path={curves.path} active={active} onClose={() => setCurves(null)} /></ErrorBoundary></Box>}
+          {/* Linux 的恢复按钮放在工作区，日志和曲线也要给它留出状态栏。 */}
+          {log && <Box sx={{ position: 'absolute', inset: 0, bottom: showRestore ? 22 : 0, zoom }}><LogPane alias={alias} path={log.path} name={log.name} active={active} onClose={() => setLog(null)} /></Box>}
+          {curves && <Box sx={{ position: 'absolute', inset: 0, bottom: showRestore ? 22 : 0, zoom }}><ErrorBoundary name="曲线"><CurvesPane alias={alias} path={curves.path} active={active} onClose={() => setCurves(null)} /></ErrorBoundary></Box>}
+          {showRestore && (
+            <ButtonBase aria-label="展开终端" onClick={openDock} sx={{ position: 'absolute', right: 6, bottom: 1, zoom, height: 20, width: 60, borderRadius: 1, fontSize: 12, fontWeight: 600, color: 'primary.main', bgcolor: 'action.selected', '&:hover, &:focus-visible': { bgcolor: 'action.focus' } }}>
+              终端<KeyboardArrowUpRounded sx={{ fontSize: 17 }} />
+            </ButtonBase>
+          )}
         </Box>
         {dockOpen && !dockAnim && <Splitter dir="h" onDrag={dockDrag} onDragEnd={dockDragEnd} />}
-        <Box ref={dock} style={dockAnim ? { height: dockH ?? initialDockPercentage + '%' } : { flexBasis: dockOpen ? (liveDock.current || (dockH ?? initialDockPercentage + '%')) : 0 }} sx={{ flexGrow: 0, flexShrink: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column',
+        <Box ref={dock} inert={!dockOpen} style={dockAnim ? { height: dockH ?? initialDockPercentage + '%' } : { flexBasis: dockOpen ? (liveDock.current || (dockH ?? initialDockPercentage + '%')) : 0 }} sx={{ flexGrow: 0, flexShrink: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column',
           ...(dockAnim ? { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 6, bgcolor: 'background.paper', borderTop: 1, borderColor: 'divider' } : {}) }}>
           <Box sx={{ flex: '0 0 30px', zoom, display: 'flex', alignItems: 'center', px: 0.5 }}>
             <Box onClick={() => setDockOpen(true)} sx={{ px: 1.4, height: '100%', display: 'flex', alignItems: 'center', cursor: 'pointer', fontSize: 12.5, fontWeight: 700, borderBottom: 2, borderColor: 'primary.main' }}>终端</Box>
@@ -143,7 +151,7 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
             <Tooltip title={dockOpen ? '收起面板' : '展开面板'}><IconButton size="small" onClick={() => setDockOpen((o) => !o)}>{dockOpen ? <KeyboardArrowDownRounded fontSize="small" /> : <KeyboardArrowUpRounded fontSize="small" />}</IconButton></Tooltip>
           </Box>
           <Box sx={{ flex: 1, minHeight: 0, position: 'relative', display: dockOpen || dockAnim ? 'block' : 'none' }}>
-            <Box sx={{ position: 'absolute', inset: 0 }}><ErrorBoundary name="终端">{renderTerm(termVisible, active && termVisible, () => setDockOpen(false), tabsEl, termReq)}</ErrorBoundary></Box>
+            <Box sx={{ position: 'absolute', inset: 0 }}><ErrorBoundary name="终端">{renderTerm(termVisible, active && dockOpen, () => setDockOpen(false), tabsEl, termReq)}</ErrorBoundary></Box>
           </Box>
         </Box>
       </Box>

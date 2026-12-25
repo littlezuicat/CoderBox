@@ -15,7 +15,7 @@ exe 本身就是安装包；**开发自测一律加 `--portable`**，否则进�
 | 窗口、标题栏、全屏、托盘、开屏、动画、编辑器设置 | `docs\窗口与界面.md` |
 | 主机列表、文件树、编辑器、搜索、终端、VS Code | `docs\主机页与编辑器.md` |
 | 显卡采样、训练进度识别 | `docs\训练进度.md` |
-| `coderland` 命令行、SSH 连接策略、大文件传输、日志 | `docs\命令行与日志.md` |
+| SSH 连接策略、大文件传输、日志 | `docs\命令行与日志.md` |
 | 远程桌面、画质延迟、被控悬浮窗、剪贴板 | `docs\远程桌面.md` |
 | 共享设备、端到端加密、系统 sshd | `docs\共享与同步.md` |
 | PPT / 转换 / PDF、文献翻译（已关闭） | `docs\文件处理与文献.md` |
@@ -30,7 +30,7 @@ toolbox\
   py\boot.py                 打包后的引导程序，不能 import majing/api/main
   py\majing\core\            后端。SSH 部分按职责分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshenv / sshshare / sshdesk / sshagent（服务器端只读小助手，看文件夹和开文件用），pyls 是 Python 代码分析（pylsetup 负责自动装到主机上），
                              对外统一从 sshhosts 引用；hostcheck 管检测节奏，updatesig 管更新签名
-  py\majing\cli\             coderland 命令行
+  py\majing\cli\             只剩防火墙提权入口和旧版 coderland 命令的清理（命令行 2.1.64 已取消）
   rdesk_core\                远程桌面核心（Rust），编译结果放 py\majing\bin\
   web\src\pages\ssh.tsx      主机页，各部分在 pages\ssh\；工作区（文件树、编辑器、搜索、终端面板）在 ide\
   web\src\components\        公用组件：notice（失败提示条）、error-boundary（错误隔离）、glide（滑动色块、列表移动动画）、reveal（内容平滑展开收起）…
@@ -63,7 +63,7 @@ cd web; npm run dev                                               # 浏览器里
 - **改远程文件一律走 `sshfs._safe_write`**（临时文件写完核对大小再替换）。paramiko 的管道写入（`set_pipelined`）遇到磁盘满**不会抛异常**，写完必须核对大小。
 - **后台不要反复新建 SSH 连接**：定时检测走 `hostcheck.check(auto=True)`。失败登录攒多了，对方 sshd 会把来源 IP 拉黑，经跳板时连累后面所有主机。
 - paramiko 的 `SFTPClient` 不能多线程共用，用 `sshpool._lease(alias)` 借通道。
-- ssh 命令解析有两份（`web\src\pages\ssh\parse.ts` 和 `cli\c_hosts.py`），共用测试用例 `tests\ssh_cmds.json`，要一起改。
+- ssh 命令解析在 `web\src\pages\ssh\parse.ts`，测试用例是 `tests\ssh_cmds.json`。
 - **绝不要写会自动替换本机通用密钥的规则**（出过事故，见 `docs\共享与同步.md`）。
 - 出错要让用户看得到：前端用 `notify()` 弹右上角提示条；日常成功的操作不弹。
 

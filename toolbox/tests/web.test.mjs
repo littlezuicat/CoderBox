@@ -10,7 +10,7 @@ const load = async (f) => {
 const { parseSshCmd, parseShareTarget } = await load('src/pages/ssh/parse.ts')
 const { matchFiles, score } = await load('src/ide/fuzzy.ts')
 
-// 和 py/majing/cli/c_hosts.py 用同一组例子（tests/ssh_cmds.json），两边规则不能走样
+// 例子都在 tests/ssh_cmds.json
 const { readFileSync } = await import('node:fs')
 for (const [cmd, want] of JSON.parse(readFileSync('../tests/ssh_cmds.json', 'utf8'))) assert.deepEqual(parseSshCmd(cmd), want, cmd)
 assert.equal(parseShareTarget('coderland -ssh 482910374'), '482910374')

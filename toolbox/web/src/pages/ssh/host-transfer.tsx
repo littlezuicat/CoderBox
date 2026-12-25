@@ -7,13 +7,31 @@ import { api, isReal } from '../../bridge'
 import { AskDialog } from '../../components/common'
 import { isShared, type Host } from './shared'
 
-// 只接管完整的分享文本，单独的数字可能是设备 ID、临时密码或 SSH 端口。
-const parseInvite = (v: string) => /^设备 ID\s*([1-9]\d{2})\s*(\d{3})\s*(\d{3})\s+分享码\s*(\d{4})$/.exec(v.trim())
-export const isHostCode = (v: string) => !!parseInvite(v)
-const formatDevice = (id: string) => id.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3')
+export const isHostCode = (v: string) => /^(?=.*[A-Z])(?=.*[2-9])[A-HJ-NP-Z2-9]{8}$/i.test(v.trim())
 
-type Row = Pick<Host, 'alias' | 'user' | 'remark' | 'jump' | 'has_password' | 'addrs'> & { source?: string }
-type Offer = { id: string; device: string; code: string }
+// 与 hosttransfer._targets 一致，多选整条链时只显示和提交末端目标。
+function shareTargets(hosts: Host[], aliases: string[]) {
+  const index = new Map(hosts.map(h => [h.alias.toLowerCase(), h]))
+  const jumps = new Set<string>()
+  const pending = aliases.map(n => n.toLowerCase())
+  const seen = new Set<string>()
+  while (pending.length) {
+    const name = pending.pop()!
+    const h = index.get(name)
+    if (!h || seen.has(name)) continue
+    seen.add(name)
+    for (const via of [h.jump, ...(h.addrs || []).map(a => a.via)]) {
+      for (const part of (via || '').split(',')) {
+        const hop = part.trim().replace(/^.*@/, '').split(':')[0].toLowerCase()
+        if (hop) { jumps.add(hop); pending.push(hop) }
+      }
+    }
+  }
+  return hosts.filter(h => aliases.includes(h.alias) && !jumps.has(h.alias.toLowerCase()))
+}
+
+type Row = Pick<Host, 'alias' | 'user' | 'remark' | 'has_password' | 'addrs'> & { source?: string }
+type Offer = { id: string; code: string }
 type Preview = { id: string; hosts: Row[] }
 
 function HostRows({ rows, preview = false }: { rows: Row[]; preview?: boolean }) {
@@ -31,7 +49,6 @@ function HostRows({ rows, preview = false }: { rows: Row[]; preview?: boolean })
           </Box>
           {preview && <Typography component="div" sx={{ fontSize: 12.5, color: 'text.secondary', mt: 0.35 }}>
             {h.addrs?.map((a) => <div key={a.host + ':' + a.port}>{h.user && h.user + '@'}{a.host}:{a.port}</div>)}
-            {h.jump && <div>经跳板机 {h.jump}</div>}
           </Typography>}
         </Box>
       ))}
@@ -49,9 +66,9 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const rows = hosts.filter(h => aliases.includes(h.alias))
+  const rows = shareTargets(hosts, aliases)
   const invalid = rows.some(h => h.temp_share || isShared(h)) ? '通过设备 ID 连接的电脑不能转分享。'
-    : rows.length !== aliases.length ? '所选主机已变动，请重新选择。' : ''
+    : !rows.length || aliases.some(a => !hosts.some(h => h.alias === a)) ? '所选主机已变动，请重新选择。' : ''
   const active = offer && status === 'active'
 
   useEffect(() => {
@@ -82,11 +99,11 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
     setError(''); setBusy(true)
     try {
       if (offer) {
-        await navigator.clipboard.writeText('设备 ID ' + formatDevice(offer.device) + '\n分享码 ' + offer.code)
+        await navigator.clipboard.writeText(offer.code)
         setCopied(true)
         window.setTimeout(() => setCopied(false), 1800)
       } else {
-        const r = await api.host_share_create(aliases)
+        const r = await api.host_share_create(rows.map(h => h.alias))
         if (r?.ok) setOffer(r)
         else setError(r?.error || '生成分享码失败。')
       }
@@ -95,22 +112,16 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
   }
 
   return <AskDialog open width={448} title={!offer ? '分享 ' + rows.length + ' 台主机？' : active ? '一次性分享码' : status === 'claimed' ? '分享码已领取' : '分享码已失效'}
-    text={!offer ? '分享包含已保存的密码，领取后无法撤回。私钥不分享。'
+    text={!offer ? '包含已保存的密码，不含私钥和跳板机。领取后无法撤回。'
       : active ? '3 分钟内可领取一次，输错 3 次或关闭窗口即失效。' : undefined}
     onClose={() => void close()} cancelDisabled={busy} okDisabled={busy || (!offer && !!invalid)} onOk={() => void submit()}
-    ok={!offer ? '生成分享码' : !active ? '完成' : <>{copied ? <CheckRounded fontSize="small" /> : <ContentCopyRounded fontSize="small" />}&nbsp;{copied ? '已复制' : '复制 ID 和分享码'}</>}>
+    ok={!offer ? '生成分享码' : !active ? '完成' : <>{copied ? <CheckRounded fontSize="small" /> : <ContentCopyRounded fontSize="small" />}&nbsp;{copied ? '已复制' : '复制分享码'}</>}>
     {!offer && <HostRows rows={rows} />}
     {active && <>
-      <Box sx={{ px: 2, py: 1.5, bgcolor: 'action.hover', borderRadius: 2, fontVariantNumeric: 'tabular-nums' }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Typography color="text.secondary" fontSize={14}>设备 ID</Typography>
-          <Typography sx={{ userSelect: 'all', fontWeight: 600, fontSize: 18 }}>{formatDevice(offer.device)}</Typography>
-        </Box>
-        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 1, borderTop: 1, borderColor: 'divider', pt: 1 }}>
-          <Typography color="text.secondary" fontSize={14}>分享码</Typography>
-          <Typography sx={{ userSelect: 'all', fontWeight: 700, fontSize: 32, lineHeight: 1.2, letterSpacing: '0.18em', mr: '-0.18em', color: 'primary.main' }}>{offer.code}</Typography>
-        </Box>
-      </Box>
+      <Typography sx={{ py: 1.6, bgcolor: 'action.hover', borderRadius: 2, userSelect: 'all', textAlign: 'center',
+        fontFamily: 'monospace', fontWeight: 700, fontSize: 'clamp(20px, 6vw, 32px)', letterSpacing: '0.13em', color: 'primary.main' }}>
+        {offer.code}
+      </Typography>
       <Box sx={{ display: 'flex', gap: 0.6, alignItems: 'center', mt: 1.2, color: 'text.secondary', fontSize: 12.5 }}>
         <LockOutlined sx={{ fontSize: 15 }} />{isReal() ? '端到端加密 · ' + (rows.some(h => h.has_password) ? '含已保存的密码' : '不含密码') : '演示数据 · 分享码仅供预览'}
       </Box>
@@ -120,10 +131,8 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
 }
 
 export function ReceiveHosts({ initialCode, onClose, onImported }: { initialCode: string; onClose: () => void; onImported: () => void }) {
-  const initial = parseInvite(initialCode)
-  const [device, setDevice] = useState(initial?.slice(1, 4).join('') || '')
-  const [code, setCode] = useState(initial?.[4] || '')
-  const valid = /^[1-9]\d{8}$/.test(device) && /^\d{4}$/.test(code)
+  const [code, setCode] = useState(initialCode.trim().toUpperCase())
+  const valid = isHostCode(code)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -137,7 +146,7 @@ export function ReceiveHosts({ initialCode, onClose, onImported }: { initialCode
     setError(''); setBusy(true)
     try {
       if (!preview) {
-        const r = await api.host_share_preview(device, code)
+        const r = await api.host_share_preview(code)
         if (r?.ok) { setCode(''); setPreview(r) }
         else setError(r?.error || '领取失败。')
       } else {
@@ -154,31 +163,22 @@ export function ReceiveHosts({ initialCode, onClose, onImported }: { initialCode
     onClose={close} cancelDisabled={busy} okDisabled={busy || (!preview && !valid)} onOk={() => void submit()}
     ok={preview ? busy ? '导入中…' : '导入主机' : busy ? '领取中…' : '领取并预览'}>
     {preview ? <HostRows preview rows={preview.hosts} /> :
-      <Box sx={{ display: 'grid', gridTemplateColumns: '1.55fr 1fr', gap: 1.5, pt: 0.6, '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-        onPasteCapture={e => {
+      <TextField fullWidth autoFocus name="shareCode" autoComplete="off" value={code} disabled={busy} placeholder="8 位字母数字分享码"
+        inputProps={{ 'aria-label': '分享码', maxLength: 8, spellCheck: false, autoCapitalize: 'characters' }}
+        sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input': { fontFamily: 'monospace', textAlign: 'center', fontSize: 22, letterSpacing: '0.12em' },
+          '& input::placeholder': { fontFamily: 'inherit', fontSize: 15, letterSpacing: 0 } }}
+        onPaste={e => {
           const v = e.clipboardData.getData('text').trim()
-          const pair = parseInvite(v)
           e.preventDefault()
-          if (pair) {
-            setDevice(pair.slice(1, 4).join('')); setCode(pair[4])
-          } else if (e.target instanceof HTMLInputElement && e.target.name === 'device' && /^[1-9]\d{8}$/.test(v.replace(/\s/g, ''))) {
-            setDevice(v.replace(/\s/g, ''))
-          } else if (e.target instanceof HTMLInputElement && e.target.name === 'shareCode' && /^\d{4}$/.test(v)) {
-            setCode(v)
-          } else {
-            setError('请粘贴完整分享信息，或分别填写设备 ID 和 4 位分享码。')
-            return
-          }
-          setError('')
+          if (isHostCode(v)) { setCode(v.toUpperCase()); setError('') }
+          else { setCode(''); setError('请输入 8 位字母数字分享码。') }
         }}
-        onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void submit() }}>
-        <TextField autoFocus name="device" autoComplete="off" value={device} disabled={busy} label="分享方设备 ID" placeholder="9 位数字"
-          inputProps={{ 'aria-label': '分享方设备 ID', inputMode: 'numeric', maxLength: 9, spellCheck: false }}
-          onChange={e => { setDevice(e.target.value.replace(/\D/g, '').slice(0, 9)); setError('') }} />
-        <TextField name="shareCode" autoComplete="off" value={code} disabled={busy} label="分享码" placeholder="4 位数字"
-          inputProps={{ 'aria-label': '分享码', inputMode: 'numeric', maxLength: 4, spellCheck: false }}
-          onChange={e => { setCode(e.target.value.replace(/\D/g, '').slice(0, 4)); setError('') }} />
-      </Box>}
+        onChange={e => {
+          const v = e.target.value.toUpperCase()
+          setCode(v)
+          setError(/[^A-HJ-NP-Z2-9]/.test(v) || (v.length === 8 && !isHostCode(v)) ? '分享码格式不对。' : '')
+        }}
+        onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void submit() }} />}
     <ErrorText text={error} />
   </AskDialog>
 }

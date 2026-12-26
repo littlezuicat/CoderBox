@@ -160,7 +160,7 @@ export function ReceiveHosts({ initialCode, onClose, onImported }: { initialCode
   }
   // 预览时点到窗口外面不关：分享码已经用掉，关了只能让对方重新生成
   return <AskDialog open width={448} title={preview ? '导入 ' + chosen.length + ' 台主机？' : '用分享码导入'}
-    text={preview ? '只导入可信来源。密码会明文保存在本机，不覆盖已有主机。' : '领取后分享码立即失效，输错 3 次也会失效。'}
+    text={preview ? '只导入可信来源。密码会存在本机，不覆盖已有主机。' : '领取后分享码立即失效，输错 3 次也会失效。'}
     onClose={preview ? undefined : close} onCancel={close} cancelDisabled={busy} okDisabled={busy || (preview ? !chosen.length : !valid)} onOk={() => void submit()}
     ok={preview ? busy ? '导入中…' : '导入主机' : busy ? '领取中…' : '领取并预览'}>
     {preview ? <ListBox>

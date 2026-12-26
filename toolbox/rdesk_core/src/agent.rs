@@ -8,7 +8,7 @@
 //!   - Built-in async Reverse LAN Bridge (`rev_connector`) for 60–100+ Mbps cross-router campus LAN
 //!   - Automatic screen keep-awake during active sessions + 60s idle auto-stop & password wipe
 
-pub const AGENT_VERSION: &str = "1.1.3";
+pub const AGENT_VERSION: &str = "1.1.4";
 
 /// 给 --hud-demo 用：和代理一样设成每显示器 DPI 感知（否则悬浮窗按 1 倍画）
 pub fn init_process_for_demo() {
@@ -1106,13 +1106,11 @@ mod win_agent {
     trait Pipe: AsyncRead + AsyncWrite + Unpin + Send {}
     impl<T: AsyncRead + AsyncWrite + Unpin + Send> Pipe for T {}
 
-    /// 连回主控。sec = 口令（32 位）+ 主控证书指纹（64 位），和 revpeer.py 一套；只有口令的是旧版主控，那条还是明文。
+    /// 连回主控。sec = 口令（32 位）+ 主控证书指纹（64 位），和 revpeer.py 一套；只有口令的是旧版主控，不会加密，不连。
     async fn rev_dial(ip: &str, port: u16, sec: &str, wait: Duration) -> Option<Box<dyn Pipe>> {
         let s = timeout(wait, TcpStream::connect((ip, port))).await.ok()?.ok()?;
         let _ = s.set_nodelay(true);
-        let mut s: Box<dyn Pipe> = if sec.len() == 32 {
-            Box::new(s)
-        } else {
+        let mut s: Box<dyn Pipe> = {
             let ring = Arc::new(rustls::crypto::ring::default_provider());
             let pin = PinVerifier {
                 pin: sec[32..].to_string(),
@@ -1143,7 +1141,7 @@ mod win_agent {
                     .unwrap_or(false)
             })
             .collect();
-        if ips.is_empty() || rev_port == 0 || !(sec.len() == 32 || sec.len() == 96) || !sec.is_ascii() {
+        if ips.is_empty() || rev_port == 0 || sec.len() != 96 || !sec.is_ascii() {
             return false;
         }
         tokio::spawn(async move {
@@ -1418,6 +1416,8 @@ mod win_agent {
             Err(e) => return json!({"ok": false, "error": format!("内部错误：{e}")}),
         };
 
+        // 旧版主控拿到内网地址会明文直连 21118，不给它
+        let lan_ips = if req.rev_token.len() == 96 { lan_ips } else { Vec::new() };
         let rev_started = if !req.caller_lan_ips.is_empty() && req.rev_port > 0 && !req.rev_token.is_empty() {
             spawn_rev_connector(req.caller_lan_ips, req.rev_port, req.rev_token, DIRECT_PORT)
         } else {

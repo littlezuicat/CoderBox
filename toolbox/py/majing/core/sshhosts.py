@@ -3,7 +3,7 @@
 
 - 主机列表 = ~/.ssh/config 里的 Host 条目（单个、不带通配符的）。本程序新增的条目前面有一行 “# 克劳德工具箱” 标记；
   改动只触及对应条目的 HostName/User/Port/IdentityFile 几行，其它内容原样保留，首次写入前备份成 config.bak-toolbox。
-- 密码不写进 ssh config，单独用系统用户加密（Windows DPAPI）存放；私钥是用户自己 ~/.ssh 里的文件。
+- 密码不写进 ssh config，单独加密存放（Windows DPAPI，见 sshconf._protect）；私钥是用户自己 ~/.ssh 里的文件。
 - 通用密钥：~/.ssh/claude_toolbox_ed25519 和 .pub 两个文件，所有主机共用。
 - 主机指纹单独记在应用自己的 known_hosts，首次连接信任并记录，之后指纹变了就拒绝。
 

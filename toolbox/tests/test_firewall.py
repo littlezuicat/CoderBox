@@ -50,6 +50,26 @@ class RuleTest(unittest.TestCase):
         self.assertEqual((r.ApplicationName, r.Protocol, r.Direction, r.Action, r.Enabled), (EXE, 256, 1, 1, True))
 
 
+DESK = r"C:\Users\a\AppData\Local\MajingToolbox\rustdesk_home\AppData\Local\rustdesk\rustdesk.exe"
+DESK_ALLOW = "v2.33|Action=Allow|Active=TRUE|Dir=In|App=%s|Name=x|" % DESK
+DESK_SHUT = "v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=6|LPort=21118|App=%s|Name=x|" % DESK
+
+
+@unittest.skipUnless(sys.platform == "win32", "路径按 Windows 规则比较")
+class PlainPortTest(unittest.TestCase):
+    """远程桌面的明文端口要挡住，又不能把放行误当成没放行。"""
+
+    def test_closed(self):
+        self.assertTrue(firewall.allowed(DESK, [DESK_ALLOW, DESK_SHUT]))
+        self.assertTrue(firewall.closed(DESK, [DESK_ALLOW, DESK_SHUT]))
+        for a, b in (("Block", "Allow"), ("Active=TRUE", "Active=FALSE"), ("LPort=21118", "LPort=22"), ("rustdesk.exe", "x.exe"), ("|Name", "|Profile=Public|Name"), ("|Name", "|RA4=1.2.3.4|Name")):
+            self.assertFalse(firewall.closed(DESK, [DESK_ALLOW, DESK_SHUT.replace(a, b)]), b)
+
+    def test_real_rule_object(self):
+        r = firewall._shut(DESK)
+        self.assertEqual((r.ApplicationName, r.Protocol, r.LocalPorts, r.Direction, r.Action, r.Enabled), (DESK, 6, "21118", 1, 0, True))
+
+
 class Rule:
     def __init__(self, name, app, action=1, direction=1):
         self.Name, self.ApplicationName, self.Action, self.Direction = name, app, action, direction
@@ -77,6 +97,16 @@ class AddTest(unittest.TestCase):
         self.assertIs(rules[0], other)
         self.assertIs(rules[1], mine)
         self.assertEqual(rules[-1].Action, 1)
+
+
+    def test_desk_gets_both(self):
+        import win32com.client
+        rules = Rules([Rule("rustdesk.exe", DESK.lower(), action=0)])
+        real = win32com.client.Dispatch
+        with mock.patch.object(win32com.client, "Dispatch", lambda n: mock.Mock(Rules=rules) if n.endswith("Policy2") else real(n)):
+            firewall.add([DESK])
+            firewall.add([DESK])
+        self.assertEqual([(r.Name, r.Action) for r in rules], [("码境工具箱远程桌面", 1), (firewall.DESK_RULE, 0)], "再加一次也不会越积越多")
 
 
 @unittest.skipUnless(sys.platform == "win32", "路径按 Windows 规则比较")
@@ -119,6 +149,19 @@ class AskTest(unittest.TestCase):
             self.data.clear()
             self.assertEqual(self.answer(secs, ret), "failed")
             self.assertFalse(firewall.need(EXE), "加不上就别每次打开都拦着")
+
+    def test_only_plain_port_left(self):
+        """早就放行过的老用户：只多问一次，点“否”也照常能用，以后不再问。"""
+        self.rules += [ALLOW, DESK_ALLOW]
+        with mock.patch.object(firewall, "targets", lambda e: [e, DESK]):
+            self.assertEqual(self.answer(120, self.NO), "ok")
+            self.assertEqual(firewall.need(EXE), [DESK], "没人理会的下次再问")
+            self.assertEqual(self.answer(3, self.NO), "ok")
+            self.assertEqual(firewall.need(EXE), [])
+            self.data.clear()
+            self.assertEqual(self.answer(3, {"ok": True, "code": 0}, DESK_SHUT), "ok")
+            self.assertEqual(firewall.need(EXE), [])
+        self.assertEqual(self.asked[0], ["self", "firewall", DESK])
 
     def test_install_needs_confirm(self):
         d = tempfile.mkdtemp()

@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
-from majing.core import lanpath, rdesk, sshdesk
+from majing.core import lanpath, rdesk, revpeer, sshdesk
 
 
 class IdTest(unittest.TestCase):
@@ -88,21 +88,27 @@ class LanWayTest(unittest.TestCase):
         self.assertLess(took, 2.2)
 
 
+def _linux_peer(lan, desk, idle, sec, port=0):
+    """发到 Linux 主机上的那个小程序，在本机跑一份。"""
+    with open(revpeer.__file__, encoding="utf-8") as f:
+        code = f.read()
+    return subprocess.Popen([sys.executable, "-c", code, "127.0.0.1", str(lan), str(desk), str(idle), str(port), "mjrd-test"], env={**os.environ, "MJ_SEC": sec})
+
+
 class DeadControllerTest(unittest.TestCase):
     """主控没了又没说一声（崩溃、换网），而且接收窗口还满着：对方那头要自己断开，别占着 RustDesk。"""
 
     def _run(self, start):
         lan, desk = socket.create_server(("127.0.0.1", 0)), socket.create_server(("127.0.0.1", 0))
-        self.addCleanup(lan.close)
-        self.addCleanup(desk.close)
-        start(lan.getsockname()[1], desk.getsockname()[1])
+        b = rdesk.RevBridge()
+        for x in (lan, desk, b):
+            self.addCleanup(x.close)
+        start(lan.getsockname()[1], desk.getsockname()[1], b.token)
         lan.settimeout(8)
         desk.settimeout(8)
-        me, _ = lan.accept()
+        me = b.secure(lan.accept()[0])
+        self.assertIsNotNone(me)
         self.addCleanup(me.close)
-        got = b""
-        while len(got) < 32:
-            got += me.recv(32 - len(got))
         me.sendall(b"\x01")
         d, _ = desk.accept()
         d.settimeout(0.5)
@@ -119,8 +125,8 @@ class DeadControllerTest(unittest.TestCase):
         self.assertLess(time.time() - t, 4)
 
     def test_linux_helper(self):
-        def start(lan, desk):
-            p = subprocess.Popen([sys.executable, "-c", sshdesk._LINUX_REV_PY, "127.0.0.1", str(lan), "t" * 32, str(desk), "1", "mjrd-test"])
+        def start(lan, desk, sec):
+            p = _linux_peer(lan, desk, 1, sec)
             self.addCleanup(p.wait, 5)
             self.addCleanup(p.kill)
         self._run(start)
@@ -176,11 +182,13 @@ class RestartingPeerTest(unittest.TestCase):
         self.addCleanup(lan.close)
         port = hold.getsockname()[1]
         hold.close()                                         # 端口现在没人听：正在重启
-        p = subprocess.Popen([sys.executable, "-c", sshdesk._LINUX_REV_PY, "127.0.0.1", str(lan.getsockname()[1]), "t" * 32, str(port), "5", "mjrd-test2"])
+        b = rdesk.RevBridge()
+        self.addCleanup(b.close)
+        p = _linux_peer(lan.getsockname()[1], port, 5, b.token)
         self.addCleanup(p.wait, 5)
         self.addCleanup(p.kill)
         lan.settimeout(8)
-        me, _ = lan.accept()
+        me = b.secure(lan.accept()[0])
         self.addCleanup(me.close)
         me.settimeout(12)
         me.sendall(b"\x01")
@@ -231,18 +239,26 @@ class ViaTest(unittest.TestCase):
         def dial(c, via, ip, port, idle=0):
             self.tried.append((via, ip))
             self.assertGreater(idle, 5)                      # 主控没了要自己断开
+            self.assertEqual(port, 40000)                    # 拨的是加密入口，不是明文的 21118
             return mock.Mock() if (via, ip) in ok else None
         with mock.patch.object(sshdesk, "list_hosts", return_value=hosts), mock.patch.object(sshdesk, "exec_client"), \
-                mock.patch.object(lanpath, "helpers", return_value=helpers), mock.patch.object(lanpath, "dial_back", side_effect=dial):
-            return sshdesk._desk_via("a", self.bridge, ips, 21118)
+                mock.patch.object(lanpath, "helpers", return_value=helpers), mock.patch.object(lanpath, "dial_back", side_effect=dial), mock.patch.object(rdesk, "lan_dialable", return_value=[]):
+            return sshdesk._desk_via("a", self.bridge, ips, 40000)
 
     def test_borrow_helper(self):
         self.assertTrue(self._go([{"alias": "a"}], ["w"], {("w", "10.90.93.31")}))
-        self.bridge.put_ready.assert_called_once()
+        self.bridge.secure.assert_called_once()
+        self.bridge.add.assert_called_once()
         self.assertEqual(self.tried, [("w", "10.90.93.31")])  # 192.168.x 到处都有，不借不相干的主机去连
 
     def test_own_jump_may_use_private_ip(self):
         self.assertTrue(self._go([{"alias": "a", "jump": "j"}], [], {("j", "192.168.1.101")}))
+
+    def test_no_encrypted_entry_no_way(self):
+        """旧版本没有加密入口：宁可走公网，也不去连明文的 21118。"""
+        with mock.patch.object(sshdesk, "list_hosts", return_value=[{"alias": "a"}]), mock.patch.object(lanpath, "dial_back") as d:
+            self.assertFalse(sshdesk._desk_via("a", self.bridge, ["10.90.93.31"], None))
+        d.assert_not_called()
 
     def test_fail_is_remembered(self):
         self.assertFalse(self._go([{"alias": "a"}], ["w"], set()))

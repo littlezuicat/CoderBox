@@ -1676,6 +1676,13 @@ async fn main() -> Result<()> {
         hud::serve_stdin();
         return Ok(());
     }
+    // 测试用：只跑“连回主控”这一段（--rev-demo 地址 端口 假桌面端口，口令在 MJ_SEC 里）
+    #[cfg(windows)]
+    if let Some(i) = args.iter().position(|a| a == "--rev-demo") {
+        let num = |k: usize| args.get(i + k).and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+        agent::rev_demo(args.get(i + 1).map(String::as_str).unwrap_or(""), num(2), num(3)).await;
+        return Ok(());
+    }
     // 测试用：弹出被控端悬浮窗几秒看样子（--hud-demo [秒数] [用户名]），不连任何东西
     if let Some(i) = args.iter().position(|a| a == "--hud-demo") {
         let secs: u64 = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(5);

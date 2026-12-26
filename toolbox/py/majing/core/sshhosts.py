@@ -37,7 +37,7 @@ from majing.core.sshterm import (  # noqa: F401
     _TERMS, _TERM_RINGS, _TermCodec, _remote_encoding, term_close, term_close_alias, term_follow_env, term_input, term_open, term_recent_outputs,
     term_resize)
 from majing.core.sshdesk import (  # noqa: F401
-    _CALLER_AVATAR_CACHE, _LINUX_REV_PY, _MAC_APP_FIND, _MAC_INSTALL, _WIN_AGENT_CACHE, _WIN_REV_CS_PS, _check_remote_loopback_file, _deploy_win_agent,
+    _CALLER_AVATAR_CACHE, _MAC_APP_FIND, _MAC_INSTALL, _WIN_AGENT_CACHE, _WIN_REV_CS_PS, _check_remote_loopback_file, _deploy_win_agent,
     _file_sha256, _http_post_via_ssh_tunnel, _launch_linux_rdesk_hud, _launch_mac_rdesk_hud, _local_caller_avatar_rgb, _local_caller_identity, _setup_remote_mac, _sftp_put_fast, _spawn_win_rev_fallback,
     _try_win_agent_fast_prep, _win_to_sftp_path, _write_remote_win_incoming, open_remote_desktop, setup_remote_desktop, warmup_remote_desktop)
 from majing.core.sshfs import (  # noqa: F401

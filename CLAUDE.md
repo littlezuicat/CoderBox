@@ -28,7 +28,7 @@ exe 本身就是安装包；**开发自测一律加 `--portable`**，否则进�
 toolbox\
   py\main.py  py\api.py      入口；暴露给前端的接口（公开方法 = window.pywebview.api.*，_ 开头是内部，self._emit(type,data) 推事件）
   py\boot.py                 打包后的引导程序，不能 import majing/api/main
-  py\majing\core\            后端。SSH 部分按职责分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshenv / sshshare / sshdesk / sshagent（服务器端只读小助手，看文件夹和开文件用），localhost（列表第一个的“本机”，进程内 SSH，不开端口），pyls 是 Python 代码分析（pylsetup 负责自动装到主机上），
+  py\majing\core\            后端。SSH 部分按职责分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshenv / sshshare / sshdesk / sshagent（服务器端只读小助手，看文件夹和开文件用），revpeer（内网远控加密时对方那头，也会原样发到 Linux / Mac 主机上跑），localhost（列表第一个的“本机”，进程内 SSH，不开端口），pyls 是 Python 代码分析（pylsetup 负责自动装到主机上），
                              对外统一从 sshhosts 引用；hostcheck 管检测节奏，updatesig 管更新签名
   py\majing\cli\             只剩防火墙提权入口和旧版 coderland 命令的清理（命令行 2.1.64 已取消）
   rdesk_core\                远程桌面核心（Rust），编译结果放 py\majing\bin\
@@ -85,6 +85,7 @@ cd web; npm run dev                                               # 浏览器里
 - 让别人连这台电脑要自己点「开始共享」，给 6 位数字一次性密码（用掉一次就自动换，不能手动换，输错太多就停用）；共享只有开和关，不在被控端显示倒计时，每个人连上后各用一小时、到点只断他自己；更新重启后接着共享、剩下的时间接着算（自己退出就全清）；能一直连的只有在这台电脑上一个个点「加为成员」的人（2026-12-24 用户要求，实验室多人共用）。不要加长期密码或“一直允许”。限时连接在主控的主机卡片上显示剩余时间。
 - 安装必须管理员确认一次（放行防火墙），不确认就不装；老用户没放行过的，打开时确认，拒绝就退出（没人理会的不退，见 `docs\打包与更新.md`）。
 - **没有账号，也没有任何同步**（2026-12-24 用户要求，为了 SSH 信息的安全）：SSH 信息默认只留在本机，不要再做登录、云端同步、同账号设备。仅允许用户主动用 8 位字母数字一次性分享码端到端分享目标主机和已存密码，不需要设备 ID，不传私钥或跳板机，中转不存分享内容。每台电脑只有随机的四字中文名（能改，只用来显示）和设备 ID；**连别人只认 9 位设备 ID，不能用名字连**。
+- **内网里的远控也必须加密**（2026-12-26 用户要求），不许为了快退回明文直连。
 - 连别人的电脑是两台之间直接加密，中转只搬字节；一次性密码同时用来核对对方身份。不填密码就等对方点「允许」，**不显示核对码**（用户去掉的）。私钥永远不离开本机。
 - 主机密码明文保存、编辑时能看到（用户要求）；系统 sshd 的密码登录保持开着。“开启系统 SSH”功能已去掉，别加回来。
 - 安全检测已下架。

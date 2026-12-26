@@ -12,6 +12,8 @@
     物理网卡路由（ActiveStore，重启自动失效），不改动任何代理配置即可让 P2P 打洞正常穿透。
 """
 import ctypes
+import datetime
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -32,7 +34,7 @@ import threading
 import time
 import urllib.request
 
-from . import rdesk_viewer
+from . import rdesk_viewer, revpeer
 
 log = logging.getLogger("majing.rdesk")
 
@@ -52,10 +54,11 @@ def _server_key():
 SERVER_KEY = os.environ.get("MAJING_RDESK_KEY") or _server_key()
 RUSTDESK_VER = "1.5.5"
 RUSTDESK_BIN_NAME = "rustdesk-1.5.5-x86_64.exe"
-AGENT_VERSION = "1.1.2"
+AGENT_VERSION = "1.1.3"
 DIRECT_PORT = 21118
 RELAY_PORT = 21117
 REND_PORT = 21116
+PEER_IDLE = 12.0         # 被控端：主控一直有心跳，这么久没动静就是没了，两头断开
 FIRST_WORD = 5.0        # 接到对方桌面后，这么多秒没开口就换一条
 SETTLED = 4.0           # 接上不到这么多秒就断的，不当成对方点了断开
 VIEWER_IDLE = 10.0      # 原版客户端看着时，对方这么多秒没动静就断开让它重连
@@ -1499,6 +1502,7 @@ def write_config(server_ip=None, permanent_password=None, cfg_dir=None):
         "relay-server = '%s:%d'" % (srv, RELAY_PORT),
         "key = '%s'" % SERVER_KEY,
         "direct-server = 'Y'",
+        "enable-lan-discovery = 'N'",                       # 不然谁在内网里喊一声，它就把电脑名、用户名、ID 明文报出去
         "verification-method = 'use-permanent-password'",
     ]
     if lan_ip and not _is_fake_ip(lan_ip):
@@ -1605,7 +1609,7 @@ def _set_tcp_fast(sock):
 
 
 def _rd_close_frame(why):
-    """RustDesk 的“关闭连接”消息（Message.misc.close_reason）。按 IP 直连不加密，桥可以自己发一条。why 是英文原文，客户端会翻译。"""
+    """RustDesk 的“关闭连接”消息（Message.misc.close_reason）。客户端到桥这一段（只在本机里）不加密，桥可以自己发一条。why 是英文原文，客户端会翻译。"""
     s = why.encode("ascii")
     misc = b"\x4a" + bytes([len(s)]) + s
     msg = b"\x9a\x01" + bytes([len(misc)]) + misc
@@ -1676,17 +1680,41 @@ def _recv_exact(sock, n):
     return buf
 
 
+def _tls_identity():
+    """给一座桥现做一张证书，返回 (TLS 设置, 指纹)。load_cert_chain 只认文件，私钥要落一下盘，读完马上删。"""
+    # 这几个 exe 里都有（paramiko 要用）；写成 import 语句会让运行时编号变，所有人得重下整包
+    x509, ec, hashes, ser = (__import__("cryptography." + m, fromlist=["x"]) for m in (
+        "x509", "hazmat.primitives.asymmetric.ec", "hazmat.primitives.hashes", "hazmat.primitives.serialization"))
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "majing")])
+    now = datetime.datetime(2020, 1, 1)                      # 两台电脑的钟常常对不上，只认指纹，有效期写死
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now).not_valid_after(now.replace(year=2049)).sign(key, hashes.SHA256()))
+    ctx = revpeer.ssl.SSLContext(revpeer.ssl.PROTOCOL_TLS_SERVER)
+    revpeer.tls12(ctx)
+    fd, path = tempfile.mkstemp(prefix="mj")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()) + cert.public_bytes(ser.Encoding.PEM))
+        ctx.load_cert_chain(path)
+    finally:
+        os.remove(path)
+    return ctx, hashlib.sha256(cert.public_bytes(ser.Encoding.DER)).hexdigest()
+
+
 class RevBridge:
-    """反向内网直连桥（主控端监听内网端口 + 回环入口，解决跨路由器对称 NAT 下正向连不通内网但反向 60+ Mbps 直通的问题）。"""
+    """内网直连桥，主控这一头：对方连回来，或者我们拨过去、借别的主机转过去，都在这里套上 TLS 再交给本机的客户端。
+    内网里没有明文：不是 TLS、口令不对的一律挂断（对方那头见 revpeer.py）。"""
 
     def __init__(self):
         global _REV_SLOT
-        self.token = secrets.token_hex(16)
+        self._tls, pin = _tls_identity()
+        self.token = secrets.token_hex(16) + pin             # 经 SSH 交给对方。旧版本看长度不对就不会来连，也就不会把口令明文发出来
         self.closed = False
         self.ready_ev = threading.Event()
         self.peer_ip = ""
         self._standby = queue.Queue()
-        self._ready = queue.Queue()      # 借别的主机接好的整条连接：拿来就能用，不用再发 0x01
+        self._ready = queue.Queue()      # 从 SSH 里接好的整条连接：拿来就能用，不用再发 0x01
         self._lock = threading.Lock()
         self._active = 0
         self._ever_used = False
@@ -1735,7 +1763,6 @@ class RevBridge:
         threading.Thread(target=self._reaper, daemon=True).start()
 
     def _accept_lan(self):
-        expect = self.token.encode("ascii")
         while not self.closed:
             try:
                 conn, addr = self.lan_sock.accept()
@@ -1751,29 +1778,37 @@ class RevBridge:
             except ValueError:
                 conn.close()
                 continue
-            threading.Thread(target=self._verify_rev, args=(conn, ip, expect), daemon=True).start()
+            threading.Thread(target=self._verify_rev, args=(conn, ip), daemon=True).start()
 
-    def _verify_rev(self, conn, ip, expect):
+    def secure(self, conn):
+        """在接通的连接上握手、核对口令，返回加密后的连接；不对就挂断，返回 None。对方核对的是证书指纹。"""
         try:
-            conn.settimeout(2.5)
-            got = _recv_exact(conn, len(expect))
-            if len(got) != len(expect) or not hmac.compare_digest(got, expect):
-                conn.close()
-                return
-            conn.settimeout(None)
             _set_tcp_fast(conn)
-            if self.closed:
-                conn.close()
-                return
-            if not self.peer_ip:
-                self.peer_ip = ip
-            self._standby.put(conn)
-            self.ready_ev.set()
-        except OSError:
-            try:
-                conn.close()
-            except OSError:
-                pass
+            t = revpeer.Tls(conn, self._tls, True)
+            t.handshake()
+            conn.settimeout(3.0)
+            if hmac.compare_digest(_recv_exact(t, revpeer.TOKEN), self.token[:revpeer.TOKEN].encode("ascii")):
+                conn.settimeout(None)
+                return t
+            log.warning("内网连接口令不对，已挂断")
+        except (OSError, ValueError) as e:
+            log.info("内网连接没通过核对：%s", e)
+        conn.close()
+        return None
+
+    def add(self, t, ip):
+        """核对过的连接，等客户端来用。"""
+        if self.closed:
+            t.close()
+            return
+        self.peer_ip = self.peer_ip or ip
+        self._standby.put(t)
+        self.ready_ev.set()
+
+    def _verify_rev(self, conn, ip):
+        t = self.secure(conn)
+        if t is not None:
+            self.add(t, ip)
 
     def _accept_loc(self):
         while not self.closed:
@@ -1786,8 +1821,7 @@ class RevBridge:
             threading.Thread(target=self._pair_loc, args=(lsock,), daemon=True).start()
 
     def put_ready(self, sock, ip):
-        """借道的主机已经把连接一直接到对方的桌面端口了。"""
-        _set_tcp_fast(sock)
+        """已经一直接到对方桌面端口的连接（SSH 里的转发通道，本身就是加密的）。"""
         self.peer_ip = self.peer_ip or ip
         self._ready.put(sock)
         self.ready_ev.set()
@@ -1984,110 +2018,69 @@ def _route_via_fake_tun(dst_ip, port):
                 pass
 
 
+def lan_dialable(ips, port):
+    """能拨的内网地址：去掉假 IP，和会被本机代理的虚拟网卡接走的（那种总是“马上连上”）。"""
+    out = []
+    for ip in ips or []:
+        ip = str(ip or "").strip()
+        if IPV4_RE.match(ip) and not ip.startswith("127.") and not _is_fake_ip(ip) and not _route_via_fake_tun(ip, port) and ip not in out:
+            out.append(ip)
+    return out
+
+
+def near(a, b):
+    """两个地址像是在同一个内网里：都在 10.x，或者前两段一样。"""
+    a, b = str(a).split("."), str(b).split(".")
+    return a[:1] == b[:1] and (a[0] == "10" or (a[:2] == b[:2] and a[0] in ("172", "192")))
+
+
 def start_rev_connector(caller_lan_ips, rev_port, rev_token, direct_port=DIRECT_PORT):
-    """被控端反向连接主控内网端口，收到 0x01 后把流量直连到本机 127.0.0.1:21118（跨路由内网 60+ Mbps 直连）。"""
-    port = int(rev_port or 0)
-    tok = str(rev_token or "").strip()
-    if not (1 <= port <= 65535) or len(tok) != 32:
+    """被控端：加密连回主控，主控要用时接到本机 127.0.0.1:21118。"""
+    port, sec = int(rev_port or 0), str(rev_token or "").strip()
+    if not (1 <= port <= 65535) or len(sec) not in (revpeer.TOKEN, revpeer.SEC):
         return False
-    ips = [
-        str(ip or "").strip()
-        for ip in (caller_lan_ips or [])
-        if IPV4_RE.match(str(ip or "").strip())
-        and not _is_fake_ip(str(ip or "").strip())
-        and not _route_via_fake_tun(str(ip or "").strip(), port)
-    ]
+    ips = lan_dialable(caller_lan_ips, port)
     if not ips:
         return False
-
-    def _worker():
-        hit_ip = ""
-        first_sock = None
-        if len(ips) == 1:
-            try:
-                s = socket.create_connection((ips[0], port), timeout=1.0)
-                _set_tcp_fast(s)
-                s.sendall(tok.encode("ascii"))
-                hit_ip, first_sock = ips[0], s
-            except OSError:
-                pass
-        else:
-            # 并行竞速全部候选内网 IP，避免第一个不可达 IP 白等 1 秒
-            win_lock = threading.Lock()
-            win_ev = threading.Event()
-            win = [None, ""]
-            rem = [len(ips)]
-
-            def _try(cand_ip):
-                s = None
-                try:
-                    s = socket.create_connection((cand_ip, port), timeout=1.0)
-                    _set_tcp_fast(s)
-                    s.sendall(tok.encode("ascii"))
-                    with win_lock:
-                        if win[0] is None:
-                            win[0], win[1] = s, cand_ip
-                            s = None
-                            win_ev.set()
-                except OSError:
-                    pass
-                finally:
-                    if s is not None:
-                        try:
-                            s.close()
-                        except OSError:
-                            pass
-                    with win_lock:
-                        rem[0] -= 1
-                        if rem[0] <= 0:
-                            win_ev.set()
-
-            for cand in ips:
-                threading.Thread(target=_try, args=(cand,), daemon=True).start()
-            win_ev.wait(1.1)
-            first_sock, hit_ip = win[0], win[1]
-        if not first_sock:
-            return
-        log.info("反向内网直连已接通主控 %s:%d", hit_ip, port)
-        cur = first_sock
-        while cur is not None:
-            try:
-                cur.settimeout(95.0)
-                sig = cur.recv(1)
-                if sig != b"\x01":
-                    cur.close()
-                    return
-                cur.settimeout(12.0)                         # 主控一直有心跳，这么久没动静就是没了（原因见 sshdesk.REV_IDLE）
-                rsock = cur
-                cur = None
-                try:
-                    lsock = socket.create_connection(("127.0.0.1", int(direct_port)), timeout=3.0)
-                    lsock.settimeout(None)
-                    _set_tcp_fast(lsock)
-                    _splice_pair(rsock, lsock)
-                except OSError:
-                    try:
-                        rsock.close()
-                    except OSError:
-                        pass
-                    return
-                # 立刻补一条备用反向通道（支持多路/文件传输/重连）
-                try:
-                    nxt = socket.create_connection((hit_ip, port), timeout=1.5)
-                    _set_tcp_fast(nxt)
-                    nxt.sendall(tok.encode("ascii"))
-                    cur = nxt
-                except OSError:
-                    return
-            except OSError:
-                try:
-                    cur.close()
-                except OSError:
-                    pass
-                return
-
-    threading.Thread(target=_worker, daemon=True).start()
+    threading.Thread(target=revpeer.back, args=(ips, port, sec, int(direct_port), PEER_IDLE), daemon=True,
+                     kwargs={"on": lambda ip: log.info("反向内网直连已接通主控 %s:%d%s", ip, port, "" if len(sec) == revpeer.SEC else "（主控是旧版本，没有加密）")}).start()
     return True
+
+
+_ENC = {"ls": None, "secs": []}           # 加密入口：主控、借道的主机从这里拨进来
+
+
+def open_enc_port(sec):
+    """被控端：开一个加密入口，返回端口；开不了返回 0。只认通过 SSH 送来的证书指纹，关掉共享就一起关。"""
+    if len(str(sec or "")) != revpeer.SEC:
+        return 0
+    with _LOCK:
+        secs = _ENC["secs"]
+        secs.append(sec)
+        del secs[:-16]
+        if _ENC["ls"] is None:
+            ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                ls.bind(("0.0.0.0", 0))
+                ls.listen(8)
+            except OSError as e:
+                ls.close()
+                log.warning("内网远控的加密入口没开起来：%s", e)
+                return 0
+            _ENC["ls"] = ls
+            threading.Thread(target=revpeer.accept, args=(ls, secs, DIRECT_PORT, PEER_IDLE), daemon=True).start()
+        return _ENC["ls"].getsockname()[1]
+
+
+def close_enc_port():
+    with _LOCK:
+        ls, _ENC["ls"], _ENC["secs"] = _ENC["ls"], None, []
+    if ls is not None:
+        try:
+            ls.shutdown(socket.SHUT_RDWR)                    # Linux、macOS 上只 close 的话，正等着的 accept 不会醒
+        except OSError:
+            pass
+        ls.close()
 
 
 def _pid_cmdline_win(pid):
@@ -2643,6 +2636,7 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
             "public_ip": pub_ip,
             "server_ip": srv,
             "rev_started": rev_started,
+            "enc_port": open_enc_port(rev_token),
             "tun_active": probe["tun_active"],
             "tun_bypassed": probe["server_bypassed"],
         }
@@ -2656,6 +2650,8 @@ def stop_host(keep_pw=False):
     """停止便携远程桌面宿主并清空临时密码（关闭共享 / 撤销授权 / 退出工具箱时调用）。"""
     global _HOST_PROC, _HOST_PW
     _clear_incoming_state()
+    if not keep_pw:
+        close_enc_port()
     if sys.platform in ("win32", "darwin"):
         try:
             from majing.core import rdesk_hud
@@ -2883,57 +2879,10 @@ def host_status():
 
 
 # ------------------------------------------------------------------ 主控端发起远程桌面连接
-def _probe_lan_direct(lan_ips, port, tun_ifs, timeout=0.25):
-    """并行探测对端局域网 IP 是否可物理直连（跳过被 TUN 劫持的假 ACK 路由），首个连通立刻返回。"""
-    cands = []
-    for ip in lan_ips or []:
-        ip = str(ip or "").strip()
-        if not ip or not IPV4_RE.match(ip) or _is_fake_ip(ip):
-            continue
-        if tun_ifs and not _ip_is_bypassed(ip, tun_ifs):
-            continue
-        if ip not in cands:
-            cands.append(ip)
-    if not cands:
-        return ""
-    if len(cands) == 1:
-        try:
-            s = socket.create_connection((cands[0], int(port)), timeout=timeout)
-            s.close()
-            return cands[0]
-        except OSError:
-            return ""
-    found = [""]
-    ev = threading.Event()
-    rem = [len(cands)]
-    lk = threading.Lock()
-
-    def _check(cand):
-        try:
-            s = socket.create_connection((cand, int(port)), timeout=timeout)
-            s.close()
-            with lk:
-                if not found[0]:
-                    found[0] = cand
-                    ev.set()
-        except OSError:
-            pass
-        finally:
-            with lk:
-                rem[0] -= 1
-                if rem[0] <= 0:
-                    ev.set()
-
-    for ip in cands:
-        threading.Thread(target=_check, args=(ip,), daemon=True).start()
-    ev.wait(timeout + 0.05)
-    return found[0]
-
-
-def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PORT, force_relay=False, auto_bypass=True, rev_target="", rev_peer_ip="", on_progress=None, session_key="", target_meta=None):
+def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", force_relay=False, auto_bypass=True, rev_target="", rev_peer_ip="", on_progress=None, session_key="", target_meta=None):
     """主控端一键连接目标远程桌面：
     优先使用自编译无头 RustDesk 1.5.5 协议核心（majing_rdesk_core）直出 WebView2 内嵌画布，零外部弹窗；
-    通道优先级：局域网/内网双向直连（正向或反向内网桥） → 绕 TUN 公网 P2P 打洞 → 兜底 jing 中转。
+    通道优先级：内网加密桥 → 绕 TUN 公网 P2P 打洞 → 兜底 jing 中转。
     """
     if sys.platform not in ("win32", "darwin") and not sys.platform.startswith("linux"):
         return {"ok": False, "error": "内置远程桌面客户端目前仅支持 Windows、macOS 与 Linux"}
@@ -2971,17 +2920,8 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", direct_port=DIRECT_PO
     bypassed = probe["server_bypassed"]
     peer_ip = ""
 
-    # 1) 优先正向局域网直连探测（同网段直接连对端 :21118，0 消耗 jing 带宽；已有反向内网桥时限时 120ms 并行探测）
-    if not force_relay and lan_ips and not (native and rev_target):      # 原版窗口优先走桥：断网和对方断开都靠它分辨
-        _emit(83, "正在探测局域网直连…")
-        lan_hit = _probe_lan_direct(lan_ips, direct_port, probe["tun_ifs"], timeout=(0.12 if rev_target else 0.25))
-        if lan_hit:
-            target = lan_hit if int(direct_port) == DIRECT_PORT else ("%s:%d" % (lan_hit, int(direct_port)))
-            mode = "lan"
-            peer_ip = lan_hit
-
-    # 1b) 若跨路由器/跨网段内网已建立反向直连桥（如 622/worker -> 10.90.x.x，60+ Mbps），直接走桥接地址
-    if mode != "lan" and not force_relay and rev_target:
+    # 1) 内网：只走加密的桥。没有桥就按设备 ID 连（RustDesk 自己加密）；不再按 IP 直连 21118，那条是明文
+    if not force_relay and rev_target:
         target = rev_target
         mode = "lan"
         peer_ip = rev_peer_ip or ""

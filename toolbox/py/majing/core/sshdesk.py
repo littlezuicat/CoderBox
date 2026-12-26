@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 
 from majing.core import lanpath, linkwatch, myname
 from majing.core.sshconf import _LOCK, list_hosts
@@ -27,84 +28,76 @@ log = logging.getLogger("majing.rdesk")
 # 主控每秒都有心跳过来，这么久一个字节都没有就是没了（崩溃、换网）。不断开的话，对方的 RustDesk 每拍一帧都要等这条死连接 3 秒，
 # 新连上的那条跟着只有两三帧（2026-12-23 在 worker 上抓到：主控没了 13 分钟，这边还占着）
 REV_IDLE = 12
+DIRECT_PORT = 21118                       # 对方 RustDesk 的直连端口（明文），只在对方那台电脑里面连
 # 这次运行的工具箱的标记：重连时对方那边先清掉自己上次留下的
 _REV_TAG = "mjrd-" + secrets.token_hex(8)
 
-_LINUX_REV_PY = (
-    "import os,signal,socket,sys,threading,time\n"
-    "ips=sys.argv[1].split(',');port=int(sys.argv[2]);tok=sys.argv[3].encode();dp=int(sys.argv[4]);idle=float(sys.argv[5]);tag=sys.argv[6]\n"
-    "for p in (os.listdir('/proc') if os.path.isdir('/proc') else []):\n"
-    " try:\n"
-    "  if p.isdigit() and int(p)!=os.getpid() and open('/proc/%s/cmdline'%p,'rb').read().rstrip(b'\\0').split(b'\\0')[-1]==tag.encode(): os.kill(int(p),signal.SIGKILL)\n"
-    " except Exception: pass\n"
-    "def tf(s):\n"
-    " try: s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)\n"
-    " except: pass\n"
-    "def sp(a,b):\n"
-    " def cp(x,y):\n"
-    "  try:\n"
-    "   while True:\n"
-    "    d=x.recv(65536)\n"
-    "    if not d: break\n"
-    "    y.sendall(d)\n"
-    "  except: pass\n"
-    "  finally:\n"
-    "   for s in (x,y):\n"
-    "    try: s.shutdown(socket.SHUT_RDWR)\n"
-    "    except: pass\n"
-    " t1=threading.Thread(target=cp,args=(a,b),daemon=True);t2=threading.Thread(target=cp,args=(b,a),daemon=True)\n"
-    " t1.start();t2.start()\n"
-    " def wt():\n"
-    "  t1.join();t2.join()\n"
-    "  for s in (a,b):\n"
-    "   try: s.close()\n"
-    "   except: pass\n"
-    " threading.Thread(target=wt,daemon=False).start()\n"
-    "hit='';cur=None\n"
-    "for ip in ips:\n"
-    " try: s=socket.create_connection((ip,port),1.0);tf(s);s.sendall(tok);hit=ip;cur=s;break\n"
-    " except: pass\n"
-    "while cur:\n"
-    " try:\n"
-    "  cur.settimeout(95.0);g=cur.recv(1)\n"
-    "  if g!=b'\\x01': cur.close();break\n"
-    "  cur.settimeout(idle);rs=cur;cur=None\n"
-    "  for i in range(16):\n"
-    "   try: ls=socket.create_connection(('127.0.0.1',dp),3.0);break\n"
-    "   except ConnectionRefusedError:\n"                          # 正在重启，端口还没开
-    "    if i==15: raise\n"
-    "    time.sleep(.25)\n"
-    "  ls.settimeout(None);tf(ls);sp(rs,ls)\n"
-    "  cur=socket.create_connection((hit,port),1.5);tf(cur);cur.sendall(tok)\n"
-    " except:\n"
-    "  try: cur.close()\n"
-    "  except: pass\n"
-    "  break\n"
-)
+
+def _posix_rev(lan_ips, bridge, port):
+    """在 Linux / Mac 上后台拉起接管道的小程序（revpeer.py 原样送过去）。口令从标准输入第一行读，不放命令行：同一台机器上的别人看得到。"""
+    from majing.core import revpeer
+    with open(revpeer.__file__, encoding="utf-8") as f:
+        b64 = base64.b64encode(zlib.compress(f.read().encode("utf-8"), 9)).decode("ascii")
+    return (
+        "if command -v python3 >/dev/null 2>&1; then "
+        "MJ_SEC=\"$MJS\" nohup python3 -c \"import base64,zlib;exec(zlib.decompress(base64.b64decode('%s')))\" %s %d %d %d %d %s </dev/null >/dev/null 2>&1 & "
+        "fi; "
+    ) % (b64, shlex.quote(",".join(lan_ips)), bridge.lan_port, DIRECT_PORT, REV_IDLE, port, _REV_TAG)
+
+
+def _enc_port():
+    """Linux 上那个小程序的加密入口开在哪：它在后台跑，没法把端口报回来，由我们挑（避开系统临时端口的主要区段）。"""
+    return 20000 + secrets.randbelow(12000)
+
+
+def _run_sec(c, cmd, bridge, timeout):
+    """跑一段 sh，口令经标准输入交给它（变量 MJS）。"""
+    return _run_stdin(c, "sh -c " + shlex.quote("IFS= read -r MJS; " + cmd), ((bridge.token if bridge else "") + "\n").encode("ascii"), timeout=timeout)
+
+
 _WIN_REV_CS_PS = r"""
 $code = @'
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 public static class MjRev {
-  static TcpClient Conn(string host, int port, byte[] tok, int ms) {
+  class Link { public TcpClient C; public Stream S; }
+  static Link Conn(string host, int port, byte[] tok, string pin, int ms) {
     var tc = new TcpClient();
     var ar = tc.BeginConnect(host, port, null, null);
     if (!ar.AsyncWaitHandle.WaitOne(ms, false)) { tc.Close(); return null; }
     try { tc.EndConnect(ar); } catch { tc.Close(); return null; }
     tc.NoDelay = true; tc.SendBufferSize = 524288; tc.ReceiveBufferSize = 524288;
-    tc.GetStream().Write(tok, 0, tok.Length);
-    return tc;
+    try {
+      var ssl = new SslStream(tc.GetStream(), false, (o, cert, chain, err) => {
+        if (cert == null) return false;
+        using (var h = SHA256.Create())
+          return BitConverter.ToString(h.ComputeHash(cert.GetRawCertData())).Replace("-", "").ToLowerInvariant() == pin;
+      });
+      ssl.ReadTimeout = 4000; ssl.WriteTimeout = 4000;
+      ssl.AuthenticateAsClient("majing", null, SslProtocols.Tls12, false);
+      ssl.Write(tok, 0, tok.Length); ssl.Flush();
+      return new Link { C = tc, S = ssl };
+    } catch { tc.Close(); return null; }
   }
-  static void Pipe(TcpClient a, TcpClient b, ManualResetEvent done) {
+  static void Copy(Stream x, Stream y) {
+    var buf = new byte[65536]; int n;
+    while ((n = x.Read(buf, 0, buf.Length)) > 0) { y.Write(buf, 0, n); y.Flush(); }
+  }
+  static void Pipe(TcpClient a, Stream sa, TcpClient b, ManualResetEvent done) {
+    var sb = b.GetStream();
     var t1 = new Thread(() => {
-      try { a.GetStream().CopyTo(b.GetStream(), 65536); } catch {}
+      try { Copy(sa, sb); } catch {}
       try { b.Client.Shutdown(SocketShutdown.Both); } catch {}
     }) { IsBackground = true };
     var t2 = new Thread(() => {
-      try { b.GetStream().CopyTo(a.GetStream(), 65536); } catch {}
+      try { Copy(sb, sa); } catch {}
       try { a.Client.Shutdown(SocketShutdown.Both); } catch {}
     }) { IsBackground = true };
     t1.Start(); t2.Start();
@@ -116,24 +109,24 @@ public static class MjRev {
     }) { IsBackground = false }.Start();
   }
   public static void Run(string[] ips, int port, string tokStr, int dp) {
-    var tok = Encoding.ASCII.GetBytes(tokStr);
-    string hit = null; TcpClient cur = null;
-    foreach (var ip in ips) { cur = Conn(ip, port, tok, 1000); if (cur != null) { hit = ip; break; } }
+    var tok = Encoding.ASCII.GetBytes(tokStr.Substring(0, 32)); var pin = tokStr.Substring(32);
+    string hit = null; Link cur = null;
+    foreach (var ip in ips) { cur = Conn(ip, port, tok, pin, 1000); if (cur != null) { hit = ip; break; } }
     if (cur == null) return;
     var waits = new List<ManualResetEvent>();
     while (cur != null) {
       try {
-        var rs = cur.GetStream(); rs.ReadTimeout = 95000;
+        var rs = cur.S; rs.ReadTimeout = 95000;
         int b = rs.ReadByte();
-        if (b != 1) { cur.Close(); break; }
+        if (b != 1) { cur.C.Close(); break; }
         rs.ReadTimeout = __IDLE__; rs.WriteTimeout = __IDLE__;
         var rt = cur; cur = null;
         var lt = new TcpClient(); lt.Connect("127.0.0.1", dp);
         lt.NoDelay = true; lt.SendBufferSize = 524288; lt.ReceiveBufferSize = 524288;
         var ev = new ManualResetEvent(false); waits.Add(ev);
-        Pipe(rt, lt, ev);
-        cur = Conn(hit, port, tok, 1500);
-      } catch { try { if (cur != null) cur.Close(); } catch {} break; }
+        Pipe(rt.C, rt.S, lt, ev);
+        cur = Conn(hit, port, tok, pin, 1500);
+      } catch { try { if (cur != null) cur.C.Close(); } catch {} break; }
     }
     foreach (var ev in waits) { ev.WaitOne(); }
   }
@@ -193,20 +186,27 @@ _VIA = {}                # alias -> (借道主机, 对方地址)：上次成功�
 _NO_VIA = {}             # alias -> 什么时候再试：借不到的别每次都等
 
 
+def _maybe_helpers(alias, h, ips):
+    """不相干、但可能在同一内网里的主机。192.168.x 到处都有，借它们会连到别人那台；同一内网中的 10.x 地址可区分设备。"""
+    return [(v, ip) for v in lanpath.helpers(alias, h.get("jump") or "")[:4] for ip in ips if ip.startswith("10.")]
+
+
 def _desk_via(alias, bridge, lan_ips, port):
-    """对方没能连回本机（部分 WiFi 常把同一网段的设备互相隔开）：借一台两头都够得着的主机把桌面端口接过来，比公网快几十倍。
-    先试 SSH 正在借的那台、它自己设的跳板，再试别的可能在同一内网里的主机。"""
+    """对方没能连回本机（部分 WiFi 常把同一网段的设备互相隔开）：我们拨对方的加密入口 port，拨不到就借一台两头都够得着的主机转过去，比公网快几十倍。
+    先试 SSH 正在借的那台、它自己设的跳板，再试别的可能在同一内网里的主机。借道的主机看到的只是密文。"""
+    from majing.core import rdesk
+    if not port:
+        return False
     h = next((x for x in list_hosts() if x["alias"] == alias), None) or {}
     ways = [_VIA[alias]] if alias in _VIA else []
     ways += [(a["via"], a["host"]) for a in h.get("addrs") or [] if a.get("via")]
     ips = [ip for ip in lan_ips or [] if ip and not ip.startswith(("127.", "169.254.", "198.18.", "198.19.", "172.17."))][:3]
     if h.get("jump"):
         ways += [(h["jump"], ip) for ip in ips]
-    if not ways and time.time() < _NO_VIA.get(alias, 0):
-        return False
-    # 192.168.x 到处都有，借不相干的主机会连到别人那台；同一内网中的 10.x 地址可区分设备
-    ways += [(v, ip) for v in lanpath.helpers(alias, h.get("jump") or "")[:4] for ip in ips if ip.startswith("10.")]
-    ways = list(dict.fromkeys(ways))[:6]
+    straight = [("", ip) for ip in rdesk.lan_dialable(ips, port)]
+    if ways or time.time() >= _NO_VIA.get(alias, 0):
+        ways += _maybe_helpers(alias, h, ips)
+    ways = straight + list(dict.fromkeys(w for w in ways if w[0]))[:6]
     if not ways:
         return False
     got, lock, ev, left = [], threading.Lock(), threading.Event(), [len(ways)]
@@ -214,16 +214,17 @@ def _desk_via(alias, bridge, lan_ips, port):
     def _try(via, ip):
         s = None
         try:
-            s = lanpath.dial_back(exec_client(via), via, ip, int(port), idle=REV_IDLE)
+            s = lanpath.dial_back(exec_client(via), via, ip, int(port), idle=REV_IDLE) if via else socket.create_connection((ip, int(port)), 1.5)
+            s = bridge.secure(s) if s is not None else None
         except Exception as e:                               # noqa: BLE001
-            log.info("远程桌面借 %s 转 %s 没成：%s", via, alias, e)
+            log.info("远程桌面%s到 %s 没成：%s", "借 %s " % via if via else "直接拨", alias, e)
         with lock:
             left[0] -= 1
             if bridge.ready_ev.is_set():                     # 对方自己连回来了（更近），或者别的已经借成
                 ev.set()
             elif s is not None and not got and not bridge.closed and not ev.is_set():
                 got.append((via, ip))
-                bridge.put_ready(s, ip)
+                bridge.add(s, ip)
                 s = None
                 ev.set()
             elif left[0] <= 0:
@@ -238,13 +239,28 @@ def _desk_via(alias, bridge, lan_ips, port):
         ev.set()
         if got:
             _VIA[alias] = got[0]
-            log.info("远程桌面借 %s 从内网连到 %s（%s:%s）", got[0][0], alias, got[0][1], port)
+            log.info("远程桌面%s从内网加密连到 %s（%s:%s）", "借 %s " % got[0][0] if got[0][0] else "", alias, got[0][1], port)
             return True
     if bridge.ready_ev.is_set():
         return True
     _VIA.pop(alias, None)
     _NO_VIA[alias] = time.time() + 120
     return False
+
+
+def _ssh_way(alias, bridge):
+    """最后一招：SSH 本来就是从内网连着的（对方是系统自带的 sshd），在它里面转发到对方的桌面端口，同样是加密的。"""
+    c = exec_client(alias)
+    if not getattr(c, "tb_internal", False) or bridge.ready_ev.is_set():
+        return False
+    try:
+        ch = c.get_transport().open_channel("direct-tcpip", ("127.0.0.1", DIRECT_PORT), ("127.0.0.1", 0), timeout=4)
+    except Exception as e:                                   # noqa: BLE001
+        log.info("%s 不让从 SSH 里转发桌面端口：%s", alias, e)
+        return False
+    bridge.put_ready(ch, getattr(c, "tb_ip", "") or "")
+    log.info("远程桌面从 SSH 里转发到 %s", alias)
+    return True
 
 
 def _keep_bridge(alias, bridge, again, lan_ips, port):
@@ -267,14 +283,17 @@ def _keep_bridge(alias, bridge, again, lan_ips, port):
 
 
 def _lan_way(alias, bridge, lan_ips, port, wait=1.5):
-    """内网的路：等对方连回来；0.3 秒还没到就同时去借别的主机转，谁先通用谁（以前先干等 1.5 秒，622 每次都白等）。"""
+    """内网的路，全都加密：等对方连回来；0.3 秒还没到就同时去拨对方、借别的主机转，谁先通用谁（以前先干等 1.5 秒，622 每次都白等）。
+    port 是对方的加密入口，没有就是 0。"""
     if bridge.wait_ready(0.3):
         return True
     done = threading.Event()
 
     def _borrow():
         try:
-            _desk_via(alias, bridge, lan_ips, port)
+            _desk_via(alias, bridge, lan_ips, port) or _ssh_way(alias, bridge)
+        except Exception as e:                               # noqa: BLE001
+            log.info("到 %s 的内网没走通：%s", alias, e)
         finally:
             done.set()
     threading.Thread(target=_borrow, daemon=True).start()
@@ -391,7 +410,7 @@ def _try_win_agent_fast_prep(c, alias, body_bytes, want_ver):
     """Windows OpenSSH 极速通道：优先复用缓存的 (port, token) 走 direct-tcpip 直连 /prep；
     未命中时用极轻量 cmd.exe 一次读取 agent.json / rdesk_local.json 后走 direct-tcpip，完全跳过 ~1.5-2.5 秒的远端 PowerShell 冷启动。"""
     def _ver_ok(ver, hud_ok):
-        if ver and ver == want_ver:
+        if ver and (ver == want_ver or not want_ver):
             return True
         return bool(hud_ok and not ver)
 
@@ -1019,14 +1038,13 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 rev_target, rev_peer = "", ""
                 if bridge and d.get("rev_started"):
                     _prog(70, "正在探测内网直连 / P2P 通道…")
-                if bridge and _lan_way(alias, bridge, d.get("lan_ips"), d.get("direct_port") or rdesk.DIRECT_PORT, 1.5 if d.get("rev_started") else 0.3):
+                if bridge and _lan_way(alias, bridge, d.get("lan_ips"), d.get("enc_port"), 1.5 if d.get("rev_started") else 0.3):
                     rev_target, rev_peer = bridge.target, bridge.peer_ip
                 r = rdesk.connect_peer(
                     d.get("rd_id", "") if rev_target else _live_rd_id(c, alias, d),
                     d.get("rd_pw", ""),
                     lan_ips=d.get("lan_ips") or [],
                     public_ip=d.get("public_ip") or "",
-                    direct_port=int(d.get("direct_port") or rdesk.DIRECT_PORT),
                     force_relay=bool(force_relay),
                     rev_target=rev_target,
                     rev_peer_ip=rev_peer,
@@ -1036,11 +1054,13 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
-                    _keep_bridge(alias, bridge, lambda c2: _run(c2, cmd, timeout=20), d.get("lan_ips"), d.get("direct_port") or rdesk.DIRECT_PORT)
+                    _keep_bridge(alias, bridge, lambda c2: _run(c2, cmd, timeout=20), d.get("lan_ips"), d.get("enc_port"))
                 if not r.get("ok"):
                     return r
                 _prog(100, "远程桌面已启动")
                 share_mode = str(d.get("auth_mode") or "")
+                if bridge and not d.get("enc_port") and any(rdesk.near(a, b) for a in my_lan_ips for b in d.get("lan_ips") or []):
+                    r["note"] = "对方的工具箱是旧版，内网那条路不加密，这次改走公网；对方更新后会恢复内网速度。"
                 return {**r, "alias": alias, "kind": "toolbox", "desk_users": d.get("desk_users") or [], "desk_swap": int(d.get("desk_swap") or 0), **({"share_mode": share_mode, "temp_share": (share_mode == "temp")} if share_mode else {})}
 
         # 2) Windows OpenSSH 主机（兼容 cmd.exe / PowerShell / Git Bash）：
@@ -1071,7 +1091,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 "server_key": rdesk.SERVER_KEY,
             }, separators=(",", ":"))
             body_bytes = body_json.encode("utf-8")
-            want_ver = rdesk.AGENT_VERSION
+            want_ver = rdesk.AGENT_VERSION if sys.platform == "win32" else ""      # Mac / Linux 主控没法给它换新，旧的也用（内网加密由 PowerShell 那份补上）
             dw = _run_ticked(
                 lambda: _try_win_agent_fast_prep(c, alias, body_bytes, want_ver),
                 32, 62,
@@ -1088,7 +1108,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     "if (Test-Path $aj) { "
                     "  try { "
                     "    $j = Get-Content $aj -Raw | ConvertFrom-Json; "
-                    "    if ([string]$j.version -eq $wantVer -and $j.port -and $j.token) { "
+                    "    if (([string]$j.version -eq $wantVer -or -not $wantVer) -and $j.port -and $j.token) { "
                     "      $r = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $j.port + '/prep') -Method Post "
                     "        -Headers @{ 'X-Majing-Token' = $j.token } -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 55; "
                     "      $r | ConvertTo-Json -Compress; exit 0 "
@@ -1146,14 +1166,13 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     else:
                         _prog(68, "正在建立内网直连桥接通道…")
                         _spawn_win_rev_fallback(c, my_lan_ips, bridge.lan_port, bridge.token, dport)
-                    if _lan_way(alias, bridge, lan_list, dport, 1.5 if dw.get("rev_started") else 6.0):
+                    if _lan_way(alias, bridge, lan_list, dw.get("enc_port"), 1.5 if dw.get("rev_started") else 6.0):
                         rev_target, rev_peer = bridge.target, bridge.peer_ip
                 r = rdesk.connect_peer(
                     dw.get("rd_id", "") if rev_target else _live_rd_id(c, alias, dw),
                     dw.get("rd_pw", ""),
                     lan_ips=lan_list,
                     public_ip=dw.get("public_ip") or "",
-                    direct_port=dport,
                     force_relay=bool(force_relay),
                     rev_target=rev_target,
                     rev_peer_ip=rev_peer,
@@ -1164,7 +1183,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
                     _keep_bridge(alias, bridge, lambda c2: ((_try_win_agent_fast_prep(c2, alias, body_bytes, want_ver) or {}).get("rev_started")
-                                                                  or _spawn_win_rev_fallback(c2, my_lan_ips, bridge.lan_port, bridge.token, dport)), lan_list, dport)
+                                                                  or _spawn_win_rev_fallback(c2, my_lan_ips, bridge.lan_port, bridge.token, dport)), lan_list, dw.get("enc_port"))
                 if not r.get("ok"):
                     return r
                 _prog(100, "远程桌面已启动")
@@ -1256,18 +1275,16 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     if not dm.get("mac_hud"):
                         threading.Thread(target=_launch_mac_rdesk_hud, args=(c, caller_name, caller_avatar), daemon=True).start()
                     lan_list = dm.get("lan_ips") or []
-                    dport = int(dm.get("direct_port") or rdesk.DIRECT_PORT)
                     rev_target, rev_peer = "", ""
-                    if bridge and dm.get("rev_started"):
+                    if bridge:
                         _prog(70, "正在探测内网直连 / P2P 通道…")
-                        if _lan_way(alias, bridge, dm.get("lan_ips"), dport):
+                        if _lan_way(alias, bridge, dm.get("lan_ips"), dm.get("enc_port"), 1.5 if dm.get("rev_started") else 0.3):
                             rev_target, rev_peer = bridge.target, bridge.peer_ip
                     r = rdesk.connect_peer(
                         dm.get("rd_id", ""),
                         dm.get("rd_pw", ""),
                         lan_ips=lan_list,
                         public_ip=dm.get("public_ip") or "",
-                        direct_port=dport,
                         force_relay=bool(force_relay),
                         rev_target=rev_target,
                         rev_peer_ip=rev_peer,
@@ -1277,7 +1294,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     )
                     if r.get("ok") and rev_target and r.get("target") == rev_target:
                         used_bridge = True
-                        _keep_bridge(alias, bridge, lambda c2: _run(c2, mac_rpc_cmd, timeout=20), lan_list, dport)
+                        _keep_bridge(alias, bridge, lambda c2: _run(c2, mac_rpc_cmd, timeout=20), lan_list, dm.get("enc_port"))
                     if not r.get("ok"):
                         return r
                     _prog(100, "远程桌面已启动")
@@ -1296,15 +1313,11 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                                if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", tok) and not tok.startswith(("127.", "169.254.", "198.18."))]
                     rev_target, rev_peer = "", ""
                     if bridge and my_lan_ips:
-                        py_b64 = base64.b64encode(_LINUX_REV_PY.encode("utf-8")).decode("ascii")
-                        rev_cmd = (
-                            "if command -v python3 >/dev/null 2>&1; then "
-                            "nohup python3 -c \"import base64;exec(base64.b64decode('%s'))\" %s %d %s %d %d %s </dev/null >/dev/null 2>&1 & "
-                            "fi"
-                        ) % (py_b64, shlex.quote(",".join(my_lan_ips)), bridge.lan_port, shlex.quote(bridge.token), rdesk.DIRECT_PORT, REV_IDLE, _REV_TAG)
+                        eport = _enc_port()
+                        rev_cmd = _posix_rev(my_lan_ips, bridge, eport)
                         try:
-                            _run(c, rev_cmd, timeout=5)
-                            if bridge.wait_ready(1.5):
+                            _run_sec(c, rev_cmd, bridge, 5)
+                            if _lan_way(alias, bridge, lan_ips, eport):
                                 rev_target, rev_peer = bridge.target, bridge.peer_ip
                         except Exception:                    # noqa: BLE001
                             pass
@@ -1319,7 +1332,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                     )
                     if r.get("ok") and rev_target and r.get("target") == rev_target:
                         used_bridge = True
-                        _keep_bridge(alias, bridge, lambda c2: _run(c2, rev_cmd, timeout=5), lan_ips, rdesk.DIRECT_PORT)
+                        _keep_bridge(alias, bridge, lambda c2: _run_sec(c2, rev_cmd, bridge, 5), lan_ips, eport)
                     if not r.get("ok"):
                         return r
                     _prog(100, "远程桌面已启动")
@@ -1333,14 +1346,9 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
         _prog(35, "正在检测 %s 的图形桌面并建立连接…" % alias)
         srv_ip = rdesk.resolve_server_ip()
         sess_pw = _LINUX_PW.setdefault(alias, secrets.token_urlsafe(14).replace("-", "a").replace("_", "b"))
-        rev_snippet = ""
+        rev_snippet, eport = "", _enc_port()
         if bridge and my_lan_ips:
-            py_b64 = base64.b64encode(_LINUX_REV_PY.encode("utf-8")).decode("ascii")
-            rev_snippet = (
-                "if command -v python3 >/dev/null 2>&1; then "
-                "nohup python3 -c \"import base64;exec(base64.b64decode('%s'))\" %s %d %s %d %d %s </dev/null >/dev/null 2>&1 & "
-                "fi; "
-            ) % (py_b64, shlex.quote(",".join(my_lan_ips)), bridge.lan_port, shlex.quote(bridge.token), rdesk.DIRECT_PORT, REV_IDLE, _REV_TAG)
+            rev_snippet = _posix_rev(my_lan_ips, bridge, eport)
         probe_cmd = (
             "DESK=0; if [ -S /tmp/.X11-unix/X0 ] || [ -S /tmp/.X11-unix/X1 ] || ls /run/user/*/wayland-* >/dev/null 2>&1 "
             "|| pgrep -x 'Xorg|Xwayland|gnome-shell|plasmashell|xfce4-session|cinnamon|mate-session|lxqt-session|lxsession|sway|hyprland|gdm3|gdm|sddm|lightdm' >/dev/null 2>&1; then DESK=1; fi; "
@@ -1356,7 +1364,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
             "PUB=$(curl -fsS --max-time 0.7 http://%s:%d/myip 2>/dev/null || true); "
             "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\""
         ) % (rev_snippet, _linux_set_pw(sess_pw), srv_ip, rdesk.RELAY_PORT)
-        _c2, out2, _e2 = _run(c, "sh -c " + shlex.quote(probe_cmd), timeout=14)
+        _c2, out2, _e2 = _run_sec(c, probe_cmd, bridge, 14)
         s2 = (out2 or "").strip()
         if "NO_DESKTOP" in s2:
             return {"ok": False, "no_desktop": True, "error": "未检测到远程桌面"}
@@ -1381,7 +1389,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 rev_target, rev_peer = "", ""
                 if bridge:
                     _prog(70, "正在探测内网直连 / P2P 通道…")
-                    if _lan_way(alias, bridge, lan_ips, rdesk.DIRECT_PORT):
+                    if _lan_way(alias, bridge, lan_ips, eport):
                         rev_target, rev_peer = bridge.target, bridge.peer_ip
                 _lb_l = rdesk.check_outbound_loopback(target_meta={"rd_id": rd_id, "lan_ips": lan_ips})
                 if _lb_l is not None:
@@ -1394,7 +1402,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
                 )
                 if r.get("ok") and rev_target and r.get("target") == rev_target:
                     used_bridge = True
-                    _keep_bridge(alias, bridge, lambda c2: _run(c2, "sh -c " + shlex.quote(_linux_set_pw(sess_pw) + rev_snippet), timeout=10), lan_ips, rdesk.DIRECT_PORT)
+                    _keep_bridge(alias, bridge, lambda c2: _run_sec(c2, _linux_set_pw(sess_pw) + rev_snippet, bridge, 10), lan_ips, eport)
                 if not r.get("ok"):
                     return r
                 _prog(100, "远程桌面已启动")

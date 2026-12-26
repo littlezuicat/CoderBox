@@ -1,5 +1,5 @@
 // 监控页：挂在实验室的机器上当大屏看。每台一张卡片：五个圆环（CPU、GPU、显存、内存、硬盘）和一条往左走的网速曲线。
-// 一页几台按窗口大小自动算，放不下就翻页；出问题的变红排到最前。只显示，没有操作。
+// 一页几台按窗口大小自动算，放不下就翻页；出问题的排到最前，只红灯、字和对应的圆环。只显示，没有操作。
 import LogoutRounded from '@mui/icons-material/LogoutRounded'
 import FullscreenRounded from '@mui/icons-material/FullscreenRounded'
 import TuneRounded from '@mui/icons-material/TuneRounded'
@@ -12,7 +12,7 @@ import { Bubble } from '../components/bubble'
 import { fmtDur, gb } from '../components/gpu-board'
 import { still } from '../components/motion'
 import { useEvent, useSetting } from '../hooks'
-import { amount, DISK_BAD, fullest, GAP, pct, plan, rate, top, trouble, type WallSample } from './monitor/plan'
+import { amount, DISK_BAD, fullest, GAP, HOT, pct, plan, rate, top, trouble, type WallSample } from './monitor/plan'
 import type { Host } from './ssh/shared'
 
 const STEP = 3000                      // 多久要一次数
@@ -78,7 +78,7 @@ function Body({ s, hist }: { s: WallSample; hist?: Hist }) {
     <>
       <Box sx={{ display: 'flex', gap: '.5em' }}>
         <Ring name="CPU" v={s.cpu} sub={s.cores ? `${s.cores % 1 ? s.cores.toFixed(1) : s.cores} 核` : ''} />
-        <Ring name="GPU" v={g.length ? g.reduce((a, x) => a + x.util, 0) / g.length : null} sub={g.length ? `${g.length} 张卡` : '无显卡'} tip={cards} />
+        <Ring name="GPU" v={g.length ? g.reduce((a, x) => a + x.util, 0) / g.length : null} sub={g.length ? `${g.length} 张卡` : '无显卡'} tone={g.some((x) => x.temp > HOT) ? 'error.main' : 'primary.main'} tip={cards} />
         <Ring name="显存" v={vt ? (vu / vt) * 100 : null} sub={vt ? amount(vu * 1048576, vt * 1048576) : ''} tip={cards} />
         <Ring name="内存" v={memV} sub={mem ? amount(mem[0], mem[1]) : ''} tone={levels(memV || 0)} />
         <Ring name="硬盘" v={dv} sub={d ? amount(d.used, d.total) : ''} tone={d?.nominal ? 'primary.main' : levels(dv || 0, DISK_BAD)}
@@ -96,8 +96,8 @@ function Body({ s, hist }: { s: WallSample; hist?: Hist }) {
 const Card = memo(function Card({ name, s, hist, now }: { name: string; s?: WallSample; hist?: Hist; now: number }) {
   const bad = trouble(s), off = s?.state === 'error'
   return (
-    <Box data-bad={bad ? '1' : undefined} sx={{ minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: '.75em', p: '.9em 1.1em .8em', borderRadius: '12px', border: 1, lineHeight: 1.4,
-      borderColor: bad ? 'error.main' : 'divider', bgcolor: (th) => { const c = th.palette.mode === 'dark' ? '#282a36' : '#ffffff'; return bad ? `color-mix(in srgb, ${th.palette.error.main} 13%, ${c})` : c } }}>
+    <Box sx={{ minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: '.75em', p: '.9em 1.1em .8em', borderRadius: '12px', border: 1, lineHeight: 1.4,
+      borderColor: 'divider', bgcolor: (th) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff') }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: '.6em' }}>
         <Box sx={{ width: '.65em', height: '.65em', borderRadius: '50%', flexShrink: 0, bgcolor: bad ? 'error.main' : s ? 'success.main' : 'text.disabled' }} />
         <Box sx={{ flex: 1, minWidth: 0, fontSize: '1.25em', fontWeight: 600, lineHeight: 1.3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</Box>

@@ -15,7 +15,7 @@ import { atPrompt } from '../../ide/term-idle'
 import { Hush } from './term-hush'
 import { useWorkspaceZoom } from '../../ide/workspace-zoom'
 import { notify } from '../../components/notice'
-import { softMsg, type PaneResult } from './shared'
+import { LOCAL, softMsg, winPath, type PaneResult } from './shared'
 
 // ----------------------------------------------------------------------------------- 内嵌命令行（一台主机可以开多个会话）
 // 终端配色：跟着界面主题走（亮色主题用白底，深色主题用深底）
@@ -107,11 +107,12 @@ function TermSession({ alias, shown, visible, onResult, initCd, initRun, runners
       setStatus('closed'); setMsg(r.error || '连接失败'); return
     }
     stopRetry(); s.id = r.id; setStatus('on')
-    const cd = !!initCd && !/^\/[A-Za-z]:/.test(initCd)
+    const win = !!initCd && /^\/[A-Za-z]:/.test(initCd), mine = alias === LOCAL
+    const cd = !!initCd && (!win || mine)
     const quietly = !!s.had && !R.current.queue; s.had = true
     if (quietly) s.hush = new Hush(term, (r.clears || 0) + (cd ? 1 : 0), (d) => typeTo(r.id, d), () => { s.hush = undefined })
     const early = s.buf.filter((x) => x.id === r.id); early.forEach((x) => (s.hush || term).write(x.data)); s.buf = []
-    if (cd) { const dir = initCd!; typeTo(r.id, "cd '" + dir.replace(/'/g, "'\\''") + "' && clear\n") }      // 从文件树“在此打开终端”来的：进到那个目录（Windows 主机暂不处理）
+    if (cd) { const dir = initCd!; typeTo(r.id, win ? `cd /d "${winPath(dir)}" & cls\r` : "cd '" + dir.replace(/'/g, "'\\''") + "' && clear\n") }      // 从文件树“在此打开终端”来的：进到那个目录（别的 Windows 主机不知道用的是 cmd 还是 PowerShell，暂不处理）
     if (R.current.queue) {      // 等欢迎语和提示符出完（安静 0.35 秒）再送，不然命令会在前面多回显一遍；最多等 5 秒
       const id = r.id, t0 = Date.now(); quiet.current = early.length ? t0 : 0
       const t = window.setInterval(() => {

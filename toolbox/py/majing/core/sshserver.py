@@ -353,7 +353,26 @@ class _SFTP(paramiko.SFTPServerInterface):
         if path in ("", "."):
             home = os.path.expanduser("~")
             return ("/" + home.replace("\\", "/")) if self.WIN else home
-        return posixpath.normpath(path if path.startswith("/") else "/" + path)
+        p = posixpath.normpath(path if path.startswith("/") else "/" + path)
+        try:                                         # 保存文件前会来问真实路径：不说出链接指向哪，保存就会把链接本身换成普通文件
+            r = self._real(p)
+            if r and os.path.islink(r):
+                t = os.path.realpath(r)
+                if not self.WIN:
+                    return t
+                if re.match(r"^[A-Za-z]:[\\/]", t):
+                    return "/" + t.replace("\\", "/")
+        except OSError:
+            pass
+        return p
+
+    def _lattr(self, r):
+        """不跟随链接的信息。Windows 的目录联接（junction）也算链接：当成普通文件夹的话，删它会把指向的那边删空。"""
+        st = os.lstat(r)
+        a = paramiko.SFTPAttributes.from_stat(st)
+        if getattr(st, "st_reparse_tag", 0) == 0xA0000003:                # IO_REPARSE_TAG_MOUNT_POINT
+            a.st_mode = statmod.S_IFLNK | 0o777
+        return a
 
     def list_folder(self, path):
         try:
@@ -370,7 +389,7 @@ class _SFTP(paramiko.SFTPServerInterface):
                 return out
             for fn in os.listdir(r):
                 try:
-                    a = paramiko.SFTPAttributes.from_stat(os.stat(os.path.join(r, fn)))
+                    a = self._lattr(os.path.join(r, fn))
                 except OSError:
                     continue
                 a.filename = fn
@@ -390,7 +409,12 @@ class _SFTP(paramiko.SFTPServerInterface):
         except OSError as e:
             return paramiko.SFTPServer.convert_errno(e.errno)
 
-    lstat = stat
+    def lstat(self, path):
+        try:
+            r = self._real(path)
+            return self.stat(path) if r is None else self._lattr(r)
+        except OSError as e:
+            return paramiko.SFTPServer.convert_errno(e.errno)
 
     def open(self, path, flags, attr):
         try:
@@ -417,7 +441,21 @@ class _SFTP(paramiko.SFTPServerInterface):
         return self._do(lambda r: os.rmdir(r))(path)
 
     def remove(self, path):
-        return self._do(lambda r: os.remove(r))(path)
+        return self._do(self._unlink)(path)
+
+    def _unlink(self, r):
+        try:
+            os.remove(r)
+        except PermissionError:
+            st = os.lstat(r)
+            if not self.WIN or st.st_mode & statmod.S_IWRITE:
+                raise
+            os.chmod(r, statmod.S_IWRITE)            # 只读文件在 Windows 上删不掉（.git 里的对象都是只读的）
+            try:
+                os.remove(r)
+            except OSError:
+                os.chmod(r, statmod.S_IREAD)
+                raise
 
     def rename(self, old, new):
         try:
@@ -430,7 +468,17 @@ class _SFTP(paramiko.SFTPServerInterface):
         return self.rename(old, new)                 # os.replace 本来就会覆盖，和 posix-rename 扩展的语义一样
 
     def chattr(self, path, attr):
-        return paramiko.SFTP_OK
+        f = getattr(attr, "_flags", 0)
+
+        def go(r):
+            if not self.WIN:                         # 以前一律回“好了”却什么都没做，Mac 上保存脚本会丢掉可执行权限
+                if f & attr.FLAG_UIDGID:
+                    os.chown(r, attr.st_uid, attr.st_gid)
+                if f & attr.FLAG_PERMISSIONS:
+                    os.chmod(r, statmod.S_IMODE(attr.st_mode))
+            if f & attr.FLAG_AMTIME:
+                os.utime(r, (attr.st_atime, attr.st_mtime))
+        return self._do(go)(path)
 
     def _do(self, fn):
         def run(path):
@@ -509,11 +557,48 @@ class _Limiter:
                     self.per_ip.pop(ip, None)
 
 
-class _Iface(paramiko.ServerInterface):
-    def __init__(self, srv, ip, sid, t=None, pickup_only=False):
-        self.pickup_only = pickup_only
-        self.srv, self.ip, self.sid, self.t = srv, ip, sid, t
+class SessionIface(paramiko.ServerInterface):
+    """登录以后的部分：终端、命令、文件。怎么算登录成功由子类定（paramiko 默认全部拒绝）。srv 是 Runner。"""
+
+    def __init__(self, srv, sid=None):
+        self.srv, self.sid = srv, sid
         self.size = {}
+
+    def check_channel_request(self, kind, chanid):
+        return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+
+    def check_channel_pty_request(self, channel, term, width, height, pw, ph, modes):
+        self.size[channel.chanid] = (width, height)
+        return True
+
+    def check_channel_window_change_request(self, channel, width, height, pw, ph):
+        self.size[channel.chanid] = (width, height)
+        self.srv._resize(channel, width, height)
+        return True
+
+    def check_channel_shell_request(self, channel):
+        self.srv._tag(self.sid, "终端")
+        threading.Thread(target=self.srv._shell, args=(channel, self.size.get(channel.chanid, (80, 24))), daemon=True).start()
+        return True
+
+    def check_channel_exec_request(self, channel, command):
+        self.srv._tag(self.sid, "命令")
+        channel.get_transport().after_reply(lambda: self.srv._exec(channel, command.decode("utf-8", "replace"), self.sid))
+        return True
+
+    def check_channel_env_request(self, channel, name, value):
+        return False
+
+    def check_channel_subsystem_request(self, channel, name):
+        self.srv._tag(self.sid, "SFTP" if name == "sftp" else name)
+        return super().check_channel_subsystem_request(channel, name)
+
+
+class _Iface(SessionIface):
+    def __init__(self, srv, ip, sid, t=None, pickup_only=False):
+        super().__init__(srv, sid)
+        self.pickup_only = pickup_only
+        self.ip, self.t = ip, t
         self.join = None
         self.pickup = False
         self._payload = b""
@@ -557,33 +642,7 @@ class _Iface(paramiko.ServerInterface):
     def check_channel_request(self, kind, chanid):
         if self.pickup:
             return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
-        return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
-
-    def check_channel_pty_request(self, channel, term, width, height, pw, ph, modes):
-        self.size[channel.chanid] = (width, height)
-        return True
-
-    def check_channel_window_change_request(self, channel, width, height, pw, ph):
-        self.size[channel.chanid] = (width, height)
-        self.srv._resize(channel, width, height)
-        return True
-
-    def check_channel_shell_request(self, channel):
-        self.srv._tag(self.sid, "终端")
-        threading.Thread(target=self.srv._shell, args=(channel, self.size.get(channel.chanid, (80, 24))), daemon=True).start()
-        return True
-
-    def check_channel_exec_request(self, channel, command):
-        self.srv._tag(self.sid, "命令")
-        channel.get_transport().after_reply(lambda: self.srv._exec(channel, command.decode("utf-8", "replace"), self.sid))
-        return True
-
-    def check_channel_env_request(self, channel, name, value):
-        return False
-
-    def check_channel_subsystem_request(self, channel, name):
-        self.srv._tag(self.sid, "SFTP" if name == "sftp" else name)
-        return super().check_channel_subsystem_request(channel, name)
+        return super().check_channel_request(kind, chanid)
 
 
 class _Transport(paramiko.Transport):
@@ -612,7 +671,225 @@ class _Transport(paramiko.Transport):
                 go()
 
 
-class ShareServer:
+class Runner:
+    """真正干活的：开终端、跑命令。共享给别人的（ShareServer）和本机自己用的（localhost.py）共用。"""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._procs = {}            # uid -> 正在跑的命令，授权结束时一起结束
+        self._ptys = {}             # id(通道) -> 终端
+
+    def _tag(self, sid, kind):
+        pass
+
+    def _win_env(self):
+        return None                 # None = 原样继承
+
+    def _resize(self, ch, w, h):
+        p = self._ptys.get(id(ch))
+        if not p:
+            return
+        try:
+            if sys.platform == "win32":
+                p["proc"].setwinsize(h, w)
+            else:
+                import fcntl
+                import struct
+                import termios
+                fcntl.ioctl(p["fd"], termios.TIOCSWINSZ, struct.pack("HHHH", h, w, 0, 0))
+        except Exception:
+            pass
+
+    def _shell(self, ch, size):
+        w, h = size
+        try:
+            if sys.platform == "win32":
+                self._shell_win(ch, w, h)
+            else:
+                self._shell_posix(ch, w, h)
+        except Exception:
+            pass
+        finally:
+            self._ptys.pop(id(ch), None)
+            try:
+                ch.send_exit_status(0)
+                ch.close()
+            except Exception:
+                pass
+
+    def _shell_win(self, ch, w, h):
+        from winpty import PtyProcess          # ConPTY：和本机终端一样的完整终端（方向键、vim 等都正常）
+        import codecs
+        dec = codecs.getincrementaldecoder("utf-8")("replace")          # 一个汉字可能分在两个包里到
+        proc = PtyProcess.spawn("cmd.exe", dimensions=(h, w), cwd=os.path.expanduser("~"), env=self._win_env())
+        self._ptys[id(ch)] = {"proc": proc}
+
+        def pump():
+            try:
+                while proc.isalive():
+                    d = proc.read(4096)
+                    if d:
+                        ch.send(d.encode("utf-8", "replace"))
+            except Exception:
+                pass
+            try:
+                ch.close()
+            except Exception:
+                pass
+        threading.Thread(target=pump, daemon=True).start()
+        ch.settimeout(0.5)
+        try:
+            while not ch.closed and proc.isalive():
+                try:
+                    d = ch.recv(4096)
+                except socket.timeout:
+                    continue
+                if not d:
+                    break
+                txt = dec.decode(d)
+                if txt:
+                    proc.write(txt)
+        finally:
+            try:
+                proc.terminate(force=True)
+            except Exception:
+                pass
+
+    def _posix_env(self):
+        env = dict(os.environ)
+        env.setdefault("TERM", "xterm-256color")
+        env.setdefault("LANG", "en_US.UTF-8")
+        env.setdefault("LC_ALL", "en_US.UTF-8")
+        if sys.platform == "darwin":
+            extra = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+            cur = [x for x in env.get("PATH", "").split(":") if x]
+            for p in extra:
+                if p not in cur:
+                    cur.append(p)
+            env["PATH"] = ":".join(cur)
+        return env
+
+    def _shell_posix(self, ch, w, h):
+        import fcntl
+        import pty
+        import struct
+        import termios
+        m, s = pty.openpty()
+        fcntl.ioctl(m, termios.TIOCSWINSZ, struct.pack("HHHH", h, w, 0, 0))
+        shell = os.environ.get("SHELL") or ("/bin/zsh" if sys.platform == "darwin" else "/bin/sh")
+
+        def _preexec():
+            os.setsid()
+            try:
+                fcntl.ioctl(s, termios.TIOCSCTTY, 0)
+            except OSError:
+                pass
+
+        p = subprocess.Popen(
+            [shell, "-l"],
+            stdin=s, stdout=s, stderr=s, close_fds=True,
+            preexec_fn=_preexec, cwd=os.path.expanduser("~"), env=self._posix_env(),
+        )
+        os.close(s)
+        self._ptys[id(ch)] = {"fd": m}
+        try:
+            while p.poll() is None and not ch.closed:
+                r, _, _ = select.select([m, ch], [], [], 0.1)
+                if m in r:
+                    d = os.read(m, 4096)
+                    if not d:
+                        break
+                    ch.send(d)
+                if ch.recv_ready():
+                    os.write(m, ch.recv(4096))
+        except OSError:
+            pass
+        finally:
+            try:
+                os.close(m)
+            except OSError:
+                pass
+            try:
+                if p.poll() is None:
+                    p.terminate()
+                    p.wait(timeout=1.5)
+            except Exception:
+                try:
+                    p.kill()
+                    p.wait(timeout=1.0)
+                except Exception:
+                    pass
+
+    def _exec(self, ch, cmd, sid=None):
+        self._run_cmd(ch, cmd, "")
+
+    def _run_cmd(self, ch, cmd, uid):
+        recode = sys.platform == "win32" and not cmd.strip().lower().startswith(("scp ", "scp.exe", "rsync", "sftp-server"))   # scp/rsync 走二进制协议，不能转码
+        pop_env = self._win_env()
+        if sys.platform == "win32":
+            argv = "cmd.exe /C " + cmd          # 和 Windows 自带 OpenSSH 服务端一样：原样交给 cmd
+        else:
+            shell = os.environ.get("SHELL") or ("/bin/zsh" if sys.platform == "darwin" else "/bin/sh")
+            argv = [shell, "-c", cmd]
+            pop_env = self._posix_env()
+        try:
+            p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN, cwd=os.path.expanduser("~"), env=pop_env,
+                                 start_new_session=sys.platform != "win32")
+        except OSError as e:
+            ch.send_stderr(("无法运行：%s\n" % e).encode())
+            ch.send_exit_status(127)
+            ch.close()
+            return
+        with self._lock:
+            self._procs.setdefault(uid, set()).add(p)
+
+        def feed():                              # scp / 管道需要把通道里的数据写进进程的 stdin
+            try:
+                while True:
+                    d = ch.recv(32768)
+                    if not d:
+                        break
+                    p.stdin.write(d)
+                    p.stdin.flush()
+            except Exception:
+                pass
+            try:
+                p.stdin.close()
+            except Exception:
+                pass
+
+        rc_out, rc_err = _Recode(recode), _Recode(recode)
+
+        def errs():
+            try:
+                for chunk in iter(lambda: p.stderr.read1(32768), b""):
+                    ch.send_stderr(rc_err.conv(chunk))
+            except Exception:
+                pass
+        threading.Thread(target=feed, daemon=True).start()
+        te = threading.Thread(target=errs, daemon=True)
+        te.start()
+        try:
+            for chunk in iter(lambda: p.stdout.read1(32768), b""):
+                ch.sendall(rc_out.conv(chunk))
+        except Exception:                         # 对方不等了：不接着读的话，管道一满命令就永远停在那里
+            try:
+                p.stdout.close()
+            except Exception:
+                pass
+        p.wait()
+        with self._lock:
+            self._procs.get(uid, set()).discard(p)
+        te.join(2)
+        try:                                      # 顺序和 OpenSSH 的 sshd 一致：数据 → EOF → 退出码 → 关闭
+            ch.shutdown_write()
+            ch.send_exit_status(p.returncode or 0)
+            ch.close()
+        except Exception:
+            pass
+
+
+class ShareServer(Runner):
     MAX_CONNECTIONS = 64                         # 同时服务的连接总数
     MAX_PER_IP = 8                               # 同一个来源最多同时几个（VS Code Remote-SSH、Termius 这类客户端一个人会开好几条）；回环地址（中转）只算总数
     MAX_ASKS = 3                                 # 最多同时有几个人的弹窗在等
@@ -622,15 +899,13 @@ class ShareServer:
     GUEST_SECS = 3600                            # 每个人连上后能用多久，到点只断他自己。由这边断，不靠对方自觉
 
     def __init__(self, on_change=None, on_ask=None):
+        super().__init__()
         self.on_change = on_change or (lambda info: None)
         self.on_ask = on_ask or (lambda req: None)
-        self._lock = threading.RLock()
         self.on = False
         self.started = 0
         self.sessions = {}          # sid -> {since, transport, kinds, uid, name, auth_mode}
         self.log = []               # 最近的连接记录
-        self._procs = {}            # uid -> 别人正在跑的命令，授权结束时一起结束
-        self._ptys = {}
         self._stop = threading.Event()
         self._hostkey = None
         self._sid = 0
@@ -1276,133 +1551,6 @@ class ShareServer:
         return ok
 
     # ------------------------------------------------------------ 会话内容
-    def _resize(self, ch, w, h):
-        p = self._ptys.get(ch.chanid)
-        if not p:
-            return
-        try:
-            if sys.platform == "win32":
-                p["proc"].setwinsize(h, w)
-            else:
-                import fcntl
-                import struct
-                import termios
-                fcntl.ioctl(p["fd"], termios.TIOCSWINSZ, struct.pack("HHHH", h, w, 0, 0))
-        except Exception:
-            pass
-
-    def _shell(self, ch, size):
-        w, h = size
-        try:
-            if sys.platform == "win32":
-                self._shell_win(ch, w, h)
-            else:
-                self._shell_posix(ch, w, h)
-        except Exception:
-            pass
-        finally:
-            self._ptys.pop(ch.chanid, None)
-            try:
-                ch.send_exit_status(0)
-                ch.close()
-            except Exception:
-                pass
-
-    def _shell_win(self, ch, w, h):
-        from winpty import PtyProcess          # ConPTY：和本机终端一样的完整终端（方向键、vim 等都正常）
-        proc = PtyProcess.spawn("cmd.exe", dimensions=(h, w), cwd=os.path.expanduser("~"))
-        self._ptys[ch.chanid] = {"proc": proc}
-
-        def pump():
-            try:
-                while proc.isalive():
-                    d = proc.read(4096)
-                    if d:
-                        ch.send(d.encode("utf-8", "replace"))
-            except Exception:
-                pass
-            try:
-                ch.close()
-            except Exception:
-                pass
-        threading.Thread(target=pump, daemon=True).start()
-        try:
-            while not ch.closed and proc.isalive():
-                if ch.recv_ready():
-                    proc.write(ch.recv(4096).decode("utf-8", "replace"))
-                else:
-                    time.sleep(0.02)
-        finally:
-            try:
-                proc.terminate(force=True)
-            except Exception:
-                pass
-
-    def _posix_env(self):
-        env = dict(os.environ)
-        env.setdefault("TERM", "xterm-256color")
-        env.setdefault("LANG", "en_US.UTF-8")
-        env.setdefault("LC_ALL", "en_US.UTF-8")
-        if sys.platform == "darwin":
-            extra = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-            cur = [x for x in env.get("PATH", "").split(":") if x]
-            for p in extra:
-                if p not in cur:
-                    cur.append(p)
-            env["PATH"] = ":".join(cur)
-        return env
-
-    def _shell_posix(self, ch, w, h):
-        import fcntl
-        import pty
-        import struct
-        import termios
-        m, s = pty.openpty()
-        fcntl.ioctl(m, termios.TIOCSWINSZ, struct.pack("HHHH", h, w, 0, 0))
-        shell = os.environ.get("SHELL") or ("/bin/zsh" if sys.platform == "darwin" else "/bin/sh")
-
-        def _preexec():
-            os.setsid()
-            try:
-                fcntl.ioctl(s, termios.TIOCSCTTY, 0)
-            except OSError:
-                pass
-
-        p = subprocess.Popen(
-            [shell, "-l"],
-            stdin=s, stdout=s, stderr=s, close_fds=True,
-            preexec_fn=_preexec, cwd=os.path.expanduser("~"), env=self._posix_env(),
-        )
-        os.close(s)
-        self._ptys[ch.chanid] = {"fd": m}
-        try:
-            while p.poll() is None and not ch.closed:
-                r, _, _ = select.select([m, ch], [], [], 0.1)
-                if m in r:
-                    d = os.read(m, 4096)
-                    if not d:
-                        break
-                    ch.send(d)
-                if ch.recv_ready():
-                    os.write(m, ch.recv(4096))
-        except OSError:
-            pass
-        finally:
-            try:
-                os.close(m)
-            except OSError:
-                pass
-            try:
-                if p.poll() is None:
-                    p.terminate()
-                    p.wait(timeout=1.5)
-            except Exception:
-                try:
-                    p.kill()
-                    p.wait(timeout=1.0)
-                except Exception:
-                    pass
-
     def _session_auth_info(self, sid):
         with self._lock:
             meta = self.sessions.get(sid) or self._pend_meta.get(sid) or {}
@@ -1525,64 +1673,4 @@ class ShareServer:
             if res.get("ok"):
                 self._changed()
             return
-        recode = sys.platform == "win32" and not cmd.strip().lower().startswith(("scp ", "scp.exe", "rsync", "sftp-server"))   # scp/rsync 走二进制协议，不能转码
-        pop_env = None
-        uid, _mode = self._session_auth_info(sid)
-        if sys.platform == "win32":
-            argv = "cmd.exe /C " + cmd          # 和 Windows 自带 OpenSSH 服务端一样：原样交给 cmd
-        else:
-            shell = os.environ.get("SHELL") or ("/bin/zsh" if sys.platform == "darwin" else "/bin/sh")
-            argv = [shell, "-c", cmd]
-            pop_env = self._posix_env()
-        try:
-            p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN, cwd=os.path.expanduser("~"), env=pop_env,
-                                 start_new_session=sys.platform != "win32")
-        except OSError as e:
-            ch.send_stderr(("无法运行：%s\n" % e).encode())
-            ch.send_exit_status(127)
-            ch.close()
-            return
-        with self._lock:
-            self._procs.setdefault(uid, set()).add(p)
-
-        def feed():                              # scp / 管道需要把通道里的数据写进进程的 stdin
-            try:
-                while True:
-                    d = ch.recv(32768)
-                    if not d:
-                        break
-                    p.stdin.write(d)
-                    p.stdin.flush()
-            except Exception:
-                pass
-            try:
-                p.stdin.close()
-            except Exception:
-                pass
-
-        rc_out, rc_err = _Recode(recode), _Recode(recode)
-
-        def errs():
-            try:
-                for chunk in iter(lambda: p.stderr.read1(32768), b""):
-                    ch.send_stderr(rc_err.conv(chunk))
-            except Exception:
-                pass
-        threading.Thread(target=feed, daemon=True).start()
-        te = threading.Thread(target=errs, daemon=True)
-        te.start()
-        try:
-            for chunk in iter(lambda: p.stdout.read1(32768), b""):
-                ch.sendall(rc_out.conv(chunk))
-        except Exception:
-            pass
-        p.wait()
-        with self._lock:
-            self._procs.get(uid, set()).discard(p)
-        te.join(2)
-        try:                                      # 顺序和 OpenSSH 的 sshd 一致：数据 → EOF → 退出码 → 关闭
-            ch.shutdown_write()
-            ch.send_exit_status(p.returncode or 0)
-            ch.close()
-        except Exception:
-            pass
+        self._run_cmd(ch, cmd, self._session_auth_info(sid)[0])

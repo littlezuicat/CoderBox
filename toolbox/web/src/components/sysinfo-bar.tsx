@@ -47,7 +47,7 @@ const CopyLines = ({ lines }: { lines: string[] }) => <Box sx={{ fontSize: 12, l
 
 // 感叹号：悬停看 SSH 连接信息和系统信息（系统、架构、CPU 型号、更新时间），可选附带远控实时串流数据
 export function SysInfoBadge({ info, addr, extra, placement = 'bottom-start' }: { info: SysInfo | null; addr: string; extra?: React.ReactNode; placement?: 'bottom-start' | 'bottom' | 'bottom-end' }) {
-  const lines = [`SSH  ${addr}`]
+  const lines = addr ? [`SSH  ${addr}`] : []
   if (info?.ok && info.name) {
     lines.push(`系统  ${info.name}${info.arch ? ` · ${info.arch}` : ''}`)
     if (info.cpu?.model) lines.push(`CPU  ${info.cpu.model}`)

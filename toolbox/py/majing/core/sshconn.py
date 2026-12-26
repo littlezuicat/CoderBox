@@ -11,7 +11,7 @@ import threading
 import time
 
 import paramiko
-from majing.core import lanpath, linkwatch, sharelan, sharelink
+from majing.core import lanpath, linkwatch, localhost, sharelan, sharelink
 from majing.core.sshconf import (
     _LOCK, _at, _key_candidates, _known_hosts, _load_pw, _norm_addrs, _put_status, is_internal, key_path, list_hosts,
     ssh_dir)
@@ -142,6 +142,8 @@ def connect(p, timeout=10, use_password=True, use_key=True, on_better=None):
     2) 内网都不行，才去连其余地址（多个时同时连，谁先连上用谁；后面优先级更高的连上了就调 on_better(client, via)，没给回调就关掉）。
     认证失败（密码/密钥不对）换地址也没用，直接报错（内网 IP 的认证失败除外：可能是别的局域网里同 IP 的另一台机器，还会再试公网）。
     返回 (client, via)；via 是 'key' 或 'password'。client.tb_addr / tb_ip / tb_internal / tb_prio 记录实际用的是哪个地址、对端 IP、是不是内网、优先级序号（按 ordered_addrs 的顺序）。"""
+    if p.get("local"):                                           # 本机：进程里自己连自己，见 localhost.py
+        return localhost.connect(), "key"
     addrs = ordered_addrs(p)
     if not addrs:
         raise ConnectionError("没有可用的地址。")
@@ -705,6 +707,8 @@ def _connect_try(p, timeout=10, use_password=True, use_key=True, retry_slow=True
 
 
 def _params(alias):
+    if localhost.is_local(alias):
+        return localhost.params()
     h = next((x for x in list_hosts() if x["alias"] == alias), None)
     if not h:
         raise ConnectionError("没有这个主机。")
@@ -773,6 +777,8 @@ _OS_CACHE = {}  # id(transport) -> os_name
 
 
 def detect_os(c):
+    if getattr(c, "tb_local", False) is True:                # 装了 Git 的 Windows 上 uname 会回 MINGW64，不能去问
+        return localhost.OS_NAME
     tr = None
     try:
         tr = c.get_transport()
@@ -914,6 +920,8 @@ def check(alias):
         p = _params(alias)
     except ConnectionError as e:
         return {"ok": False, "error": str(e)}
+    if p.get("local"):
+        return {**localhost.status(), "rows": []}
     res, rows = probe_all(p, timeout=6)
     c = res.pop("_client", None)
     if c is not None:

@@ -8,7 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from majing.core import logprog, sshhosts, trainprog, wandbprogress
+from majing.core import localhost, logprog, sshhosts, trainprog, wandbprogress
 
 log = logging.getLogger("majing.gpu")
 
@@ -71,7 +71,7 @@ class Monitor:
             self._busy = True
         try:
             st = sshhosts.load_status()
-            hosts = [h["alias"] for h in sshhosts.list_hosts() if (st.get(h["alias"]) or {}).get("ok")]
+            hosts = [localhost.ALIAS] + [h["alias"] for h in sshhosts.list_hosts() if (st.get(h["alias"]) or {}).get("ok")]
             with ThreadPoolExecutor(max_workers=6) as ex:
                 list(ex.map(self.poll_one, hosts))
         finally:

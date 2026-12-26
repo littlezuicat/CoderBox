@@ -4,7 +4,8 @@ import { Box } from '@mui/material'
 
 type Addr = { host: string; port: number; user?: string; via?: string; internal?: boolean | null }
 export type HostOs = { family: 'linux' | 'windows' | 'macos'; name: string }
-export type Host = { os?: HostOs | null; jump?: string; common_key?: boolean; temp_share?: boolean; self_host?: boolean; remark?: string; pinned?: boolean; pinned_at?: number; alias: string; host: string; user: string; port: number; identity: string; cert?: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
+/** 主机列表里固定排第一的“本机”（py/majing/core/localhost.py）。它不在 ssh config 里，不能编辑、分享、删除，也没有远控。 */
+export type Host = { local?: boolean; os?: HostOs | null; jump?: string; common_key?: boolean; temp_share?: boolean; self_host?: boolean; remark?: string; pinned?: boolean; pinned_at?: number; alias: string; host: string; user: string; port: number; identity: string; cert?: string; has_password: boolean; managed: boolean; addrs?: Addr[] }
 
 // 顶部栏“共享设备/远控”图标：圆角显示器 + 居中指针箭头 + 底座
 export function RemoteControlIcon({ color = 'inherit', size = 19 }: { color?: 'inherit' | 'success'; size?: number }) {
@@ -34,6 +35,9 @@ export function OsIcon({ os, size = 18 }: { os: HostOs; size?: number }) {
     </svg>
   )
 }
+export const LOCAL = '本机'                     // 和 localhost.py 的 ALIAS 一致
+/** /C:/Users/x → C:\\Users\\x；别的系统的路径原样返回。 */
+export const winPath = (p: string) => (/^\/[A-Za-z]:/.test(p) ? p.slice(1).replace(/\//g, '\\').replace(/^([A-Za-z]:)$/, '$1\\') : p)
 export const RELAY = 'code.zuicat.cn'          // 码境公网中转
 /** 别人共享给我的电脑。 */
 export const isShared = (h: Host) => h.host === RELAY

@@ -37,7 +37,7 @@ export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active
   const list = useFlip(hosts.map((h) => h.alias).join('\n'))      // 置顶、删除后其余的平滑移过去
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   useLayoutEffect(() => setSlot(document.getElementById('mj-bar-list')), [])
-  const allSelectableAliases = hosts.map((h) => h.alias)
+  const allSelectableAliases = hosts.filter((h) => !h.local).map((h) => h.alias)
   const allChecked = allSelectableAliases.length > 0 && allSelectableAliases.every((a) => multiSel.includes(a))
   const body = (
           <>
@@ -117,8 +117,8 @@ const HostCard = memo(function HostCard({ macGlass, h, c, sample, on, multi, act
       className={macGlass ? 'lg-host-card' : undefined}
       data-selected={on ? '1' : '0'}
       data-flip={h.alias}
-      onClick={() => (multi ? act.current.m.toggleMulti(h.alias) : act.current.onChoose(h.alias))}
-      onDoubleClick={() => { if (!multi) act.current.onOpen(h.alias) }}
+      onClick={() => { if (!multi) act.current.onChoose(h.alias); else if (!h.local) act.current.m.toggleMulti(h.alias) }}
+      onDoubleClick={() => { if (!multi && !h.local) act.current.onOpen(h.alias) }}
       onContextMenu={(e) => {
         e.preventDefault()
         e.stopPropagation()
@@ -132,7 +132,7 @@ const HostCard = memo(function HostCard({ macGlass, h, c, sample, on, multi, act
           }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5,
         ...(preview && { '& .MuiIconButton-root': { p: 0.375 } }) }}>
-      {multi && (
+      {multi && !h.local && (
         <Checkbox
           size="small"
           checked={on}
@@ -147,7 +147,7 @@ const HostCard = memo(function HostCard({ macGlass, h, c, sample, on, multi, act
           </Box>
         </Tooltip>
       ) : (
-        <Tooltip title={`${h.os ? h.os.name + ' · ' : ''}${!c ? '还没测试' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? '公网中转' : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}`}>
+        <Tooltip title={h.local ? h.os?.name || '' : `${h.os ? h.os.name + ' · ' : ''}${!c ? '还没测试' : c.st === 'checking' ? '正在测试连通性…' : `${c.st === 'ok' ? `已连接 · ${c.addr?.host === RELAY ? '公网中转' : h.jump ? '经 ' + h.jump + ' 中转' : c.internal ? '内网' : '公网'} ${c.addr?.host || ''} · ${c.via === 'key' ? '密钥登录' : c.via === 'share' ? '授权登录' : '密码登录'}` : `当前未连接（可能不在线或不在同一网络，不影响使用）。${soft(c.error)}`}${c.t ? `（上次测试 ${new Date(c.t * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}）` : ''}`}`}>
           <Box aria-label={h.os?.name} sx={{ position: 'relative', flexShrink: 0, mr: macGlass ? 1.05 : 0.7, color: 'text.secondary', opacity: c?.st === 'bad' ? 0.55 : 1 }}>
             {h.os ? <OsIcon os={h.os} size={macGlass ? 24 : 18} /> : null}
             <Box sx={{ width: 9, height: 9, borderRadius: '50%', bgcolor: c?.st === 'ok' ? 'success.main' : 'text.disabled', animation: c?.st === 'checking' ? 'pulse 1s ease-in-out infinite' : 'none', '@keyframes pulse': { '0%,100%': { opacity: 0.35 }, '50%': { opacity: 1 } },
@@ -162,7 +162,7 @@ const HostCard = memo(function HostCard({ macGlass, h, c, sample, on, multi, act
           <Typography noWrap sx={{ fontWeight: 700, fontSize: 15 }}>{titleText}</Typography>
         </Tooltip>
       </Box>
-      <Tooltip title="编辑"><IconButton size="small" onClick={(e) => { e.stopPropagation(); act.current.onEdit(h) }}><EditOutlined fontSize="small" /></IconButton></Tooltip>
+      {!h.local && <Tooltip title="编辑"><IconButton size="small" onClick={(e) => { e.stopPropagation(); act.current.onEdit(h) }}><EditOutlined fontSize="small" /></IconButton></Tooltip>}
       </Box>
       <Reveal show={c?.st === 'ok' || (c?.st === 'checking' && !!sample)}><Box sx={{ pl: 0.2, pt: 0.6 }}><GpuLine sample={sample} watchAlias={active ? h.alias : undefined} plain={h.os?.name || ''} />{c?.until && <ShareLeft until={c.until} onEnd={() => act.current.onCheck(h.alias)} />}</Box></Reveal>
     </Box>

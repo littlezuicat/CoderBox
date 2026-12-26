@@ -21,7 +21,7 @@ export function useHostManage(load: () => Promise<any>, onGone: (gone: Set<strin
   const [multiSel, setMultiSel] = useState<string[]>([])
   const [remarkDlg, setRemarkDlg] = useState<{ host: Host; value: string; busy: boolean; err: string } | null>(null)
   const [delBatchDlg, setDelBatchDlg] = useState<{ aliases: string[]; busy: boolean } | null>(null)
-  const openMenu = (host: Host, left: number, top: number) => setCtxMenu({ host, left, top })
+  const openMenu = (host: Host, left: number, top: number) => { if (!host.local) setCtxMenu({ host, left, top }) }
   const toggleMulti = (alias: string) => setMultiSel((prev) => (prev.includes(alias) ? prev.filter((x) => x !== alias) : [...prev, alias]))
   const exitMulti = () => { setMultiMode(false); setMultiSel([]) }
   const askDelete = (aliases: string[]) => {

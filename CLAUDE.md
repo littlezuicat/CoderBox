@@ -28,7 +28,7 @@ exe 本身就是安装包；**开发自测一律加 `--portable`**，否则进�
 toolbox\
   py\main.py  py\api.py      入口；暴露给前端的接口（公开方法 = window.pywebview.api.*，_ 开头是内部，self._emit(type,data) 推事件）
   py\boot.py                 打包后的引导程序，不能 import majing/api/main
-  py\majing\core\            后端。SSH 部分按职责分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshenv / sshshare / sshdesk / sshagent（服务器端只读小助手，看文件夹和开文件用），pyls 是 Python 代码分析（pylsetup 负责自动装到主机上），
+  py\majing\core\            后端。SSH 部分按职责分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshenv / sshshare / sshdesk / sshagent（服务器端只读小助手，看文件夹和开文件用），localhost（列表第一个的“本机”，进程内 SSH，不开端口），pyls 是 Python 代码分析（pylsetup 负责自动装到主机上），
                              对外统一从 sshhosts 引用；hostcheck 管检测节奏，updatesig 管更新签名
   py\majing\cli\             只剩防火墙提权入口和旧版 coderland 命令的清理（命令行 2.1.64 已取消）
   rdesk_core\                远程桌面核心（Rust），编译结果放 py\majing\bin\
@@ -69,6 +69,7 @@ cd web; npm run dev                                               # 浏览器里
 
 ## 用户定过的事（别改回去）
 - **界面不放教人怎么用的小字**（“点这里…”“会自动…”“转换好的文件会出现在这里”这类）。只留状态、报错、结果，以及涉及密码、权限、删除的后果提醒，一句话说完。
+- **主机列表第一个固定是本机**（2026-12-26 用户要求），能像别的主机一样用文件、编辑器、终端；不能编辑、分享、删除，没有远控。
 - 主机列表：不显示地址；默认宽度是最窄；每次启动都展开；卡片不显示温度和显存用量文字。主机名旁边不放小字。
 - 顶栏只放图标；始终三列，小功能从图标冒弹窗，大功能（日志、曲线）占用编辑区；主机列表没有刷新按钮，添加和收起按钮在 LOGO 右边，分隔线上不放把手。小弹窗点外面就收，那一下照常生效（切主机不用点两次）。
 - **训练只显示（进度、日志、曲线），任何地方都不提供结束训练的按钮**；硬盘也只显示。

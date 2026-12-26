@@ -229,10 +229,27 @@ class CryptTest(unittest.TestCase):
 
 class NoPlainTest(unittest.TestCase):
     def test_old_peer_does_not_answer_new_token(self):
-        """旧版本只认 32 位口令：长度变了它就不来连，不会把口令明文发到内网里。"""
+        """旧版被控只认 32 位口令：长度变了它就不来连，不会把口令明文发到内网里。"""
         b = rdesk.RevBridge()
         self.addCleanup(b.close)
         self.assertEqual(len(b.token), revpeer.SEC)
+
+    def test_old_viewer_gets_no_plain_path(self):
+        """旧版主控只给 32 位口令：不连它，也不告诉它内网地址（它会明文直连 21118）。"""
+        ls = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(ls.close)
+        port, old = ls.getsockname()[1], "a" * 32
+        with mock.patch.object(rdesk, "lan_dialable", side_effect=lambda ips, p: ips):
+            self.assertFalse(rdesk.start_rev_connector(["127.0.0.1"], port, old))
+        self.assertEqual(rdesk.open_enc_port(old), 0)
+        exe = rdesk.embedded_core_exe()
+        if sys.platform == "win32" and exe:
+            p = subprocess.Popen([exe, "--rev-demo", "127.0.0.1", str(port), "5"], env={**os.environ, "MJ_SEC": old}, creationflags=0x08000000)
+            self.addCleanup(p.wait, 5)
+            self.addCleanup(p.kill)
+        ls.settimeout(1.5)
+        with self.assertRaises(socket.timeout):
+            ls.accept()
 
     def test_never_direct_by_ip(self):
         """没有加密的桥，就按设备 ID 连，不许按 IP 连对方的 21118。"""

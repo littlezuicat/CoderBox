@@ -106,7 +106,7 @@ export function HostDialog({ open, host, disconnected = false, startWay = 'devic
   const rawJump = known(host?.jump || '') ? '' : host!.jump!              // ssh config 里写的跳板不在列表里（那台删了，或手写的 user@host:port）：多给一个选项，不选别的就原样留着
   const [adv, setAdv] = useState(false)
   const [show, setShow] = useState(false)
-  const [savedPw, setSavedPw] = useState('')                 // 已保存的密码（明文保存，打开编辑框时读出来，点小眼睛能看到）
+  const [savedPw, setSavedPw] = useState('')                 // 已保存的密码（打开编辑框时读出来，点小眼睛能看到）
   const [res, setRes] = useState<null | { ok: boolean; text: string; via?: string }>(null)
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')

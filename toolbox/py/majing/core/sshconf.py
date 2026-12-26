@@ -57,6 +57,9 @@ except Exception:                        # noqa: BLE001  换了 paramiko 版本�
     logging.getLogger("majing.ssh").warning("没能打上非 UTF-8 文件名补丁", exc_info=True)
 
 
+log = logging.getLogger("majing.ssh")
+
+
 # ------------------------------------------------------------------ 路径
 def ssh_dir():
     d = os.environ.get("CLAUDE_SSH_DIR") or os.path.join(os.path.expanduser("~"), ".ssh")
@@ -653,9 +656,19 @@ def clear_password(alias):
             _store_pw(data)
 
 
-# ------------------------------------------------------------------ 密码（明文保存，2026-12-14 用户要求：编辑主机时要能反复看到）
+# ------------------------------------------------------------------ 密码（2026-12-26 用户要求加密存放；编辑主机时照样能看到）
+_PW_LOCK = threading.RLock()
+
+
 def _pw_path():
-    return os.path.join(_data_dir(), "hosts_pw.json")
+    return os.path.join(_data_dir(), "hosts_pw.bin")
+
+
+def _protect(data):
+    """Windows 上用当前用户的系统密钥加密，别的账户、拷走文件的人都解不开；macOS / Linux 靠文件权限只让自己读。"""
+    if sys.platform != "win32":
+        return b"P0" + data
+    return b"W1" + _dpapi("CryptProtectData", data)
 
 
 def _unprotect(blob):
@@ -664,6 +677,10 @@ def _unprotect(blob):
         return body
     if tag != b"W1" or sys.platform != "win32":
         raise ValueError("bad blob")
+    return _dpapi("CryptUnprotectData", body)
+
+
+def _dpapi(fn, body):
     import ctypes
     from ctypes import wintypes
 
@@ -672,8 +689,8 @@ def _unprotect(blob):
 
     src = Blob(len(body), ctypes.cast(ctypes.create_string_buffer(body, len(body)), ctypes.POINTER(ctypes.c_char)))
     out = Blob()
-    if not ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(out)):
-        raise OSError("CryptUnprotectData failed")
+    if not getattr(ctypes.windll.crypt32, fn)(ctypes.byref(src), None, None, None, None, 1, ctypes.byref(out)):
+        raise OSError(fn + " failed")
     try:
         return ctypes.string_at(out.pbData, out.cbData)
     finally:
@@ -681,37 +698,57 @@ def _unprotect(blob):
 
 
 def _old_pw_path():
-    return os.path.join(_data_dir(), "hosts.bin")          # 2.0.201 及以前：DPAPI 加密保存
+    return os.path.join(_data_dir(), "hosts_pw.json")      # 2.0.202 到 2.1.84：明文
+
+
+def _read_pw():
+    """(密码表, 文件坏了没有)"""
+    def rd():
+        with open(_pw_path(), "rb") as f:
+            return f.read()
+    try:
+        blob = _patient(rd)
+        d = json.loads(_unprotect(blob).decode("utf-8"))
+        return (d, False) if isinstance(d, dict) else ({}, True)
+    except FileNotFoundError:
+        return {}, False
+    except Exception as e:                                 # noqa: BLE001  换了系统账户、重置过系统密码就解不开
+        log.warning("已存的主机密码读不出来：%s", e)
+        return {}, True
 
 
 def _load_pw():
-    try:
-        with open(_pw_path(), encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except FileNotFoundError:
-        pass
-    except Exception:
-        return {}
-    try:                                                    # 第一次：把旧的加密文件迁过来
-        with open(_old_pw_path(), "rb") as f:
-            d = json.loads(_unprotect(f.read()).decode("utf-8"))
-    except Exception:
-        return {}
-    try:
-        _store_pw(d)
-        os.remove(_old_pw_path())
-    except OSError:
-        pass
-    return d
+    with _PW_LOCK:
+        d, _bad = _read_pw()
+        old = _old_pw_path()
+        if not os.path.isfile(old):
+            return d
+        try:                                               # 旧版留下的明文：并进来，确认加密的那份读得回来再删
+            with open(old, encoding="utf-8") as f:
+                plain = json.load(f)
+            d = {**d, **plain}
+            _store_pw(d)
+            if _read_pw()[0] == d:
+                os.remove(old)
+        except Exception as e:                             # noqa: BLE001
+            log.warning("旧的明文密码没迁过来：%s", e)
+        return d
 
 
 def _store_pw(d):
-    p = _pw_path()
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(d, f, ensure_ascii=False, indent=1)
-    _patient(lambda: os.replace(tmp, p))
+    from majing.core import sshkeys
+    with _PW_LOCK:
+        cur, bad = _read_pw()
+        p = _pw_path()
+        if cur == d and not bad and os.path.isfile(p):
+            return
+        if bad:
+            os.replace(p, p + ".bad")                      # 解不开的留着，别直接盖掉
+        tmp = p + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(_protect(json.dumps(d, ensure_ascii=False).encode("utf-8")))
+        sshkeys._lock_down(tmp)
+        _patient(lambda: os.replace(tmp, p))
 
 
 def get_password(alias):

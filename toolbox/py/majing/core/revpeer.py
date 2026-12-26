@@ -122,14 +122,11 @@ def prove(sock, secs):
 
 
 def dial(ip, port, sec, timeout):
-    """拨给主控，不成返回 None。旧版主控只给了口令、没给指纹，那条还是明文。"""
+    """拨给主控，不成返回 None。"""
     s = None
     try:
         s = socket.create_connection((ip, port), timeout)
         tune(s)
-        if len(sec) == TOKEN:
-            s.sendall(sec.encode("ascii"))
-            return s
         return prove(s, [sec])
     except (OSError, ValueError):
         if s is not None:

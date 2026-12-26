@@ -54,7 +54,7 @@ def _server_key():
 SERVER_KEY = os.environ.get("MAJING_RDESK_KEY") or _server_key()
 RUSTDESK_VER = "1.5.5"
 RUSTDESK_BIN_NAME = "rustdesk-1.5.5-x86_64.exe"
-AGENT_VERSION = "1.1.3"
+AGENT_VERSION = "1.1.4"
 DIRECT_PORT = 21118
 RELAY_PORT = 21117
 REND_PORT = 21116
@@ -2035,15 +2035,15 @@ def near(a, b):
 
 
 def start_rev_connector(caller_lan_ips, rev_port, rev_token, direct_port=DIRECT_PORT):
-    """被控端：加密连回主控，主控要用时接到本机 127.0.0.1:21118。"""
+    """被控端：加密连回主控，主控要用时接到本机 127.0.0.1:21118。旧版主控（只给 32 位口令）不会加密，不连，它会改走设备 ID 那条加密的路。"""
     port, sec = int(rev_port or 0), str(rev_token or "").strip()
-    if not (1 <= port <= 65535) or len(sec) not in (revpeer.TOKEN, revpeer.SEC):
+    if not (1 <= port <= 65535) or len(sec) != revpeer.SEC:
         return False
     ips = lan_dialable(caller_lan_ips, port)
     if not ips:
         return False
     threading.Thread(target=revpeer.back, args=(ips, port, sec, int(direct_port), PEER_IDLE), daemon=True,
-                     kwargs={"on": lambda ip: log.info("反向内网直连已接通主控 %s:%d%s", ip, port, "" if len(sec) == revpeer.SEC else "（主控是旧版本，没有加密）")}).start()
+                     kwargs={"on": lambda ip: log.info("反向内网直连已接通主控 %s:%d", ip, port)}).start()
     return True
 
 
@@ -2621,7 +2621,7 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
             rev_started = start_rev_connector(caller_lan_ips, rev_port, rev_token, DIRECT_PORT)
 
         from majing.core import sshserver
-        lan_ips = sshserver.local_ips()
+        lan_ips = sshserver.local_ips() if len(str(rev_token or "")) == revpeer.SEC else []      # 旧版主控拿到内网地址会明文直连 21118，不给它
         pub_ip = detect_public_ip()
         res = {
             "ok": True,

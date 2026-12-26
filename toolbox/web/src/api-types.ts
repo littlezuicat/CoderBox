@@ -165,7 +165,7 @@ export interface Api {
   /** 移到 dest 里。返回 {ok, count, pairs, dirs: {目录: 现在的内容}, error?}，移了一半出错也带着 pairs 和 dirs。 */
   ssh_move(alias: any, paths: any, dest: any): Promise<any>
   ssh_mv_paths(alias: any, pairs: any): Promise<any>
-  /** 编辑主机时显示已保存的密码（明文保存，用户要求能反复看到）。 */
+  /** 编辑主机时显示已保存的密码（用户要求能反复看到）。 */
   ssh_password(alias: any): Promise<any>
   /** 编辑器代码分析：补全、跳转、找引用。 */
   ssh_py_ask(alias: any, sid: any, method: any, params: any): Promise<any>

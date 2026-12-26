@@ -2313,7 +2313,7 @@ class Api:
             return self._host_transfer(self._share.transfers.accept, ticket, names)
 
     def ssh_password(self, alias):
-        """编辑主机时显示已保存的密码（明文保存，用户要求能反复看到）。"""
+        """编辑主机时显示已保存的密码（用户要求能反复看到）。"""
         return {"ok": True, "password": sshhosts.get_password(alias)}
 
     def ssh_test(self, h):

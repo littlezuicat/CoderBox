@@ -205,6 +205,11 @@ try {
         $r = New-Object -ComObject HNetCfg.FWRule
         $r.Name = $fwExe[$p]; $r.ApplicationName = $p; $r.Protocol = 256; $r.Direction = 1; $r.Action = 1; $r.Profiles = 0x7FFFFFFF; $r.Enabled = $true
         $fw.Add($r)
+        if ((Split-Path $p -Leaf) -eq 'rustdesk.exe') {
+          $r = New-Object -ComObject HNetCfg.FWRule
+          $r.Name = '码境工具箱远程桌面 不走明文'; $r.ApplicationName = $p; $r.Protocol = 6; $r.LocalPorts = '21118'; $r.Direction = 1; $r.Action = 0; $r.Profiles = 0x7FFFFFFF; $r.Enabled = $true
+          $fw.Add($r)
+        }
       }
     }
   } catch {}

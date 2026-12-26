@@ -57,6 +57,15 @@ export function trouble(s?: WallSample) {
   const hot = Math.max(0, ...(s.gpus || []).map((g) => g.temp)), d = fullest(s.disks)
   return [d && !d.nominal && pct(d) > DISK_BAD && '硬盘快满', hot > HOT && `显卡 ${hot}°C`].filter(Boolean).join(' · ')
 }
+/** 圆环下面地方小，型号只留最要紧的：GeForce RTX 4090 → 4090，A100-SXM4-80GB → A100 */
+const model = (n: string) => n.replace(/^NVIDIA\s+/i, '').replace(/^(GeForce|Quadro|Tesla)\s+/i, '').replace(/^[RG]TX\s+/i, '')
+  .replace(/[-\s]+(SXM|PCIE|\d+\s?GB).*$/i, '').replace(/\s+(Laptop|Generation|Blackwell|with|GPU)\b.*$/i, '').trim()
+/** 两张 4090 是 2×4090，一张就写 4090，混着的用加号连：2×4090+3090 */
+export function cards(names: string[]) {
+  const m = new Map<string, number>()
+  for (const n of names) m.set(model(n), (m.get(model(n)) || 0) + 1)
+  return [...m].map(([n, c]) => (c > 1 ? `${c}×${n}` : n)).join('+')
+}
 const size = (b: number, tb: boolean) => { const v = b / G / (tb ? 1024 : 1); return tb || v < 10 ? v.toFixed(1) : String(Math.round(v)) }
 /** 172/320G、2.7/4.0T */
 export const amount = (used: number, total: number) => { const tb = total / G >= 1000; return `${size(used, tb)}/${tb ? size(total, true) : Math.round(total / G)}${tb ? 'T' : 'G'}` }

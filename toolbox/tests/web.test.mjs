@@ -101,4 +101,8 @@ assert.equal(w.fullest([dk('/', 100, true), dk('/a', 40), dk('/b', 60)]).mount, 
 assert.deepEqual([w.trouble(ok), w.trouble({ ...ok, disks: [dk('/', 90)] }), w.trouble({ ...ok, disks: [dk('/', 91)], gpus: [{ temp: 86 }] }), w.trouble({ ...ok, disks: [dk('/', 100, true)] }),
   w.trouble({ ...ok, state: 'error', error: '连接 10.0.0.8:22 超时' }), w.trouble({ ...ok, state: 'error', error: '认证失败：密码不对' })], ['', '', '硬盘快满 · 显卡 86°C', '', '连不上', '登录不上'])
 assert.deepEqual([w.amount(172 * 2 ** 30, 320 * 2 ** 30), w.amount(2.7 * 2 ** 40, 4 * 2 ** 40), w.amount(2 ** 30, 16 * 2 ** 30)], ['172/320G', '2.7/4.0T', '1.0/16G'])
+const nv = (...l) => w.cards(l.map((x) => 'NVIDIA ' + x))
+assert.deepEqual([nv('GeForce RTX 4090', 'GeForce RTX 4090'), nv('GeForce GTX 1080 Ti'), nv(...Array(8).fill('A100-SXM4-80GB')), nv('A100 80GB PCIe'), nv('H100 80GB HBM3'), nv('RTX A5000'), nv('RTX 6000 Ada Generation'),
+  nv('GeForce RTX 5050 Laptop GPU'), nv('TITAN RTX'), w.cards(['Tesla V100-SXM2-32GB', 'Tesla T4']), nv('GeForce RTX 4090', 'GeForce RTX 3090', 'GeForce RTX 4090'), nv('RTX PRO 6000 Blackwell Workstation Edition')],
+  ['2×4090', '1080 Ti', '8×A100', 'A100', 'H100', 'A5000', '6000 Ada', '5050', 'TITAN RTX', 'V100+T4', '2×4090+3090', 'PRO 6000'])
 console.log('全部通过')

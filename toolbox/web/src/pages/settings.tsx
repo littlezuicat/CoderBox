@@ -9,7 +9,7 @@ import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded
 import RemoveRounded from '@mui/icons-material/RemoveRounded'
 import SaveOutlined from '@mui/icons-material/SaveOutlined'
 import TextFieldsRounded from '@mui/icons-material/TextFieldsRounded'
-import { alpha, Avatar, Box, Button, ButtonBase, IconButton, MenuItem, Select, TextField, Tooltip, Typography } from '@mui/material'
+import { alpha, Avatar, Box, Button, ButtonBase, IconButton, MenuItem, Select, TextField, Typography } from '@mui/material'
 import { useTheme } from '@mui/material/styles'
 import { useEffect, useState, type ReactNode } from 'react'
 
@@ -67,15 +67,13 @@ function DeviceId() {
   const copy = () => { navigator.clipboard?.writeText(id); setCopied(true); setTimeout(() => setCopied(false), 1500) }
   const groups = /^\d{9}$/.test(id) ? id.match(/\d{3}/g)! : [id || '—']
   return (
-    <Tooltip title={copied ? '已复制' : '复制'}>
-      <ButtonBase disabled={!id} onClick={copy} aria-label="复制码境设备 ID"
-        sx={(th) => ({ display: 'block', width: '100%', mt: 2.2, py: 1.1, borderRadius: 2.5, fontFamily: 'inherit', bgcolor: alpha(th.palette.text.primary, th.palette.mode === 'dark' ? 0.06 : 0.04), '&:hover': { bgcolor: alpha(th.palette.text.primary, th.palette.mode === 'dark' ? 0.1 : 0.07) } })}>
-        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.6, fontSize: 12, fontWeight: 600, color: copied ? 'success.main' : 'text.secondary' }}>
-          码境设备 ID{copied ? <CheckRounded sx={{ fontSize: 14 }} /> : <ContentCopyOutlined sx={{ fontSize: 13 }} />}
-        </Box>
-        <Typography sx={{ mt: 0.2, whiteSpace: 'nowrap', fontFamily: MONO, fontWeight: 700, fontSize: 20 }}>{groups.map((g, i) => <Box key={i} component="span" sx={{ ml: i ? '.38em' : 0 }}>{g}</Box>)}</Typography>
-      </ButtonBase>
-    </Tooltip>
+    <ButtonBase disabled={!id} onClick={copy} aria-label="复制码境设备 ID"
+      sx={(th) => ({ display: 'block', width: '100%', mt: 2.2, py: 1.1, borderRadius: 2.5, fontFamily: 'inherit', bgcolor: alpha(th.palette.text.primary, th.palette.mode === 'dark' ? 0.06 : 0.04), '&:hover': { bgcolor: alpha(th.palette.text.primary, th.palette.mode === 'dark' ? 0.1 : 0.07) } })}>
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.6, fontSize: 12, fontWeight: 600, color: copied ? 'success.main' : 'text.secondary' }}>
+        码境设备 ID{copied ? <CheckRounded sx={{ fontSize: 14 }} /> : <ContentCopyOutlined sx={{ fontSize: 13 }} />}
+      </Box>
+      <Typography sx={{ mt: 0.2, whiteSpace: 'nowrap', fontFamily: MONO, fontWeight: 700, fontSize: 20 }}>{groups.map((g, i) => <Box key={i} component="span" sx={{ ml: i ? '.38em' : 0 }}>{g}</Box>)}</Typography>
+    </ButtonBase>
   )
 }
 
@@ -111,8 +109,8 @@ function EditorItems() {
   const list = p.fontFamily && !fonts.includes(p.fontFamily) ? [p.fontFamily, ...fonts] : fonts
   return (
     <Box sx={group}>
-      <Item icon={<TextFieldsRounded />} label="字体">
-        <Select size="small" value={p.fontFamily} displayEmpty onChange={(e) => setPref('fontFamily', e.target.value)} inputProps={{ 'aria-label': '字体' }}
+      <Item icon={<TextFieldsRounded />} label="代码字体">
+        <Select size="small" value={p.fontFamily} displayEmpty onChange={(e) => setPref('fontFamily', e.target.value)} inputProps={{ 'aria-label': '代码字体' }}
           sx={{ width: 150, height: 33, borderRadius: 2, fontSize: 13, textAlign: 'left', '& fieldset': { borderColor: 'divider' } }}>
           <MenuItem value="" dense>默认</MenuItem>
           {list.map((f) => <MenuItem key={f} value={f} dense sx={{ fontFamily: `"${f}"` }}>{f}</MenuItem>)}

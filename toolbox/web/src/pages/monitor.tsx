@@ -3,8 +3,8 @@
 import LogoutRounded from '@mui/icons-material/LogoutRounded'
 import FullscreenRounded from '@mui/icons-material/FullscreenRounded'
 import TuneRounded from '@mui/icons-material/TuneRounded'
-import { alpha, Box, ButtonBase, Checkbox, IconButton, Tooltip } from '@mui/material'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { alpha, Box, ButtonBase, Checkbox, IconButton, ThemeProvider, Tooltip, useTheme, type Theme } from '@mui/material'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 import { api } from '../bridge'
@@ -20,12 +20,18 @@ const TURN = 15_000, HOLD = 30_000     // 多久翻一页；动过鼠标后停�
 const N = 40                           // 曲线上看得到的格数（3 秒一格，正好 2 分钟）
 type Hist = { t: number; y: [number, number][] }
 
+// 亮色单独配一套：全局那套是纯黑字配很艳的蓝，铺满一整屏又硬又刺眼。底色和顶栏一样（右上角窗口按钮是程序画的，只认那个颜色）。深色不动
+const soft = (t: Theme): Theme => (t.palette.mode === 'dark' ? t : { ...t, palette: { ...t.palette,
+  primary: { ...t.palette.primary, main: '#3B7DF0' }, success: { ...t.palette.success, main: '#0E9F6E' }, warning: { ...t.palette.warning, main: '#F0900A' }, error: { ...t.palette.error, main: '#E5484D' },
+  text: { ...t.palette.text, primary: '#1F2533', secondary: '#6B7280' }, divider: 'rgba(31, 37, 51, 0.08)',
+  background: { ...t.palette.background, default: t.palette.background.default === '#ECECEC' ? t.palette.background.paper : t.palette.background.default } } })
+
 const ringLen = 2 * Math.PI * 26
 const Ring = ({ v, name, sub, tone = 'primary.main', tip }: { v: number | null | undefined; name: string; sub: string; tone?: string; tip?: string[] }) => (
   <Tooltip title={tip?.length ? <Box sx={{ fontSize: 12, lineHeight: 1.7, whiteSpace: 'pre' }}>{tip.map((t) => <div key={t}>{t}</div>)}</Box> : ''} slotProps={{ tooltip: { sx: { maxWidth: 'none' } } }}>
     <Box sx={{ flex: 1, minWidth: 0, textAlign: 'center' }}>
       <Box component="svg" viewBox="0 0 60 60" aria-hidden sx={{ display: 'block', width: '100%', maxWidth: '5.3em', mx: 'auto', mb: '.25em', color: 'text.primary' }}>
-        <Box component="circle" cx="30" cy="30" r="26" sx={{ fill: 'none', strokeWidth: 5, stroke: 'currentColor', opacity: 0.12 }} />
+        <Box component="circle" cx="30" cy="30" r="26" sx={(th) => ({ fill: 'none', strokeWidth: 5, stroke: th.palette.mode === 'dark' ? alpha(th.palette.text.primary, 0.12) : '#E8EDF6' })} />
         <Box component="circle" cx="30" cy="30" r="26" transform="rotate(-90 30 30)" style={{ strokeDasharray: `${((v || 0) / 100) * ringLen} ${ringLen * 2}`, opacity: v && v >= 0.5 ? 1 : 0 }}
           sx={{ fill: 'none', strokeWidth: 5, strokeLinecap: 'round', color: tone, stroke: 'currentColor', transition: 'stroke-dasharray .8s, opacity .3s' }} />
         <text x="30" y="35.4" textAnchor="middle" fontSize="15" fontWeight="600" fill="currentColor">{v == null ? '—' : `${Math.round(v)}%`}</text>
@@ -44,13 +50,14 @@ const line = (y: number[], max: number) => {
 }
 /** 网速曲线。整张图用平移往左走（交给合成器，不逐帧重画）：新的点先画在右边界外，花 3 秒移进来。 */
 const NetChart = memo(function NetChart({ hist, n }: { hist: Hist; n: number }) {
-  const box = useRef<SVGSVGElement>(null)
+  const box = useRef<SVGSVGElement>(null), id = useId()
   useLayoutEffect(() => {
     const how = `translateX(${-100 / (N + 1)}%)`
     if (still() || !box.current) { if (box.current) box.current.style.transform = how; return }
     const a = box.current.animate([{ transform: 'translateX(0)' }, { transform: how }], { duration: STEP, easing: 'linear', fill: 'forwards' })
     return () => a.cancel()
   }, [n])
+  const dark = useTheme().palette.mode === 'dark'
   const y = hist.y, max = top(Math.max(0, ...y.map((p) => Math.max(p[0], p[1]))))
   const dn = y.length > 1 ? line(y.map((p) => p[0]), max) : null, up = y.length > 1 ? line(y.map((p) => p[1]), max) : null
   const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, vectorEffect: 'non-scaling-stroke', strokeLinejoin: 'round' } as const
@@ -58,7 +65,8 @@ const NetChart = memo(function NetChart({ hist, n }: { hist: Hist; n: number }) 
     <Box sx={{ position: 'relative', flex: 1, minHeight: '3.4em', overflow: 'hidden' }}>
       {[8, 50, 97.5].map((p) => <Box key={p} sx={{ position: 'absolute', left: 0, right: 0, top: `${p}%`, height: '1px', bgcolor: 'divider' }} />)}
       <svg ref={box} viewBox={`0 0 ${N + 1} 40`} preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', left: 0, top: 0, height: '100%', width: `${((N + 1) / N) * 100}%`, willChange: 'transform' }}>
-        {dn && <Box component="g" sx={{ color: 'primary.main' }}><path d={`${dn.d}L${N + 1} 40L${dn.x0} 40Z`} fill="currentColor" fillOpacity={0.14} /><path d={dn.d} {...stroke} /></Box>}
+        {dn && <Box component="g" sx={{ color: 'primary.main' }}><linearGradient id={id} x1="0" y1="0" x2="0" y2="40" gradientUnits="userSpaceOnUse"><stop offset="0" stopColor="currentColor" stopOpacity={dark ? 0.14 : 0.24} /><stop offset="1" stopColor="currentColor" stopOpacity={dark ? 0.14 : 0.02} /></linearGradient>
+          <path d={`${dn.d}L${N + 1} 40L${dn.x0} 40Z`} fill={`url(#${id})`} /><path d={dn.d} {...stroke} /></Box>}
         {up && <Box component="g" sx={{ color: 'success.main' }}><path d={up.d} {...stroke} /></Box>}
       </svg>
       <Box sx={{ position: 'absolute', left: 0, top: '10%', fontSize: '.85em', lineHeight: 1.2, color: 'text.secondary' }}>{rate(max)}</Box>
@@ -121,7 +129,10 @@ function Clock() {
   return <Box sx={{ mr: 1, fontSize: 13, fontWeight: 600, color: 'text.secondary', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{t.getFullYear()}年{t.getMonth() + 1}月{t.getDate()}日&ensp;{t.toLocaleTimeString('zh-CN', { hour12: false })}</Box>
 }
 
-export default function MonitorWall({ fs, onFs, onExit }: { fs: boolean; onFs: () => void; onExit: () => void }) {
+type WallProps = { fs: boolean; onFs: () => void; onExit: () => void }
+export default function MonitorWall(props: WallProps) { return <ThemeProvider theme={soft}><Wall {...props} /></ThemeProvider> }
+
+function Wall({ fs, onFs, onExit }: WallProps) {
   const [hosts, setHosts] = useState<Host[] | null>(null)
   const [samples, setSamples] = useState<Record<string, WallSample>>({})
   const [hidden, setHidden] = useSetting<string[]>('wall.hidden', [])

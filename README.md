@@ -128,6 +128,10 @@ cd web; npm run build; cd ..                                   # 构建界面
 
 发现问题或有想法，欢迎提 [Issue](https://github.com/littlezuicat/CoderBox/issues)。
 
+## 贡献者
+
+- [@3ueg](https://github.com/3ueg)：macOS 版的液态玻璃界面和快捷键缩放（[littlezuicat/CoderBox#1](https://github.com/littlezuicat/CoderBox/pull/1)）
+
 ## 许可证
 
 [GPL-3.0](LICENSE)。界面风格参考了 [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev)，部分前端代码来自它，同样是 GPL-3.0。远程桌面基于 [RustDesk](https://github.com/rustdesk/rustdesk)。

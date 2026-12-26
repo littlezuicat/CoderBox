@@ -11,12 +11,8 @@ from majing.core.sshconn import _run, detect_os
 from majing.core.sshpool import drop_exec, err_text, exec_client
 
 
-_SYS_LINUX = r"""
-. /etc/os-release 2>/dev/null
-echo "NAME=${PRETTY_NAME:-$(uname -s)}"
-echo "ARCH=$(uname -m)"
-echo "CPU=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^ *//')"
-# ---- 容器的额度：cgroup 的 CPU 配额、内存上限（cgroup v2 或 v1）；没设上限就是整机
+# 核数、CPU 用时（acct，纳秒）、内存上限和用量（memuse）：在容器里按 cgroup 给的额度算。监控页（wallmon.py）也用这一段
+_CGROUP = r"""# ---- 容器的额度：cgroup 的 CPU 配额、内存上限（cgroup v2 或 v1）；没设上限就是整机
 if [ -r /sys/fs/cgroup/cpu.max ]; then
   V2=1; read q p < /sys/fs/cgroup/cpu.max
   MEMMAX=/sys/fs/cgroup/memory.max; MEMUSE=/sys/fs/cgroup/memory.current; MEMSTAT=/sys/fs/cgroup/memory.stat; INACT=inactive_file
@@ -28,15 +24,21 @@ fi
 acct() { if [ "$V2" = 1 ]; then awk '/^usage_usec/{print $2*1000}' /sys/fs/cgroup/cpu.stat; elif [ -r "$ACCT" ]; then cat "$ACCT"; else awk -v hz="$(getconf CLK_TCK 2>/dev/null || echo 100)" '/^cpu /{printf "%.0f", ($2+$3+$4+$7+$8+$9)*1e9/hz}' /proc/stat; fi; }   # 物理机用 cgroup v2 时根目录没有这些文件，改看整机的 /proc
 NCPU=$(nproc 2>/dev/null)
 if [ -n "$q" ] && [ "$q" != max ] && [ "$q" -gt 0 ] 2>/dev/null; then QCPU=$(awk -v q="$q" -v p="$p" 'BEGIN{printf "%.2f", q/p}'); else QCPU=$NCPU; fi
-echo "CORES=$(awk -v c="$QCPU" 'BEGIN{printf "%d", c+0.5}')"
-a1=$(acct); t1=$(date +%s%N); sleep 0.5; a2=$(acct); t2=$(date +%s%N)
-echo "CPUUSE=$(awk -v a="$a1" -v b="$a2" -v t1="$t1" -v t2="$t2" -v c="$QCPU" 'BEGIN{d=t2-t1; if(d>0 && c>0){v=(b-a)/d/c*100; if(v<0)v=0; if(v>100)v=100; printf "%.1f", v}}')"
 TOT=$(awk '/^MemTotal:/{print $2*1024}' /proc/meminfo)
 LIM=$(cat $MEMMAX 2>/dev/null)
 case "$LIM" in ''|max|*[!0-9]*) LIM=$TOT;; esac
 [ "$LIM" -gt "$TOT" ] 2>/dev/null && LIM=$TOT
-USE=$(cat $MEMUSE 2>/dev/null); [ -n "$USE" ] || USE=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%.0f", (t-a)*1024}' /proc/meminfo); INA=$(awk -v k=$INACT '$1==k{print $2}' $MEMSTAT 2>/dev/null)
-echo "MEM=$LIM $(awk -v u="${USE:-0}" -v i="${INA:-0}" 'BEGIN{x=u-i; if(x<0)x=0; printf "%.0f", x}')"
+memuse() { USE=$(cat $MEMUSE 2>/dev/null); [ -n "$USE" ] || USE=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%.0f", (t-a)*1024}' /proc/meminfo); INA=$(awk -v k=$INACT '$1==k{print $2}' $MEMSTAT 2>/dev/null); awk -v u="${USE:-0}" -v i="${INA:-0}" 'BEGIN{x=u-i; if(x<0)x=0; printf "%.0f", x}'; }
+"""
+_SYS_LINUX = r"""
+. /etc/os-release 2>/dev/null
+echo "NAME=${PRETTY_NAME:-$(uname -s)}"
+echo "ARCH=$(uname -m)"
+echo "CPU=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^ *//')"
+""" + _CGROUP + r"""echo "CORES=$(awk -v c="$QCPU" 'BEGIN{printf "%d", c+0.5}')"
+a1=$(acct); t1=$(date +%s%N); sleep 0.5; a2=$(acct); t2=$(date +%s%N)
+echo "CPUUSE=$(awk -v a="$a1" -v b="$a2" -v t1="$t1" -v t2="$t2" -v c="$QCPU" 'BEGIN{d=t2-t1; if(d>0 && c>0){v=(b-a)/d/c*100; if(v<0)v=0; if(v>100)v=100; printf "%.1f", v}}')"
+echo "MEM=$LIM $(memuse)"
 CONT=0; { [ "$(stat -f -c %T / 2>/dev/null)" = overlayfs ] || [ -e /.dockerenv ] || [ -e /run/.containerenv ]; } && CONT=1
 echo "CONT=$CONT"
 # 只有容器才要自己量根目录用了多少（df 报的是宿主机整块盘）；真机直接用 df，遍历整个根目录要二十多秒

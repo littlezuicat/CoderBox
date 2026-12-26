@@ -15,6 +15,7 @@ exe 本身就是安装包；**开发自测一律加 `--portable`**，否则进�
 | 窗口、标题栏、全屏、托盘、开屏、动画、编辑器设置 | `docs\窗口与界面.md` |
 | 主机列表、文件树、编辑器、搜索、终端、VS Code | `docs\主机页与编辑器.md` |
 | 显卡采样、训练进度识别 | `docs\训练进度.md` |
+| 监控模式（大屏） | `docs\监控模式.md` |
 | SSH 连接策略、大文件传输、日志 | `docs\命令行与日志.md` |
 | 远程桌面、画质延迟、被控悬浮窗、剪贴板 | `docs\远程桌面.md` |
 | 共享设备、端到端加密、系统 sshd | `docs\共享与同步.md` |
@@ -29,10 +30,11 @@ toolbox\
   py\main.py  py\api.py      入口；暴露给前端的接口（公开方法 = window.pywebview.api.*，_ 开头是内部，self._emit(type,data) 推事件）
   py\boot.py                 打包后的引导程序，不能 import majing/api/main
   py\majing\core\            后端。SSH 部分按职责分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshenv / sshshare / sshdesk / sshagent（服务器端只读小助手，看文件夹和开文件用），revpeer（内网远控加密时对方那头，也会原样发到 Linux / Mac 主机上跑），localhost（列表第一个的“本机”，进程内 SSH，不开端口），pyls 是 Python 代码分析（pylsetup 负责自动装到主机上），
-                             对外统一从 sshhosts 引用；hostcheck 管检测节奏，updatesig 管更新签名
+                             对外统一从 sshhosts 引用；hostcheck 管检测节奏，wallmon 是监控模式的采样，updatesig 管更新签名
   py\majing\cli\             只剩防火墙提权入口和旧版 coderland 命令的清理（命令行 2.1.64 已取消）
   rdesk_core\                远程桌面核心（Rust），编译结果放 py\majing\bin\
   web\src\pages\ssh.tsx      主机页，各部分在 pages\ssh\；工作区（文件树、编辑器、搜索、终端面板）在 ide\
+  web\src\pages\monitor.tsx  监控模式，排版和换算在 pages\monitor\plan.ts
   web\src\components\        公用组件：notice（失败提示条）、error-boundary（错误隔离）、glide（滑动色块、列表移动动画）、reveal（内容平滑展开收起）…
   web\src\api-types.ts       由 tools\gen_api_types.py 生成，不要手改；mock.ts 是浏览器里调界面用的假后端（会进公开官网，别放真实信息）
   tests\                     离线测试；tools\run_tests.py 一次跑完
@@ -73,6 +75,7 @@ cd web; npm run dev                                               # 浏览器里
 - 主机列表：不显示地址；默认宽度是最窄；每次启动都展开；卡片不显示温度和显存用量文字。主机名旁边不放小字。
 - 顶栏只放图标；始终三列，小功能从图标冒弹窗，大功能（日志、曲线）占用编辑区；主机列表没有刷新按钮，添加和收起按钮在 LOGO 右边，分隔线上不放把手。小弹窗点外面就收，那一下照常生效（切主机不用点两次）。
 - **训练只显示（进度、日志、曲线），任何地方都不提供结束训练的按钮**；硬盘也只显示。
+- **监控模式**（2026-12-26 用户定的样子）：入口叫「监控模式」，是主机栏第一项（不要放成顶栏小图标，也不要单独占一行按钮）；每台五个圆环 CPU、GPU、显存、内存、硬盘，加一条往左走的网速曲线，不要一排色块；一页几台按窗口大小自动算，最多 12 台；右上角显示年月日和时间。连不上的卡片不写地址。
 - 下载和小工具的输出默认存到系统的「下载」文件夹（Windows、macOS、Linux 都是），不放桌面。
 - 编辑器设置只留字体、字号、自动保存，别的写死；代码配色始终跟随界面主题，不给选。
 - 编辑器：代码颜色和悬浮提示照 VSCode 做，要改就拿 VSCode 实测比对，别自己挑颜色；不用 shiki；缩略图不许变宽（别用 `minimap.scale`）；不批量预读小文件（鼠标停在哪个文件上，提前读那一个可以）；不显示“正在保存”。

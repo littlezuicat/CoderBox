@@ -1,10 +1,12 @@
 // 主机列表收起后的窄边：每台一个系统图标，下面两条小条是负载和显存，悬停看名字
+import SpaceDashboardRounded from '@mui/icons-material/SpaceDashboardRounded'
 import AddRounded from '@mui/icons-material/AddRounded'
 import DnsOutlined from '@mui/icons-material/DnsOutlined'
 import { alpha, Box, ButtonBase, IconButton, Tooltip } from '@mui/material'
 import { memo, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
+import { emitLocal } from '../../bridge'
 import { barColor, gpuLoad, modelSummary, type Sample } from '../../components/gpu-board'
 import PanelToggleButton from '../../ide/panel-toggle'
 import { OsIcon, type Host } from './shared'
@@ -39,6 +41,10 @@ export function HostRail({ macGlass = false, hosts, sel, chk, gpuSamples, desk, 
           <Tooltip title="添加主机" placement="right"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
         </Box>
       )}
+      <Tooltip title="监控模式" placement="right">
+        <ButtonBase aria-label="监控模式" onClick={() => emitLocal('ui:open', 'wall')} sx={{ flexShrink: 0, width: 44, height: 40, borderRadius: macGlass ? '9px' : 2, color: 'primary.main', '&:hover, &:focus-visible': { bgcolor: macGlass ? 'var(--lg-item-hover-bg)' : 'action.hover' } }}><SpaceDashboardRounded sx={{ fontSize: 21 }} /></ButtonBase>
+      </Tooltip>
+      <Box sx={{ flexShrink: 0, width: 28, height: '1px', bgcolor: 'divider', my: 0.6 }} />
       <Box className={macGlass ? 'lg-sidebar-scroll' : undefined} sx={{ flex: 1, minHeight: 0, width: '100%', overflow: 'hidden auto', '&::-webkit-scrollbar': { width: 0 } }}>
         {hosts.map((h) => <RailItem key={h.alias} macGlass={macGlass} h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={sel === h.alias} act={act} />)}
       </Box>

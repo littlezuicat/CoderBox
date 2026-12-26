@@ -31,6 +31,22 @@ let remoteState: any = { ev: 'state', id: '799093', has_password: false, allow: 
 // ---- GPU 假数据
 const jit = (v: number, r: number, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, Math.round(v + (Math.random() - 0.5) * r)))
 const GB = 1024
+// ---- 监控页假数据：数字慢慢变；?bad=1 看有一台连不上、一台硬盘快满；?many=1 看翻页
+const wallNow: Record<string, any> = {}
+let wallN = 0
+function mockWall(aliases: string[]) {
+  const t = Math.floor(Date.now() / 1000), g = mockSamples(), bad = new URLSearchParams(location.search).get('bad')
+  return Object.fromEntries((aliases || []).map((a, i) => {
+    const w = wallNow[a] ||= { cpu: 20 + (i * 17) % 50, dn: 2e6 * ((i * 7) % 9 + 0.2), up: 4e5, mem: 30 + (i * 13) % 45, disk: 35 + (i * 19) % 40, since: t - 240 }
+    w.cpu = jit(w.cpu, 14, 3, 90); w.mem = jit(w.mem, 3, 10, 80)
+    w.dn = Math.max(2e3, Math.min(9e7, w.dn * (0.7 + Math.random() * 0.65))); w.up = Math.max(1e3, Math.min(2e7, w.up * (0.7 + Math.random() * 0.65)))
+    if (bad && i === 3) return [a, { n: ++wallN, t, state: 'error', error: '连接 10.0.0.8:22 超时', since: w.since }]
+    const total = [32, 64, 512, 128][i % 4] * 2 ** 30, size = [2, 4, 8, 1][i % 4] * 2 ** 40, d = bad && i === 1 ? 96 : w.disk
+    return [a, { n: ++wallN, t, state: 'ok', cpu: w.cpu, cores: [16, 32, 64, 48][i % 4], mem: [total * w.mem / 100, total], net: [w.dn, w.up], gpus: g[a]?.gpus || [],
+      disks: [{ kind: 'system', mount: '/', total: 5e11, used: 1.6e11 }, { kind: 'mount', mount: '/data', total: size, used: size * d / 100 }] }]
+  }))
+}
+
 function mockSamples(): Record<string, Sample> {
   const t = Math.floor(Date.now() / 1000)
   const sample = (
@@ -309,6 +325,8 @@ export const mock: any = {
     emitLocal('vsc:done', { alias, ok: true, text: `已在 ${alias} 上装好 VS Code Server（1.146.0）。回到 VS Code 重新连接就行。` }) })(); return { ok: true } },
   // ---- GPU 总览（浏览器里调界面用的假数据）：只在打开页面/点刷新时采样一次
   gpu_state: () => ({ samples: mockSamples() }),
+  wall_tick: (aliases: string[]) => ({ samples: mockWall(aliases) }),
+  wall_stop: () => null,
   gpu_sample_now: () => { const m = mockSamples(); setTimeout(() => { for (const a of Object.keys(m)) emitLocal('gpu:sample', { alias: a, sample: m[a] }) }, 300); return { ok: true, busy: false } },
   clip_poll: async (_since?: number) => ({ seq: 1 }),
   clip_set: async (_text: string) => ({ ok: true, seq: 2 }),

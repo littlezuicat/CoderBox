@@ -89,4 +89,16 @@ const g = groupSeries([one('epoch'), one('val/psnr'), one('train/lr'), one('trai
 assert.deepEqual(g.groups.map((x) => [x.name, x.list.map((s) => s.key)]), [['train', ['train/loss', 'train/lr']], ['val', ['val/psnr']], ['valid_img', ['valid_img/p2', 'valid_img/p10']], ['', ['epoch', 'flat']]])
 assert.deepEqual(g.still.map((s) => s.key), ['total'])
 assert.deepEqual([shortName('train/loss'), shortName('epoch'), shortName('/x')], ['loss', 'epoch', '/x'])
+// 监控页：一页几台、网速单位、哪些算异常
+const w = await load('src/pages/monitor/plan.ts')
+const lay = (n, a, b) => { const p = w.plan(n, a, b); return [p.cols, p.rows, p.pages] }
+assert.deepEqual([lay(6, 1260, 690), lay(18, 1900, 1010), lay(18, 980, 550), lay(1, 1900, 1010), lay(0, 1900, 1010), lay(3, 300, 200)], [[3, 2, 1], [4, 3, 2], [2, 2, 5], [1, 1, 1], [1, 1, 1], [1, 1, 3]])
+for (let n = 1; n < 40; n++) for (const [a, b] of [[400, 300], [1260, 690], [1900, 1010], [3820, 2080]]) { const p = w.plan(n, a, b); assert.ok(p.pages * p.per >= n && (p.pages - 1) * p.per < n && p.per <= 12, `${n} 台`) }
+assert.deepEqual([0, 5000, 1.5e6, 12e6, 3e9].map(w.rate), ['0 KB/s', '4.9 KB/s', '1.4 MB/s', '11 MB/s', '2.8 GB/s'])
+assert.deepEqual([w.rate(w.top(0)), w.rate(w.top(3e6)), w.rate(w.top(1.3e8))], ['100 KB/s', '5.0 MB/s', '200 MB/s'])
+const dk = (mount, used, nominal) => ({ kind: 'mount', mount, used, total: 100, nominal }), ok = { n: 1, t: 1, state: 'ok' }
+assert.equal(w.fullest([dk('/', 100, true), dk('/a', 40), dk('/b', 60)]).mount, '/b')
+assert.deepEqual([w.trouble(ok), w.trouble({ ...ok, disks: [dk('/', 90)] }), w.trouble({ ...ok, disks: [dk('/', 91)], gpus: [{ temp: 86 }] }), w.trouble({ ...ok, disks: [dk('/', 100, true)] }),
+  w.trouble({ ...ok, state: 'error', error: '连接 10.0.0.8:22 超时' }), w.trouble({ ...ok, state: 'error', error: '认证失败：密码不对' })], ['', '', '硬盘快满 · 显卡 86°C', '', '连不上', '登录不上'])
+assert.deepEqual([w.amount(172 * 2 ** 30, 320 * 2 ** 30), w.amount(2.7 * 2 ** 40, 4 * 2 ** 40), w.amount(2 ** 30, 16 * 2 ** 30)], ['172/320G', '2.7/4.0T', '1.0/16G'])
 console.log('全部通过')

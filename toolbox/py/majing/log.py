@@ -18,7 +18,7 @@ _BODY = {"text", "data", "data_b64", "b64"}      # 文件内容、剪贴板：�
 # 2.1.84 及以前按位置传的密码、剪贴板和文件内容会原样进日志，旧日志里的要抹掉
 _OLD_CALL = re.compile(r"(→ \w*(?:password|login|account|vault|token|secret|connect_share|clip_set|write_file)\w*\().*")
 _OLD_RET = re.compile(r"(← (?:clip_|ssh_read|ssh_tail|ssh_search|ssh_password)\w* \d+ ms ).*")
-_SKIP = {"term_input", "term_resize", "log_js", "busy_text", "ssh_check", "gpu_sample_now"}            # 太吵的接口不记
+_SKIP = {"term_input", "term_resize", "log_js", "busy_text", "ssh_check", "gpu_sample_now", "wall_tick"}            # 太吵的接口不记
 _started = False
 
 

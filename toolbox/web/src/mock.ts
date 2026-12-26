@@ -8,7 +8,7 @@ export const previewExperiment = {
   folder: experimentFolder,
   file: experimentFolder + '/train.py',
 }
-if (new URLSearchParams(location.search).get('hosts') === '0') setTimeout(() => { S.hosts = [] })      // 看新用户首屏
+if (new URLSearchParams(location.search).get('hosts') === '0') setTimeout(() => { S.hosts = S.hosts.slice(0, 1) })      // 看新用户首屏
 if (new URLSearchParams(location.search).get('many')) setTimeout(() => { for (let i = 1; i <= 12; i++) S.hosts.push({ alias: `node-${i}`, host: `10.0.1.${i}`, user: 'demo', port: 22, identity: '', has_password: true, managed: true, os: { family: 'linux', name: 'Ubuntu 22.04' } }) })      // 主机很多、列表出滚动条
 const windowsPreview = new URLSearchParams(location.search).get('preview') === 'windows'
 const terminalPrompts = new Map<string, string>()
@@ -17,6 +17,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const S: any = {
   settings: {}, busy: false, autoKey: true, key: { exists: false },
   hosts: [
+    { alias: '本机', local: true, host: '127.0.0.1', user: '', port: 22, identity: '', has_password: false, managed: false, os: { family: 'windows', name: 'Windows 11' } },
     { alias: 'nas', host: '192.168.1.20', user: 'demo', port: 22, identity: '', has_password: true, managed: true, os: { family: 'linux', name: 'Debian 12' } },
     { alias: 'workstation', host: '192.168.1.50', user: 'demo', port: 22, identity: '~/.ssh/id_ed25519', has_password: false, managed: false, os: { family: 'windows', name: 'Windows 11' } },
     { alias: 'cloud-hk', host: 'hk.example.com', user: 'root', port: 2222, identity: '', has_password: true, managed: true },

@@ -88,6 +88,8 @@ def check(alias, auto=False):
         p = sshhosts._params(alias)
     except ConnectionError as e:
         return {"ok": False, "error": str(e)}
+    if p.get("local"):
+        return sshhosts.check(alias)
     sig = _sig(alias, p)
     with _LOCK:
         st = _ST.get(alias)

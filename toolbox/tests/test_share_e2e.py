@@ -401,7 +401,9 @@ class Flood(Base):
                     t.open_channel("direct-tcpip", (self.id, 1), ("127.0.0.1", 0), timeout=8).close()
                     n += 1
                 except paramiko.ChannelException as e:
-                    self.assertEqual(e.code, 4)                  # 只能是“太频繁”
+                    # 4 是“太频繁”。2 是过了限流、设备连接数满了马上挂断：中转有时来得及看到接通，有时来不及，都算拨过一次
+                    self.assertIn(e.code, (2, 4))
+                    n += e.code == 2
         return n
 
     def test_one_ip_cannot_lock_others_out(self):

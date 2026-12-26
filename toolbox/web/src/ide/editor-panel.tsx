@@ -19,6 +19,7 @@ import { Bubble } from '../components/bubble'
 import { notify } from '../components/notice'
 import { curEnv, EnvList, envLabel, loadEnv, useEnv } from './env'
 import { TabStrip } from './tab-strip'
+import { LOCAL } from '../pages/ssh/shared'
 import { ARC } from './explorer'
 import FileIcon from './file-icon'
 import { langOf, monaco } from './monaco'
@@ -381,7 +382,7 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <Box className="lg-tab-bar" sx={{ display: 'flex', flex: '0 0 36px', zoom, minWidth: 0, bgcolor: 'background.default', borderBottom: 1, borderColor: 'divider' }}>
-        <TabStrip tabs={tabs.map((t) => ({ ...t, gone: files.current.get(t.path)?.gone }))} cur={cur} dark={dark} onShow={show} onClose={(ps) => void closeAll(ps)} />
+        <TabStrip local={alias === LOCAL} tabs={tabs.map((t) => ({ ...t, gone: files.current.get(t.path)?.gone }))} cur={cur} dark={dark} onShow={show} onClose={(ps) => void closeAll(ps)} />
         {py && (
           <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', px: 0.6, bgcolor: 'background.default' }}>
             <Tooltip title={running ? '' : '运行'}><span><IconButton size="small" aria-label="运行" disabled={running} onClick={() => void run(cur)} sx={{ width: 28, height: 28, color: 'success.main' }}>

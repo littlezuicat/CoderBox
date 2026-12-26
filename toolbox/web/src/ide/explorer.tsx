@@ -29,6 +29,7 @@ import FolderPicker from './folder-picker'
 import { NewFileIcon, NewFolderIcon } from './action-icons'
 import { dropCached, readAhead } from './file-cache'
 import { FILES, keys, OS } from './os-words'
+import { LOCAL, winPath } from '../pages/ssh/shared'
 import { WS } from './workspace'
 
 type Ent = { name: string; dir: boolean; size: number; mtime: number }
@@ -731,8 +732,8 @@ const Explorer = memo(function Explorer({ alias, active, connected = true, compa
   }
   // 没选中任何东西（在空白处右键）时，复制的是打开的这个文件夹本身
   const copyPath = (rel: boolean) => {
-    const ps = items.length ? items.map((i) => i.path) : [root]
-    navigator.clipboard?.writeText(ps.map((p) => (rel ? p.slice(root.length).replace(/^\//, '') || (p === root ? '.' : baseOf(p)) : p)).join('\n'))
+    const ps = items.length ? items.map((i) => i.path) : [root], out = alias === LOCAL ? winPath : (p: string) => p
+    navigator.clipboard?.writeText(ps.map((p) => (rel ? p.slice(root.length).replace(/^\//, '') || (p === root ? '.' : baseOf(p)) : out(p))).join('\n'))
     setInfo(rel ? '已复制相对路径' : '已复制路径')
   }
   const termDir = single ? (single.dir ? single.path : parentOf(single.path)) : items.length ? '' : root      // “在此打开终端”打开哪个目录
@@ -761,7 +762,7 @@ const Explorer = memo(function Explorer({ alias, active, connected = true, compa
         if (!r.ok) { e = r.error || '删除失败'; break }
         if (!r.big) trashed.push(...(r.pairs || []))
         if (r.big) {
-          if (!window.confirm(`“${names.join('、')}”超过 100MB，删除后无法恢复，确定删除吗？`)) continue
+          if (!window.confirm(`“${names.join('、')}”${r.nobin ? '所在的盘没有回收站' : '超过 100MB'}，删除后无法恢复，确定删除吗？`)) continue
           const r2 = await api.ssh_rm(alias, dir, names)
           if (!r2.ok) { e = r2.error || '删除失败'; break }
         }
@@ -898,7 +899,8 @@ const Explorer = memo(function Explorer({ alias, active, connected = true, compa
           !items.length && undos.length > 0 && { icon: UndoRounded, label: `撤销${undos[undos.length - 1].label}`, key: keys('Ctrl+Z'), run: () => void doUndo() },
         ],
         [
-          items.length > 0 && { icon: FileDownloadOutlined, label: '下载', run: () => void doDownload() },
+          alias === LOCAL ? { icon: FolderOpenOutlined, label: OS === 'mac' ? '在访达中显示' : OS === 'win' ? '在资源管理器中显示' : '在文件管理器中显示', run: () => void api.reveal(winPath(single?.path || items[0]?.path || root)) }
+            : items.length > 0 && { icon: FileDownloadOutlined, label: '下载', run: () => void doDownload() },
           single && !single.dir && ARC.test(single.name) ? { icon: UnarchiveOutlined, label: '解压', run: () => doExtract() } : sameParent && { icon: FolderZipOutlined, label: '压缩', run: doArchive },
         ],
         [

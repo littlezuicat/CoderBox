@@ -70,6 +70,8 @@ class _TermCodec:
 def _encoding(alias, c):
     """问编码要跑一遍对方的登录脚本，装了 conda 的常要一两秒。问到过就记住：开终端直接用，后台再问一遍，变了下次生效。没问成的不记。"""
     p = _params(alias)
+    if p.get("local"):                                       # 自己的服务端收发都是 UTF-8，不看控制台代码页
+        return "utf-8", False, False
     key = "%s@%s:%s" % (p.get("user"), p.get("host"), p.get("port"))
 
     def ask():

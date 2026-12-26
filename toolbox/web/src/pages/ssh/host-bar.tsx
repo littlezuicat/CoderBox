@@ -89,7 +89,7 @@ export function HostBar({ macGlass = false, desk, cur, addr, sysInfo, sample, da
   const live = !!desk.deskSessions[a] || !!desk.deskPopWins[a], closing = !!desk.deskClosing[a], again = !!desk.deskReconn[a]?.active
   const onDesk = !!desk.deskSessions[a] && !!desk.deskView[a] && !closing
   // 没有图形桌面的服务器（探测过才算数）：不显示「远控」
-  const noDesk = !live && !desk.rdBusy[a] && (!!desk.noDesk[a] || !!sysInfo?.ok && sysInfo.alias === a && sysInfo.hasDesktop === false)
+  const noDesk = !!cur.local || !live && !desk.rdBusy[a] && (!!desk.noDesk[a] || !!sysInfo?.ok && sysInfo.alias === a && sysInfo.hasDesktop === false)
   const runs = trainRuns(sample), f = leading(runs)
   const full = sysInfo?.alias === a ? diskAlert(sysInfo) : ''
   const toggle = (k: 'train' | 'status') => (el: HTMLElement) => { if (k === 'status') emitLocal('sysinfo:refresh', a); setPop({ k, el }) }

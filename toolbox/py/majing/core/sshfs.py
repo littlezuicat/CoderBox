@@ -17,7 +17,7 @@ import threading
 import time
 
 import paramiko
-from majing.core import sshagent
+from majing.core import localhost, sshagent
 from majing.core.sshconf import _LOCK, _data_dir, _put_status
 from majing.core.sshconn import _login_stop, _params, _run, _run_long, connect, detect_os
 from majing.core.sshpool import NoSftp, _drop, _lease, _link_lost, _session, err_text, exec_client
@@ -27,19 +27,22 @@ CMD_CLOSE, CMD_NAME, CMD_OPENDIR, CMD_READDIR, CMD_STATUS = (getattr(paramiko.sf
 log = logging.getLogger("majing.ssh")
 
 
+_WIN_CWD = re.compile(r"^/[A-Za-z]:")
+
+
 def _link_targets(sftp, cwd, items):
     """符号链接：列目录给的是链接本身（lstat），只能知道“它是个链接”，要 stat 一下才知道指向文件夹还是文件。
-    不处理的话，指向文件夹的链接会被当成文件：图标不对、点开还提示“这是文件夹”。最多解析 300 个，断链保持原样。"""
-    out, n = {}, 0
+    不处理的话，指向文件夹的链接会被当成文件：图标不对、点开还提示“这是文件夹”。最多解析 300 个（Windows 那边是本机直接看，多给些），解析不了的是 None。"""
+    out, n, cap = {}, 0, 5000 if _WIN_CWD.match(cwd) else 300
     for a in items:
         if statmod.S_ISLNK(a.st_mode or 0):
             n += 1
-            if n > 300:
+            if n > cap:
                 break
             try:
                 out[a.filename] = sftp.stat(posixpath.join(cwd, a.filename))
             except Exception:                            # noqa: BLE001
-                pass
+                out[a.filename] = None
     return out
 
 
@@ -133,6 +136,8 @@ def fs_list(alias, path="", deep=False):
     for a in items:
         if _SAVE_TMP.match(a.filename):                  # 保存时的临时文件，一闪而过，不显示
             continue
+        if a.filename in links and links[a.filename] is None and _WIN_CWD.match(cwd):
+            continue                                     # Windows 为老程序留的“Application Data”之类，谁都打不开，资源管理器里也不显示
         t = links.get(a.filename) or a                   # 符号链接用目标的信息（是不是文件夹、大小、时间）
         e = {"name": a.filename, "dir": statmod.S_ISDIR(t.st_mode or 0), "size": t.st_size or 0, "mtime": t.st_mtime or 0}
         if statmod.S_ISLNK(a.st_mode or 0):
@@ -330,6 +335,8 @@ def fs_trash(alias, parent, names):
         for n in names:
             if _bad_name(n):
                 raise ValueError("名字不合法：%s" % n)
+        if localhost.is_local(alias) and localhost.WIN:
+            return localhost.trash(parent, names, TRASH_LIMIT, _TRASH_WALK_MAX)
         acc = [0, 0]
         for n in names:
             _tree_size(sftp, posixpath.join(parent, n), acc)
@@ -366,6 +373,10 @@ def fs_restore(alias, pairs):
         for orig, trashed in pairs:
             dst = _unique_remote(sftp, orig)
             sftp.rename(trashed, dst)
+            if localhost.is_local(alias) and localhost.in_bin(trashed):
+                localhost.forget(trashed)
+                out.append(dst)
+                continue
             if posixpath.basename(posixpath.dirname(trashed)) != "files":      # Mac 废纸篓里没有信息文件
                 out.append(dst)
                 continue
@@ -423,7 +434,10 @@ def fs_move_to(alias, paths, dest):
         for src in ps:
             if posixpath.dirname(src) != dest and not any(src == a for a, _ in pairs):
                 dst = _unique_remote(sftp, posixpath.join(dest, posixpath.basename(src)))
-                sftp.rename(src, dst)
+                if localhost.is_local(alias):
+                    localhost.move(src, dst)
+                else:
+                    sftp.rename(src, dst)
                 pairs.append([src, dst])
     out = _fs_op(alias, go)
     dirs = {}
@@ -449,6 +463,10 @@ def fs_copy(alias, src_dir, names, dest):
             if d == src.rstrip("/") or d.startswith(src.rstrip("/") + "/"):
                 raise ValueError("不能把文件夹复制到它自己里面。")
             dst = _unique_remote(sftp, posixpath.join(d, n))
+            if localhost.is_local(alias) and localhost.WIN:
+                localhost.copy(src, dst)
+                created.append(dst)
+                continue
             ok = False
             try:
                 code, _, _ = _run(c, "cp -a -- %s %s" % (shlex.quote(src), shlex.quote(dst)), 600)
@@ -1206,6 +1224,8 @@ def fs_search_files(alias, root, limit=30000):
     """列出 root 下的文件（相对路径），给 Ctrl+P 找文件用；跳过 .git、node_modules 等。partial = 时间到了没翻完。"""
     import shlex
     try:
+        if localhost.is_local(alias) and localhost.WIN:
+            return localhost.search_files(root, _SKIP_DIRS, int(limit))
         c = _search_prep(alias, root)
         prune = " -o ".join("-name %s" % shlex.quote(d) for d in _SKIP_DIRS)
         skip = " ".join("-g %s" % shlex.quote("!" + d) for d in _SKIP_DIRS)
@@ -1228,6 +1248,8 @@ def fs_search_text(alias, root, pattern, regex=False, case=False, word=False, in
     q = shlex.quote
     me = _SEARCH_NOW[alias] = object()
     try:
+        if localhost.is_local(alias) and localhost.WIN:
+            return localhost.search_text(root, pattern, regex, case, word, includes, excludes, _SKIP_DIRS, int(limit))
         c = _search_prep(alias, root)
         # 先用 find 挑出要搜的文件（跳过 .git/node_modules 等目录和超过 2MB 的文件，按 include/exclude 通配符过滤），再 4 路并行 grep
         prune = " -o ".join("-name %s" % q(x) for x in _SKIP_DIRS)

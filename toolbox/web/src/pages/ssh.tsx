@@ -104,7 +104,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
   })
   // 用本机的 VS Code（Remote-SSH）打开这台主机；连接和密钥用的就是 ~/.ssh/config 里这台的配置
   const openVscode = async (alias: string) => {
-    setVscBusy((m) => ({ ...m, [alias]: true })); setVscProg((m) => ({ ...m, [alias]: { pct: 0, text: `正在检查 ${alias} 的环境…` } }))
+    setVscBusy((m) => ({ ...m, [alias]: true })); setVscProg((m) => ({ ...m, [alias]: { pct: 0, text: hostsRef.current.find((h) => h.alias === alias)?.local ? '正在打开 VS Code…' : `正在检查 ${alias} 的环境…` } }))
     const r = await api.open_vscode(alias, CUR_DIR[alias] || '')       // 先在后台修复/确认服务器环境，没问题才启动 VS Code；结束时收到 vsc:open
     if (!r?.ok) { setVscBusy((m) => ({ ...m, [alias]: false })); setVscProg((m) => { const n = { ...m }; delete n[alias]; return n }); notify(`${alias}：${r?.error || '没能打开 VS Code'}`) }
   }
@@ -209,16 +209,18 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
     if (gone.has(sel)) setSel('')
   })
   useEffect(() => { if (manage.multiMode) setHostListOpen(true) }, [manage.multiMode])
-  // 置顶的（按置顶时间倒序）、测通的，再按总显存与字母
+  // 本机永远第一；然后是置顶的（按置顶时间倒序）、测通的，再按总显存与字母
   const vram = (al: string) => { const s = gpuSamples[al]; return s?.state === 'ok' ? s.gpus.reduce((t, g) => t + g.mem_total, 0) : 0 }
-  const sorted = [...hosts].sort((a, b) => ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0))
+  const sorted = [...hosts].sort((a, b) => ((b.local ? 1 : 0) - (a.local ? 1 : 0))
+      || ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0))
       || ((b.pinned_at || 0) - (a.pinned_at || 0))
       || ((chk[a.alias]?.st === 'ok' ? 0 : 1) - (chk[b.alias]?.st === 'ok' ? 0 : 1))
       || (vram(b.alias) - vram(a.alias))
       || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' }))
   const cur = hosts.find((h) => h.alias === sel)
+  const others = hosts.filter((h) => !h.local)
 
-  const addrOf = (h: Host) => target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
+  const addrOf = (h: Host) => h.local ? '' : target(chk[h.alias]?.st === 'ok' && chk[h.alias].addr ? { ...h, host: chk[h.alias].addr!.host, port: chk[h.alias].addr!.port } : h)
   const choose = (alias: string) => { setSel(alias); if (chk[alias]?.st === 'bad') void checkOne(alias) }        // 点了没连上的那台：顺手再试一次
   const listW = hostListOpen ? hostW : railW
   // 顶栏左上角和主机列表一样宽；要在下面的动画之前设好
@@ -281,7 +283,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
           </Box>
         )}
         {err && <Alert severity="error" sx={{ mb: 1, borderRadius: 2 }}>{err}</Alert>}
-        {!cur ? (loaded && !hosts.length && !preview ? <FirstHost onImport={() => openImport()} onPick={(way) => setDlg({ host: null, way })} />
+        {!cur ? (loaded && !others.length && !preview ? <FirstHost onImport={() => openImport()} onPick={(way) => setDlg({ host: null, way })} />
           : loaded && !preview && sorted.every((h) => chk[h.alias] && chk[h.alias].st !== 'checking') ? <PickHost hosts={sorted} live={(a) => chk[a]?.st === 'ok'} onPick={setSel} /> : null) : (
           <>
             {isShared(cur) && chk[cur.alias]?.st === 'bad' && (
@@ -341,9 +343,9 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
         )}
       </Box>
       </Box>
-      {manage.shareAliases.length > 0 && <SendHosts hosts={hosts} aliases={manage.shareAliases} onClose={() => manage.setShareAliases([])} />}
+      {manage.shareAliases.length > 0 && <SendHosts hosts={others} aliases={manage.shareAliases} onClose={() => manage.setShareAliases([])} />}
       {importCode !== null && <ReceiveHosts initialCode={importCode} onClose={() => setImportCode(null)} onImported={onImported} />}
-      <HostDialog onImport={openImport} open={!!dlg} host={dlg?.host || null} disconnected={!!dlg?.host && chk[dlg.host.alias]?.st === 'bad'} startWay={dlg?.way} startCode={dlg?.code} hosts={hosts} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
+      <HostDialog onImport={openImport} open={!!dlg} host={dlg?.host || null} disconnected={!!dlg?.host && chk[dlg.host.alias]?.st === 'bad'} startWay={dlg?.way} startCode={dlg?.code} hosts={others} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h, rd) => { onSaved(h); if (h?.alias && rd) activateEmbeddedDesktop(h.alias, rd) }} />
       <ShareDialog open={shareOpen} st={share} onClose={() => setShareOpen(false)} />
       <DesktopSetupDialog {...desk} />
       <HostManageDialogs m={manage} dark={dark} onEdit={(h) => setDlg({ host: h })} />

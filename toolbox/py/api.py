@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from majing import APP_VERSION, history, installer
-from majing.core import ffsetup, fswatch, gpumon, hostcheck, hosttransfer, lanpath, media, myname, noaccount, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
+from majing.core import ffsetup, fswatch, gpumon, hostcheck, hosttransfer, lanpath, localhost, media, myname, noaccount, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -2275,7 +2275,10 @@ class Api:
             known = sshhosts.load_os()
             for h in hosts:
                 h["os"] = known.get(h["alias"])              # {family, name}；没认出来过是 None
-            return {"ok": True, "hosts": hosts, "key": sshhosts.key_status(), "status": sshhosts.load_status(),
+            me = localhost.entry()                           # 第一个固定是本机
+            me["os"] = known.get(me["alias"]) or me["os"]
+            hosts = [me] + [h for h in hosts if h["alias"] != me["alias"]]
+            return {"ok": True, "hosts": hosts, "key": sshhosts.key_status(), "status": {**sshhosts.load_status(), me["alias"]: localhost.status()},
                     "config": os.path.join(sshhosts.ssh_dir(), "config")}
         except Exception as e:
             return {"ok": False, "error": "读取 ssh 配置失败：%s" % e}
@@ -2406,7 +2409,7 @@ class Api:
     def _auto_vsc(self, alias):
         """连上主机后自动在服务器上装 VS Code Server（已经装好的几秒就过）：本机没有 VS Code、不是 Linux、网络不通等都静默跳过，失败 30 分钟后才再试。
         这样服务器上总有 VS Code Remote 需要的东西（还自带 ripgrep，编辑器里的搜索也更快）。进度走 vsc:progress（auto=True），界面只在头部显示一行小字。"""
-        if os.environ.get("MAJING_NO_AUTO_VSC"):
+        if os.environ.get("MAJING_NO_AUTO_VSC") or localhost.is_local(alias):
             return
         now = time.time()
         st = self._vsc_auto.get(alias)
@@ -2740,7 +2743,7 @@ class Api:
                 if code:
                     break
         if not code:
-            return {"ok": False, "error": "没找到 VS Code。请先安装 VS Code（并装上 Remote - SSH 扩展），或把 code 命令加进 PATH。"}
+            return {"ok": False, "error": "没找到 VS Code。请先安装 VS Code%s，或把 code 命令加进 PATH。" % ("" if localhost.is_local(alias) else "（并装上 Remote - SSH 扩展）")}
         if alias in self._vsc_opening:
             return {"ok": True, "pending": True}
         self._vsc_opening.add(alias)
@@ -2761,7 +2764,23 @@ class Api:
         def finish(ok, err="", uri=""):
             self._vsc_opening.discard(alias)
             self._emit("vsc:open", {"alias": alias, "ok": ok, "error": err, "uri": uri})
+
+        def launch(args):
+            from majing.core import winopen
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+            before = winopen.vscode_windows() if sys.platform == "win32" else {}
+            # 用干净的环境启动：工具箱进程的 TEMP 有时是 C:\Windows\TEMP（普通用户读不了，Remote-SSH 的连接脚本就报“拒绝访问”），PATH 里还有 PyInstaller 的 _MEI 目录
+            cmd = ["cmd", "/c", code, *args] if sys.platform == "win32" else [code, *args]
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, env=winopen.clean_env())
+            if sys.platform == "win32":
+                self._thread(winopen.focus_vscode, alias, before)       # 打开后自动把 VS Code 窗口切到前台
         try:
+            if localhost.is_local(alias):                    # 本机：直接打开文件夹，用不着 Remote-SSH
+                try:
+                    launch([localhost.real(path) if path else os.path.expanduser("~")])
+                except (OSError, ValueError) as e:
+                    return finish(False, "启动 VS Code 失败：%s" % e)
+                return finish(True)
             prog("check", 0, "正在检查 %s 的环境…" % alias)
             plat = "linux"
             # 告诉 Remote-SSH 这台主机是什么系统，省得它每次问“选择远程主机的系统”（写进 VS Code 用户设置 remote.SSH.remotePlatform）
@@ -2792,14 +2811,7 @@ class Api:
             args = ["--folder-uri", uri] if p else ["--remote", "ssh-remote+" + alias]
             prog("launch", 100, "环境没问题，正在打开 VS Code…")
             try:
-                from majing.core import winopen
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-                before = winopen.vscode_windows() if sys.platform == "win32" else {}
-                # 用干净的环境启动：工具箱进程的 TEMP 有时是 C:\Windows\TEMP（普通用户读不了，Remote-SSH 的连接脚本就报“拒绝访问”），PATH 里还有 PyInstaller 的 _MEI 目录
-                cmd = ["cmd", "/c", code, *args] if sys.platform == "win32" else [code, *args]
-                subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, env=winopen.clean_env())
-                if sys.platform == "win32":
-                    self._thread(winopen.focus_vscode, alias, before)       # 打开后自动把 VS Code 窗口切到前台
+                launch(args)
             except OSError as e:
                 finish(False, "启动 VS Code 失败：%s" % e)
                 return
@@ -2920,6 +2932,8 @@ class Api:
     def rdesk_open(self, alias, force_relay=False, reconnect=False):
         """对主机列表里任意一台带有图形桌面环境的已授权主机一键打开内置远程桌面。"""
         quiet = bool(reconnect)
+        if localhost.is_local(alias):
+            return {"ok": False, "error": "不能远程控制本机自己。"}
         try:
             return self._follow_viewer(alias, sshhosts.open_remote_desktop(
                 alias,
@@ -3416,6 +3430,8 @@ class Api:
 
     def rdesk_setup(self, alias):
         """给对方电脑一键装好（或更新、启动）码境工具箱，再打开远程桌面。"""
+        if localhost.is_local(alias):
+            return {"ok": False, "error": "不能远程控制本机自己。"}
         try:
             return self._follow_viewer(alias, sshhosts.setup_remote_desktop(
                 alias,

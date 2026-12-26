@@ -8,11 +8,12 @@ import { useEffect, useRef, useState } from 'react'
 
 import { ActMenu } from './act-menu'
 import FileIcon from './file-icon'
+import { winPath } from '../pages/ssh/shared'
 
 const base = (p: string) => p.split('/').pop() || p
 export type Tab = { path: string; dirty: boolean; gone?: boolean }      // gone：服务器上已经没有这个文件了，名字划掉
 
-export function TabStrip({ tabs, cur, dark, onShow, onClose }: { tabs: Tab[]; cur: string; dark: boolean; onShow: (path: string) => void; onClose: (paths: string[]) => void }) {
+export function TabStrip({ tabs, cur, dark, local, onShow, onClose }: { local?: boolean; tabs: Tab[]; cur: string; dark: boolean; onShow: (path: string) => void; onClose: (paths: string[]) => void }) {
   const strip = useRef<HTMLDivElement>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; path: string } | null>(null)
   useEffect(() => {
@@ -60,7 +61,7 @@ export function TabStrip({ tabs, cur, dark, onShow, onClose }: { tabs: Tab[]; cu
       </Box>
       <ActMenu at={menu} onClose={() => setMenu(null)} groups={[
         [{ icon: CloseRounded, label: '关闭', run: () => onClose([menu!.path]) }, { icon: TabUnselectedRounded, label: '关闭其他', disabled: !others.length, run: () => onClose(others) }, { icon: ClearAllRounded, label: '全部关闭', run: () => onClose([...others, menu!.path]) }],
-        [{ icon: ContentCopyRounded, label: '复制路径', run: () => void navigator.clipboard?.writeText(menu!.path) }],
+        [{ icon: ContentCopyRounded, label: '复制路径', run: () => void navigator.clipboard?.writeText(local ? winPath(menu!.path) : menu!.path) }],
       ]} />
     </>
   )

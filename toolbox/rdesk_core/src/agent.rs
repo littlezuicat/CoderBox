@@ -8,13 +8,16 @@
 //!   - Built-in async Reverse LAN Bridge (`rev_connector`) for 60–100+ Mbps cross-router campus LAN
 //!   - Automatic screen keep-awake during active sessions + 60s idle auto-stop & password wipe
 
-pub const AGENT_VERSION: &str = "1.1.2";
+pub const AGENT_VERSION: &str = "1.1.3";
 
 /// 给 --hud-demo 用：和代理一样设成每显示器 DPI 感知（否则悬浮窗按 1 倍画）
 pub fn init_process_for_demo() {
     #[cfg(windows)]
     win_agent::init_windows_process();
 }
+
+#[cfg(windows)]
+pub use win_agent::rev_demo;
 
 #[cfg(windows)]
 mod win_agent {
@@ -25,6 +28,7 @@ mod win_agent {
     use rand::Rng;
     use serde::Deserialize;
     use serde_json::json;
+    use sha2::{Digest, Sha256};
     use std::{
         collections::{HashMap, HashSet},
         env,
@@ -41,12 +45,18 @@ mod win_agent {
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
     use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
+        io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
         net::{TcpListener, TcpStream},
         time::timeout,
     };
+    use tokio_rustls::rustls::{
+        self,
+        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        pki_types::{CertificateDer, ServerName, UnixTime},
+    };
 
     const DIRECT_PORT: u16 = 21118;
+    const REV_IDLE: Duration = Duration::from_secs(12);
     const RELAY_PORT: u16 = 21117;
     const REND_PORT: u16 = 21116;
     const RUSTDESK_VER: &str = "1.5.5";
@@ -687,6 +697,7 @@ mod win_agent {
             format!("relay-server = '{server_ip}:{RELAY_PORT}'"),
             format!("key = '{server_key}'"),
             "direct-server = 'Y'".to_string(),
+            "enable-lan-discovery = 'N'".to_string(),
             "verification-method = 'use-permanent-password'".to_string(),
         ];
         if !lan_ip.is_empty() {
@@ -1048,97 +1059,169 @@ mod win_agent {
             .ok();
     }
 
-    fn spawn_rev_connector(caller_lan_ips: Vec<String>, rev_port: u16, rev_token: String) -> bool {
+    /// 只认主控经 SSH 送来的证书指纹；签名照样要验，光拿着证书没有私钥的过不了。
+    #[derive(Debug)]
+    struct PinVerifier {
+        pin: String,
+        algs: rustls::crypto::WebPkiSupportedAlgorithms,
+    }
+
+    impl ServerCertVerifier for PinVerifier {
+        fn verify_server_cert(
+            &self,
+            cert: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            let got: String = Sha256::digest(cert.as_ref()).iter().map(|b| format!("{b:02x}")).collect();
+            if got == self.pin {
+                Ok(ServerCertVerified::assertion())
+            } else {
+                Err(rustls::Error::General("certificate pin mismatch".into()))
+            }
+        }
+        fn verify_tls12_signature(
+            &self,
+            msg: &[u8],
+            cert: &CertificateDer<'_>,
+            sig: &rustls::DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls12_signature(msg, cert, sig, &self.algs)
+        }
+        fn verify_tls13_signature(
+            &self,
+            msg: &[u8],
+            cert: &CertificateDer<'_>,
+            sig: &rustls::DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(msg, cert, sig, &self.algs)
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.algs.supported_schemes()
+        }
+    }
+
+    trait Pipe: AsyncRead + AsyncWrite + Unpin + Send {}
+    impl<T: AsyncRead + AsyncWrite + Unpin + Send> Pipe for T {}
+
+    /// 连回主控。sec = 口令（32 位）+ 主控证书指纹（64 位），和 revpeer.py 一套；只有口令的是旧版主控，那条还是明文。
+    async fn rev_dial(ip: &str, port: u16, sec: &str, wait: Duration) -> Option<Box<dyn Pipe>> {
+        let s = timeout(wait, TcpStream::connect((ip, port))).await.ok()?.ok()?;
+        let _ = s.set_nodelay(true);
+        let mut s: Box<dyn Pipe> = if sec.len() == 32 {
+            Box::new(s)
+        } else {
+            let ring = Arc::new(rustls::crypto::ring::default_provider());
+            let pin = PinVerifier {
+                pin: sec[32..].to_string(),
+                algs: ring.signature_verification_algorithms,
+            };
+            let cfg = rustls::ClientConfig::builder_with_provider(ring)
+                .with_safe_default_protocol_versions()
+                .ok()?
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(pin))
+                .with_no_client_auth();
+            let name = ServerName::try_from("majing").ok()?;
+            let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+            Box::new(timeout(Duration::from_secs(4), tls.connect(name, s)).await.ok()?.ok()?)
+        };
+        s.write_all(sec[..32].as_bytes()).await.ok()?;
+        s.flush().await.ok()?;
+        Some(s)
+    }
+
+    fn spawn_rev_connector(caller_lan_ips: Vec<String>, rev_port: u16, sec: String, desk: u16) -> bool {
         let ips: Vec<String> = caller_lan_ips
             .into_iter()
+            .map(|ip| ip.trim().to_string())
             .filter(|ip| {
-                ip.trim()
-                    .parse::<Ipv4Addr>()
-                    .map(|a| !is_fake_ip(a) && !a.is_loopback())
+                ip.parse::<Ipv4Addr>()
+                    .map(|a| !is_fake_ip(a) && (desk != DIRECT_PORT || !a.is_loopback()))
                     .unwrap_or(false)
             })
             .collect();
-        if ips.is_empty() || rev_port == 0 || rev_token.len() != 32 {
+        if ips.is_empty() || rev_port == 0 || !(sec.len() == 32 || sec.len() == 96) || !sec.is_ascii() {
             return false;
         }
         tokio::spawn(async move {
-            let mut hit_ip = String::new();
-            let mut first_sock = None;
-            if ips.len() == 1 {
-                let addr = format!("{}:{rev_port}", ips[0]);
-                if let Ok(Ok(mut s)) =
-                    timeout(Duration::from_millis(1000), TcpStream::connect(&addr)).await
-                {
-                    let _ = s.set_nodelay(true);
-                    if s.write_all(rev_token.as_bytes()).await.is_ok() {
-                        hit_ip = ips[0].clone();
-                        first_sock = Some(s);
+            // 几个地址一起拨，谁先通过核对用谁
+            let (tx, mut rx) = tokio::sync::mpsc::channel(ips.len());
+            for ip in ips {
+                let (sec, tx) = (sec.clone(), tx.clone());
+                tokio::spawn(async move {
+                    if let Some(s) = rev_dial(&ip, rev_port, &sec, Duration::from_millis(1000)).await {
+                        let _ = tx.send((ip, s)).await;
                     }
-                }
-            } else {
-                // Race all candidate caller LAN IPs concurrently so unreachable NICs never waste 1000ms
-                let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, TcpStream)>(ips.len());
-                for ip in &ips {
-                    let ip_c = ip.clone();
-                    let tok_c = rev_token.clone();
-                    let tx_c = tx.clone();
-                    tokio::spawn(async move {
-                        let addr = format!("{ip_c}:{rev_port}");
-                        if let Ok(Ok(mut s)) =
-                            timeout(Duration::from_millis(1000), TcpStream::connect(&addr)).await
-                        {
-                            let _ = s.set_nodelay(true);
-                            if s.write_all(tok_c.as_bytes()).await.is_ok() {
-                                let _ = tx_c.send((ip_c, s)).await;
-                            }
-                        }
-                    });
-                }
-                drop(tx);
-                if let Some((ip, s)) = rx.recv().await {
-                    hit_ip = ip;
-                    first_sock = Some(s);
-                }
+                });
             }
-            let Some(mut cur) = first_sock else {
+            drop(tx);
+            let Some((hit, mut cur)) = rx.recv().await else {
                 return;
             };
+            drop(rx);
             loop {
                 let mut sig = [0u8; 1];
                 match timeout(Duration::from_secs(95), cur.read_exact(&mut sig)).await {
-                    Ok(Ok(_)) if sig[0] == 1 => {
-                        let rsock = cur;
-                        tokio::spawn(async move {
-                            if let Ok(Ok(mut lsock)) = timeout(
-                                Duration::from_secs(3),
-                                TcpStream::connect(("127.0.0.1", DIRECT_PORT)),
-                            )
-                            .await
-                            {
-                                let _ = lsock.set_nodelay(true);
-                                let mut rsock = rsock;
-                                let _ = tokio::io::copy_bidirectional(&mut rsock, &mut lsock).await;
-                            }
-                        });
-                        // Open backup standby channel immediately
-                        let addr = format!("{hit_ip}:{rev_port}");
-                        match timeout(Duration::from_millis(1500), TcpStream::connect(&addr)).await {
-                            Ok(Ok(mut nxt)) => {
-                                let _ = nxt.set_nodelay(true);
-                                if nxt.write_all(rev_token.as_bytes()).await.is_ok() {
-                                    cur = nxt;
-                                    continue;
-                                }
-                            }
-                            _ => break,
-                        }
-                        break;
-                    }
-                    _ => break,
+                    Ok(Ok(_)) if sig[0] == 1 => {}
+                    _ => return,
                 }
+                tokio::spawn(splice_desk(cur, desk));
+                // 马上补一条备用的
+                let Some(s) = rev_dial(&hit, rev_port, &sec, Duration::from_millis(1500)).await else {
+                    return;
+                };
+                cur = s;
             }
         });
         true
+    }
+
+    /// 给测试用：只跑接管道这一段，桌面端口换成假的
+    pub async fn rev_demo(ip: &str, port: u16, desk: u16) {
+        let sec = env::var("MJ_SEC").unwrap_or_default();
+        if desk != DIRECT_PORT && spawn_rev_connector(vec![ip.to_string()], port, sec, desk) {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    }
+
+    /// 接到本机的桌面端口。主控一直有心跳，12 秒没动静就是没了，两头断开，别占着 RustDesk 拖慢后来的。
+    async fn splice_desk(remote: Box<dyn Pipe>, port: u16) {
+        let Ok(Ok(desk)) = timeout(Duration::from_secs(3), TcpStream::connect(("127.0.0.1", port))).await else {
+            return;
+        };
+        let _ = desk.set_nodelay(true);
+        let (mut rr, mut rw) = tokio::io::split(remote);
+        let (mut dr, mut dw) = desk.into_split();
+        let up = async {
+            let mut buf = vec![0u8; 65536];
+            while let Ok(Ok(n)) = timeout(REV_IDLE, rr.read(&mut buf)).await {
+                if n == 0 || dw.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let down = async {
+            let mut buf = vec![0u8; 65536];
+            while let Ok(n) = dr.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                match timeout(REV_IDLE, async {
+                    rw.write_all(&buf[..n]).await?;
+                    rw.flush().await
+                })
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    _ => break,
+                }
+            }
+        };
+        tokio::select! { _ = up => {}, _ = down => {} }
+        let _ = timeout(Duration::from_secs(1), rw.shutdown()).await;
     }
 
     #[derive(Deserialize, Default)]
@@ -1336,7 +1419,7 @@ mod win_agent {
         };
 
         let rev_started = if !req.caller_lan_ips.is_empty() && req.rev_port > 0 && !req.rev_token.is_empty() {
-            spawn_rev_connector(req.caller_lan_ips, req.rev_port, req.rev_token)
+            spawn_rev_connector(req.caller_lan_ips, req.rev_port, req.rev_token, DIRECT_PORT)
         } else {
             false
         };

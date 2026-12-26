@@ -52,6 +52,7 @@ export function useDesktop(hostsRef: { current: Host[] }, sel: string) {
   })
   const activateEmbeddedDesktop = (alias: string, r: any): boolean => {
     if (r?.ok && r.desk_users?.length) notify(`${r.desk_users.join('、')} 也在用这台电脑的桌面`, 'warning')      // 屏幕只有一个，会抢鼠标
+    if (r?.ok && r.note) notify(r.note, 'warning')
     if (r?.ok && r.native) {                 // Windows：画面开在原版 RustDesk 窗口里，这边只记着它开着
       setDeskPopWins((m) => ({ ...m, [alias]: true }))
       return true

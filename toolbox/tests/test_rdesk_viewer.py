@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
-from majing.core import rdesk, rdesk_viewer as V
+from majing.core import rdesk, rdesk_viewer as V, revpeer
 
 
 def _wait(fn, sec=4):
@@ -223,8 +223,7 @@ class BridgeTest(unittest.TestCase):
 
     def _dial(self):
         self.dials += 1
-        s = socket.create_connection(("127.0.0.1", self.b.lan_port), 3)
-        s.sendall(self.b.token.encode())
+        s = revpeer.dial("127.0.0.1", self.b.lan_port, self.b.token, 3)
         self.addCleanup(s.close)
         self.far.append(s)
 

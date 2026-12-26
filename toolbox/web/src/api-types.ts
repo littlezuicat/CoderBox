@@ -222,6 +222,10 @@ export interface Api {
   update_check(): Promise<any>
   /** 用户点击更新弹窗中的「立即更新」后开始下载并重启应用。 */
   update_install(): Promise<any>
+  /** 退出监控页：马上收掉各主机上的采样。 */
+  wall_stop(): Promise<any>
+  /** 监控页每 3 秒要一次数：返回各主机最近一次的结果，同时让后台去取下一次。窗口看不见时不取，过一会儿后台自己收掉。 */
+  wall_tick(aliases: any): Promise<any>
   /** 网页告诉我们顶栏空白处（导航和版本号之间）在客户区里的位置（物理像素 [左,上,右,下]）。这一块从网页控件上挖掉，命中测试返回 HTCAPTION。 */
   win_blank(rect: any): Promise<any>
   /** 新布局：客户区铺满窗口、顶部功能栏当标题栏。Win11 保留系统标题栏样式以支持贴靠布局浮层； */

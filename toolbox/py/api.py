@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from majing import APP_VERSION, history, installer
-from majing.core import ffsetup, fswatch, gpumon, hostcheck, hosttransfer, lanpath, localhost, media, myname, noaccount, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wandbcurves
+from majing.core import ffsetup, fswatch, gpumon, hostcheck, hosttransfer, lanpath, localhost, media, myname, noaccount, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wallmon, wandbcurves
 from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
@@ -2456,6 +2456,33 @@ class Api:
                 self._gpu_running = False
         self._thread(run)
         return {"ok": True, "busy": False}
+
+    # ------------------------------------------------------------------ 监控页
+    def wall_tick(self, aliases):
+        """监控页每 3 秒要一次数：返回各主机最近一次的结果，同时让后台去取下一次。窗口看不见时不取，过一会儿后台自己收掉。"""
+        if not self._ui_visible():
+            return {"skipped": True, "samples": {}}
+        self._stay_awake()
+        return {"samples": wallmon.wall.tick(aliases)}
+
+    def wall_stop(self):
+        """退出监控页：马上收掉各主机上的采样。"""
+        wallmon.wall.stop()
+
+    def _stay_awake(self):
+        """监控页挂着时屏幕不熄：每次要数都把系统的空闲计时清零，不要数了就恢复原样，不用另外撤销。"""
+        try:
+            if sys.platform == "win32":
+                import ctypes
+                ctypes.windll.kernel32.SetThreadExecutionState(0x1 | 0x2)          # 系统、屏幕
+            elif time.time() - getattr(self, "_awake_at", 0) > 20:
+                self._awake_at = time.time()
+                import subprocess
+                cmd = ["caffeinate", "-d", "-t", "30"] if sys.platform == "darwin" else ["xdg-screensaver", "reset"]
+                p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._thread(p.wait)
+        except OSError:
+            pass
 
     def gpu_training_now(self, alias):
         """刷新正在查看的主机的 W&B 训练进度。"""

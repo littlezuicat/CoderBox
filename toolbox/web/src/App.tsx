@@ -11,7 +11,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import Logo from './components/logo'
 import { api, emitLocal, isReal } from './bridge'
-import { initSettings, useEvent } from './hooks'
+import { initSettings, putSetting, useEvent } from './hooks'
 import { previewExperiment } from './mock'
 import { ShareApprovalDialog, ShareToast } from './components/share-people'
 import RemoteDesktopWindow from './components/remote-desktop-window'
@@ -22,6 +22,7 @@ import { AskDialog } from './components/common'
 import { useMorph } from './components/morph'
 import { Installer, Uninstaller } from './pages/installer'
 import { PanelDialog } from './components/panel-dialog'
+import MonitorWall from './pages/monitor'
 import SettingsPage from './pages/settings'
 import SshPage from './pages/ssh'
 import { queryTool, ToolsDialog } from './pages/tools'
@@ -69,6 +70,9 @@ export default function App() {
   const isRdeskWin = Boolean(rdeskWinAlias)
   const windowsPreview = !isReal() && new URLSearchParams(location.search).get('preview') === 'windows'
   const panelRef = useRef(panel); panelRef.current = panel
+  const [wall, setWall] = useState(false)                       // 监控页：盖住整个主机页；重启、更新后还在
+  const wallRef = useRef(wall); wallRef.current = wall
+  const openWall = useCallback((on: boolean) => { setWall(on); putSetting('wall.on', on) }, [])
 
   useEffect(() => {
     api.app_info().then((i: any) => {
@@ -81,6 +85,7 @@ export default function App() {
       // 真实桌面端 URL 里的 ?t=dark|light 仅用于首帧开屏动画配色，不可覆盖用户保存的 theme='system' 偏好
       setPref(!isReal() && (q.get('dark') || q.get('t') === 'dark') ? 'dark' : !isReal() && q.get('t') === 'light' ? 'light' : t === 'dark' || t === 'system' ? t : 'light')
       if (!windowsPreview) setPanel(q.get('page') === 'settings' ? 'settings' : queryTool() ? 'tools' : '')
+      setWall(!!i.settings?.['wall.on'] || (!isReal() && q.get('page') === 'monitor'))
       setReady(true)
     })
   }, [windowsPreview])
@@ -275,7 +280,7 @@ export default function App() {
   // 拖进窗口的文件：小工具开着就给它（按类型换到对应的那一页），否则上传到当前主机
   useEvent('drop:files', (paths: string[]) => {
     if (panelRef.current === 'tools') emitLocal('files:tools', paths)
-    else if (!panelRef.current) emitLocal('files:ssh', paths)
+    else if (!panelRef.current && !wallRef.current) emitLocal('files:ssh', paths)
   })
   const openUpdate = () => {
     if (upd.state === 'download') setMacRelease({ text: String(upd.text || ''), url: String(upd.url || ''), version: upd.version, force: upd.force, force_message: upd.force_message })
@@ -285,7 +290,7 @@ export default function App() {
       force: upd.force, force_message: upd.force_message,
     })
   }
-  useEvent('ui:open', (k: string) => { if (k === 'update') openUpdate(); else if (k === 'tools' || k === 'settings') setPanel(k) })
+  useEvent('ui:open', (k: string) => { if (k === 'update') openUpdate(); else if (k === 'wall') openWall(true); else if (k === 'tools' || k === 'settings') setPanel(k) })
   const closePanel = useCallback(() => setPanel(''), [])
 
   // 用顶部栏当标题栏：去掉系统标题栏；最大化状态要跟着窗口变化，好换最大化/还原图标
@@ -444,13 +449,13 @@ export default function App() {
             'html[data-rail] & .full, html[data-rail] & .mark': { display: 'none !important' },
             'html:not([data-rail]) & .mark': { display: 'none !important' },
           } : {
-            position: 'absolute', left: 0, top: 0, zIndex: 2, width: 'var(--mj-left, 180px)', height: 47, boxSizing: 'border-box', pl: 1.5, pr: 0.6, display: 'flex', alignItems: 'center', overflow: 'hidden', userSelect: 'none', bgcolor: 'background.default',
+            position: 'absolute', left: 0, top: 0, zIndex: 2, width: 'var(--mj-left, 180px)', height: 47, boxSizing: 'border-box', pl: 1.5, pr: 0.6, display: 'flex', alignItems: 'center', overflow: 'hidden', userSelect: 'none', bgcolor: wall ? 'transparent' : 'background.default',
             'html[data-rail] &': { pl: '10px', pr: 0 }, 'html[data-rail] & .full, html:not([data-rail]) & .mark': { display: 'none !important' },
             ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *': { WebkitAppRegion: 'no-drag' } } : {}),
           }}>
           <Logo className="full" dark={mode === 'dark'} height={macGlass ? 15 : 17} style={{ display: 'block', flexShrink: 0, pointerEvents: 'none' }} />
           <Logo className="mark" mark dark={mode === 'dark'} height={17} style={{ display: 'block', flexShrink: 0, pointerEvents: 'none' }} />
-          <Box id="mj-bar-list" onMouseDown={(e) => e.stopPropagation()} sx={{ ml: 'auto', display: 'flex', alignItems: 'center', flexShrink: 0 }} />
+          <Box id="mj-bar-list" onMouseDown={(e) => e.stopPropagation()} sx={{ ml: 'auto', display: wall ? 'none' : 'flex', alignItems: 'center', flexShrink: 0 }} />
         </Box>
         <Box className={macGlass ? 'lg-topbar' : undefined} onMouseDown={barDown}
           sx={macGlass ? {
@@ -465,7 +470,7 @@ export default function App() {
             flexShrink: 0, pointerEvents: 'none', position: 'relative', zIndex: 1,
             ...(macGlass ? { 'html[data-rail] &': { width: `${macTrafficW}px` } } : {}),
           }} />
-          {macGlass && <Box id="mj-bar-rail-tools" onMouseDown={(e) => e.stopPropagation()} sx={{ display: 'flex', alignItems: 'center', flexShrink: 0, position: 'relative', zIndex: 1, '&:empty': { display: 'none' } }} />}
+          {macGlass && <Box id="mj-bar-rail-tools" onMouseDown={(e) => e.stopPropagation()} sx={{ display: wall ? 'none' : 'flex', alignItems: 'center', flexShrink: 0, position: 'relative', zIndex: 1, '&:empty': { display: 'none' } }} />}
           <Box id="mj-bar-host" onMouseDown={(e) => e.stopPropagation()} sx={{ display: 'flex', alignItems: 'center', minWidth: 0, position: 'relative', zIndex: 1, '&:empty': { display: 'none' } }} />
           <Box ref={blankRef} sx={{ flex: '1 0 24px', alignSelf: 'stretch', position: 'relative', zIndex: 1, ...(nativeDrag ? { WebkitAppRegion: 'drag' } : {}) }} onMouseDown={barDown} />
           {/* 当前主机的图标，由主机页挂进来 */}
@@ -544,9 +549,13 @@ export default function App() {
           )}
         </Box>
         <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
-          <ErrorBoundary name="“主机”页">
-            {windowsPreview ? <SshPage active initialHost={previewExperiment.host} initialFile={previewExperiment.file} /> : <Hosts active macGlass={macGlass} />}
-          </ErrorBoundary>
+          {/* 看监控时主机页藏起来但不卸载：开着的终端、文件都留着；visibility 不改大小，回来不用重排 */}
+          <Box sx={{ height: '100%', visibility: wall ? 'hidden' : 'visible' }}>
+            <ErrorBoundary name="“主机”页">
+              {windowsPreview ? <SshPage active initialHost={previewExperiment.host} initialFile={previewExperiment.file} /> : <Hosts active={!wall} macGlass={macGlass} />}
+            </ErrorBoundary>
+          </Box>
+          {wall && <ErrorBoundary name="监控"><MonitorWall fs={fs} onFs={toggleFs} onExit={() => openWall(false)} /></ErrorBoundary>}
         </Box>
       </Paper>
       {!windowsPreview && <>

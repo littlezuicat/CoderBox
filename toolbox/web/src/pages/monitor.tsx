@@ -12,7 +12,7 @@ import { Bubble } from '../components/bubble'
 import { fmtDur, gb } from '../components/gpu-board'
 import { still } from '../components/motion'
 import { useEvent, useSetting } from '../hooks'
-import { amount, DISK_BAD, fullest, GAP, HOT, pct, plan, rate, top, trouble, type WallSample } from './monitor/plan'
+import { amount, cards, DISK_BAD, fullest, GAP, HOT, pct, plan, rate, top, trouble, type WallSample } from './monitor/plan'
 import type { Host } from './ssh/shared'
 
 const STEP = 3000                      // 多久要一次数
@@ -31,7 +31,7 @@ const Ring = ({ v, name, sub, tone = 'primary.main', tip }: { v: number | null |
         <text x="30" y="35.4" textAnchor="middle" fontSize="15" fontWeight="600" fill="currentColor">{v == null ? '—' : `${Math.round(v)}%`}</text>
       </Box>
       <Box sx={{ whiteSpace: 'nowrap' }}>{name}</Box>
-      <Box sx={{ fontSize: '.92em', color: 'text.secondary', whiteSpace: 'nowrap' }}>{sub || '\u00a0'}</Box>
+      <Box sx={{ fontSize: '.92em', color: 'text.secondary', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub || '\u00a0'}</Box>
     </Box>
   </Tooltip>
 )
@@ -71,15 +71,15 @@ const levels = (v: number, bad = 101) => (v > bad ? 'error.main' : v >= 85 ? 'wa
 function Body({ s, hist }: { s: WallSample; hist?: Hist }) {
   const g = s.gpus || [], mem = s.mem, d = fullest(s.disks)
   const vu = g.reduce((a, x) => a + x.mem_used, 0), vt = g.reduce((a, x) => a + x.mem_total, 0)
-  const cards = g.map((x) => `${x.index}  ${x.name.replace(/^NVIDIA\s+/, '')}   ${x.util}%   ${gb(x.mem_used)}/${gb(x.mem_total)}G   ${x.temp}°C`)
+  const each = g.map((x) => `${x.index}  ${x.name.replace(/^NVIDIA\s+/, '')}   ${x.util}%   ${gb(x.mem_used)}/${gb(x.mem_total)}G   ${x.temp}°C`)
   const memV = mem ? pct({ used: mem[0], total: mem[1] }) : null, dv = d ? pct(d) : null
   const last = hist?.y[hist.y.length - 1]
   return (
     <>
       <Box sx={{ display: 'flex', gap: '.5em' }}>
         <Ring name="CPU" v={s.cpu} sub={s.cores ? `${s.cores % 1 ? s.cores.toFixed(1) : s.cores} 核` : ''} />
-        <Ring name="GPU" v={g.length ? g.reduce((a, x) => a + x.util, 0) / g.length : null} sub={g.length ? `${g.length} 张卡` : '无显卡'} tone={g.some((x) => x.temp > HOT) ? 'error.main' : 'primary.main'} tip={cards} />
-        <Ring name="显存" v={vt ? (vu / vt) * 100 : null} sub={vt ? amount(vu * 1048576, vt * 1048576) : ''} tip={cards} />
+        <Ring name="GPU" v={g.length ? g.reduce((a, x) => a + x.util, 0) / g.length : null} sub={g.length ? cards(g.map((x) => x.name)) : '无显卡'} tone={g.some((x) => x.temp > HOT) ? 'error.main' : 'primary.main'} tip={each} />
+        <Ring name="显存" v={vt ? (vu / vt) * 100 : null} sub={vt ? amount(vu * 1048576, vt * 1048576) : ''} tip={each} />
         <Ring name="内存" v={memV} sub={mem ? amount(mem[0], mem[1]) : ''} tone={levels(memV || 0)} />
         <Ring name="硬盘" v={dv} sub={d ? amount(d.used, d.total) : ''} tone={d?.nominal ? 'primary.main' : levels(dv || 0, DISK_BAD)}
           tip={(s.disks || []).map((x) => `${x.mount}   ${Math.round(pct(x))}%   ${amount(x.used, x.total)}`)} />

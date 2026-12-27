@@ -13,7 +13,7 @@ import { fmtDur, gb } from '../components/gpu-board'
 import { still } from '../components/motion'
 import { useEvent, useSetting } from '../hooks'
 import { amount, cards, DISK_BAD, fullest, GAP, HOT, pct, plan, rate, top, trouble, type WallSample } from './monitor/plan'
-import type { Host } from './ssh/shared'
+import { OsIcon, type Host } from './ssh/shared'
 
 const STEP = 3000                      // 多久要一次数
 const TURN = 15_000, HOLD = 30_000     // 多久翻一页；动过鼠标后停多久
@@ -101,13 +101,18 @@ function Body({ s, hist }: { s: WallSample; hist?: Hist }) {
   )
 }
 
-const Card = memo(function Card({ name, s, hist, now }: { name: string; s?: WallSample; hist?: Hist; now: number }) {
+const Card = memo(function Card({ name, os, s, hist, now }: { name: string; os?: Host['os']; s?: WallSample; hist?: Hist; now: number }) {
   const bad = trouble(s), off = s?.state === 'error'
   return (
     <Box sx={{ minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: '.75em', p: '.9em 1.1em .8em', borderRadius: '12px', border: 1, lineHeight: 1.4,
       borderColor: 'divider', bgcolor: (th) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff') }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: '.6em' }}>
-        <Box sx={{ width: '.65em', height: '.65em', borderRadius: '50%', flexShrink: 0, bgcolor: bad ? 'error.main' : s ? 'success.main' : 'text.disabled' }} />
+        {/* 和主机列表一样：系统图标，状态点压在右下角；还认不出系统时只有点 */}
+        <Box role="img" aria-label={os?.name} sx={{ position: 'relative', flexShrink: 0, color: 'text.secondary', mr: os ? '.15em' : 0 }}>
+          {os && <OsIcon os={os} size="1.6em" />}
+          <Box sx={{ width: '.65em', height: '.65em', borderRadius: '50%', bgcolor: bad ? 'error.main' : s ? 'success.main' : 'text.disabled',
+            ...(os && { position: 'absolute', right: '-.2em', bottom: '-.15em', width: '.55em', height: '.55em', boxSizing: 'content-box', border: '1.5px solid', borderColor: (th: Theme) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff') }) }} />
+        </Box>
         <Box sx={{ flex: 1, minWidth: 0, fontSize: '1.25em', fontWeight: 600, lineHeight: 1.3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</Box>
         {bad && !off && <Box sx={{ flexShrink: 0, fontWeight: 600, color: 'error.main' }}>{bad}</Box>}
       </Box>
@@ -119,7 +124,7 @@ const Card = memo(function Card({ name, s, hist, now }: { name: string; s?: Wall
       ) : <Body s={s} hist={hist} />}
     </Box>
   )
-}, (a, b) => a.name === b.name && a.s?.n === b.s?.n && (a.s?.state !== 'error' || a.now === b.now))
+}, (a, b) => a.name === b.name && a.os?.name === b.os?.name && a.s?.n === b.s?.n && (a.s?.state !== 'error' || a.now === b.now))
 
 const order = (a: Host, b: Host) => ((b.local ? 1 : 0) - (a.local ? 1 : 0)) || ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)) || ((b.pinned_at || 0) - (a.pinned_at || 0)) || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' })
 
@@ -223,7 +228,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
         </Box>
       </Bubble>
       <Box ref={area} sx={{ flex: 1, minHeight: 0, display: 'grid', gap: `${GAP}px`, gridTemplateColumns: `repeat(${p.cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${p.rows}, minmax(0, 1fr))` }} style={{ fontSize: 12 * p.scale }}>
-        {box.w > 0 && sorted.slice(at * p.per, (at + 1) * p.per).map((h) => <Card key={h.alias} name={h.remark || h.alias} s={samples[h.alias]} hist={hist.current[h.alias]} now={now} />)}
+        {box.w > 0 && sorted.slice(at * p.per, (at + 1) * p.per).map((h) => <Card key={h.alias} name={h.remark || h.alias} os={h.os} s={samples[h.alias]} hist={hist.current[h.alias]} now={now} />)}
         {hosts && !shown.length && <Box sx={{ m: 'auto', fontSize: 14, color: 'text.secondary' }}>没有要显示的主机</Box>}
       </Box>
       {p.pages > 1 && (

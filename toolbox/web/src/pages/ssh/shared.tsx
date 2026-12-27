@@ -23,7 +23,7 @@ export function RemoteControlIcon({ color = 'inherit', size = 19 }: { color?: 'i
   )
 }
 // 操作系统图标：单色，跟随文字颜色。Ubuntu 单独一个，其余 Linux 用企鹅
-export function OsIcon({ os, size = 18 }: { os: HostOs; size?: number }) {
+export function OsIcon({ os, size = 18 }: { os: HostOs; size?: number | string }) {
   if (os.family === 'macos') return <AppleIcon sx={{ fontSize: size, display: 'block' }} />
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style={{ display: 'block', flexShrink: 0 }}>

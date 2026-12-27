@@ -8,7 +8,7 @@ const TYPES = 'int float str bool list dict set tuple bytes bytearray complex fr
   + 'BaseException Exception ArithmeticError AssertionError AttributeError BufferError EOFError FileExistsError FileNotFoundError FloatingPointError GeneratorExit IOError ImportError IndentationError IndexError KeyError KeyboardInterrupt LookupError MemoryError ModuleNotFoundError NameError NotImplementedError OSError OverflowError PermissionError RecursionError RuntimeError RuntimeWarning StopIteration StopAsyncIteration SyntaxError SystemError SystemExit TabError TimeoutError TypeError UnboundLocalError UnicodeDecodeError UnicodeEncodeError UnicodeError UserWarning ValueError Warning ZeroDivisionError ConnectionError DeprecationWarning FutureWarning'
 const ID = '[A-Za-z_\\u0080-\\uffff][\\w\\u0080-\\uffff]*'
 const NUM = '(?:\\d[\\d_]*\\.?[\\d_]*|\\.\\d[\\d_]*)(?:[eE][+-]?\\d[\\d_]*)?'
-const NAME = { cases: { '@flow': 'keyword.flow', '@words': 'keyword', '@types': 'pyclass', 'NotImplemented|Ellipsis': 'pyvar', '[A-Z][A-Z0-9_]+': 'pyconst', '[A-Z].*[a-z].*': 'pyclass', '@default': 'pyvar' } }
+const NAME = { cases: { '@flow': 'keyword.flow', '@words': 'keyword', '@types': 'pyclass', 'NotImplemented|Ellipsis': 'pyvar', '@default': 'pyvar' } }          // 不按大小写猜是类还是常量：没定义的名字在 VSCode 里是白的
 const re = (s: string, f = '') => new RegExp(s, f)
 
 const tokenizer: Record<string, any[]> = {

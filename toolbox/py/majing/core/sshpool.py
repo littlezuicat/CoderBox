@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """长连接池：每台主机一条浏览用连接和一条跑命令的连接，SFTP 通道借还，SFTP 自动修复。
 对外统一从 majing.core.sshhosts 引用。"""
+import base64
 import contextlib
 import json
 import logging
+import re
 import shlex
 import sys
 import threading
@@ -158,30 +160,54 @@ def py_paths(alias, refresh=False):
     env = str((_load_host_meta()["envs"].get(alias) or {}).get("id") or "")          # 用户给这台选过环境：直接问那个解释器，不用等登录脚本
     exe = env + "/bin/python" if env.startswith("/") else ""
     ent = _PYPATH.get(alias)
-    if ent and not refresh and ent[2] == exe and time.time() - ent[0] < 600:
+    if ent and not refresh and ent[2] == env and time.time() - ent[0] < 600:
         return {"ok": True, "paths": ent[1]}
     try:
         c = exec_client(alias)
+        kind = detect_os(c)
+        if kind == "Windows" or kind.upper().startswith(("MINGW", "MSYS", "CYGWIN")):
+            paths = _win_py_paths(alias, c)
+            if paths:
+                _PYPATH[alias] = (time.time(), paths, env)
+            return {"ok": bool(paths), "paths": paths}
         # -lic：登录 + 交互，才会读 .bashrc 里的 conda 初始化；输出里可能混着欢迎语，只认以 [ 开头的最后一行
         cmd = ("bash -lic 'for p in python3 python; do command -v $p >/dev/null 2>&1 && "
                "{ $p -c \"import sys,json;print(json.dumps([x for x in sys.path if x]))\"; break; }; done' 2>/dev/null")
         if exe:
             cmd = "%s -c 'import sys,json;print(json.dumps([x for x in sys.path if x]))' 2>/dev/null" % shlex.quote(exe)
         _, out, _ = _run(c, cmd, 20)
-        paths = []
-        for ln in reversed(out.splitlines()):
-            ln = ln.strip()
-            if ln.startswith("["):
-                try:
-                    paths = [x for x in json.loads(ln) if isinstance(x, str) and x.startswith("/")]
-                except ValueError:
-                    paths = []
-                break
+        paths = [x for x in _last_list(out) if x.startswith("/")]
         if paths:                                                # 没问到就不记，下次再问
-            _PYPATH[alias] = (time.time(), paths, exe)
+            _PYPATH[alias] = (time.time(), paths, env)
         return {"ok": bool(paths), "paths": paths}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e), "paths": []}
+
+
+def _last_list(out):
+    """输出里可能混着欢迎语，只认以 [ 开头的最后一行。"""
+    for ln in reversed(out.splitlines()):
+        ln = ln.strip()
+        if ln.startswith("["):
+            try:
+                return [x for x in json.loads(ln) if isinstance(x, str)]
+            except ValueError:
+                return []
+    return []
+
+
+def _win_py_paths(alias, c):
+    """Windows 上没有 bash -lic 那一套：问界面上选中的环境里的 python（没选就是系统默认的那个），
+    路径换成文件栏的写法（/C:/…）。"""
+    from majing.core import sshenv                                # sshenv 反过来要用这里的连接
+    exe = sshenv.run_python(alias)
+    if not exe:
+        return []
+    ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8\n"
+          "& '%s' -c 'import sys,json;print(json.dumps([x for x in sys.path if x]))'" % exe.replace("'", "''"))
+    enc = base64.b64encode(ps.encode("utf-16-le")).decode()
+    _, out, _ = _run(c, "powershell -NoProfile -NonInteractive -EncodedCommand " + enc, 20)
+    return ["/" + x.replace("\\", "/").rstrip("/") for x in _last_list(out) if re.match(r"[A-Za-z]:[\\/]", x)]
 
 
 def drop_exec(alias, soft=False):

@@ -8,7 +8,7 @@ import { docAround, docToMd, itemToMd, paramOf, splitHover } from './pydoc'
 
 type M = monaco.editor.ITextModel
 type R4 = [number, number, number, number]                    // LSP 的范围：从 0 数
-type Doc = { model: M; path: string; ver: number; q: any[]; sent: boolean; typed: number; diag?: any[] }
+type Doc = { model: M; path: string; ver: number; q: any[]; sent: boolean; typed: number; diag?: any[]; undef?: R4[] }
 type Host = { alias: string; sid: number; docs: Map<string, Doc>; opening?: Promise<boolean>; chain: Promise<unknown>; timer: number; offUntil: number; downs: number[] }
 const hosts = new Map<string, Host>()
 const SETTLE = 350                                             // 停手这么久才把改动送去重新检查；要补全、跳转时马上送
@@ -166,7 +166,19 @@ async function borrow(alias: string, paths: string[]) {
 }
 
 // 语义着色的分类（后端已经换算好，顺序和 pyls.py 的 SEM 对应），颜色在 code-theme.ts
-const SEM = ['pyclass', 'pyfunc', 'pyvar', 'pyconst']
+const SEM = ['pyclass', 'pyfunc', 'pyvar', 'pyconst', 'pyplain']
+/** 没定义的名字分析器不给颜色，分词那层却按变量染了蓝：补一个“普通文字”，和 VSCode 一样是白的 */
+function plain(d: Uint32Array, undef: R4[] = []) {
+  if (!undef.length) return d
+  const all: number[][] = []
+  for (let i = 0, line = 0, col = 0; i + 4 < d.length; i += 5) {
+    line += d[i]; col = d[i] ? d[i + 1] : col + d[i + 1]
+    all.push([line, col, d[i + 2], d[i + 3]])
+  }
+  for (const r of undef) if (r[0] === r[2] && !all.some((t) => t[0] === r[0] && t[1] === r[1])) all.push([r[0], r[1], r[3] - r[1], 4])
+  all.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  return Uint32Array.from(all.flatMap((t, i) => { const p = all[i - 1] || [0, 0]; return [t[0] - p[0], t[0] === p[0] ? t[1] - p[1] : t[1], t[2], t[3], 0] }))
+}
 /** 和 Pylance 有出入的几处按名字和上下文改过来：f(callback=…) 的参数名、x = lambda 的变量不算函数；只读属性只有全大写的才算常量 */
 function tidy(model: M, d: number[]) {
   let line = 0, col = 0
@@ -189,7 +201,11 @@ let installed = false
 export function installPyls() {
   if (installed) return
   installed = true
-  on('py:diag', (e: any) => { const h = hosts.get(e.alias), d = h?.docs.get(e.path); if (h && d && h.sid === e.sid) { d.diag = e.items; showDiag(e.alias, d) } })
+  on('py:diag', (e: any) => { const h = hosts.get(e.alias), d = h?.docs.get(e.path); if (h && d && h.sid === e.sid) {
+    d.diag = e.items; showDiag(e.alias, d)
+    const undef = (e.items as any[]).filter((x) => x.c === 'reportUndefinedVariable').map((x) => x.r as R4)
+    if (JSON.stringify(undef) !== JSON.stringify(d.undef || [])) { d.undef = undef; semChanged.fire() }
+  } })
   on('py:down', (e: any) => {
     const h = hosts.get(e.alias)
     if (!h || h.sid !== e.sid) return
@@ -225,7 +241,7 @@ export function installPyls() {
     releaseDocumentSemanticTokens() { /* 没有要释放的 */ },
     async provideDocumentSemanticTokens(model) {
       const r = await ask(model, 'textDocument/semanticTokens/full', {}, 6000).catch(() => null)
-      if (r) return { data: tidy(model, r.r || []) }
+      if (r) return { data: plain(tidy(model, r.r || []), hosts.get(model.uri.authority)?.docs.get(model.uri.path)?.undef) }
       // 分析在跑，只是这次被更新的请求顶掉了：抛 busy，编辑器会留着原来的颜色等下一次；返回空会把颜色清掉、闪一下
       if (hosts.get(model.uri.authority)?.sid) throw new Error('busy')
       return null

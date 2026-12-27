@@ -2363,9 +2363,9 @@ class Api:
         self._thread(self._auto_pyls, alias)
 
     def _auto_pyls(self, alias, again=False):
-        """连得上的 Linux 主机都在后台装好代码分析组件；别人临时共享的电脑不装。"""
+        """本机和连得上的 Linux / Mac 主机都在后台装好代码分析组件；别人临时共享的电脑不装。"""
         h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
-        if h and not h.get("temp_share"):
+        if localhost.is_local(alias) or (h and not h.get("temp_share")):
             pylsetup.auto(alias, again)
 
     def _maybe_auto_key(self, alias, via=None):

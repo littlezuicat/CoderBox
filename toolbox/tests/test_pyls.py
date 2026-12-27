@@ -1,6 +1,7 @@
 """代码分析后端（pyls.py）里不用连服务器就能测的部分：换算语义着色、过滤报错、精简补全、路径和地址互转。"""
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "py"))
@@ -39,6 +40,14 @@ class Pyls(unittest.TestCase):
     def test_uri(self):
         p = "/home/a b/桌面/100%/x.py"
         self.assertEqual(pyls.path_of(pyls.uri(p)), p)
+        self.assertEqual(pyls.path_of("file:///c%3A/Users/a.py"), "/C:/Users/a.py")       # 分析器回的盘符是小写的
+
+    def test_local_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "proj", "pkg"))
+            open(os.path.join(d, "proj", "requirements.txt"), "w").close()
+            root, venv = pyls.local_root(pyls._editor(os.path.join(d, "proj", "pkg", "a.py")), "")
+            self.assertEqual((os.path.normcase(pyls._fs(root)), venv), (os.path.normcase(os.path.join(d, "proj")), ""))
 
     def test_slim(self):
         self.assertEqual(pyls.slim({"label": "AdamW", "kind": 7, "sortText": "09"}), {"l": "AdamW", "k": 7, "s": "09"})

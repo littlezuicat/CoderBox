@@ -36,6 +36,8 @@ class Plan(unittest.TestCase):
         for bad in (["armv7l", "2.31", "5000", "python3"], ["x86_64", "2.17", "5000", "python3"], ["x86_64", "", "5000", "python3"], ["x86_64", "2.31", "5000", ""], []):
             self.assertRaises(P.Never, P.plan, bad)
         self.assertRaises(OSError, P.plan, ["x86_64", "2.31", "300", "python3"])          # 空间不够以后可能会够，不算永远装不了
+        self.assertEqual(P.plan(["arm64", "", "5000", "unzip", "Darwin", "14.5"])[0], P._NODE["mac-arm64"])
+        self.assertRaises(P.Never, P.plan, ["arm64", "", "5000", "unzip", "Darwin", "12.7"])
 
     def test_fill(self):
         for v in ("", "../x", "a b", "a;b", "$HOME", ".hid", "a/b", "a\n"):

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Python 代码分析：在用户自己的服务器上跑 basedpyright（Pylance 的开源平替），经 SSH 通道说 LSP。
+“本机”（这台电脑自己，Windows、Mac、Linux 都行）不走 SSH，直接起进程，见 LocalSession。
 
 分析放在服务器上才看得到那边装的包（torch 之类）。组件放在服务器的 ~/.cache/majing/pyls-版本/（node + basedpyright），
 没有就 open() 返回 ok=False，前端退回本机的简易分析（pysem.ts）。进程跟着 SSH 通道走：断开、闲置都会退出，不留在服务器上。
@@ -7,14 +8,18 @@
 """
 import json
 import logging
+import os
 import re
 import shlex
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
 from urllib.parse import quote
 
-from majing.settings import settings
+from majing.settings import _path, settings
+from majing.core import localhost
 from majing.core.sshpool import exec_client
 
 log = logging.getLogger("majing.pyls")
@@ -33,7 +38,7 @@ SYNC = {"textDocument/didOpen", "textDocument/didChange", "textDocument/didClose
 CONFIG = {
     "diagnosticMode": "openFilesOnly", "typeCheckingMode": "off", "autoSearchPaths": True, "useLibraryCodeForTypes": True, "autoImportCompletions": True,
     "exclude": ["**/node_modules", "**/__pycache__", "**/.*", "**/wandb", "**/site-packages"],
-    "diagnosticSeverityOverrides": {"reportUndefinedVariable": "error", "reportCallIssue": "error", "reportMissingImports": "warning",
+    "diagnosticSeverityOverrides": {"reportUndefinedVariable": "warning", "reportCallIssue": "error", "reportMissingImports": "warning",
                                     "reportMissingModuleSource": "none", "reportAttributeAccessIssue": "none", "reportIndexIssue": "none"},
 }
 
@@ -79,7 +84,44 @@ def uri(path):
 
 
 def path_of(u):
-    return urllib.parse.unquote(u[7:]) if u.startswith("file://") else u
+    p = urllib.parse.unquote(u[7:]) if u.startswith("file://") else u
+    return re.sub(r"^/([a-z]):", lambda m: "/%s:" % m.group(1).upper(), p)        # Windows 上分析器回的盘符是小写的，文件栏用大写
+
+
+def local_dir():
+    """本机那份组件装在哪。"""
+    return os.path.join(os.path.dirname(_path()), "pyls", "run-" + VER)
+
+
+def _fs(path):
+    """文件栏里的写法（Windows 是 /C:/…）→ 本机真正的路径。"""
+    return os.path.normpath(path[1:] if re.match(r"^/[A-Za-z]:", path) else path) if path else ""
+
+
+def _editor(path):
+    p = path.replace("\\", "/")
+    return p if p.startswith("/") else "/" + p
+
+
+def local_root(path, folder):
+    """和 _ROOT 一样的找法，在本机直接看。返回 (项目根, 项目自带的 venv 解释器)，根是文件栏的写法。"""
+    f, w, home = _fs(path), _fs(folder), os.path.normpath(os.path.expanduser("~"))
+    inside = lambda a, b: os.path.normcase(a).startswith(os.path.normcase(b).rstrip(os.sep) + os.sep)        # noqa: E731
+    if w and re.search(r"[\\/](site-packages|dist-packages|lib[\\/]python3[^\\/]*)[\\/]", f, re.I):
+        f = os.path.join(w, "x")
+    exe = os.path.join("Scripts", "python.exe") if sys.platform == "win32" else os.path.join("bin", "python")
+    marks = (".git", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "pyrightconfig.json", os.path.join("venv", exe), os.path.join(".venv", exe))
+    d, r = os.path.dirname(f), ""
+    while d != os.path.dirname(d) and os.path.normcase(d) != os.path.normcase(home):
+        if any(os.path.exists(os.path.join(d, m)) for m in marks):
+            r = d
+            break
+        d = os.path.dirname(d)
+    if not r and w and inside(f, w) and os.path.normcase(w) != os.path.normcase(home) and w != os.path.dirname(w):
+        r = w
+    r = r or os.path.dirname(f)
+    venv = next((p for p in (os.path.join(r, n, exe) for n in (".venv", "venv")) if os.path.isfile(p)), "")
+    return _editor(r), venv
 
 
 def _pick_python(alias, venv):
@@ -92,6 +134,8 @@ def _pick_python(alias, venv):
 
 
 class Session:
+    pid_for_server = None                                        # 本机起的进程：告诉它工具箱的进程号，工具箱没了它自己退
+
     def __init__(self, alias, client):
         with _LOCK:
             _SID[0] += 1
@@ -103,6 +147,13 @@ class Session:
         self.latest = {}                                         # 方法 -> 最近一次请求的编号
         self.extra, self.sought = [], set()                      # 代码里 sys.path 加进去的目录；找过的模块名
         self.lock, self.last = threading.Lock(), time.time()
+        self._spawn()
+        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._drain, daemon=True).start()
+
+    def _spawn(self):
+        """起进程，备好 self.ch（发请求、读报错）和 self.f（读回答）。没装组件抛 FileNotFoundError。"""
+        alias, client = self.alias, self.client
         self.ch = client.get_transport().open_session(timeout=15)
         self.ch.exec_command("sh -c " + shlex.quote(_START.replace("@HEAP@", str(HEAP[_level(alias)]))))
         self.f = self.ch.makefile("rb")
@@ -119,13 +170,11 @@ class Session:
             self.ch.close()
             raise OSError("没有起来")
         self.ch.settimeout(None)
-        threading.Thread(target=self._read, daemon=True).start()
-        threading.Thread(target=self._drain, daemon=True).start()
 
     def begin(self, root, py):
         self.roots[root] = py
         self.call("initialize", {
-            "processId": None, "rootUri": uri(root), "workspaceFolders": [{"uri": uri(root), "name": root}],
+            "processId": self.pid_for_server, "rootUri": uri(root), "workspaceFolders": [{"uri": uri(root), "name": root}],
             "capabilities": {"workspace": {"configuration": True, "workspaceFolders": True}, "textDocument": {
                 "synchronization": {}, "hover": {"contentFormat": ["plaintext"]}, "publishDiagnostics": {"tagSupport": {"valueSet": [1, 2]}}, "definition": {"linkSupport": False}, "references": {},
                 "completion": {"contextSupport": True, "completionItem": {"snippetSupport": False, "documentationFormat": ["plaintext"], "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]}}},
@@ -192,7 +241,7 @@ class Session:
     def _seek(self, names):
         from majing.core.sshconn import _run
         cond = " -o ".join("-name %s -o -name %s.py" % (n, n) for n in names)
-        cmd = "for r in %s; do timeout 8 find \"$r\" -maxdepth 5 \\( -name '.*' -o -name node_modules -o -name site-packages -o -name wandb -o -name __pycache__ \\) -prune -o \\( %s \\) -print 2>/dev/null | head -40; done" % (" ".join(shlex.quote(r) for r in self.roots), cond)
+        cmd = "T=; command -v timeout >/dev/null 2>&1 && T='timeout 8'; for r in %s; do $T find \"$r\" -maxdepth 5 \\( -name '.*' -o -name node_modules -o -name site-packages -o -name wandb -o -name __pycache__ \\) -prune -o \\( %s \\) -print 2>/dev/null | head -40; done" % (" ".join(shlex.quote(r) for r in self.roots), cond)
         try:
             out = _run(self.client, "sh -c " + shlex.quote(cmd), 20)[1]
             new = []
@@ -272,6 +321,62 @@ class Session:
                 self.close()
 
 
+class _Proc:
+    """本机直接起的进程，长得像 Session 用到的那部分 SSH 通道。"""
+
+    def __init__(self, argv, env):
+        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                  cwd=os.path.expanduser("~"), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def sendall(self, data):
+        self.p.stdin.write(data)
+        self.p.stdin.flush()
+
+    def makefile_stderr(self, _mode):
+        return self.p.stderr
+
+    def close(self):
+        try:
+            self.p.kill()
+        except OSError:
+            pass
+
+
+class LocalSession(Session):
+    pid_for_server = os.getpid()
+
+    def _spawn(self):
+        d = local_dir()
+        node = os.path.join(d, "node.exe" if sys.platform == "win32" else "node")
+        ls = os.path.join(d, "basedpyright", "langserver.index.js")
+        if not (os.path.isfile(node) and os.path.isfile(ls)):
+            raise FileNotFoundError
+        self.ch = _Proc([node, "--expose-gc", "--max-semi-space-size=4", "--max-old-space-size=%d" % HEAP[_level(self.alias)], "-e", _GC, "--", "--stdio"],
+                        {**os.environ, "LS": ls})
+        self.f = self.ch.p.stdout
+
+    def _seek(self, names):
+        want, found = set(names), {}
+        for root in list(self.roots):
+            top, t0 = _fs(root), time.time()
+            for d, dirs, files in os.walk(top):
+                if d[len(top):].count(os.sep) >= 4 or time.time() - t0 > 8:
+                    dirs.clear()
+                dirs[:] = [x for x in dirs if not x.startswith(".") and x not in ("node_modules", "site-packages", "wandb", "__pycache__")]
+                for x in dirs + files:
+                    n = x[:-3] if x.endswith(".py") else x
+                    if n in want and (n not in found or d.count(os.sep) < found[n].count(os.sep)):
+                        found[n] = d
+        new = [p for p in dict.fromkeys(found.values()) if p not in self.extra]
+        if new:
+            self.extra += new
+            log.info("%s 的代码分析补上搜索目录：%s", self.alias, new)
+            try:
+                self.send({"method": "workspace/didChangeConfiguration", "params": {"settings": None}})
+            except OSError:
+                pass
+
+
 _TYPES = ["namespace", "type", "class", "enum", "typeParameter", "parameter", "variable", "property", "enumMember", "function", "method", "keyword", "decorator", "selfParameter", "clsParameter"]
 _MODS = ["declaration", "definition", "readonly", "static", "async", "defaultLibrary", "builtin", "classMember", "parameter"]
 _RO = 1 << _MODS.index("readonly")
@@ -330,20 +435,24 @@ def open_(alias, path, folder=""):
     with gate:
         try:
             from majing.core.sshconn import _run, detect_os
-            c = exec_client(alias)
+            local = localhost.is_local(alias)
+            c = None if local else exec_client(alias)
             s = _S.get(alias)
             if s and (s.dead or s.client is not c):
                 s.close()
                 s = None
-            if not s and detect_os(c) not in ("Linux", "Darwin"):
+            if not s and not local and detect_os(c) not in ("Linux", "Darwin"):
                 _NONE[alias] = time.time() + 3600
                 return {"ok": False}
             new = s is None
             t0 = time.time()
             if new:
-                s = Session(alias, c)
-            _, out, _ = _run(c, "sh -c %s sh %s %s" % (shlex.quote(_FIND), shlex.quote(path), shlex.quote(folder or "")), 15)
-            root, venv = next((ln.split("\t")[1:3] for ln in out.splitlines() if ln.startswith("MJROOT\t")), (path.rsplit("/", 1)[0] or "/", ""))
+                s = (LocalSession if local else Session)(alias, c)
+            if local:
+                root, venv = local_root(path, folder)
+            else:
+                _, out, _ = _run(c, "sh -c %s sh %s %s" % (shlex.quote(_FIND), shlex.quote(path), shlex.quote(folder or "")), 15)
+                root, venv = next((ln.split("\t")[1:3] for ln in out.splitlines() if ln.startswith("MJROOT\t")), (path.rsplit("/", 1)[0] or "/", ""))
             if new:
                 s.begin(root, _pick_python(alias, venv))
                 with _LOCK:

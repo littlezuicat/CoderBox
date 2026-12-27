@@ -107,12 +107,9 @@ const Card = memo(function Card({ name, os, s, hist, now }: { name: string; os?:
     <Box sx={{ minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: '.75em', p: '.9em 1.1em .8em', borderRadius: '12px', border: 1, lineHeight: 1.4,
       borderColor: 'divider', bgcolor: (th) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff') }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: '.6em' }}>
-        {/* 和主机列表一样：系统图标，状态点压在右下角；还认不出系统时只有点 */}
-        <Box role="img" aria-label={os?.name} sx={{ position: 'relative', flexShrink: 0, color: 'text.secondary', mr: os ? '.15em' : 0 }}>
-          {os && <OsIcon os={os} size="1.6em" />}
-          <Box sx={{ width: '.65em', height: '.65em', borderRadius: '50%', bgcolor: bad ? 'error.main' : s ? 'success.main' : 'text.disabled',
-            ...(os && { position: 'absolute', right: '-.2em', bottom: '-.15em', width: '.55em', height: '.55em', boxSizing: 'content-box', border: '1.5px solid', borderColor: (th: Theme) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff') }) }} />
-        </Box>
+        {/* 状态点在左，系统图标在它右边（用户定的，不要压在图标上）；还认不出系统时只有点 */}
+        <Box sx={{ width: '.65em', height: '.65em', borderRadius: '50%', flexShrink: 0, bgcolor: bad ? 'error.main' : s ? 'success.main' : 'text.disabled' }} />
+        {os && <Box role="img" aria-label={os.name} sx={{ flexShrink: 0, color: 'text.secondary' }}><OsIcon os={os} size="1.5em" /></Box>}
         <Box sx={{ flex: 1, minWidth: 0, fontSize: '1.25em', fontWeight: 600, lineHeight: 1.3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</Box>
         {bad && !off && <Box sx={{ flexShrink: 0, fontWeight: 600, color: 'error.main' }}>{bad}</Box>}
       </Box>

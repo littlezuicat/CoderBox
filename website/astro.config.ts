@@ -26,11 +26,11 @@ const whenExternalScripts = (items: (() => AstroIntegration) | (() => AstroInteg
 export default defineConfig({
   output: 'static',
 
-  // Prefetch links as they enter the viewport for snappier navigations
-  // (works together with <ClientRouter />, which enables prefetch by default).
+  // 不许整站自动预取：Astro 的预取不分网页和文件，2026-12-27 查到下载页一打开就在后台把 5 个安装包
+  // （共约 480 MB）全下一遍，把服务器隧道的上行占满。要预取哪个页面链接，单独给它加 data-astro-prefetch。
+  // 必须显式写 false：<ClientRouter /> 默认会打开 prefetchAll。
   prefetch: {
-    prefetchAll: true,
-    defaultStrategy: 'viewport',
+    prefetchAll: false,
   },
 
   // Native Fonts API: self-hosts + subsets + preloads Inter and generates

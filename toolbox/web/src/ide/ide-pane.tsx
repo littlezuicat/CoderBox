@@ -7,6 +7,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 're
 import { EASE, MOVE, quiet, still } from '../components/motion'
 import type { SysInfo } from '../components/sysinfo-bar'
 import { ErrorBoundary } from '../components/error-boundary'
+import { elsewhere, inTerm, match } from '../shortcuts'
 import Explorer from './explorer'
 import PanelToggleButton from './panel-toggle'
 import { Splitter } from './splitter'
@@ -99,8 +100,15 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
   useEffect(() => {
     if (!active || preview) return
     const h = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey || e.code !== 'KeyF' || (e.target as HTMLElement)?.closest?.('.xterm')) return
-      e.preventDefault(); e.stopPropagation(); openSearch()
+      const id = match(e)
+      if (!id || !['search', 'sidebar', 'terminal', 'newTerminal'].includes(id) || elsewhere(e) || (inTerm(e) && id !== 'terminal' && id !== 'newTerminal')) return
+      e.preventDefault(); e.stopPropagation()
+      if (e.repeat) return
+      if (id === 'search') openSearch()
+      else if (id === 'sidebar') { exOpenRef.current = !exOpenRef.current; setExOpen(exOpenRef.current) }
+      else if (id === 'terminal' && dockOpenRef.current && inTerm(e)) {      // 在终端里按：收起来，光标回编辑器
+        setDockOpen(false); wrap.current?.querySelector<HTMLElement>('.monaco-editor textarea, .monaco-editor .native-edit-context')?.focus()
+      } else { setDockOpen(true); setTermReq({ focus: id === 'terminal', n: ++nt.current }) }      // 不带 dir / run 的请求就是新开一个会话
     }
     window.addEventListener('keydown', h, true)
     return () => window.removeEventListener('keydown', h, true)

@@ -1,10 +1,12 @@
 import AddRounded from '@mui/icons-material/AddRounded'
+import ArrowBackRounded from '@mui/icons-material/ArrowBackRounded'
 import BugReportOutlined from '@mui/icons-material/BugReportOutlined'
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import ContrastRounded from '@mui/icons-material/ContrastRounded'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import EditOutlined from '@mui/icons-material/EditOutlined'
 import FolderOutlined from '@mui/icons-material/FolderOutlined'
+import KeyboardOutlined from '@mui/icons-material/KeyboardOutlined'
 import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
 import RemoveRounded from '@mui/icons-material/RemoveRounded'
 import SaveOutlined from '@mui/icons-material/SaveOutlined'
@@ -21,6 +23,7 @@ import Logo from '../components/logo'
 import { useEvent } from '../hooks'
 import { useMyName } from '../components/my-name'
 import { codeFonts, type EditorPrefs, getPrefs, setPref } from '../ide/editor-prefs'
+import { bind, bound, capture, changed, comboOf, label, resetAll, type ShortcutId, SHORTCUTS, usable, useShortcuts } from '../shortcuts'
 
 const MONO = 'Consolas, Menlo, Monaco, monospace'
 const card = { borderRadius: 3, bgcolor: (th: any) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff') }
@@ -165,10 +168,65 @@ function LogItem() {
   )
 }
 
+/** 快捷键：两列，点键帽后按新的键；Esc 取消，退格清掉 */
+function Keys({ onBack }: { onBack: () => void }) {
+  useShortcuts()
+  const [wait, setWait] = useState<ShortcutId | null>(null)
+  const [note, setNote] = useState<{ id: ShortcutId; t: string } | null>(null)
+  useEffect(() => {
+    if (!wait) return
+    capture.on = true
+    const h = (e: KeyboardEvent) => {
+      e.preventDefault(); e.stopPropagation()      // Esc 别把设置弹窗关了
+      const c = comboOf(e)
+      if (!c) return
+      if (c === 'Escape') { setWait(null); return }
+      if (c === 'Backspace' || c === 'Delete') { bind(wait, ''); setWait(null); return }
+      const u = usable(c)
+      if (u === 'typing') return
+      if (u === 'taken') { setNote({ id: wait, t: '复制粘贴在用' }); return }
+      const from = bind(wait, c)
+      setNote(from ? { id: wait, t: `已从「${from}」拿走` } : null)
+      setWait(null)
+    }
+    window.addEventListener('keydown', h, true)
+    return () => { capture.on = false; window.removeEventListener('keydown', h, true) }
+  }, [wait])
+  const half = Math.ceil(SHORTCUTS.length / 2)
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
+        <IconButton size="small" aria-label="返回" onClick={onBack}><ArrowBackRounded fontSize="small" /></IconButton>
+        <Typography sx={{ flex: 1, fontSize: 14, fontWeight: 700 }}>快捷键</Typography>
+        {changed() && <Button size="small" color="inherit" sx={soft} onClick={() => { resetAll(); setNote(null); setWait(null) }}>恢复默认</Button>}
+      </Box>
+      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 1.5, alignItems: 'start' }}>
+        {[SHORTCUTS.slice(0, half), SHORTCUTS.slice(half)].map((col, i) => (
+          <Box key={i} sx={group}>
+            {col.map((s) => (
+              <Box key={s.id} sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1, height: 40 }}>
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.3 }}>{s.name}</Typography>
+                  {note?.id === s.id && <Typography noWrap sx={{ fontSize: 11.5, lineHeight: 1.25, color: 'warning.main' }}>{note.t}</Typography>}
+                </Box>
+                <ButtonBase aria-label={`修改快捷键：${s.name}`} onClick={() => { setNote(null); setWait(s.id) }} onBlur={() => setWait((w) => (w === s.id ? null : w))}
+                  sx={{ flexShrink: 0, minWidth: 64, height: 27, px: 1, borderRadius: 1.5, border: 1, borderColor: wait === s.id ? 'primary.main' : 'divider', color: wait === s.id ? 'primary.main' : bound(s.id) ? 'text.primary' : 'text.disabled', fontFamily: 'inherit', fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap', '&:hover': { bgcolor: 'action.hover' } }}>
+                  {wait === s.id ? '按下按键…' : bound(s.id) ? label(bound(s.id)) : '无'}
+                </ButtonBase>
+              </Box>
+            ))}
+          </Box>
+        ))}
+      </Box>
+    </Box>
+  )
+}
+
 export default function SettingsPage({ pref, setPref }: { pref: 'light' | 'dark' | 'system'; setPref: (m: 'light' | 'dark' | 'system') => void; version: string }) {
   const [autoSt, setAutoSt] = useState<{ enabled: boolean; supported: boolean }>({ enabled: false, supported: true })
   const [autoBusy, setAutoBusy] = useState(false)
   const [autoErr, setAutoErr] = useState('')
+  const [keysView, setKeysView] = useState(false)
   useEffect(() => {
     api.autostart_get().then((r: any) => { if (r) setAutoSt({ enabled: !!r.enabled, supported: !!r.supported }) }).catch(() => { /* */ })
   }, [])
@@ -179,6 +237,7 @@ export default function SettingsPage({ pref, setPref }: { pref: 'light' | 'dark'
     if (r?.ok) setAutoSt({ enabled: !!r.enabled, supported: !!r.supported })
     else setAutoErr(r?.error || '设置开机自启失败')
   }
+  if (keysView) return <BasePage title="设置"><Keys onBack={() => setKeysView(false)} /></BasePage>
   return (
     <BasePage title="设置">
       <Box sx={{ display: 'grid', gridTemplateColumns: '208px minmax(0, 1fr)', gap: 1.5 }}>
@@ -191,6 +250,9 @@ export default function SettingsPage({ pref, setPref }: { pref: 'light' | 'dark'
             </Item>
           </Box>
           <EditorItems />
+          <Box sx={group}>
+            <Item icon={<KeyboardOutlined />} label="快捷键"><Button size="small" color="inherit" sx={soft} onClick={() => setKeysView(true)}>修改</Button></Item>
+          </Box>
           <Box sx={group}>
             <DownloadItem />
             <LogItem />

@@ -23,6 +23,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } fr
 import { api } from '../bridge'
 import { still } from '../components/motion'
 import { getSetting, putSetting, useEvent } from '../hooks'
+import { tip, useShortcuts } from '../shortcuts'
 import { ActMenu } from './act-menu'
 import FileIcon, { FolderGlyph } from './file-icon'
 import FolderPicker from './folder-picker'
@@ -83,6 +84,7 @@ const TreeRow = memo(function TreeRow({ path, ent, depth, on, open, busy, draggi
 }, (a, b) => a.path === b.path && a.depth === b.depth && a.on === b.on && a.open === b.open && a.busy === b.busy && a.dragging === b.dragging && a.dim === b.dim && a.dark === b.dark && a.act === b.act && sameEnt(a.ent, b.ent))
 
 const Explorer = memo(function Explorer({ alias, active, connected = true, compact = false, cloudPath, startFolder, onOpen, onSearch, onTerm, onResult }: { alias: string; active?: boolean; connected?: boolean; compact?: boolean; cloudPath?: string; startFolder?: string; onOpen: (path: string) => void; onSearch?: () => void; onTerm?: (dir: string) => void; onResult?: (ok: boolean, conn: boolean, err?: string) => void }) {
+  useShortcuts()                                            // 改了键位，按钮提示跟着变
   const dark = useTheme().palette.mode === 'dark'
   const [root, setRoot] = useState('')
   const [dirs, setDirs] = useState<Record<string, Ent[]>>({})
@@ -835,7 +837,7 @@ const Explorer = memo(function Explorer({ alias, active, connected = true, compa
         ...(compact && { '& .MuiIconButton-root': { p: 0.375 }, '& .MuiSvgIcon-root': { fontSize: 15 } }) }}>
         <Typography sx={{ fontSize: 12, fontWeight: 700, pl: 0.75, letterSpacing: 0.3, color: 'text.secondary' }}>文件</Typography>
         <Box sx={{ flex: 1 }} />
-        {onSearch && <Tooltip title={`搜索（${keys('Ctrl+Shift+F')}）`}><span><IconButton size="small" aria-label="搜索" disabled={!root} onClick={onSearch}><SearchRounded sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>}
+        {onSearch && <Tooltip title={tip('搜索', 'search')}><span><IconButton size="small" aria-label="搜索" disabled={!root} onClick={onSearch}><SearchRounded sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>}
         <Tooltip title="打开文件夹"><span><IconButton size="small" disabled={!root} onClick={() => setPicker(true)}><FolderOpenOutlined sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>
         {compact ? (
           <Tooltip title="文件操作"><span><IconButton size="small" aria-label="文件操作" disabled={!root} onClick={(e) => {

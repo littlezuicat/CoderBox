@@ -24,6 +24,7 @@ import { Installer, Uninstaller } from './pages/installer'
 import { PanelDialog } from './components/panel-dialog'
 import MonitorWall from './pages/monitor'
 import SettingsPage from './pages/settings'
+import { elsewhere, match } from './shortcuts'
 import SshPage from './pages/ssh'
 import { queryTool, ToolsDialog } from './pages/tools'
 import { buildTheme } from './theme'
@@ -386,8 +387,12 @@ export default function App() {
   useEffect(() => {
     if (isRdeskWin) return
     const h = (e: KeyboardEvent) => {
-      if (e.key !== 'F11' || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return
-      e.preventDefault(); e.stopPropagation(); void toggleFs()      // 捕获阶段先拿到，终端/编辑器不会把它当普通按键
+      const id = match(e)
+      if (id !== 'fullscreen' && (id !== 'settings' || elsewhere(e))) return
+      e.preventDefault(); e.stopPropagation()      // 捕获阶段先拿到，终端/编辑器不会把它当普通按键
+      if (e.repeat) return
+      if (id === 'fullscreen') void toggleFs()
+      else setPanel('settings')
     }
     window.addEventListener('keydown', h, true)
     return () => window.removeEventListener('keydown', h, true)
@@ -560,7 +565,7 @@ export default function App() {
       </Paper>
       {!windowsPreview && <>
         <ToolsDialog open={panel === 'tools'} onClose={closePanel} />
-        <PanelDialog open={panel === 'settings'} onClose={closePanel} label="设置" width={720} height={427} head={<Typography sx={{ fontSize: 17, fontWeight: 700 }}>设置</Typography>}>
+        <PanelDialog open={panel === 'settings'} onClose={closePanel} label="设置" width={720} height={486} head={<Typography sx={{ fontSize: 17, fontWeight: 700 }}>设置</Typography>}>
           <ErrorBoundary name="设置"><Settings pref={pref} setPref={changePref} version={version} /></ErrorBoundary>
         </PanelDialog>
       </>}

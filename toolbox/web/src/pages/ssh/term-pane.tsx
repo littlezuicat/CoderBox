@@ -45,8 +45,8 @@ function typeTo(id: string, data: string) {
 }
 
 /** 编辑器点「运行」时用：这个会话能不能接着跑，能就把命令送进去。 */
-type Runner = { idle: () => boolean; run: (line: string) => void; envOut: () => { id: string; sure: boolean } | null; envIn: () => void }
-export type TermReq = { n: number; dir?: string; run?: string } | null      // dir = 新开一个会话并进这个目录；run = 跑这行命令
+type Runner = { idle: () => boolean; run: (line: string) => void; focus: () => void; envOut: () => { id: string; sure: boolean } | null; envIn: () => void }
+export type TermReq = { n: number; dir?: string; run?: string; focus?: boolean } | null      // dir = 新开一个会话并进这个目录；run = 跑这行命令；focus = 光标给眼前这个；都没有 = 新开一个
 
 function TermSession({ alias, shown, visible, onResult, initCd, initRun, runners, k }: { alias: string; shown: boolean; visible: boolean; onResult?: PaneResult; initCd?: string; initRun?: string; runners: Map<number, Runner>; k: number }) {
   const R = useRef({ typed: false, half: false, stale: false, last: '', queue: initRun || '' })      // typed 用户敲过字；half 敲了一半还没回车；stale 开着之后又换了环境；last 上次运行的命令；queue 等连上再送
@@ -85,7 +85,7 @@ function TermSession({ alias, shown, visible, onResult, initCd, initRun, runners
   // 换环境：envOut 交出能跟着换的会话（敲了一半的不动），envIn = 已经换好，当成刚开的
   const envOut = () => { const sure = idle(), r = R.current, id = S.current.id; r.stale = true; return id && !r.half && !r.queue ? { id, sure } : null }
   const envIn = () => { R.current = { ...R.current, typed: false, stale: false, last: '' } }
-  runners.set(k, { idle, run: send, envOut, envIn })
+  runners.set(k, { idle, run: send, focus: () => S.current.term?.focus(), envOut, envIn })
   useEffect(() => () => { runners.delete(k) }, [])
   const quiet = useRef(0)      // 上次收到输出的时间
   const connSeq = useRef(0)
@@ -225,6 +225,7 @@ export function TermPane({ alias, active, shown = active, onResult, slot, onEmpt
   useEffect(() => {
     if (!req || req.n === lastReq.current) return
     lastReq.current = req.n
+    if (req.focus) { if (list.length) requestAnimationFrame(() => runners.get(cur)?.focus()); return }      // 一个都没有时下面会自动开一个
     if (req.run) {      // 先用眼前这个，再找别的闲着的，都在忙就另开一个
       const free = [cur, ...list].find((k) => list.includes(k) && runners.get(k)?.idle())
       if (free) { setCur(free); runners.get(free)!.run(req.run); return }

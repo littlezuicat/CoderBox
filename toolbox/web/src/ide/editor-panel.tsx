@@ -7,6 +7,7 @@ import FileDownloadOutlined from '@mui/icons-material/FileDownloadOutlined'
 import UnarchiveOutlined from '@mui/icons-material/UnarchiveOutlined'
 import TableChartOutlined from '@mui/icons-material/TableChartOutlined'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
+import { elsewhere, inTerm, match, type ShortcutId, tip, useShortcuts } from '../shortcuts'
 import { Delayed } from './delayed'
 import KeyboardArrowUpRounded from '@mui/icons-material/KeyboardArrowUpRounded'
 import { Alert, Box, Button, CircularProgress, IconButton, Tooltip, Typography } from '@mui/material'
@@ -58,6 +59,8 @@ installPython()          // Python 的 Ctrl+点击跳转、补全、找引用、
 export type OpenReq = { path: string; n: number; line?: number; col?: number; len?: number } | null       // line/col 从 1 起；len = 打开后选中多长
 
 const base = (p: string) => p.split('/').pop() || p
+
+const EDITOR_KEYS: ShortcutId[] = ['run', 'save', 'closeTab', 'nextTab', 'prevTab', 'back', 'forward']
 
 const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, dark, compact = false, onStatus, dockOpen = true, onOpenDock, onRun }: { alias: string; req: OpenReq; visible: boolean; connected: boolean; dark: boolean; compact?: boolean; onStatus?: (s: string) => void; dockOpen?: boolean; onOpenDock?: () => void; onRun?: (line: string) => void }) {
   const box = useRef<HTMLDivElement>(null)
@@ -204,6 +207,21 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
     } catch (e) { notify(String(e)) } finally { setRunning(false) }
   }
   const saveRef = useRef(save); saveRef.current = save
+  // 快捷键。不能用 e.addCommand：standalone Monaco 里命令是所有编辑器共用的，开过几台主机就有几个编辑器，会落到别的主机头上。
+  // 挂在窗口上、只有眼前这个工作区接：焦点在文件树、终端里（只有“运行”）也能用
+  const cmd = useRef<(id: ShortcutId) => void>(() => {})
+  useShortcuts()
+  useEffect(() => {
+    if (!visible) return
+    const h = (ev: KeyboardEvent) => {
+      const id = match(ev)
+      if (!id || !EDITOR_KEYS.includes(id) || elsewhere(ev) || (inTerm(ev) && id !== 'run')) return
+      ev.preventDefault(); ev.stopPropagation()
+      if (!ev.repeat || !['run', 'save', 'closeTab'].includes(id)) cmd.current(id)
+    }
+    window.addEventListener('keydown', h, true)
+    return () => window.removeEventListener('keydown', h, true)
+  }, [visible])
 
   const close = async (path: string) => {
     const f = files.current.get(path); if (!f) return
@@ -237,12 +255,6 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
       scrollBeyondLastLine: false, padding: { top: compact ? 12 : 6 },
     })
     ed.current = e
-    // Ctrl+S：不能用 e.addCommand——standalone Monaco 里命令是所有编辑器共用的，开过几台主机就有几个编辑器，
-    // 同一个快捷键会落到别的主机那个编辑器的保存函数上（它没打开文件，直接什么都不做，表现为“保存没反应”）。改成只挂在这个编辑器自己的按键事件上。
-    e.onKeyDown((ev: any) => {
-      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.keyCode === monaco.KeyCode.KeyS) { ev.preventDefault(); ev.stopPropagation(); saveRef.current() }
-      else if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && (ev.keyCode === monaco.KeyCode.LeftArrow || ev.keyCode === monaco.KeyCode.RightArrow)) { ev.preventDefault(); ev.stopPropagation(); navRef.current(ev.keyCode === monaco.KeyCode.LeftArrow) }
-    })
     // 恢复上次开着的标签：当前那个马上打开，其余的点到再读
     if (!compact) {
       const last = getSetting('ide.tabs.' + alias, null) as { paths?: string[]; cur?: string } | null
@@ -377,6 +389,18 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
   const textShown = !!f?.model && !richPreview
   const py = !!onRun && !!f?.model && langOf(cur) === 'python'
   const env = useEnv(alias, connected && visible)
+  cmd.current = (id) => {
+    const path = curRef.current
+    if (id === 'back' || id === 'forward') { navRef.current(id === 'back'); return }
+    if (!path) return
+    if (id === 'save') saveRef.current()
+    else if (id === 'closeTab') void closeAll([path])
+    else if (id === 'run') { if (py) void run(path); else if (onRun) notify('只能运行 Python 文件') }
+    else {
+      const order = tabsRef.current.map((t) => t.path), n = order.length
+      if (n > 1) { show(order[(order.indexOf(path) + (id === 'nextTab' ? 1 : n - 1)) % n]); window.setTimeout(() => ed.current?.focus(), 30) }
+    }
+  }
   const toggleRich = () => { setMdSrc((s) => { const n = new Set(s); n.has(cur) ? n.delete(cur) : n.add(cur); return n }); setTimeout(() => { ed.current?.layout(); ed.current?.focus() }, 30) }
 
   return (
@@ -385,7 +409,7 @@ const EditorPanel = memo(function EditorPanel({ alias, req, visible, connected, 
         <TabStrip local={alias === LOCAL} tabs={tabs.map((t) => ({ ...t, gone: files.current.get(t.path)?.gone }))} cur={cur} dark={dark} onShow={show} onClose={(ps) => void closeAll(ps)} />
         {py && (
           <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', px: 0.6, bgcolor: 'background.default' }}>
-            <Tooltip title={running ? '' : '运行'}><span><IconButton size="small" aria-label="运行" disabled={running} onClick={() => void run(cur)} sx={{ width: 28, height: 28, color: 'success.main' }}>
+            <Tooltip title={running ? '' : tip('运行', 'run')}><span><IconButton size="small" aria-label="运行" disabled={running} onClick={() => void run(cur)} sx={{ width: 28, height: 28, color: 'success.main' }}>
               {running ? <CircularProgress size={15} color="inherit" /> : <PlayArrowRounded sx={{ fontSize: 22 }} />}
             </IconButton></span></Tooltip>
           </Box>

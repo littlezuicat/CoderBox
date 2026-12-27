@@ -263,19 +263,30 @@ def audio_cmd(job):
 
 
 # --------------------------------------------------------------------------- 图片（Pillow）
-from PIL import Image, ImageOps, ImageSequence  # noqa: E402
-
-try:
-    import pillow_heif
-    pillow_heif.register_heif_opener()
-except Exception:      # 没装 HEIF 插件时 HEIC 读不了，其余照常
-    pass
-
+# 第一次转图片时才载入：启动时用不到，一直占着内存
+Image = ImageOps = ImageSequence = None
+IN_FORMATS = []
 IMG_MAX_PIXELS = 100_000_000
 MAX_FRAMES = 400
-Image.init()      # 把所有插件注册进来，否则 formats 里的名字（如 MPO）可能还不存在
-IN_FORMATS = [f for f in ("JPEG", "MPO", "PNG", "GIF", "BMP", "TIFF", "WEBP", "ICO", "HEIF", "AVIF") if f in Image.OPEN]
-Image.MAX_IMAGE_PIXELS = IMG_MAX_PIXELS * 2
+_pil_lock = threading.Lock()
+
+
+def _load_pillow():
+    global Image, ImageOps, ImageSequence, IN_FORMATS
+    with _pil_lock:
+        if Image is not None:
+            return
+        from PIL import Image as image, ImageOps as ops, ImageSequence as sequence
+        try:
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+        except Exception:      # 没装 HEIF 插件时 HEIC 读不了，其余照常
+            pass
+        image.init()      # 把所有插件注册进来，否则 formats 里的名字（如 MPO）可能还不存在
+        IN_FORMATS = [f for f in ("JPEG", "MPO", "PNG", "GIF", "BMP", "TIFF", "WEBP", "ICO", "HEIF", "AVIF") if f in image.OPEN]
+        image.MAX_IMAGE_PIXELS = IMG_MAX_PIXELS * 2
+        ImageOps, ImageSequence = ops, sequence
+        Image = image
 
 
 class ConvError(Exception):
@@ -308,6 +319,7 @@ def to_rgb_or_rgba(im):
 
 def convert_image(src, dst, target, quality, maxedge):
     """图片转换。失败抛 ConvError（code 2 不是图片 / 3 像素太多 / 5 其他）。"""
+    _load_pillow()
     try:
         im = Image.open(src, formats=IN_FORMATS)
         src_fmt = im.format

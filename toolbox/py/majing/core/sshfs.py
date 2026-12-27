@@ -1127,6 +1127,7 @@ def _to_png(data):
     """浏览器不认的图片（tif、tga、ppm…）转成 PNG。16 位和浮点图按最小最大值拉到 0～255，不然一片黑或一片白。"""
     import io
     from PIL import Image
+    Image.MAX_IMAGE_PIXELS = 200_000_000
     try:
         im = Image.open(io.BytesIO(data))
         im.load()

@@ -24,6 +24,10 @@ elif sys.platform.startswith("linux"):
     if os.path.exists("/dev/nvidia0") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
         os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 
+from majing import lowmem
+
+lowmem.setup()                                                                        # Linux 省内存，要在下面这些导入之前
+
 from majing import APP_NAME, APP_VERSION, installer, log
 from majing.core import updater
 from majing.settings import settings

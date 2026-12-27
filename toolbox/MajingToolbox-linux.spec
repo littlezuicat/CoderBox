@@ -120,8 +120,9 @@ a = Analysis(
         },
     },
     runtime_hooks=[],
-    # 后四个是打包工具：系统 cairo、cffi 里只有编译扩展时才用到它们，带上的话启动就载入，白占约 9 MB
-    excludes=['tkinter', 'pydoc_data', 'PyInstaller', 'pefile', 'pkg_resources', 'setuptools', 'distutils', '_distutils_hack'],
+    # pkg_resources：系统 cairo 只在查头文件目录时用，带上的话每次启动都载入，白占约 9 MB。
+    # 别连 distutils 一起排除，PyInstaller 会直接报错
+    excludes=['tkinter', 'pydoc_data', 'PyInstaller', 'pefile', 'pkg_resources'],
     noarchive=False,
     optimize=0,
 )

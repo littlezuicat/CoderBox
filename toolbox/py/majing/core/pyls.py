@@ -322,15 +322,17 @@ class Session:
         from majing.core.sshconn import _run
         return json.loads(_run(self.client, "sh -c " + shlex.quote("%s -c %s" % (shlex.quote(py), shlex.quote(_LIBS))), 15)[1].strip().splitlines()[-1])
 
-    def _installed(self, dirs):
+    def _look(self, dirs):
+        """(装好了的包和它们的时间, 目录里现有的东西)"""
         from majing.core.sshconn import _run
         a = " ".join(shlex.quote(d) + "/" + pat for d in dirs for pat in ("*.dist-info/INSTALLER", "*.egg-info", "*.egg-link", "*.pth"))
-        cmd = "if [ \"$(uname)\" = Darwin ]; then stat -f '%%N %%m' %s; else stat -c '%%n %%Y' %s; fi 2>/dev/null; true" % (a, a)
-        return _run(self.client, "sh -c " + shlex.quote(cmd), 10)[1]
+        all_ = " ".join(shlex.quote(d) + "/*" for d in dirs)
+        cmd = "if [ \"$(uname)\" = Darwin ]; then stat -f '%%N %%m' %s; else stat -c '%%n %%Y' %s; fi 2>/dev/null; echo //; printf '%%s\\n' %s" % (a, a, all_)
+        done, _, names = _run(self.client, "sh -c " + shlex.quote(cmd), 10)[1].partition("//\n")
+        return done, frozenset(n for n in names.splitlines() if not n.rsplit("/", 1)[-1].startswith("~") and not n.endswith("__pycache__"))
 
     def _stamp(self):
-        """装好了哪些包：装、卸、升级以后会变。只认写完了 INSTALLER 的——pip 解压、编译完才写它，
-        装到一半（或中途取消）时包的文件夹已经在了，那时不能算装好。"""
+        """装包目录现在的样子，见 _changed。"""
         pys = tuple(sorted({p for p in self.roots.values() if p}))
         if pys != self.libs[0]:
             dirs = []
@@ -340,7 +342,13 @@ class Session:
                 except Exception as e:                           # noqa: BLE001
                     log.info("%s 问不到装包目录：%s", self.alias, e)
             self.libs = (pys, dirs)
-        return self._installed(self.libs[1]) if self.libs[1] else ""
+        return self._look(self.libs[1]) if self.libs[1] else ((), frozenset())
+
+    @staticmethod
+    def _changed(old, new):
+        """要不要重新分析。新东西只认写完了 INSTALLER 的：pip 解压、编译完才写它，装到一半文件夹已经在了，那时不算装好。
+        少了东西一律算：卸掉半截的包（它没有 INSTALLER）也得重新看。"""
+        return new[0] != old[0] or bool(old[1] - new[1])
 
     def watch(self):
         """分析器自己察觉不到装了新包：盯着装包目录，变了就让它重新扫一遍。闲置太久就退出。"""
@@ -349,7 +357,7 @@ class Session:
             try:
                 if self.docs or seen is None:
                     now = self._stamp()
-                    if seen is not None and now != seen:
+                    if seen is not None and self._changed(seen, now):
                         log.info("%s 装的包变了，代码分析重新扫一遍", self.alias)
                         self.send({"method": "workspace/didChangeConfiguration", "params": {"settings": None}})
                     seen = now
@@ -391,14 +399,17 @@ class LocalSession(Session):
         r = subprocess.run([py, "-c", _LIBS], capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return json.loads(r.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
 
-    def _installed(self, dirs):
-        out = []
+    def _look(self, dirs):
+        out, have = [], set()
         for d in dirs:
             try:
                 names = sorted(os.listdir(d))
             except OSError:
                 continue
             for n in names:
+                if n.startswith("~") or n == "__pycache__":      # pip 腾挪用的临时目录不算
+                    continue
+                have.add(os.path.join(d, n))
                 if n.endswith(".dist-info"):
                     p = os.path.join(d, n, "INSTALLER")
                 elif n.endswith((".egg-info", ".egg-link", ".pth")):
@@ -409,7 +420,7 @@ class LocalSession(Session):
                     out.append((p, os.stat(p).st_mtime_ns))
                 except OSError:
                     pass
-        return tuple(out)
+        return tuple(out), frozenset(have)
 
     def _spawn(self):
         d = local_dir()

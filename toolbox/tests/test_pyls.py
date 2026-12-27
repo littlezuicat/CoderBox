@@ -48,14 +48,17 @@ class Pyls(unittest.TestCase):
             s.alias, s.roots, s.libs = "x", {"/p": "py"}, ((), [])
             s._libs = lambda py: [d, os.path.join(d, "not-yet")]
             a = s._stamp()
-            self.assertEqual(a, s._stamp())
+            self.assertFalse(s._changed(a, s._stamp()))
             info = os.path.join(d, "not-yet", "pkg-1.dist-info")
             os.makedirs(info)                                     # 装到一半：文件夹和元数据已经解压出来
             os.mkdir(os.path.join(d, "not-yet", "pkg"))
             open(os.path.join(info, "RECORD"), "w").close()
-            self.assertEqual(a, s._stamp())
+            half = s._stamp()
+            self.assertFalse(s._changed(a, half))
+            os.rmdir(os.path.join(d, "not-yet", "pkg"))           # 半截的包卸掉了
+            self.assertTrue(s._changed(half, s._stamp()))
             open(os.path.join(info, "INSTALLER"), "w").close()    # pip 最后才写
-            self.assertNotEqual(a, s._stamp())
+            self.assertTrue(s._changed(a, s._stamp()))
 
     def test_local_root(self):
         with tempfile.TemporaryDirectory() as d:

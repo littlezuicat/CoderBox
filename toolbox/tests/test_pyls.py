@@ -42,6 +42,16 @@ class Pyls(unittest.TestCase):
         self.assertEqual(pyls.path_of(pyls.uri(p)), p)
         self.assertEqual(pyls.path_of("file:///c%3A/Users/a.py"), "/C:/Users/a.py")       # 分析器回的盘符是小写的
 
+    def test_stamp_changes_after_install(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = object.__new__(pyls.LocalSession)
+            s.alias, s.roots, s.libs = "x", {"/p": "py"}, ((), [])
+            s._libs = lambda py: [d, os.path.join(d, "not-yet")]
+            a = s._stamp()
+            self.assertEqual(a, s._stamp())
+            os.mkdir(os.path.join(d, "not-yet"))                  # 装了新包
+            self.assertNotEqual(a, s._stamp())
+
     def test_local_root(self):
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, "proj", "pkg"))

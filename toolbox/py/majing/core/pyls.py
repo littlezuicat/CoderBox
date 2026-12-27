@@ -33,6 +33,9 @@ _GC = ('let t,b=0;const f=process.env.LS,g=()=>{const r=process.memoryUsage().rs
 ASK = {"textDocument/hover", "textDocument/completion", "textDocument/definition", "textDocument/references", "textDocument/semanticTokens/full", "completionItem/resolve"}
 LATEST = {"textDocument/hover", "textDocument/completion", "textDocument/semanticTokens/full"}      # 新的来了，旧的就不用答了
 SYNC = {"textDocument/didOpen", "textDocument/didChange", "textDocument/didClose"}
+# 解释器装包的目录（还没建出来的用户目录也算上）
+_LIBS = ('import sys,site,json;print(json.dumps([p for p in sys.path if p.endswith(("site-packages","dist-packages"))]'
+         '+[site.getusersitepackages()]))')
 
 # 只标真会出错的：没导入、名字写错、参数个数不对。类型对不上的一律不报——没写类型标注的代码会满屏波浪线
 CONFIG = {
@@ -135,6 +138,7 @@ def _pick_python(alias, venv):
 
 class Session:
     pid_for_server = None                                        # 本机起的进程：告诉它工具箱的进程号，工具箱没了它自己退
+    POLL = 10                                                    # 隔几秒看一次装包目录
 
     def __init__(self, alias, client):
         with _LOCK:
@@ -146,6 +150,7 @@ class Session:
         self.roots = {}                                          # 项目根 -> 解释器
         self.latest = {}                                         # 方法 -> 最近一次请求的编号
         self.extra, self.sought = [], set()                      # 代码里 sys.path 加进去的目录；找过的模块名
+        self.libs = ((), [])                                     # 解释器 -> 它们装包的目录
         self.lock, self.last = threading.Lock(), time.time()
         self._spawn()
         threading.Thread(target=self._read, daemon=True).start()
@@ -313,9 +318,43 @@ class Session:
         if emit:
             emit("py:down", {"alias": self.alias, "sid": self.sid})
 
+    def _libs(self, py):
+        from majing.core.sshconn import _run
+        return json.loads(_run(self.client, "sh -c " + shlex.quote("%s -c %s" % (shlex.quote(py), shlex.quote(_LIBS))), 15)[1].strip().splitlines()[-1])
+
+    def _mtimes(self, dirs):
+        from majing.core.sshconn import _run
+        a = " ".join(shlex.quote(d) for d in dirs)
+        cmd = "if [ \"$(uname)\" = Darwin ]; then stat -f '%%N %%m' %s; else stat -c '%%n %%Y' %s; fi 2>/dev/null; true" % (a, a)
+        return _run(self.client, "sh -c " + shlex.quote(cmd), 10)[1]
+
+    def _stamp(self):
+        """装包目录现在的样子：装、卸、升级包都会让它变。"""
+        pys = tuple(sorted({p for p in self.roots.values() if p}))
+        if pys != self.libs[0]:
+            dirs = []
+            for p in pys:
+                try:
+                    dirs += self._libs(p)
+                except Exception as e:                           # noqa: BLE001
+                    log.info("%s 问不到装包目录：%s", self.alias, e)
+            self.libs = (pys, dirs)
+        return self._mtimes(self.libs[1]) if self.libs[1] else ""
+
     def watch(self):
+        """分析器自己察觉不到装了新包：盯着装包目录，变了就让它重新扫一遍。闲置太久就退出。"""
+        seen = None
         while not self.dead:
-            time.sleep(30)
+            try:
+                if self.docs or seen is None:
+                    now = self._stamp()
+                    if seen is not None and now != seen:
+                        log.info("%s 装的包变了，代码分析重新扫一遍", self.alias)
+                        self.send({"method": "workspace/didChangeConfiguration", "params": {"settings": None}})
+                    seen = now
+            except Exception as e:                               # noqa: BLE001
+                log.debug("%s 看装包目录没成：%s", self.alias, e)
+            time.sleep(self.POLL)
             if time.time() - self.last > (IDLE if self.docs else 60):
                 log.info("%s 的代码分析闲置太久，先退出", self.alias)
                 self.close()
@@ -344,6 +383,15 @@ class _Proc:
 
 class LocalSession(Session):
     pid_for_server = os.getpid()
+
+    POLL = 3
+
+    def _libs(self, py):
+        r = subprocess.run([py, "-c", _LIBS], capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return json.loads(r.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
+
+    def _mtimes(self, dirs):
+        return tuple((d, os.stat(d).st_mtime_ns if os.path.isdir(d) else 0) for d in dirs)
 
     def _spawn(self):
         d = local_dir()

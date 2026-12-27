@@ -8,7 +8,7 @@ import { docAround, docToMd, itemToMd, paramOf, splitHover } from './pydoc'
 
 type M = monaco.editor.ITextModel
 type R4 = [number, number, number, number]                    // LSP 的范围：从 0 数
-type Doc = { model: M; path: string; ver: number; q: any[]; sent: boolean; typed: number; diag?: any[]; undef?: R4[] }
+type Doc = { model: M; path: string; ver: number; q: any[]; sent: boolean; typed: number; diag?: any[]; undef?: R4[]; lost?: string }
 type Host = { alias: string; sid: number; docs: Map<string, Doc>; opening?: Promise<boolean>; chain: Promise<unknown>; timer: number; offUntil: number; downs: number[] }
 const hosts = new Map<string, Host>()
 const SETTLE = 350                                             // 停手这么久才把改动送去重新检查；要补全、跳转时马上送
@@ -204,7 +204,8 @@ export function installPyls() {
   on('py:diag', (e: any) => { const h = hosts.get(e.alias), d = h?.docs.get(e.path); if (h && d && h.sid === e.sid) {
     d.diag = e.items; showDiag(e.alias, d)
     const undef = (e.items as any[]).filter((x) => x.c === 'reportUndefinedVariable').map((x) => x.r as R4)
-    if (JSON.stringify(undef) !== JSON.stringify(d.undef || [])) { d.undef = undef; semChanged.fire() }
+    const lost = JSON.stringify((e.items as any[]).filter((x) => x.c === 'reportMissingImports').map((x) => x.r))     // 装上 / 卸掉包以后，颜色也要重新要
+    if (JSON.stringify(undef) !== JSON.stringify(d.undef || []) || lost !== (d.lost || '[]')) { d.undef = undef; d.lost = lost; semChanged.fire() }
   } })
   on('py:down', (e: any) => {
     const h = hosts.get(e.alias)

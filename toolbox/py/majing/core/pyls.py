@@ -322,14 +322,15 @@ class Session:
         from majing.core.sshconn import _run
         return json.loads(_run(self.client, "sh -c " + shlex.quote("%s -c %s" % (shlex.quote(py), shlex.quote(_LIBS))), 15)[1].strip().splitlines()[-1])
 
-    def _mtimes(self, dirs):
+    def _installed(self, dirs):
         from majing.core.sshconn import _run
-        a = " ".join(shlex.quote(d) for d in dirs)
+        a = " ".join(shlex.quote(d) + "/" + pat for d in dirs for pat in ("*.dist-info/INSTALLER", "*.egg-info", "*.egg-link", "*.pth"))
         cmd = "if [ \"$(uname)\" = Darwin ]; then stat -f '%%N %%m' %s; else stat -c '%%n %%Y' %s; fi 2>/dev/null; true" % (a, a)
         return _run(self.client, "sh -c " + shlex.quote(cmd), 10)[1]
 
     def _stamp(self):
-        """装包目录现在的样子：装、卸、升级包都会让它变。"""
+        """装好了哪些包：装、卸、升级以后会变。只认写完了 INSTALLER 的——pip 解压、编译完才写它，
+        装到一半（或中途取消）时包的文件夹已经在了，那时不能算装好。"""
         pys = tuple(sorted({p for p in self.roots.values() if p}))
         if pys != self.libs[0]:
             dirs = []
@@ -339,7 +340,7 @@ class Session:
                 except Exception as e:                           # noqa: BLE001
                     log.info("%s 问不到装包目录：%s", self.alias, e)
             self.libs = (pys, dirs)
-        return self._mtimes(self.libs[1]) if self.libs[1] else ""
+        return self._installed(self.libs[1]) if self.libs[1] else ""
 
     def watch(self):
         """分析器自己察觉不到装了新包：盯着装包目录，变了就让它重新扫一遍。闲置太久就退出。"""
@@ -390,8 +391,25 @@ class LocalSession(Session):
         r = subprocess.run([py, "-c", _LIBS], capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return json.loads(r.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
 
-    def _mtimes(self, dirs):
-        return tuple((d, os.stat(d).st_mtime_ns if os.path.isdir(d) else 0) for d in dirs)
+    def _installed(self, dirs):
+        out = []
+        for d in dirs:
+            try:
+                names = sorted(os.listdir(d))
+            except OSError:
+                continue
+            for n in names:
+                if n.endswith(".dist-info"):
+                    p = os.path.join(d, n, "INSTALLER")
+                elif n.endswith((".egg-info", ".egg-link", ".pth")):
+                    p = os.path.join(d, n)
+                else:
+                    continue
+                try:
+                    out.append((p, os.stat(p).st_mtime_ns))
+                except OSError:
+                    pass
+        return tuple(out)
 
     def _spawn(self):
         d = local_dir()

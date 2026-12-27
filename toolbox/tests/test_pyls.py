@@ -49,7 +49,12 @@ class Pyls(unittest.TestCase):
             s._libs = lambda py: [d, os.path.join(d, "not-yet")]
             a = s._stamp()
             self.assertEqual(a, s._stamp())
-            os.mkdir(os.path.join(d, "not-yet"))                  # 装了新包
+            info = os.path.join(d, "not-yet", "pkg-1.dist-info")
+            os.makedirs(info)                                     # 装到一半：文件夹和元数据已经解压出来
+            os.mkdir(os.path.join(d, "not-yet", "pkg"))
+            open(os.path.join(info, "RECORD"), "w").close()
+            self.assertEqual(a, s._stamp())
+            open(os.path.join(info, "INSTALLER"), "w").close()    # pip 最后才写
             self.assertNotEqual(a, s._stamp())
 
     def test_local_root(self):

@@ -228,20 +228,22 @@ class HostTransfer(Base):
         tx.expire()
         self.assertIsNone(tx._out)
         until(lambda: x["code"][:3] not in relay.OFFERS)
-        for bad in ("", "12345678", "ABCDZXYA", "0000", "A2345", "ABCD123456", "ＡB123456", 1234, "MJ1-invalid"):
-            with self.assertRaisesRegex(hosttransfer.TransferError, "8 位"):
+        for bad in ("", "234567", "ABCDEF", "0000", "A2345", "K7M2R8Q5", "ＡB1234", 1234, "MJ1-invalid"):
+            with self.assertRaisesRegex(hosttransfer.TransferError, "6 位"):
                 tx.preview(bad)
 
-    def test_eight_chars_and_limit(self):
+    def test_six_chars_and_limit(self):
         sshconf.save_host({"alias": "box", "host": "192.0.2.3", "user": "demo"})
         tx = self.srv.transfers
         x = self.offer(["box"])
         code = x["code"]
         self.assertNotIn("device", x)
-        self.assertRegex(code, r"^(?=.*[A-Z])(?=.*[2-9])[A-Z2-9]{8}$")
+        self.assertRegex(code, r"^(?=.*[A-Z])(?=.*[2-9])[A-Z2-9]{6}$")
+        self.assertEqual(x["seconds"], 3600)
+        self.assertGreater(relay.OFFERS[code[:3]][2] - time.monotonic(), 3500)         # 中转也按一小时留着
         self.assertIn(code[:3], relay.OFFERS)
         self.assertNotIn(code, str(relay.OFFERS))
-        wrong = code[:3] + ("A2B4E" if code[3:] != "A2B4E" else "A2B4F")
+        wrong = code[:3] + ("A2B" if code[3:] != "A2B" else "A2C")
         for i in range(3):
             with self.assertRaises(hosttransfer.TransferError):
                 tx.preview(wrong)
@@ -329,7 +331,7 @@ class HostTransfer(Base):
         tx.expire()
         self.assertEqual(tx.status(x["id"]), "expired")
         x = self.offer(["box"])
-        hosttransfer.Transfers().preview(x["code"][:4] + " " + x["code"][4:])
+        hosttransfer.Transfers().preview(x["code"][:3] + " " + x["code"][3:])
         tx._out["until"] = time.monotonic() - 1
         self.assertEqual(tx.status(x["id"]), "claimed")
         tx.expire()

@@ -1,4 +1,4 @@
-"""一次性分享 SSH 主机。中转只分配三位路由，完整八位分享码只在两端核对。"""
+"""一次性分享 SSH 主机。中转只分配三位路由，完整六位分享码只在两端核对。"""
 import json
 import re
 import secrets
@@ -13,7 +13,7 @@ from majing.core import sharelink, sharetunnel, sshconf
 USER = "majing-host-pickup-v3"
 REQUEST = "hosts-v1@majing"
 TTL = 600  # 接收端预览
-CODE_TTL = 180
+CODE_TTL = 3600  # 中转那边（relay.py 的 OFFER_SECS）要一起改
 MAX_ERRORS = 3
 ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 MAX_BYTES = 512 * 1024
@@ -45,7 +45,7 @@ def _invite(tunnel):
         if any(c not in ALPHABET for c in route):
             raise ValueError
         while True:
-            code = route + "".join(secrets.choice(ALPHABET) for _ in range(5))
+            code = route + "".join(secrets.choice(ALPHABET) for _ in range(3))
             if not code.isalpha() and not code.isdigit():
                 return chan, code
     except (OSError, EOFError, ValueError, paramiko.SSHException):
@@ -202,10 +202,10 @@ def _view(rows, planned):
 
 def _receive(code):
     if not isinstance(code, str) or not code.isascii():
-        raise TransferError("请输入 8 位字母数字分享码。")
+        raise TransferError("请输入 6 位字母数字分享码。")
     code = re.sub(r"[\s-]", "", code).upper()
-    if len(code) != 8 or any(c not in ALPHABET for c in code) or code.isalpha() or code.isdigit():
-        raise TransferError("请输入 8 位字母数字分享码。")
+    if len(code) != 6 or any(c not in ALPHABET for c in code) or code.isalpha() or code.isdigit():
+        raise TransferError("请输入 6 位字母数字分享码。")
     cfg = sharetunnel.CFG
     try:
         with socket.create_connection((cfg["host"], int(cfg["port"])), timeout=10) as sock, paramiko.Transport(sock) as outer:

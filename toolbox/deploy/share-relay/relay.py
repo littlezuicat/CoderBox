@@ -72,6 +72,7 @@ DLOCK = threading.Lock()
 OFFER_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 OFFERS = {}  # prefix -> (device, channel, deadline)，与 DEVICES 共用 DLOCK
 OFFER_CHANNEL = "host-offer-v1@majing"
+OFFER_SECS = 3600  # 分享码有效一小时，和工具箱的 hosttransfer.CODE_TTL 一致
 
 
 def _drop_offer(route):
@@ -89,7 +90,7 @@ def _register_offer(iface, chan):
         for _ in range(32):
             route = "".join(secrets.choice(OFFER_ALPHABET) for _ in range(3))
             if route not in OFFERS:
-                OFFERS[route] = (dev, chan, time.monotonic() + 180)
+                OFFERS[route] = (dev, chan, time.monotonic() + OFFER_SECS)
                 return route
     return None
 

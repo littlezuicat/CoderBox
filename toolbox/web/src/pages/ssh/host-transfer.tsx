@@ -12,6 +12,16 @@ type Row = Pick<Host, 'alias' | 'user' | 'remark' | 'has_password' | 'addrs'> & 
 type Offer = { id: string; code: string; seconds: number }
 type Preview = { id: string; hosts: Row[] }
 
+// 码要等接口回来才有，macOS 的 WebKit 只认点击当下发起的复制，所以先把“稍后给内容”交给剪贴板
+async function copyWhenReady(text: Promise<string>) {
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then(t => new Blob([t], { type: 'text/plain' })) })])
+    return true
+  } catch {
+    try { await navigator.clipboard.writeText(await text); return true } catch { return false }
+  }
+}
+
 const ENDED: Record<string, [string, string?]> = {
   claimed: ['对方已领取'],
   expired: ['分享码已过期'],
@@ -59,16 +69,9 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
     return () => { live = false; clearInterval(tick); clearInterval(poll) }
   }, [offer, status, until])
 
-  const close = async () => {
-    if (busy) return
-    if (offer) {
-      setBusy(true)
-      try { await api.host_share_discard(offer.id) }
-      catch { setError('未能撤销分享码，请重试。'); return }
-      finally { setBusy(false) }
-    }
-    onClose()
-  }
+  // 关掉窗口不撤销：码在一小时内一直能领
+  const close = () => { if (!busy) onClose() }
+  const flash = () => { setCopied(true); window.setTimeout(() => setCopied(false), 1800) }
   const submit = async () => {
     if (busy) return
     if (offer && status === 'claimed') return close()
@@ -76,22 +79,25 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
     try {
       if (active) {
         await navigator.clipboard.writeText(offer!.code)
-        setCopied(true)
-        window.setTimeout(() => setCopied(false), 1800)
+        flash()
       } else {
-        const r = await api.host_share_create(send.map(h => h.alias))
-        if (r?.ok) { setUntil(Date.now() + r.seconds * 1000); setLeft(r.seconds); setStatus('active'); setCopied(false); setOffer(r) }
-        else setError(r?.error || '生成分享码失败。')
+        const made = api.host_share_create(send.map(h => h.alias))
+        const copying = copyWhenReady(made.then(r => r?.ok ? r.code as string : Promise.reject(new Error('no code'))))     // 要在点击的当下发起
+        const r = await made
+        if (r?.ok) {
+          setUntil(Date.now() + r.seconds * 1000); setLeft(r.seconds); setStatus('active'); setCopied(false); setOffer(r)
+          void copying.then(ok => { if (ok) flash() })
+        } else setError(r?.error || '生成分享码失败。')
       }
     } catch { setError(active ? '复制失败，可选中分享码手动复制。' : '生成分享码失败。') }
     finally { setBusy(false) }
   }
 
   const [endTitle, endText] = ENDED[status] || ENDED.expired
-  // 分享码还有效时，点到窗口外面或按 Esc 都不关：一关码就作废，对方手里那个也没用了
+  // 分享码还有效时只能点叉关，免得误点一下就看不到码了
   return <AskDialog open width={448} title={!offer ? '分享 ' + send.length + ' 台主机？' : active ? '一次性分享码' : endTitle}
-    text={!offer ? '包含已保存的密码，不含私钥和跳板机。领取后无法撤回。' : active ? '只能领取一次，输错 3 次或关闭窗口即失效。' : endText}
-    onClose={active ? undefined : () => void close()} onCancel={() => void close()} cancelDisabled={busy}
+    text={!offer ? '包含已保存的密码，不含私钥和跳板机。领取后无法撤回。' : active ? '1 小时内有效，只能领取一次。' : endText}
+    onClose={active ? undefined : close} onCancel={close} cancelDisabled={busy}
     okDisabled={busy || ((!offer || again) && !!invalid)} onOk={() => void submit()}
     ok={!offer ? busy ? '生成中…' : '生成分享码' : again ? busy ? '生成中…' : '重新生成' : !active ? '完成'
       : <>{copied ? <CheckRounded fontSize="small" /> : <ContentCopyRounded fontSize="small" />}&nbsp;{copied ? '已复制' : '复制分享码'}</>}>
@@ -113,7 +119,7 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
     {active && <>
       <Typography aria-label={offer!.code} sx={{ py: 1.6, bgcolor: 'action.hover', borderRadius: 2, userSelect: 'all', textAlign: 'center',
         fontFamily: 'monospace', fontWeight: 700, fontSize: 'clamp(20px, 6vw, 32px)', letterSpacing: '0.13em', color: 'primary.main' }}>
-        {offer!.code.slice(0, 4)}<Box component="span" sx={{ ml: '0.45em' }}>{offer!.code.slice(4)}</Box>
+        {offer!.code.slice(0, 3)}<Box component="span" sx={{ ml: '0.45em' }}>{offer!.code.slice(3)}</Box>
       </Typography>
       <Box sx={{ display: 'flex', gap: 0.6, alignItems: 'center', mt: 1.2, color: 'text.secondary', fontSize: 12.5 }}>
         <LockOutlined sx={{ fontSize: 15 }} />{isReal() ? '端到端加密 · ' + (send.some(h => h.has_password) ? '含已保存的密码' : '不含密码') : '演示数据 · 分享码仅供预览'}
@@ -183,7 +189,7 @@ export function ReceiveHosts({ initialCode, onClose, onImported }: { initialCode
         )
       })}
     </ListBox> :
-      <TextField fullWidth autoFocus name="shareCode" autoComplete="off" value={code} disabled={busy} placeholder="8 位字母数字分享码"
+      <TextField fullWidth autoFocus name="shareCode" autoComplete="off" value={code} disabled={busy} placeholder="6 位字母数字分享码"
         inputProps={{ 'aria-label': '分享码', spellCheck: false, autoCapitalize: 'characters' }}
         sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 }, '& input': { fontFamily: 'monospace', textAlign: 'center', fontSize: 22, letterSpacing: '0.12em' },
           '& input::placeholder': { fontFamily: 'inherit', fontSize: 15, letterSpacing: 0 } }}
@@ -194,9 +200,9 @@ export function ReceiveHosts({ initialCode, onClose, onImported }: { initialCode
           else setError('粘贴的内容里没有认出分享码。')
         }}
         onChange={e => {
-          const v = e.target.value.toUpperCase().replace(/[\s-]/g, '').slice(0, 8)
+          const v = e.target.value.toUpperCase().replace(/[\s-]/g, '').slice(0, 6)
           setCode(v)
-          setError(/[^A-HJ-NP-Z2-9]/.test(v) || (v.length === 8 && !isHostCode(v)) ? '分享码格式不对。' : '')
+          setError(/[^A-HJ-NP-Z2-9]/.test(v) || (v.length === 6 && !isHostCode(v)) ? '分享码格式不对。' : '')
         }}
         onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void submit() }} />}
     <ErrorText text={error} />

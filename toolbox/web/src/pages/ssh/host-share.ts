@@ -1,14 +1,17 @@
 // 分享主机用到的纯判断：认分享码、挑出能分享的主机（tests/web.test.mjs 会测）
 import type { Host } from './shared'
 
-export const isHostCode = (v: string) => /^(?=.*[A-Z])(?=.*[2-9])[A-HJ-NP-Z2-9]{8}$/i.test(v.trim())
+export const isHostCode = (v: string) => /^(?=.*[A-Z])(?=.*[2-9])[A-HJ-NP-Z2-9]{6}$/i.test(v.trim())
+
+// 别的输入框里粘贴时只认全大写的（复制出来就是大写），免得 gpu622 这样的主机名被当成分享码
+export const isPastedCode = (v: string) => isHostCode(v) && v === v.toUpperCase()
 
 /** 从粘贴的内容里找分享码：中间带空格或横线、夹在一句话里都认；认不出或不止一个就返回空。 */
 export function findHostCode(text: string) {
   const whole = text.replace(/[\s-]/g, '')
   if (isHostCode(whole)) return whole.toUpperCase()
   // 不用后行断言：旧版 macOS 的 WebKit 不认，整个界面都会打不开
-  const found = new Set([...text.matchAll(/(?:^|[^A-Z0-9])([A-Z0-9]{4})[\s-]?([A-Z0-9]{4})(?![A-Z0-9])/gi)].map(m => (m[1] + m[2]).toUpperCase()).filter(isHostCode))
+  const found = new Set([...text.matchAll(/(?:^|[^A-Z0-9])([A-Z0-9]{3})[\s-]?([A-Z0-9]{3})(?![A-Z0-9])/gi)].map(m => (m[1] + m[2]).toUpperCase()).filter(isHostCode))
   return found.size === 1 ? [...found][0] : ''
 }
 

@@ -303,10 +303,10 @@ export const mock: any = {
     return true
   },
   pdf_fix_stop: () => true,
-  host_share_create: () => ({ ok: true, id: 'mock-send', code: 'K7M2R8Q5', seconds: 180 }),
+  host_share_create: () => ({ ok: true, id: 'mock-send', code: 'K7M2R8', seconds: 3600 }),
   host_share_status: () => 'active',
   host_share_discard: () => undefined,
-  host_share_preview: (code: string) => code === 'K7M2R8Q5'
+  host_share_preview: (code: string) => code === 'K7M2R8'
     ? { ok: true, id: 'mock-receive', hosts: [{ alias: 'demo-node', user: 'demo', addrs: [{ host: 'node.example.org', port: 22 }], has_password: true }, { alias: 'nas-2', source: 'nas', same: 'nas', user: 'demo', addrs: [{ host: '192.168.1.20', port: 22 }], has_password: true }] }
     : { ok: false, error: '演示页不能领取真实主机。' },
   host_share_import: (_id: string, names: string[] = ['demo-node']) => {

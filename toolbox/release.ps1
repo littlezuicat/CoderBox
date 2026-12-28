@@ -67,9 +67,12 @@ if ($needExe) {
   if ($size -lt 15000000) { throw 'exe 太小，打包可能不完整' }
   "== 自检（把负载包里所有模块 import 一遍）"
   $st = Join-Path $env:TEMP 'majing-selftest.txt'; Remove-Item $st -ErrorAction SilentlyContinue
-  $env:MAJING_PORTABLE = '1'
-  Start-Process -FilePath $exe -ArgumentList "--selftest=$st" -Wait
-  Remove-Item Env:MAJING_PORTABLE
+  # 单独的数据目录：不然版本号相同时，用的是这台电脑上已经装着的旧负载包，等于没检
+  $stHome = Join-Path $env:TEMP "majing-selftest-$PID"; $oldLocal = $env:LOCALAPPDATA; $oldRoam = $env:APPDATA
+  New-Item -ItemType Directory -Force "$stHome\L", "$stHome\R" | Out-Null
+  $env:MAJING_PORTABLE = '1'; $env:LOCALAPPDATA = "$stHome\L"; $env:APPDATA = "$stHome\R"
+  try { Start-Process -FilePath $exe -ArgumentList "--selftest=$st" -Wait }
+  finally { $env:LOCALAPPDATA = $oldLocal; $env:APPDATA = $oldRoam; Remove-Item Env:MAJING_PORTABLE; Remove-Item $stHome -Recurse -Force -ErrorAction SilentlyContinue }
   if (-not (Test-Path $st) -or -not ((Get-Content $st) -match 'RESULT OK')) { Get-Content $st -ErrorAction SilentlyContinue; throw '自检没通过：打进 exe 的运行时缺依赖，先别发布' }
   "自检通过"
 }

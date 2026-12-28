@@ -27,14 +27,18 @@ exe 本身就是安装包；**开发自测一律加 `--portable`**，否则进�
 ## 目录
 ```
 toolbox\
-  py\main.py  py\api.py      入口；暴露给前端的接口（公开方法 = window.pywebview.api.*，_ 开头是内部，self._emit(type,data) 推事件）
+  py\main.py  py\api.py      入口；api.py 只把 py\majing\apis\ 里的各块拼成一个 Api
+  py\majing\apis\            暴露给前端的接口，按功能分文件（hosts / files / desktop / share / update…）；公开方法 = window.pywebview.api.*，_ 开头是内部，self._emit(type,data) 推事件
   py\boot.py                 打包后的引导程序，不能 import majing/api/main
   py\majing\core\            后端。SSH 部分按职责分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshenv / sshshare / sshdesk / sshagent（服务器端只读小助手，看文件夹和开文件用），revpeer（内网远控加密时对方那头，也会原样发到 Linux / Mac 主机上跑），localhost（列表第一个的“本机”，进程内 SSH，不开端口），pyls 是 Python 代码分析（pylsetup 负责自动装到主机上），
                              对外统一从 sshhosts 引用；hostcheck 管检测节奏，wallmon 是监控模式的采样，updatesig 管更新签名
   py\majing\cli\             只剩防火墙提权入口和旧版 coderland 命令的清理（命令行 2.1.64 已取消）
+                             大块再往下拆：sshfs_*（列目录、增删改移、压缩包、读写、搜索、传输）、sshdesk_*（走哪条路、各系统准备）、sshserver_*（会话、本机数据）、rdesk_*（主控 client、被控 host、内网直连 bridge、网络 net…）。
+                             sshfs / sshdesk / sshserver / rdesk 本身是出口或总流程；跨文件用“模块.名字”访问，测试打桩打在名字所在的文件上；ssh 新拆的文件要加进 sshhosts 的 _PARTS
   rdesk_core\                远程桌面核心（Rust），编译结果放 py\majing\bin\
   web\src\pages\ssh.tsx      主机页，各部分在 pages\ssh\；工作区（文件树、编辑器、搜索、终端面板）在 ide\
   web\src\pages\monitor.tsx  监控模式，排版和换算在 pages\monitor\plan.ts
+  web\src\components\remote-desktop-pane.tsx  远程桌面画面，配套的在 rdesk-*（统计条、按键表、编解码识别、掉线恢复、覆盖层、渲染）
   web\src\components\        公用组件：notice（失败提示条）、error-boundary（错误隔离）、glide（滑动色块、列表移动动画）、reveal（内容平滑展开收起）…
   web\src\api-types.ts       由 tools\gen_api_types.py 生成，不要手改；mock.ts 是浏览器里调界面用的假后端（会进公开官网，别放真实信息）
   tests\                     离线测试；tools\run_tests.py 一次跑完
@@ -45,8 +49,8 @@ android\  website\  docs\
 ## 日常命令（在 toolbox\ 里）
 ```powershell
 powershell -ExecutionPolicy Bypass -File setup.ps1                # 第一次：依赖（Python 3.11、Node 20+）
-.venv\Scripts\python.exe tools\run_tests.py                       # 全部离线测试（约 6 秒）
-.venv\Scripts\python.exe tools\gen_api_types.py                   # 改了 api.py 的公开方法后重新生成接口类型
+.venv\Scripts\python.exe tools\run_tests.py                       # 全部离线测试（约 35 秒）
+.venv\Scripts\python.exe tools\gen_api_types.py                   # 改了接口（majing\apis\）后重新生成接口类型
 cd web; npx tsc --noEmit -p .                                     # 类型检查
 cd web; npm run dev                                               # 浏览器里调界面（假后端，localhost:5190）
 .venv\Scripts\python.exe py\main.py --portable --no-update        # 真窗口（先 cd web; npm run build）

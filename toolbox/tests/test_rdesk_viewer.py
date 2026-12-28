@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
-from majing.core import rdesk, rdesk_viewer as V, revpeer
+from majing.core import rdesk, rdesk_base, rdesk_viewer as V, revpeer
 
 
 def _wait(fn, sec=4):
@@ -241,7 +241,7 @@ class BridgeTest(unittest.TestCase):
         return c, far
 
     def test_silence_reconnects(self):
-        with mock.patch.object(rdesk, "VIEWER_IDLE", 0.5):
+        with mock.patch.object(rdesk_base, "VIEWER_IDLE", 0.5):
             c, _far = self._client()
             self.assertEqual(c.recv(1), b"")                                  # 没动静：挂断客户端，它自己会重连
             self.assertIsNone(self.b.viewer.poll())
@@ -253,7 +253,7 @@ class BridgeTest(unittest.TestCase):
 
     def test_peer_hangup_closes(self):
         c, far = self._client()
-        with mock.patch.object(rdesk, "SETTLED", 0.3):
+        with mock.patch.object(rdesk_base, "SETTLED", 0.3):
             time.sleep(0.4)
             far.close()
             _wait(lambda: self.b.closed)
@@ -280,7 +280,7 @@ class BridgeTest(unittest.TestCase):
         """窗口里还有别的主机：断这一台，客户端再来重连就告诉它是对方关的。"""
         self.b.viewer.others = True
         c, far = self._client()
-        with mock.patch.object(rdesk, "SETTLED", 0.3):
+        with mock.patch.object(rdesk_base, "SETTLED", 0.3):
             time.sleep(0.4)
             far.close()
             self.assertEqual(c.recv(1), b"")

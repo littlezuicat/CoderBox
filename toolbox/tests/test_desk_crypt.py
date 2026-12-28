@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
-from majing.core import rdesk, revpeer, sshdesk
+from majing.core import rdesk, rdesk_base, rdesk_bridge, rdesk_client, rdesk_guard, rdesk_net, rdesk_viewer, revpeer, sshdesk
 
 SCREEN = b"SECRET-SCREEN-PIXELS-" * 400
 KEYS = b"SECRET-KEYSTROKES-" * 20
@@ -135,7 +135,7 @@ class CryptTest(unittest.TestCase):
         return p
 
     def test_toolbox_peer(self):
-        with mock.patch.object(rdesk, "lan_dialable", side_effect=lambda ips, port: ips):
+        with mock.patch.object(rdesk_bridge, "lan_dialable", side_effect=lambda ips, port: ips):
             self._back(lambda port: self.assertTrue(rdesk.start_rev_connector(["127.0.0.1"], port, self.b.token, self.dp)))
 
     def test_linux_peer(self):
@@ -172,7 +172,7 @@ class CryptTest(unittest.TestCase):
 
     def test_dial_in(self):
         """对方连不回来：我们（或借道的主机）拨它的加密入口。"""
-        with mock.patch.object(rdesk, "DIRECT_PORT", self.dp):
+        with mock.patch.object(rdesk_base, "DIRECT_PORT", self.dp):
             port = rdesk.open_enc_port(self.b.token)
         self.addCleanup(rdesk.close_enc_port)
         t = self._tap(port)
@@ -184,7 +184,7 @@ class CryptTest(unittest.TestCase):
 
     def test_stranger_cannot_dial_in(self):
         """不知道证书的人拨进来，碰不到桌面端口。"""
-        with mock.patch.object(rdesk, "DIRECT_PORT", self.dp):
+        with mock.patch.object(rdesk_base, "DIRECT_PORT", self.dp):
             port = rdesk.open_enc_port(self.b.token)
         self.addCleanup(rdesk.close_enc_port)
         other = rdesk.RevBridge()
@@ -198,7 +198,7 @@ class CryptTest(unittest.TestCase):
         fake = rdesk.RevBridge()                             # 冒充主控：证书是它自己的
         self.addCleanup(fake.close)
         got = []
-        with mock.patch.object(rdesk, "_recv_exact", side_effect=lambda s, n: got.append(s.recv(n)) or b""):
+        with mock.patch.object(rdesk_bridge, "_recv_exact", side_effect=lambda s, n: got.append(s.recv(n)) or b""):
             self.assertIsNone(revpeer.dial("127.0.0.1", fake.lan_port, self.b.token, 3))
             time.sleep(0.3)
         self.assertFalse(any(got), "口令交给了冒充的主控")
@@ -239,7 +239,7 @@ class NoPlainTest(unittest.TestCase):
         ls = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(ls.close)
         port, old = ls.getsockname()[1], "a" * 32
-        with mock.patch.object(rdesk, "lan_dialable", side_effect=lambda ips, p: ips):
+        with mock.patch.object(rdesk_bridge, "lan_dialable", side_effect=lambda ips, p: ips):
             self.assertFalse(rdesk.start_rev_connector(["127.0.0.1"], port, old))
         self.assertEqual(rdesk.open_enc_port(old), 0)
         exe = rdesk.embedded_core_exe()
@@ -253,10 +253,10 @@ class NoPlainTest(unittest.TestCase):
 
     def test_never_direct_by_ip(self):
         """没有加密的桥，就按设备 ID 连，不许按 IP 连对方的 21118。"""
-        with mock.patch.object(rdesk, "is_being_controlled", return_value=False), mock.patch.object(rdesk.rdesk_viewer, "enabled", return_value=False), \
-                mock.patch.object(rdesk, "embedded_core_exe", return_value="core"), mock.patch.object(rdesk, "resolve_server_ip", return_value="1.2.3.4"), \
-                mock.patch.object(rdesk, "network_probe", return_value={"server_bypassed": True, "tun_active": False, "tun_ifs": []}), \
-                mock.patch.object(rdesk, "close_embedded_client"), mock.patch.object(rdesk.subprocess, "Popen", side_effect=RuntimeError) as run:
+        with mock.patch.object(rdesk_guard, "is_being_controlled", return_value=False), mock.patch.object(rdesk_viewer, "enabled", return_value=False), \
+                mock.patch.object(rdesk_base, "embedded_core_exe", return_value="core"), mock.patch.object(rdesk_net, "resolve_server_ip", return_value="1.2.3.4"), \
+                mock.patch.object(rdesk_net, "network_probe", return_value={"server_bypassed": True, "tun_active": False, "tun_ifs": []}), \
+                mock.patch.object(rdesk_client, "close_embedded_client"), mock.patch.object(rdesk_client.subprocess, "Popen", side_effect=RuntimeError) as run:
             with self.assertRaises(RuntimeError):
                 rdesk.connect_peer("123456789", "pw", lan_ips=["10.0.0.5"])
         argv = run.call_args[0][0]

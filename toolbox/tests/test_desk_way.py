@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
-from majing.core import lanpath, rdesk, revpeer, sshdesk
+from majing.core import lanpath, rdesk, rdesk_base, rdesk_setup, revpeer, sshdesk
 
 
 class IdTest(unittest.TestCase):
@@ -21,7 +21,7 @@ class IdTest(unittest.TestCase):
         self.d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.d, True)
         for k, v in (("_HOST_ID", ""), ("_HOST_ID_ENC", "")):
-            p = mock.patch.object(rdesk, k, v)
+            p = mock.patch.object(rdesk_setup, k, v)
             p.start()
             self.addCleanup(p.stop)
 
@@ -33,8 +33,8 @@ class IdTest(unittest.TestCase):
         """RustDesk 自己换了 ID（中控说重复了），配置文件一变就要重新问，不能一直报旧的。"""
         now = ["536107258"]
         run = mock.Mock(side_effect=lambda *a, **k: mock.Mock(stdout=now[0] + "\n"))
-        with mock.patch.object(rdesk, "_cfg_dir", return_value=self.d), mock.patch.object(rdesk, "ensure_binary", return_value="x"), \
-                mock.patch.object(rdesk.subprocess, "run", run):
+        with mock.patch.object(rdesk_base, "_cfg_dir", return_value=self.d), mock.patch.object(rdesk_setup, "ensure_binary", return_value="x"), \
+                mock.patch.object(rdesk_setup.subprocess, "run", run):
             self._toml("enc_id = '00aaa'\n")
             self.assertEqual(rdesk.get_rd_id(), "536107258")
             self.assertEqual(rdesk.get_rd_id(), "536107258")

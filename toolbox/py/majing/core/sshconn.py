@@ -264,31 +264,46 @@ def is_share_relay(host, port):
     return (host or "").strip().lower() == sharetunnel.CFG["host"].lower() and int(port or 22) == int(sharetunnel.CFG["port"])
 
 
+_KH_LOCK = threading.Lock()
+
+
+def _listed(line, spec):
+    """known_hosts 的这一行是不是在说 spec（地址可能是哈希过的，Linux 上的 ssh 默认就这么存）。"""
+    parts = line.split()
+    if parts and parts[0].startswith("@"):                   # @cert-authority / @revoked
+        parts = parts[1:]
+    if not parts or parts[0].startswith("#"):
+        return False
+    if parts[0].startswith("|1|"):
+        try:
+            return paramiko.HostKeys.hash_host(spec, parts[0]) == parts[0]
+        except Exception:                                    # noqa: BLE001
+            return False
+    return spec in parts[0].lower().split(",")
+
+
 def _trust_openssh_known_host(host, port, key):
-    """把核对过的主机指纹写进 ~/.ssh/known_hosts（仅当该主机尚无记录时追加，绝不覆盖冲突指纹），
-    原生 ssh / VS Code / Claude 首次直连就不用手工确认 yes。"""
-    if not host or key is None:
-        return
+    """把工具箱认过的主机指纹写进 ~/.ssh/known_hosts，原生 ssh / VS Code / Claude 首次直连就不用手工确认 yes。
+    只在这台主机一条记录都没有时追加：不覆盖，也不在旧记录旁边添新的（那等于放过指纹变化）。"""
+    host = (host or "").strip().lower()
+    if not host or key is None or host in ("localhost", "::1") or host.startswith("127."):
+        return                                               # 回环地址是临时转发端口，记了也没用
     try:
+        if is_share_relay(host, port):
+            return
         spec = "[%s]:%d" % (host, int(port)) if int(port) != 22 else host
-        ktype, kb64 = key.get_name(), key.get_base64()
         kh = os.path.join(ssh_dir(), "known_hosts")
-        lines = []
-        if os.path.exists(kh):
-            with open(kh, encoding="utf-8", errors="replace") as f:
-                lines = f.readlines()
-            for ln in lines:
-                s = ln.strip()
-                if not s or s.startswith("#"):
-                    continue
-                parts = s.split()
-                if len(parts) >= 3 and spec in parts[0].split(",") and parts[1] == ktype:
-                    return                                   # 已有该主机同类型记录，不动它
-        nl = "\n"
-        with open(kh, "a", encoding="utf-8", newline="\n") as f:
-            if lines and not lines[-1].endswith("\n"):
-                f.write(nl)
-            f.write("%s %s %s\n" % (spec, ktype, kb64))
+        with _KH_LOCK:                                       # 几条连接常常同时连上
+            lines = []
+            if os.path.exists(kh):
+                with open(kh, encoding="utf-8", errors="replace") as f:
+                    lines = f.readlines()
+            if any(_listed(ln, spec) for ln in lines):
+                return
+            with open(kh, "a", encoding="utf-8", newline="\n") as f:
+                if lines and not lines[-1].endswith("\n"):
+                    f.write("\n")
+                f.write("%s %s %s\n" % (spec, key.get_name(), key.get_base64()))
     except Exception as e:                                   # noqa: BLE001
         log.debug("写入 ~/.ssh/known_hosts 跳过：%s", e)
 
@@ -668,6 +683,7 @@ def _connect_try(p, timeout=10, use_password=True, use_key=True, retry_slow=True
                     pass
                 tr = c.get_transport()
                 linkwatch.watch(tr, "%s:%s" % (host, port))
+                _trust_openssh_known_host(host, port, tr.get_remote_server_key())
                 if jump:
                     c.tb_jump = jump                                   # _tag / probe_all 据此不把“跳板的 IP”当成这台主机的对端 IP
                 try:

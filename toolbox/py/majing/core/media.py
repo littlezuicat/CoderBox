@@ -497,15 +497,6 @@ def kind_of(path):
     return "video" if e in VIDEO_EXT else "audio" if e in AUDIO_EXT else "image" if e in IMAGE_EXT else None
 
 
-def targets_for(kind):
-    """这类文件能转成什么：[(key, 显示名, 扩展名)]。"""
-    out = []
-    for table in ALLOWED.get(kind, []):
-        for k, (ext, _mime) in table.items():
-            out.append((k, k.upper().replace("-H265", "（H.265）") if k != "mp4-h265" else "MP4（H.265）", ext))
-    return out
-
-
 class Job:
     """一个转换任务：src 输入，out 输出，其余是选项；info 由 probe 填。"""
 

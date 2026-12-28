@@ -1241,26 +1241,6 @@ def auto_bypass_tun_silent():
         return {"ok": False, "error": str(e)}
 
 
-def clear_tun_bypass():
-    """清理本会话添加的临时 /32 绕过路由（仅在已提权时静默清理；未提权时重启也会自动清除）。"""
-    if sys.platform != "win32" or not _BYPASSED_IPS or not is_admin():
-        return
-    lines = []
-    for ip in list(_BYPASSED_IPS):
-        lines.append(
-            "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '%s/32' -ErrorAction SilentlyContinue | "
-            "Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue" % ip
-        )
-    try:
-        subprocess.run(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "\n".join(lines)],
-            capture_output=True, timeout=8, creationflags=NOWIN,
-        )
-        _BYPASSED_IPS.clear()
-    except Exception:
-        pass
-
-
 # ------------------------------------------------------------------ RustDesk 二进制与隔离配置管理
 def is_unpacked():
     """本机内置 RustDesk 是否已完成首次解压（避免重复提示初始化）。"""

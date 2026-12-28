@@ -887,15 +887,3 @@ def guess_name(cmd, cwd=""):
     script = os.path.splitext(os.path.basename(m.group(1)))[0] if m else "train"
     proj = os.path.basename((cwd or "").rstrip("/")) or ""
     return ("%s · %s" % (proj, script) if proj and proj != script else script)[:60]
-
-
-def fmt_dur(sec):
-    sec = int(max(0, sec))
-    d, r = divmod(sec, 86400)
-    h, r = divmod(r, 3600)
-    m = r // 60
-    if d:
-        return "%d天%d小时" % (d, h)
-    if h:
-        return "%d小时%d分" % (h, m)
-    return "%d分钟" % max(1, m)

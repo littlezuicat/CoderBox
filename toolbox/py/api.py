@@ -11,9 +11,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from majing import APP_VERSION, history, installer
+from majing import APP_VERSION, installer
 from majing.core import ffsetup, fswatch, gpumon, hostcheck, hosttransfer, lanpath, localhost, media, myname, noaccount, ppt_engine, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver, updater, vscserver, wallmon, wandbcurves
-from majing.core.remote_agent import RemoteAgent
 from majing.settings import settings
 
 import logging
@@ -87,8 +86,6 @@ class Api:
         sshagent.on_sub = lambda alias, dirs: self._emit("fs:sub", {"alias": alias, "dirs": dirs})
         sshpool.on_route = lambda alias, info: self._emit("ssh:route", {"alias": alias, **info})       # 长连接自动换到优先级更高的地址
         sshpool.on_sftp_progress = lambda alias, info: self._emit("sftp:progress", {"alias": alias, **info})  # SFTP 自动配置/重连进度
-        self._agent = RemoteAgent()
-        self._agent.on_event = lambda ev: self._emit("remote:event", ev)
         self._update_pending = None
         self._update_available = None
         self._upd_tag, self._upd_full_t = "", 0.0         # 上次查成功时线上版本文件的标记和时间
@@ -133,7 +130,7 @@ class Api:
         return t
 
     def _start_background(self):
-        """窗口加载完成后调用：自动更新。（旧的“设备 ID 远程连接”组件不再随工具箱启动，被连功能改为 SSH 管理里的“共享本机 SSH”。）"""
+        """窗口加载完成后调用：自动更新。"""
         self._thread(self._update_loop)
         gpumon.monitor.start(self._emit)             # GPU 采样只在界面要求时做（gpu_sample_now），这里只记下事件推送函数
         self._thread(self._drop_account)
@@ -196,71 +193,8 @@ class Api:
         rdesk.stop_host()
         rdesk.stop_all_bridges()
         rdesk.close_all_embedded()
-        self._agent.stop()
+
     # ------------------------------------------------------------------ 通用
-    # ---------------- 论文检索/下载（paperdl-service） ----------------
-    @staticmethod
-    def _papers_dir():
-        import os as _os
-        base = _os.environ.get("APPDATA") or _os.path.join(_os.path.expanduser("~"), ".config")
-        d = _os.path.join(base, "MajingToolbox", "papers")
-        _os.makedirs(d, exist_ok=True)
-        return d
-
-    def paperdl_health(self):
-        """服务健康检查：返回 {ok, jobs, pending}"""
-        try:
-            from majing.core import paperdl as _p
-            return {"ok": True, **_p.health()}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
-    def paperdl_search(self, title, limit=12):
-        """按文章名检索：S2 检索 + 出版商分类（ieee/elsevier/springer/…）"""
-        try:
-            from majing.core import paperdl as _p
-            return {"ok": True, "items": _p.search(title, limit=int(limit or 12))}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
-    def paperdl_submit(self, doi=None, title=None):
-        """建下载任务，返回 job_id"""
-        try:
-            from majing.core import paperdl as _p
-            return {"ok": True, **_p.submit(doi=doi, title=title)}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
-    def paperdl_status(self, job_id):
-        """任务状态：pending / running / done / failed"""
-        try:
-            from majing.core import paperdl as _p
-            return {"ok": True, **_p.status(job_id)}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
-    def paperdl_download(self, job_id, save_dir=None):
-        """任务完成后把 PDF 拉到本地，返回路径"""
-        try:
-            from majing.core import paperdl as _p
-            target = save_dir or self._papers_dir()
-            path = _p.download(job_id, target)
-            return {"ok": True, "path": path}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
-    def paperdl_open_folder(self):
-        """打开论文保存目录"""
-        _reveal(self._papers_dir())
-        return {"ok": True, "path": self._papers_dir()}
-
-    def paperdl_open_file(self, path):
-        """在资源管理器中定位到某篇 PDF"""
-        if path and os.path.exists(path):
-            _reveal(path)
-            return {"ok": True}
-        return {"ok": False, "error": "文件不存在"}
-
     def autostart_get(self):
         return installer.autostart_get()
 
@@ -395,13 +329,6 @@ class Api:
         if files:
             settings.set("last_dir", os.path.dirname(files[0]))
         return files
-
-    def pick_folder(self):
-        import webview
-        dlg = getattr(webview, "FileDialog", None)
-        mode = dlg.FOLDER if dlg else webview.FOLDER_DIALOG
-        r = self._window.create_file_dialog(mode, directory=self.download_dir())
-        return r[0] if r else None
 
     def pick_ssh_file(self, kind="key", current=""):
         """选择 SSH 私钥或公钥/证书文件，默认打开 ~/.ssh 目录。"""
@@ -2090,29 +2017,16 @@ class Api:
                     r = eng.convert(path, opt, lambda i, n, idx=idx: self._emit("ppt:progress", {"idx": idx, "i": i, "n": n}), lambda: self._ppt_stop)
                     self._made.add(r.output)
                     self._emit("ppt:file", {"idx": idx, "state": "done", "output": r.output, "pages": r.pages, "w": r.img_w, "h": r.img_h, "warning": r.warning})
-                    self._log("ppt", path, r.output, True, "%s 页 · %s×%s%s" % (r.pages, r.img_w, r.img_h, (" · " + r.warning) if r.warning else ""))
                 except ppt_engine.Cancelled:
                     self._emit("ppt:file", {"idx": idx, "state": "cancel"})
                 except Exception as e:
                     self._emit("ppt:file", {"idx": idx, "state": "err", "error": str(e)})
-                    self._log("ppt", path, "", False, str(e))
         finally:
             eng.close()
             if pythoncom:
                 pythoncom.CoUninitialize()
             self._busy.pop("ppt", None)
             self._emit("ppt:done", None)
-
-    # ------------------------------------------------------------------ 转换历史（长期保存）
-    def _log(self, kind, src, output, ok, detail):
-        return        # 2.0.5 起关闭转换历史：不再记录（history_* 接口保留，旧数据不动）
-        try:
-            size = os.path.getsize(output) if output and os.path.exists(output) else 0
-            detail = str(detail).split("：(")[0].split("\n")[0][:120]          # 去掉 COM 原始报错元组，历史里只留人话
-            history.add(kind, os.path.basename(src), src, output, ok, detail, size)
-            self._emit("history:changed", {"kind": kind})
-        except Exception:
-            pass
 
     # ------------------------------------------------------------------ 格式转换
     def convert_targets(self):
@@ -2187,12 +2101,9 @@ class Api:
             self._cv_jobs.discard(job)
             if err:
                 self._emit("cv:file", {"idx": idx, "state": "cancel" if err == "已取消" else "err", "error": err})
-                if err != "已取消":
-                    self._log("convert", it["path"], "", False, str(err))
                 return
             self._made.add(out)
             self._emit("cv:file", {"idx": idx, "state": "done", "output": out, "size": os.path.getsize(out)})
-            self._log("convert", it["path"], out, True, "转成 " + str(target).upper())
 
         try:
             with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as ex:
@@ -2685,9 +2596,6 @@ class Api:
     def ssh_archive(self, alias, parent, names, kind="zip"):
         """右键“压缩”：在服务器上把所选压成 zip 或 tar.gz。"""
         return sshhosts.fs_archive(alias, parent, names, kind if kind in ("zip", "tgz") else "zip")
-
-    def ssh_rmdir(self, alias, path):
-        return sshhosts.fs_rmdir(alias, path)
 
     def ssh_upload(self, alias, paths, remote_dir):
         return self._ssh_transfer("up", alias, lambda emit, cancelled: sshhosts.upload(alias, paths, remote_dir, emit, cancelled))
@@ -3522,16 +3430,6 @@ class Api:
     def term_close(self, tid):
         return sshhosts.term_close(tid)
 
-    # ------------------------------------------------------------------ 远程连接
-
-    def ssh_exe(self):
-        if sys.platform != "win32":
-            return "ssh"
-        w = os.environ.get("WINDIR", "C:\\Windows")
-        for p in (os.path.join(w, "System32", "OpenSSH", "ssh.exe"), os.path.join(w, "Sysnative", "OpenSSH", "ssh.exe")):
-            if os.path.exists(p):
-                return p
-        return None
 
     # ------------------------------------------------------------------ 这台电脑的名字
     def my_name(self):

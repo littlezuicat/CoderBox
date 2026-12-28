@@ -70,34 +70,6 @@ def _abs(p, cwd):
     return "/" + "/".join(parts) if parts else ""
 
 
-def _dirs_of(cmd, cwd):
-    """可能放日志的目录：工作目录、脚本所在目录、命令里指定的输出目录（及其上一级）。"""
-    ds = []
-    if cwd and not _BAD_DIRS.match(cwd):
-        ds.append(cwd)
-    m = re.search(r"(\S+\.py)\b", cmd or "")
-    if m:
-        sp = _abs(m.group(1), cwd)
-        if sp:
-            d = os.path.dirname(sp)
-            if d and not _BAD_DIRS.match(d) and d not in ds:
-                ds.append(d)
-    for m in _DIR_ARGS.finditer(cmd or ""):
-        d = _abs(m.group(1), cwd)
-        if d and not _BAD_DIRS.match(d) and d not in ds:
-            ds.append(d)
-    return ds[:5]
-
-
-def _cfg_paths(cmd, cwd):
-    out = []
-    for m in _CFG_ARGS.finditer(cmd or ""):
-        p = _abs(m.group(1), cwd)
-        if p and p not in out:
-            out.append(p)
-    return out[:2]
-
-
 _INC = re.compile(r"(?:__include__|_base_)\s*[:=]\s*(\[[^\]]*\]|['\"][^'\"]+['\"])")
 
 

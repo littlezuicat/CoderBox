@@ -62,26 +62,11 @@ export interface Api {
   open_url(url: any): Promise<any>
   /** 用本机的 VS Code（Remote-SSH 扩展）打开这台主机：`code --folder-uri vscode-remote://ssh-remote+别名/路径`。 */
   open_vscode(alias: any, path?: string): Promise<any>
-  /** 任务完成后把 PDF 拉到本地，返回路径 */
-  paperdl_download(job_id: any, save_dir?: any): Promise<any>
-  /** 服务健康检查：返回 {ok, jobs, pending} */
-  paperdl_health(): Promise<any>
-  /** 在资源管理器中定位到某篇 PDF */
-  paperdl_open_file(path: any): Promise<any>
-  /** 打开论文保存目录 */
-  paperdl_open_folder(): Promise<any>
-  /** 按文章名检索：S2 检索 + 出版商分类（ieee/elsevier/springer/…） */
-  paperdl_search(title: any, limit?: number): Promise<any>
-  /** 任务状态：pending / running / done / failed */
-  paperdl_status(job_id: any): Promise<any>
-  /** 建下载任务，返回 job_id */
-  paperdl_submit(doi?: any, title?: any): Promise<any>
   pdf_fix_start(files: any, opts?: any): Promise<any>
   pdf_fix_stop(): Promise<any>
   /** 批量预检 PDF：返回 {path: {ok, pages, fixed, encrypted, error?}}，避免对已修复文件重复处理。 */
   pdf_inspect(paths: any): Promise<any>
   pick_files(kind?: string): Promise<any>
-  pick_folder(): Promise<any>
   /** 选择 SSH 私钥或公钥/证书文件，默认打开 ~/.ssh 目录。 */
   pick_ssh_file(kind?: string, current?: string): Promise<any>
   ppt_detect(): Promise<any>
@@ -152,7 +137,6 @@ export interface Api {
   ssh_drag(alias: any, items: any): Promise<any>
   /** 主机的环境：有哪些 conda 环境、现在用哪个。只读。 */
   ssh_env(alias: any): Promise<any>
-  ssh_exe(): Promise<any>
   /** 右键“解压”：在服务器上解 zip/tar/7z/rar 等（默认解到同名新文件夹，不覆盖）。 */
   ssh_extract(alias: any, parent: any, names: any, here?: boolean): Promise<any>
   /** 编辑器代码跳转用：在 roots 里依次找 Python 模块的源文件。 */
@@ -184,7 +168,6 @@ export interface Api {
   ssh_restore(alias: any, pairs: any): Promise<any>
   ssh_rm(alias: any, parent: any, names: any): Promise<any>
   ssh_rm_paths(alias: any, paths: any): Promise<any>
-  ssh_rmdir(alias: any, path: any): Promise<any>
   /** 编辑器里点「运行」：用选中的环境跑这个 Python 脚本该敲的命令。只返回命令，由界面送进内置终端。 */
   ssh_run_line(alias: any, path: any): Promise<any>
   ssh_save(h: any, old_alias?: any): Promise<any>

@@ -19,7 +19,7 @@ WEB = os.path.join(ROOT, "web", "dist")
 OUT = os.path.join(ROOT, "stage")
 OWN = {"majing", "api", "main", "boot"}
 SKIP_DIRS = {"__pycache__", "tests"}
-SKIP_FILES = {"boot.py", "majing-remote.exe"}        # 引导程序在 exe 里；远程组件已不随程序启动，不打包
+SKIP_FILES = {"boot.py"}        # 引导程序在 exe 里
 
 
 def app_version():

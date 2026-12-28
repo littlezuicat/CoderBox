@@ -287,42 +287,6 @@ def _notes_of(slide):
 
 # --------------------------------------------------------------------------- 开发用
 
-class FakeEngine:
-    """非 Windows 上开发调试用：每页画一张纯色图，备注取自占位文字。流程和 PptEngine 一致。"""
-    name = "模拟引擎（仅开发）"
-
-    def start(self):
-        pass
-
-    def close(self):
-        pass
-
-    def convert(self, path, opt, progress, cancelled):
-        from PIL import Image
-        full = os.path.abspath(path)
-        work = tempfile.mkdtemp(prefix="majing-fake-")
-        try:
-            total = 5
-            slides = []
-            w, h = opt.width, int(opt.width * 9 / 16)
-            for i in range(1, total + 1):
-                if cancelled():
-                    raise Cancelled()
-                time.sleep(0.15)
-                p = os.path.join(work, "%03d.png" % i)
-                Image.new("RGB", (w // 8, h // 8), (40 * i, 120, 255 - 40 * i)).save(p)
-                slides.append((p, "第 %d 页备注" % i if opt.notes else None))
-                progress(i, total)
-            res = PptResult()
-            title = os.path.splitext(os.path.basename(full))[0]
-            res.output, note = pptx_writer.save_robust(pptx_writer.fallback_dirs(opt.out_dir, os.path.dirname(full)), title, "_图片版", 12192000, 6858000, slides)
-            res.warning = note or None
-            res.pages, res.img_w, res.img_h = total, w // 8, h // 8
-            return res
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
-
-
 def _libreoffice():
     for app in (Path("/Applications/LibreOffice.app"), Path.home() / "Applications/LibreOffice.app"):
         path = app / "Contents/MacOS/soffice"

@@ -25,7 +25,6 @@ const S: any = {
     { alias: '4090-box', host: '10.0.0.9', user: 'demo', port: 22, identity: '', has_password: false, managed: true, os: { family: 'linux', name: 'Ubuntu 24.04' } },
   ],
 }
-let remoteState: any = { ev: 'state', id: '799093', has_password: false, allow: false, confirm: true, online: false }
 
 
 // ---- GPU 假数据
@@ -239,14 +238,6 @@ export const mock: any = {
   settings_set: (k: string, v: any) => { S.settings[k] = v; return true },
   pick_files: () => [],
   pick_ssh_file: (kind = 'key') => (kind === 'pub' ? '~/.ssh/id_ed25519.pub' : '~/.ssh/id_ed25519'),
-  pick_folder: () => 'C:\\Users\\demo\\Downloads',
-  history_list: (kind: string) => (S.history || (S.history = [
-    { id: 'a1', kind: 'ppt', name: '期末答辩.pptx', output: 'C:\\Users\\demo\\Downloads\\期末答辩_定图.pptx', ok: true, detail: '32 页 · 3840×2160', size: 48_300_000, time: 1795270000, exists: true },
-    { id: 'a2', kind: 'ppt', name: '损坏的文件.pptx', output: '', ok: false, detail: '无法打开演示文稿', size: 0, time: 1795260000, exists: false },
-    { id: 'b1', kind: 'convert', name: '会议录像.mov', output: 'C:\\Users\\demo\\Downloads\\会议录像.mp4', ok: true, detail: '转成 MP4', size: 120_000_000, time: 1795250000, exists: true },
-  ])).filter((e: any) => e.kind === kind),
-  history_remove: (id: string) => { S.history = (S.history || []).filter((e: any) => e.id !== id); emitLocal('history:changed', {}); return true },
-  history_clear: (kind: string) => { S.history = (S.history || []).filter((e: any) => e.kind !== kind); emitLocal('history:changed', {}); return true },
   reveal: () => true, start_drag: () => true,
   open_url: (u: string) => { window.open(u, '_blank'); return true },
   file_info: (paths: string[], kind: string) => paths.filter((p) => kind === 'any' || (kind === 'ppt' ? /\.(pptx?|ppsx)$/i.test(p) : kind === 'pdf' ? /\.pdf$/i.test(p) : /\.(mp4|mp3|wav|png|jpg)$/i.test(p))).map((p) => ({ path: p, name: p.split(/[\\/]/).pop(), size: kind === 'pdf' ? 2_450_000 : 48_000_000, kind: kind === 'ppt' ? 'ppt' : kind === 'pdf' ? 'pdf' : kind === 'media' ? (/\.(mp3|wav)$/i.test(p) ? 'audio' : /\.(png|jpg)$/i.test(p) ? 'image' : 'video') : 'file' })),
@@ -378,17 +369,6 @@ export const mock: any = {
   },
   ssh_trash: (_a: string, dir: string, n: string[]) => { n.forEach((x) => vfsDel(vfsNorm(dir + '/' + x))); return { ok: true, count: n.length, big: false, pairs: n.map((x) => [dir + '/' + x, '/home/u/.local/share/Trash/files/' + x]) } },
   ssh_rm: (_a: string, dir: string, n: string[]) => { n.forEach((x) => vfsDel(vfsNorm(dir + '/' + x))); return { ok: true, count: n.length } },
-  paperdl_health: async () => ({ ok: true, jobs: 3, pending: 0, s2_key: true }),
-  paperdl_search: async (t: string) => ({ ok: true, items: [
-    { title: 'DEA-Net: Single Image Dehazing Based on Detail-Enhanced Convolution', year: 2023, venue: 'IEEE Transactions on Image Processing', citations: 960, doi: '10.1109/TIP.2024.3354108', provider: 'ieee', is_oa: false },
-    { title: 'Wavelet-based diffusion transformer for image dehazing', year: 2026, venue: 'Pattern Recognition Letters', citations: 2, doi: '10.1016/j.patrec.2026.01.016', provider: 'elsevier', is_oa: false },
-    { title: 'A comprehensive survey on image dehazing for different scenes', year: 2023, venue: 'Multimedia Tools and Applications', citations: 41, doi: '10.1007/s11042-023-17292-8', provider: 'springer', is_oa: false },
-  ] }),
-  paperdl_submit: async (doi: string, title?: string) => ({ ok: true, job_id: 'mock-' + Date.now(), doi, provider: doi.includes('10.1109') ? 'ieee' : doi.includes('10.1016') ? 'elsevier' : 'springer' }),
-  paperdl_status: async (id: string) => ({ ok: true, id, status: 'running', bytes: null }),
-  paperdl_download: async (id: string) => ({ ok: true, path: 'C:////Users////demo////AppData////Roaming////MajingToolbox////papers////' + id + '.pdf' }),
-  paperdl_open_folder: async () => ({ ok: true, path: 'papers' }),
-  paperdl_open_file: async (p: string) => ({ ok: true, path: p }),
   // 实验记录的示例数据（浏览器里调界面用）
   ssh_env: async (alias: string) => {
     await sleep(700)
@@ -510,7 +490,6 @@ export const mock: any = {
   ssh_mv_paths: (_a: string, pairs: any[]) => { pairs.forEach(([x, y]: string[]) => { const a = vfsNorm(x), b = vfsNorm(y); for (const [k, v] of [...VFS.entries()]) if (k === a || k.startsWith(a + '/')) { VFS.delete(k); VFS.set(b + k.slice(a.length), v) } }); return { ok: true, count: pairs.length, pairs } },
   ssh_restore: (_a: string, pairs: any[]) => ({ ok: true, count: pairs.length }),
   ssh_rm_paths: (_a: string, p: any[]) => { p.forEach((x: string) => vfsDel(vfsNorm(x))); return { ok: true, count: p.length } },
-  ssh_rmdir: () => ({ ok: true }),
   ssh_watch: () => ({ ok: true }),
   ssh_move: async (alias: string, paths: string[], dest: string) => {
     const t = (window as any).__mockMv || {}; await sleep(t.ms ?? 60); if (t.error) return { ok: false, error: t.error, pairs: [], dirs: {} }          // 测试用：慢、失败
@@ -627,16 +606,6 @@ export const mock: any = {
   },
   term_resize: () => true,
   term_close: (id: string) => { terminalPrompts.delete(id); return true },
-  remote_send: async (cmd: any) => {
-    await sleep(200)
-    if (cmd.cmd === 'set_password') { remoteState = { ...remoteState, has_password: true, password: cmd.password }; setTimeout(() => emitLocal('remote:event', remoteState), 50); return { ok: true } }
-    if (cmd.cmd === 'set') { remoteState = { ...remoteState, ...('allow' in cmd ? { allow: cmd.allow, online: cmd.allow } : {}), ...('confirm' in cmd ? { confirm: cmd.confirm } : {}) }; setTimeout(() => emitLocal('remote:event', remoteState), 50); return { ok: true } }
-    if (cmd.cmd === 'connect') {
-      setTimeout(() => emitLocal('remote:event', { ev: 'sessions', out: [{ target: cmd.target, name: '对方电脑', alias: 'coderland-' + cmd.target, since: Date.now() / 1000 }], in: [{ from: '654321', name: '小王', sid: 's1', since: Date.now() / 1000, conns: 2 }] }), 100)
-      return { ok: true, alias: 'coderland-' + cmd.target, name: '对方电脑' }
-    }
-    return { ok: true }
-  },
   open_terminal: () => ({ ok: true }),
   win_fs: () => !!(window as any).__mockFs,
   win_fullscreen: (on: boolean) => { (window as any).__mockFs = !!on; return !!on },
@@ -658,4 +627,3 @@ export const mock: any = {
   my_name: () => S.nick,
   my_name_set: (n = '') => (S.nick = n.trim() || ['快乐土豆', '机灵水獭', '贪睡橘猫', '爱笑汤圆'].filter((x) => x !== S.nick)[Math.floor(Math.random() * 3)]),
 }
-setTimeout(() => emitLocal('remote:event', remoteState), 500)

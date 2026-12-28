@@ -1296,16 +1296,6 @@ def fs_search_text(alias, root, pattern, regex=False, case=False, word=False, in
         return {"ok": False, "error": str(e) if isinstance(e, ValueError) else "搜索失败：%s" % e}
 
 
-def fs_rmdir(alias, path):
-    """只删空文件夹。撤销“新建文件夹”用：里面已经放了东西就不删。"""
-    def go(sftp, c):
-        sftp.rmdir(path)
-    r = _fs_op(alias, go)
-    if not r["ok"] and not r.get("conn"):
-        r["error"] = "这个文件夹里已经有东西了，没有删除。"
-    return r
-
-
 class Cancelled(Exception):
     pass
 

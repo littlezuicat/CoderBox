@@ -1,5 +1,4 @@
 // 小工具：头像菜单里打开的大弹窗。顶上一排切换，各页保活（切走、关掉弹窗都不影响正在跑的转换）
-import LibraryBooksOutlined from '@mui/icons-material/LibraryBooksOutlined'
 import PictureAsPdfOutlined from '@mui/icons-material/PictureAsPdfOutlined'
 import PublicOutlined from '@mui/icons-material/PublicOutlined'
 import SlideshowOutlined from '@mui/icons-material/SlideshowOutlined'
@@ -14,21 +13,16 @@ import { Glide } from '../components/glide'
 import { PanelDialog } from '../components/panel-dialog'
 import { useEvent, useSetting } from '../hooks'
 import ConvertPage from './convert'
-import LibraryPage from './library'
 import OnlinePage from './online'
 import PdfFixPage from './pdffix'
 import PptPage from './ppt'
 
-// 图书馆页（检索 + 服务器取 PDF）先关闭：页面还在，要恢复把它改成 true
-const SHOW_LIBRARY = false
-
-export type ToolKey = 'ppt' | 'convert' | 'pdf' | 'online' | 'library'
+export type ToolKey = 'ppt' | 'convert' | 'pdf' | 'online'
 const TABS: { key: ToolKey; label: string; icon: ReactNode; info?: string; Page: React.ComponentType<any> }[] = [
   { key: 'ppt', label: 'PPT 定图', icon: <SlideshowOutlined />, info: '把每页变成高清图片装回 PPT，换电脑也不会乱版。', Page: memo(PptPage) },
   { key: 'convert', label: '格式转换', icon: <SwapHorizRounded />, Page: memo(ConvertPage) },
   { key: 'pdf', label: 'PDF 修复', icon: <PictureAsPdfOutlined />, info: '修复 WPS 里选 PDF 文字会跳行的问题，外观不变。', Page: memo(PdfFixPage) },
   { key: 'online', label: '网页工具', icon: <PublicOutlined />, Page: memo(OnlinePage) },
-  ...(SHOW_LIBRARY ? [{ key: 'library' as const, label: '图书馆', icon: <LibraryBooksOutlined />, Page: memo(LibraryPage) }] : []),
 ]
 const isTool = (v: unknown): v is ToolKey => TABS.some((t) => t.key === v)
 

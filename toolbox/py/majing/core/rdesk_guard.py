@@ -8,11 +8,9 @@ import subprocess
 import sys
 import time
 
-from . import rdesk_base, rdesk_client, rdesk_host, rdesk_setup
+from . import rdesk_base, rdesk_setup
 
 
-_CM_PIDS = set()
-_ACTIVE_OUTBOUND = {}         # session_key -> {machine_id, rd_id, lan_ips, public_ip, hostname, alias, ts}
 _INCOMING_CTRL = {"chain": [], "lan_ips": [], "rd_ids": [], "hostnames": [], "ts": 0.0}
 _LOCAL_MACHINE_ID = ""
 
@@ -102,14 +100,14 @@ def _prune_dead_outbound():
     """清理已结束的远控子进程，避免已断开的会话误拦截后续连接。"""
     changed = False
     with rdesk_base._LOCK:
-        for k in list(_ACTIVE_OUTBOUND.keys()):
-            p = rdesk_client._EMBED_PROCS.get(k)
+        for k in list(rdesk_base._ACTIVE_OUTBOUND.keys()):
+            p = rdesk_base._EMBED_PROCS.get(k)
             if p is None or p.poll() is not None:
-                _ACTIVE_OUTBOUND.pop(k, None)
+                rdesk_base._ACTIVE_OUTBOUND.pop(k, None)
                 if p is not None and p.poll() is not None:
-                    rdesk_client._EMBED_PROCS.pop(k, None)
+                    rdesk_base._EMBED_PROCS.pop(k, None)
                 changed = True
-        snap = list(_ACTIVE_OUTBOUND.values())
+        snap = list(rdesk_base._ACTIVE_OUTBOUND.values())
     if changed:
         _sync_outbound_file()
     return snap
@@ -119,7 +117,7 @@ def _sync_outbound_file():
     p = _outbound_file_path()
     try:
         with rdesk_base._LOCK:
-            sessions = list(_ACTIVE_OUTBOUND.values())
+            sessions = list(rdesk_base._ACTIVE_OUTBOUND.values())
         if not sessions:
             try:
                 os.remove(p)
@@ -149,7 +147,7 @@ def register_outbound(session_key, meta):
         "ts": time.time(),
     }
     with rdesk_base._LOCK:
-        _ACTIVE_OUTBOUND[skey] = entry
+        rdesk_base._ACTIVE_OUTBOUND[skey] = entry
     _sync_outbound_file()
 
 
@@ -218,10 +216,10 @@ def _win_agent_active_cm():
 def is_being_controlled():
     """判断本机当前是否正被他人远程桌面控制（覆盖工具箱自带宿主、独立轻量 Agent 以及 Linux RustDesk --cm）。"""
     now = time.time()
-    if rdesk_host._host_alive():
+    if rdesk_base._host_alive():
         with rdesk_base._LOCK:
             ts = float(_INCOMING_CTRL.get("ts") or 0)
-        if sys.platform != "win32" or _CM_PIDS or (ts > 0 and now - ts < 18.0):
+        if sys.platform != "win32" or rdesk_base._CM_PIDS or (ts > 0 and now - ts < 18.0):
             return True
     if sys.platform == "win32":
         active_cm, host_running = _win_agent_active_cm()
@@ -249,10 +247,10 @@ def is_being_controlled():
 def active_incoming_info():
     """若本机当前正被远程桌面控制，返回当前控制链信息；否则返回空 dict。"""
     now = time.time()
-    if rdesk_host._host_alive():
+    if rdesk_base._host_alive():
         with rdesk_base._LOCK:
             st = dict(_INCOMING_CTRL)
-        if sys.platform != "win32" or _CM_PIDS or (now - float(st.get("ts") or 0) < 18.0):
+        if sys.platform != "win32" or rdesk_base._CM_PIDS or (now - float(st.get("ts") or 0) < 18.0):
             if st.get("chain") or st.get("lan_ips") or st.get("rd_ids"):
                 return st
     try:

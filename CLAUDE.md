@@ -33,8 +33,8 @@ toolbox\
   py\majing\core\            后端。SSH 部分按职责分在 sshconf / sshconn / sshpool / sshkeys / sshfs / sshterm / sshsys / sshenv / sshshare / sshdesk / sshagent（服务器端只读小助手，看文件夹和开文件用），revpeer（内网远控加密时对方那头，也会原样发到 Linux / Mac 主机上跑），localhost（列表第一个的“本机”，进程内 SSH，不开端口），pyls 是 Python 代码分析（pylsetup 负责自动装到主机上），
                              对外统一从 sshhosts 引用；hostcheck 管检测节奏，wallmon 是监控模式的采样，updatesig 管更新签名
   py\majing\cli\             只剩防火墙提权入口和旧版 coderland 命令的清理（命令行 2.1.64 已取消）
-                             大块再往下拆：sshfs_*（列目录、增删改移、压缩包、读写、搜索、传输）、sshdesk_*（走哪条路、各系统准备）、sshserver_*（会话、本机数据）、rdesk_*（主控 client、被控 host、内网直连 bridge、网络 net…）。
-                             sshfs / sshdesk / sshserver / rdesk 本身是出口或总流程；跨文件用“模块.名字”访问，测试打桩打在名字所在的文件上；ssh 新拆的文件要加进 sshhosts 的 _PARTS
+                             大块再往下拆：sshfs_*（base 公用、列目录、增删改移、压缩包、读写、搜索、传输）、sshdesk_*（走哪条路、各系统准备）、sshserver_*（会话、本机数据）、rdesk_*（base 公用和共享状态、主控 client、被控 host、内网直连 bridge、网络 net…）。
+                             sshfs / sshdesk / sshserver / rdesk 本身是出口或总流程；跨文件用“模块.名字”访问，测试打桩打在名字所在的文件上；ssh 新拆的文件要加进 sshhosts 的 _PARTS；模块开头的 import 不许绕圈，共用的放 *_base（有测试）
   rdesk_core\                远程桌面核心（Rust），编译结果放 py\majing\bin\
   web\src\pages\ssh.tsx      主机页，各部分在 pages\ssh\；工作区（文件树、编辑器、搜索、终端面板）在 ide\
   web\src\pages\monitor.tsx  监控模式，排版和换算在 pages\monitor\plan.ts

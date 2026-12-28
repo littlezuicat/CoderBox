@@ -73,7 +73,7 @@ def _rpc_handle(conn, tok):
             _rpc_send(conn, "403 Forbidden")
             return
         if path == "/health":
-            _rpc_send(conn, "200 OK", json.dumps({"ok": True, "hud": True, "agent_ver": rdesk_base.AGENT_VERSION, "host_running": rdesk_host._host_alive(), "active_cm": bool(rdesk_guard._CM_PIDS)}).encode("utf-8"))
+            _rpc_send(conn, "200 OK", json.dumps({"ok": True, "hud": True, "agent_ver": rdesk_base.AGENT_VERSION, "host_running": rdesk_base._host_alive(), "active_cm": bool(rdesk_base._CM_PIDS)}).encode("utf-8"))
             return
         if method != "POST":
             _rpc_send(conn, "405 Method Not Allowed")

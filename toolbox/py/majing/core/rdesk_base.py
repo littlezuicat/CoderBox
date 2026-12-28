@@ -174,3 +174,22 @@ def rd_env():
     os.makedirs(env["APPDATA"], exist_ok=True)
     os.makedirs(env["LOCALAPPDATA"], exist_ok=True)
     return env
+
+
+# ---- 主控、被控、防回环几个文件共用的运行状态：放在最底层，它们才不用互相引用
+_HOST_PROC = None             # 被控端的 RustDesk 进程
+_EMBED_PROCS = {}  # session_key -> subprocess.Popen (自编译无头 RustDesk 协议核心)
+_ACTIVE_OUTBOUND = {}         # session_key -> {machine_id, rd_id, lan_ips, public_ip, hostname, alias, ts}
+_CM_PIDS = set()
+
+
+def _host_alive():
+    return _HOST_PROC is not None and _HOST_PROC.poll() is None
+
+
+def _app_icon(name):
+    for d in (os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), getattr(sys, "_MEIPASS", "")):
+        p = os.path.join(d, "res", name)
+        if d and os.path.isfile(p):
+            return p
+    return ""

@@ -16,6 +16,7 @@
 rdesk_net（网络探测）、rdesk_setup（解压和配置）、rdesk_guard（防回环）、rdesk_rpc（本机回环桥）、rdesk_mac（权限）、rdesk_base（公用）。
 跨文件用“模块.名字”访问，测试要替换某个函数或常量时，替换它所在的那个文件里的。
 """
+from .rdesk_base import _CM_PIDS, _host_alive  # noqa: F401
 from .rdesk_client import (  # noqa: F401
     _CORE_OFFLINE, _LAST_RATE, _watch_core, close_all_embedded, close_embedded_client, connect_peer, viewer_session,
 )
@@ -23,7 +24,7 @@ from .rdesk_base import (  # noqa: F401
     AGENT_VERSION, DIRECT_PORT, RELAY_PORT, RUSTDESK_BIN_NAME, SERVER_KEY, _unpacked_exe, available, bundled_installer, embedded_core_exe,
 )
 from .rdesk_guard import (  # noqa: F401
-    _CM_PIDS, check_outbound_loopback, check_remote_outbound_doc, forwarded_loopback, is_being_controlled, local_identity,
+    check_outbound_loopback, check_remote_outbound_doc, forwarded_loopback, is_being_controlled, local_identity,
     outgoing_control_chain,
 )
 from .rdesk_mac import mac_permissions, open_mac_privacy  # noqa: F401
@@ -32,5 +33,5 @@ from .rdesk_setup import ensure_binary, get_rd_id, is_unpacked  # noqa: F401
 from .rdesk_bridge import (  # noqa: F401
     RD_BYE, RD_KICK, RevBridge, close_enc_port, lan_dialable, near, open_enc_port, start_rev_bridge, start_rev_connector, stop_all_bridges,
 )
-from .rdesk_host import _drop_tray_lock, _hold_tray_lock, _host_alive, _kill_stray_hosts, host_status, prepare_host, stop_host  # noqa: F401
+from .rdesk_host import _drop_tray_lock, _hold_tray_lock, _kill_stray_hosts, host_status, prepare_host, stop_host  # noqa: F401
 from .rdesk_rpc import start_local_rpc, stop_local_rpc  # noqa: F401

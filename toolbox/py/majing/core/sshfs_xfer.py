@@ -10,39 +10,13 @@ import tempfile
 import threading
 import time
 
-from . import sshfs_list, sshfs_ops
+from . import sshfs_base
 from majing.core.sshconn import _params, _run, connect
 from majing.core.sshpool import NoSftp
 
 
 class Cancelled(Exception):
     pass
-
-
-def _remote_exists(sftp, p):
-    try:
-        sftp.stat(p)
-        return True
-    except IOError:
-        return False
-
-
-def _unique_remote(sftp, p, isdir=None):
-    """重名就在名字后面加序号。文件夹的点不是扩展名（“数据 v1.5” → “数据 v1.5 (2)”），.tar.gz 这种双扩展名不拆开。"""
-    if not _remote_exists(sftp, p):
-        return p
-    if isdir is None:
-        try:
-            isdir = statmod.S_ISDIR(sftp.stat(p).st_mode or 0)
-        except (IOError, AttributeError):
-            isdir = False
-    base, ext = (p, "") if isdir else posixpath.splitext(p)
-    if posixpath.splitext(base)[1].lower() == ".tar":
-        base, ext = base[:-4], base[-4:] + ext
-    k = 2
-    while _remote_exists(sftp, "%s (%d)%s" % (base, k, ext)):
-        k += 1
-    return "%s (%d)%s" % (base, k, ext)
 
 
 def _unique_local(p, reserved=()):
@@ -74,7 +48,7 @@ class _Meter:
 def _upload_tar(c, ag, locals_, dest, total, emit, stop):
     """先解到目标文件夹里的一个临时目录（磁盘满、断线都只坏它），tar 说全写好了，再改名放到位。"""
     names = [os.path.basename(os.path.normpath(p)) for p in locals_]
-    if len(set(names)) != len(names) or any(sshfs_ops._bad_name(n) for n in names):
+    if len(set(names)) != len(names) or any(sshfs_base._bad_name(n) for n in names):
         raise ValueError("有重名的文件，分开传。")
     m = _Meter(total, emit, stop.is_set)
     ch = c.get_transport().open_session(timeout=15)
@@ -154,7 +128,7 @@ def upload(alias, locals_, remote_dir, emit, cancelled):
                 return
     threading.Thread(target=watch, daemon=True).start()
     try:
-        c, ag = sshfs_list._agent(alias) if small else (None, None)
+        c, ag = sshfs_base._agent(alias) if small else (None, None)
         if ag:
             return _upload_tar(c, ag, locals_, posixpath.normpath(remote_dir), size, emit, stop)
         r = xfer.upload(alias, locals_, remote_dir, parallel=8, emit=emit, stop=stop)

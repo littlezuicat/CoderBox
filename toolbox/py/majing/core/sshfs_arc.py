@@ -5,7 +5,7 @@ import posixpath
 import re
 import stat as statmod
 
-from . import sshfs_edit, sshfs_ops, sshfs_xfer
+from . import sshfs_base
 from majing.core.sshconn import _run_long, detect_os
 
 
@@ -114,13 +114,13 @@ def fs_extract(alias, parent, names, here=False):
     def go(sftp, c):
         created = []
         for n in names:
-            if sshfs_ops._bad_name(n):
+            if sshfs_base._bad_name(n):
                 raise ValueError("名字不合法：%s" % n)
             kind, stem = _arc_kind(n)
             if not kind:
                 raise ValueError("不支持解压这种文件：%s（支持 zip / tar / tar.gz / tar.bz2 / tar.xz / 7z / rar / gz / bz2 / xz）" % n)
             arc = posixpath.join(parent, n)
-            dest = parent if here else sshfs_xfer._unique_remote(sftp, posixpath.join(parent, stem), True)
+            dest = parent if here else sshfs_base._unique_remote(sftp, posixpath.join(parent, stem), True)
             if not here:
                 sftp.mkdir(dest)
             if detect_os(c) == "Windows":
@@ -138,7 +138,7 @@ def fs_extract(alias, parent, names, here=False):
             if not here:
                 created.append(dest)
         return {"count": len(names), "created": created}
-    return sshfs_ops._fs_op(alias, go)
+    return sshfs_base._fs_op(alias, go)
 
 
 def _q(s):
@@ -200,7 +200,7 @@ def fs_arc_list(alias, path):
                         rows = [[_zip_name(i), i.file_size, i.is_dir()] for i in infos[:ARC_ITEMS]]
                         return {"items": rows, "count": sum(not i.is_dir() for i in infos), "total": sum(i.file_size for i in infos), "more": len(infos) > ARC_ITEMS, "size": size}
                 except zipfile.BadZipFile:
-                    raise sshfs_edit.CantShow("view", "压缩包不完整或已损坏") from None
+                    raise sshfs_base.CantShow("view", "压缩包不完整或已损坏") from None
         if kind == "tar" and detect_os(c) != "Windows":
             _, out, err = _run_long(c, "sh -c " + _q("export LC_ALL=C.UTF-8; T=$(command -v timeout >/dev/null 2>&1 && echo timeout 12); Q=$(tar --version 2>/dev/null | grep -q GNU && echo --quoting-style=literal); "
                                                       "$T tar -tvf %s $Q 2>/dev/null | head -n %d; echo MJEND" % (_q(path), ARC_ITEMS + 1)), 20, cap=4 << 20)       # Mac 自带的 tar 不认 --quoting-style
@@ -208,15 +208,15 @@ def fs_arc_list(alias, path):
             if rows:
                 more = len(rows) > ARC_ITEMS
                 return {"items": rows[:ARC_ITEMS], "count": sum(not r[2] for r in rows), "total": sum(r[1] for r in rows), "more": more, "size": size}
-        raise sshfs_edit.CantShow("view", "看不了这种压缩包里的内容")
-    return sshfs_ops._fs_op(alias, go)
+        raise sshfs_base.CantShow("view", "看不了这种压缩包里的内容")
+    return sshfs_base._fs_op(alias, go)
 
 
 def fs_archive(alias, parent, names, kind="zip"):
     """把 parent 里的 names 压缩成一个包放在同一个文件夹里（重名自动加序号）。kind: zip | tgz。返回 created=[包路径]。"""
     def go(sftp, c):
         for n in names:
-            if sshfs_ops._bad_name(n):
+            if sshfs_base._bad_name(n):
                 raise ValueError("名字不合法：%s" % n)
         if len(names) == 1:
             stem = names[0]
@@ -226,7 +226,7 @@ def fs_archive(alias, parent, names, kind="zip"):
         else:
             stem = posixpath.basename(parent.rstrip("/")) or "压缩包"
         ext = ".zip" if kind == "zip" else ".tar.gz"
-        out = sshfs_xfer._unique_remote(sftp, posixpath.join(parent, stem + ext))
+        out = sshfs_base._unique_remote(sftp, posixpath.join(parent, stem + ext))
         rel = posixpath.basename(out)
         args = " ".join(_q(n) for n in names)
         win = detect_os(c) == "Windows"
@@ -247,4 +247,4 @@ def fs_archive(alias, parent, names, kind="zip"):
                 pass
             raise ValueError("压缩失败：%s" % ((e or o).strip()[-300:] or "退出码 %s" % code))
         return {"count": len(names), "created": [out]}
-    return sshfs_ops._fs_op(alias, go)
+    return sshfs_base._fs_op(alias, go)

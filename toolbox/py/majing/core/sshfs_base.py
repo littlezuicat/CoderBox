@@ -1,0 +1,97 @@
+# -*- coding: utf-8 -*-
+"""远程文件各部分共用的底子：借通道跑一个操作、小助手、重名和名字检查。
+只能被 sshfs_* 引用，不能反过来引用它们（tests/test_import_cycles.py 会查）。"""
+import posixpath
+import stat as statmod
+
+import paramiko
+
+from majing.core import sshagent
+from majing.core.sshconf import _put_status
+from majing.core.sshconn import detect_os
+from majing.core.sshpool import NoSftp, _drop, _lease, _link_lost, _session
+
+
+class CantShow(ValueError):
+    """不能当文本打开，但能下载。why：big 太大 / bin 不是文本。"""
+    def __init__(self, why, text):
+        super().__init__(text)
+        self.why = why
+
+
+def _agent(alias):
+    """(连接, 能用的小助手或 None)。还没有就在后台起一个，这一次先走 SFTP。"""
+    c = _session(alias)[0]
+    a = sshagent.of(c)
+    if a is None:
+        sshagent.start(alias, c, lambda x: detect_os(x) == "Windows")
+    return c, a
+
+
+def _fs_op(alias, fn):
+    """跑一个文件操作；连不上就把主机状态点同步成失败。fn(sftp, client) 返回要带回前端的字段。每次借用独立的 SFTP 通道（可并发）。"""
+    try:
+        c = None
+        for attempt in (0, 1):
+            try:
+                with _lease(alias) as (c, sftp):
+                    extra = fn(sftp, c)
+                break
+            except (EOFError, paramiko.SSHException, OSError) as e:            # 长连接断了：重连再试一次
+                if attempt or isinstance(e, TimeoutError) or not _link_lost(e):
+                    raise
+                _drop(alias, c, soft=True)
+        return {"ok": True, **(extra or {})}
+    except NoSftp as e:
+        return {"ok": False, "error": str(e), "nosftp": True}
+    except ConnectionError as e:
+        _put_status(alias, {"ok": False, "error": str(e)})
+        return {"ok": False, "error": str(e), "conn": True}
+    except PermissionError:
+        return {"ok": False, "error": "没有权限。"}
+    except FileNotFoundError:
+        return {"ok": False, "error": "文件不存在", "why": "gone"}
+    except CantShow as e:
+        return {"ok": False, "error": str(e), "why": e.why}
+    except Exception as e:
+        return {"ok": False, "error": "操作失败：%s" % e}
+
+
+def _bad_name(n):
+    return not n or "/" in n or "\\" in n or n in (".", "..")
+
+
+def _rm_rf(sftp, p):
+    st = sftp.lstat(p)
+    if statmod.S_ISDIR(st.st_mode or 0):
+        for a in sftp.listdir_attr(p):
+            _rm_rf(sftp, posixpath.join(p, a.filename))
+        sftp.rmdir(p)
+    else:
+        sftp.remove(p)
+
+
+def _remote_exists(sftp, p):
+    try:
+        sftp.stat(p)
+        return True
+    except IOError:
+        return False
+
+
+def _unique_remote(sftp, p, isdir=None):
+    """重名就在名字后面加序号。文件夹的点不是扩展名（“数据 v1.5” → “数据 v1.5 (2)”），.tar.gz 这种双扩展名不拆开。"""
+    if not _remote_exists(sftp, p):
+        return p
+    if isdir is None:
+        try:
+            isdir = statmod.S_ISDIR(sftp.stat(p).st_mode or 0)
+        except (IOError, AttributeError):
+            isdir = False
+    base, ext = (p, "") if isdir else posixpath.splitext(p)
+    if posixpath.splitext(base)[1].lower() == ".tar":
+        base, ext = base[:-4], base[-4:] + ext
+    k = 2
+    while _remote_exists(sftp, "%s (%d)%s" % (base, k, ext)):
+        k += 1
+    return "%s (%d)%s" % (base, k, ext)

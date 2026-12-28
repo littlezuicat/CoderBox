@@ -5,11 +5,11 @@ import re
 import stat as statmod
 import paramiko
 
-from . import sshfs_edit
+from . import sshfs_base
 from majing.core import sshagent
 from majing.core.sshconf import _put_status
-from majing.core.sshconn import _login_stop, detect_os
-from majing.core.sshpool import NoSftp, _drop, _lease, _link_lost, _session, err_text
+from majing.core.sshconn import _login_stop
+from majing.core.sshpool import NoSftp, _drop, _lease, _link_lost, err_text
 
 
 CMD_CLOSE, CMD_NAME, CMD_OPENDIR, CMD_READDIR, CMD_STATUS = (getattr(paramiko.sftp, "CMD_" + n) for n in ("CLOSE", "NAME", "OPENDIR", "READDIR", "STATUS"))      # 不写成 import：运行时编号会变，所有人要重下整包
@@ -68,15 +68,6 @@ def _listdir(sftp, path):
     return out
 
 
-def _agent(alias):
-    """(连接, 能用的小助手或 None)。还没有就在后台起一个，这一次先走 SFTP。"""
-    c = _session(alias)[0]
-    a = sshagent.of(c)
-    if a is None:
-        sshagent.start(alias, c, lambda x: detect_os(x) == "Windows")
-    return c, a
-
-
 _AGENT_ERR = {"perm": PermissionError, "none": FileNotFoundError}
 
 
@@ -88,7 +79,7 @@ def fs_list(alias, path="", deep=False):
     try:
         try:
             if path.startswith("/"):
-                cli, ag = _agent(alias)
+                cli, ag = sshfs_base._agent(alias)
                 r = ag.call("ls", p=path, deep=bool(deep)) if ag else None
                 if r and "e" in r[0]:
                     ents = sshagent.entries(r[0]["e"])
@@ -120,7 +111,7 @@ def fs_list(alias, path="", deep=False):
         return {"ok": False, "error": err_text(e) if _link_lost(e) else "读取目录失败：%s" % e}
     ents = []
     for a in items:
-        if sshfs_edit._SAVE_TMP.match(a.filename):                  # 保存时的临时文件，一闪而过，不显示
+        if sshagent.SAVE_TMP.match(a.filename):                  # 保存时的临时文件，一闪而过，不显示
             continue
         if a.filename in links and links[a.filename] is None and _WIN_CWD.match(cwd):
             continue                                     # Windows 为老程序留的“Application Data”之类，谁都打不开，资源管理器里也不显示
@@ -142,7 +133,7 @@ def _via(cli):
 def fs_find_module(alias, roots, parts):
     """编辑器代码跳转用：在这些目录里依次找 Python 模块 a/b/c 的源文件，一趟来回。没有小助手返回 ok=False，前端自己一层层找。"""
     try:
-        _, ag = _agent(alias)
+        _, ag = sshfs_base._agent(alias)
         r = ag.call("find", roots=[str(x) for x in roots][:60], parts=[str(x) for x in parts][:12]) if ag else None
     except Exception as e:                                       # noqa: BLE001
         return {"ok": False, "error": str(e), "conn": isinstance(e, ConnectionError)}

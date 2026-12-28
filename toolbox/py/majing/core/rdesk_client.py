@@ -8,14 +8,13 @@ import sys
 import threading
 import time
 
-from . import rdesk_base, rdesk_guard, rdesk_host, rdesk_net, rdesk_setup, rdesk_viewer
+from . import rdesk_base, rdesk_guard, rdesk_net, rdesk_setup, rdesk_viewer
 
 
 log = logging.getLogger("majing.rdesk")
 _LAST_RATE = {}        # (session_key, 连接方式) -> 上次稳定下来的码率 kbps：下次从这里开始，不用再堵一回
 _CORE_OFFLINE = {}     # session_key -> 时间：中控说对方的 ID 不在线
 _NO_CLIP = {}      # session_key -> 时间：上次断在接收对方的大图片上，短时间内重连先不同步剪贴板
-_EMBED_PROCS = {}  # session_key -> subprocess.Popen (自编译无头 RustDesk 协议核心)
 
 
 def _watch_core(skey, proc, mode=""):
@@ -43,8 +42,8 @@ def close_embedded_client(session_key):
     """关闭指定主机的自编译无头 RustDesk 协议进程。"""
     skey = str(session_key or "")
     with rdesk_base._LOCK:
-        p = _EMBED_PROCS.pop(skey, None)
-        rdesk_guard._ACTIVE_OUTBOUND.pop(skey, None)
+        p = rdesk_base._EMBED_PROCS.pop(skey, None)
+        rdesk_base._ACTIVE_OUTBOUND.pop(skey, None)
     rdesk_guard._sync_outbound_file()
     if p is not None and p.poll() is None:
         try:
@@ -61,13 +60,13 @@ def close_embedded_client(session_key):
 def viewer_session(session_key):
     """这台主机开着的原版远控窗口；没开就是 None。"""
     with rdesk_base._LOCK:
-        p = _EMBED_PROCS.get(str(session_key or ""))
+        p = rdesk_base._EMBED_PROCS.get(str(session_key or ""))
     return p if isinstance(p, rdesk_viewer.ViewerSession) and p.poll() is None else None
 
 
 def close_all_embedded():
     with rdesk_base._LOCK:
-        keys = list(_EMBED_PROCS.keys())
+        keys = list(rdesk_base._EMBED_PROCS.keys())
     for k in keys:
         close_embedded_client(k)
 
@@ -196,7 +195,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", force_relay=False, au
             return {"ok": False, "error": "启动内置远程桌面核心失败：%s" % (err_detail or line or "未知错误")}
         _watch_core(skey, proc, mode)
         with rdesk_base._LOCK:
-            _EMBED_PROCS[skey] = proc
+            rdesk_base._EMBED_PROCS[skey] = proc
         meta_rec = dict(target_meta) if isinstance(target_meta, dict) else {}
         meta_rec.setdefault("alias", skey)
         meta_rec.setdefault("rd_id", rd_id or "")
@@ -226,7 +225,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", force_relay=False, au
     rdesk_setup._prepare_peer_prefs(target, force_relay=bool(force_relay))
     if native:
         close_embedded_client(skey)
-        ico, png = rdesk_host._app_icon("app.ico"), rdesk_host._app_icon("app-256.png")
+        ico, png = rdesk_base._app_icon("app.ico"), rdesk_base._app_icon("app-256.png")
         if png:
             rdesk_viewer.put_logo(exe, png)
         rdesk_viewer.put_marks(exe)
@@ -253,7 +252,7 @@ def connect_peer(rd_id, rd_pw, lan_ips=None, public_ip="", force_relay=False, au
     subprocess.Popen(argv, **pop_kw)
     if native:
         with rdesk_base._LOCK:
-            sess = _EMBED_PROCS[skey] = rdesk_viewer.ViewerSession(exe, target, label, select=lambda: subprocess.Popen([exe, "--connect", target], **pop_kw))
+            sess = rdesk_base._EMBED_PROCS[skey] = rdesk_viewer.ViewerSession(exe, target, label, select=lambda: subprocess.Popen([exe, "--connect", target], **pop_kw))
         if ico:
             rdesk_viewer.dress(sess, ico)
         rec = dict(target_meta or {})

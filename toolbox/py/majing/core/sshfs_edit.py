@@ -12,7 +12,7 @@ import threading
 import time
 import paramiko
 
-from . import sshfs_list, sshfs_ops, sshfs_xfer
+from . import sshfs_base, sshfs_ops
 from majing.core import sshagent
 from majing.core.sshconf import _LOCK, _data_dir, _put_status
 from majing.core.sshpool import NoSftp
@@ -42,13 +42,6 @@ def _decode_text(data):
 READ_CHUNK = 64 * 1024
 
 
-class CantShow(ValueError):
-    """不能当文本打开，但能下载。why：big 太大 / bin 不是文本。"""
-    def __init__(self, why, text):
-        super().__init__(text)
-        self.why = why
-
-
 def fs_read_text(alias, path, progress=None):
     """读远程文本文件。progress(已读字节, 总字节)：分块读取，每块回调一次，给编辑器画进度条。"""
     def go(sftp, c):
@@ -57,7 +50,7 @@ def fs_read_text(alias, path, progress=None):
         if statmod.S_ISDIR(st.st_mode or 0):
             raise ValueError("这是文件夹。")
         if size > EDIT_LIMIT:
-            raise CantShow("big", "文件有 %.1f MB，太大了，没法在编辑器里打开" % (size / 1048576))
+            raise sshfs_base.CantShow("big", "文件有 %.1f MB，太大了，没法在编辑器里打开" % (size / 1048576))
         parts, got = [], 0
         if progress:
             progress(0, size)
@@ -75,11 +68,11 @@ def fs_read_text(alias, path, progress=None):
 
     def done(st, data):
         if b"\x00" in data[:8192]:
-            raise CantShow("bin", "这种文件没法预览")
+            raise sshfs_base.CantShow("bin", "这种文件没法预览")
         text, enc = _decode_text(data)
         return {"text": text, "encoding": enc, "size": len(data), "mtime": st.st_mtime or 0, "rev": _rev(st, data)}
     try:
-        ag = sshfs_list._agent(alias)[1]
+        ag = sshfs_base._agent(alias)[1]
         r = ag.call("read", p=path, max=sshagent.READ_LIMIT) if ag else None
     except NoSftp as e:
         return {"ok": False, "error": str(e), "nosftp": True}
@@ -95,7 +88,7 @@ def fs_read_text(alias, path, progress=None):
             return {"ok": True, **done(st, r[1])}
         except ValueError as e:
             return {"ok": False, "error": str(e), "why": getattr(e, "why", "")}
-    r = sshfs_ops._fs_op(alias, go)
+    r = sshfs_base._fs_op(alias, go)
     if not r["ok"] and r["error"].startswith("操作失败："):
         r["error"] = r["error"][len("操作失败："):]
     return r
@@ -123,7 +116,7 @@ def fs_tail(alias, path, offset=None, limit=262144):
         except UnicodeDecodeError:
             text = data.decode("gb18030", "replace")
         return {"text": text, "offset": end, "size": size, "fresh": fresh, "cut": bool(fresh and start)}
-    r = sshfs_ops._fs_op(alias, go)
+    r = sshfs_base._fs_op(alias, go)
     if not r["ok"] and r["error"].startswith("操作失败："):
         r["error"] = r["error"][len("操作失败："):]
     return r
@@ -320,7 +313,7 @@ def fs_write_text(alias, path, text, encoding="utf-8", base_rev=None):
             return {"ok": False, "conflict": True, "error": str(e), "why": "gone" if isinstance(e, SaveGone) else ""}
         return {"size": len(data), "mtime": st.st_mtime or 0, "rev": _rev(st, data)}
     with _save_lock(alias, path):
-        return _save_result(sshfs_ops._fs_op(alias, go))
+        return _save_result(sshfs_base._fs_op(alias, go))
 
 
 BYTES_LIMIT = 200 * 1024 * 1024         # 工作台（VS Code）按字节读文件的上限；更大的请下载或用命令行
@@ -331,7 +324,7 @@ def fs_stat(alias, path):
     def go(sftp, c):
         st = sftp.stat(path)
         return {"dir": statmod.S_ISDIR(st.st_mode or 0), "size": st.st_size or 0, "mtime": st.st_mtime or 0, "mode": st.st_mode or 0}
-    return sshfs_ops._fs_op(alias, go)
+    return sshfs_base._fs_op(alias, go)
 
 
 def fs_read_bytes(alias, path, limit=None, png=None):
@@ -343,7 +336,7 @@ def fs_read_bytes(alias, path, limit=None, png=None):
             raise ValueError("这是文件夹。")
         cap = min(int(limit), BYTES_LIMIT) if limit else BYTES_LIMIT           # 预览按类型给更小的上限（图片/PDF/表格），免得在界面里 base64 一个几百 MB 的文件
         if size > cap:
-            raise CantShow("view", "文件有 %.1f MB，太大了，没法在这里预览" % (size / 1048576))
+            raise sshfs_base.CantShow("view", "文件有 %.1f MB，太大了，没法在这里预览" % (size / 1048576))
         parts = []
         with sftp.open(path, "rb") as f:
             if size:
@@ -355,7 +348,7 @@ def fs_read_bytes(alias, path, limit=None, png=None):
                 parts.append(chunk)
         data = b"".join(parts)
         return {"b64": base64.b64encode(png(data) if png else data).decode("ascii"), "size": len(data), "mtime": st.st_mtime or 0}
-    return sshfs_ops._fs_op(alias, go)
+    return sshfs_base._fs_op(alias, go)
 
 
 def _to_png(data):
@@ -372,7 +365,7 @@ def _to_png(data):
         elif im.mode not in ("1", "L", "LA", "P", "RGB", "RGBA"):
             im = im.convert("RGB")
     except Exception:                                            # noqa: BLE001
-        raise CantShow("view", "图片打不开，可能不完整或格式特殊") from None
+        raise sshfs_base.CantShow("view", "图片打不开，可能不完整或格式特殊") from None
     o = io.BytesIO()
     im.save(o, "PNG", compress_level=1)
     return o.getvalue()
@@ -386,7 +379,7 @@ def fs_write_bytes(alias, path, b64, create=True, overwrite=True):
     """按原始字节写文件（覆盖时保留原来的权限和所有者）。"""
     def go(sftp, c):
         data = base64.b64decode(b64 or "")
-        exists = sshfs_xfer._remote_exists(sftp, path)
+        exists = sshfs_base._remote_exists(sftp, path)
         if exists and not overwrite:
             raise FileExistsError("已经有同名文件了。")
         if not exists and not create:
@@ -394,22 +387,22 @@ def fs_write_bytes(alias, path, b64, create=True, overwrite=True):
         st = _safe_write(sftp, path, data)
         return {"size": len(data), "mtime": st.st_mtime or 0}
     with _save_lock(alias, path):
-        return _save_result(sshfs_ops._fs_op(alias, go))
+        return _save_result(sshfs_base._fs_op(alias, go))
 
 
 def fs_rename_path(alias, src, dst, overwrite=False):
     """按完整路径重命名/移动（同一台主机内）。overwrite 为假且目标已存在就报错。"""
     def go(sftp, c):
-        if sshfs_xfer._remote_exists(sftp, dst):
+        if sshfs_base._remote_exists(sftp, dst):
             if not overwrite:
                 raise FileExistsError("目标已存在。")
             try:
                 sftp.posix_rename(src, dst)
                 return {}
             except (IOError, OSError):
-                sshfs_ops._rm_rf(sftp, dst)
+                sshfs_base._rm_rf(sftp, dst)
         sftp.rename(src, dst)
-    r = sshfs_ops._fs_op(alias, go)
+    r = sshfs_base._fs_op(alias, go)
     if not r["ok"] and r["error"].startswith("操作失败："):
         r["error"] = r["error"][len("操作失败："):]
     return r

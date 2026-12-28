@@ -15,7 +15,6 @@ from . import rdesk_base, rdesk_bridge, rdesk_client, rdesk_guard, rdesk_mac, rd
 
 
 log = logging.getLogger("majing.rdesk")
-_HOST_PROC = None
 _HOST_PW = ""
 _LAST_CALLER = {"name": "", "avatar": "", "avatar_rgb": None, "avatar_size": 0}
 _CM_WATCHER_ON = False
@@ -29,11 +28,6 @@ def _port_open_local(port):
         return True
     except OSError:
         return False
-
-
-def _host_alive():
-    global _HOST_PROC
-    return _HOST_PROC is not None and _HOST_PROC.poll() is None
 
 
 def _pid_cmdline_win(pid):
@@ -257,17 +251,9 @@ def _kill_our_trays():
         log.debug("清理旧托盘失败", exc_info=True)
 
 
-def _app_icon(name):
-    for d in (os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), getattr(sys, "_MEIPASS", "")):
-        p = os.path.join(d, "res", name)
-        if d and os.path.isfile(p):
-            return p
-    return ""
-
-
 def _kill_stray_hosts():
     """Mac：工具箱崩溃或被强行结束后，被控端会自己留着。它还认旧密码；而且 RustDesk 只许有一个，新起的会马上退出。"""
-    if sys.platform != "darwin" or _host_alive():
+    if sys.platform != "darwin" or rdesk_base._host_alive():
         return
     try:
         from majing.core import rdesk_hud_mac as mac
@@ -300,14 +286,14 @@ def _kill_our_cm_pids():
         k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        for pid in list(rdesk_guard._CM_PIDS):
+        for pid in list(rdesk_base._CM_PIDS):
             hp = k32.OpenProcess(0x0001, False, int(pid))      # PROCESS_TERMINATE
             if hp:
                 try:
                     k32.TerminateProcess(hp, 0)
                 finally:
                     k32.CloseHandle(hp)
-        rdesk_guard._CM_PIDS.clear()
+        rdesk_base._CM_PIDS.clear()
     except Exception:                                        # noqa: BLE001
         pass
 
@@ -350,8 +336,8 @@ def _start_cm_watcher():
         cls_buf = ctypes.create_unicode_buffer(128)
 
         try:
-            while _host_alive():
-                host_pid = _HOST_PROC.pid if _HOST_PROC is not None else 0
+            while rdesk_base._host_alive():
+                host_pid = rdesk_base._HOST_PROC.pid if rdesk_base._HOST_PROC is not None else 0
                 found_cm = set()
 
                 def _cb(hwnd, _lp):
@@ -370,7 +356,7 @@ def _start_cm_watcher():
                     n = u.GetClassNameW(hwnd, cls_buf, 128)
                     cls = cls_buf.value[:n] if n > 0 else ""
                     # 仅跟踪隔离目录内 --cm 窗口（已在 _pid_is_our_rustdesk 中排除 --tray / --server）
-                    if vis or cls == "FLUTTER_RUNNER_WIN32_WINDOW" or pid in rdesk_guard._CM_PIDS:
+                    if vis or cls == "FLUTTER_RUNNER_WIN32_WINDOW" or pid in rdesk_base._CM_PIDS:
                         found_cm.add(pid)
                         if vis:
                             ex = u.GetWindowLongPtrW(hwnd, -20)       # GWL_EXSTYLE
@@ -387,20 +373,20 @@ def _start_cm_watcher():
 
                 now_ts = time.time()
                 for pid in found_cm:
-                    if pid not in rdesk_guard._CM_PIDS:
-                        rdesk_guard._CM_PIDS.add(pid)
+                    if pid not in rdesk_base._CM_PIDS:
+                        rdesk_base._CM_PIDS.add(pid)
                         cm_start_map[pid] = _pid_start_ts_win(pid) or now_ts
-                for pid in list(rdesk_guard._CM_PIDS):
+                for pid in list(rdesk_base._CM_PIDS):
                     if not _pid_alive_win(pid):
-                        rdesk_guard._CM_PIDS.discard(pid)
+                        rdesk_base._CM_PIDS.discard(pid)
                         cm_start_map.pop(pid, None)
                         pid_cache.pop(pid, None)
                 if len(pid_cache) > 512:                     # 太小的话，进程一多每圈都清空重查，很费 CPU
                     pid_cache.clear()
 
                 # 检测 RustDesk --cm 所有远控会话是否均已断开（主控断开后 --cm 隐藏窗会常驻，需主动终结并收起悬浮窗）
-                if rdesk_guard._CM_PIDS:
-                    cm_t0 = min((cm_start_map.get(p, 0.0) for p in rdesk_guard._CM_PIDS), default=0.0)
+                if rdesk_base._CM_PIDS:
+                    cm_t0 = min((cm_start_map.get(p, 0.0) for p in rdesk_base._CM_PIDS), default=0.0)
                     cm_st, cm_sig = _cm_log_session_state(cm_log_path, cm_t0, last_killed_sig)
                     if cm_st == "ended":
                         if not cm_ended_since:
@@ -409,7 +395,7 @@ def _start_cm_watcher():
                             log.info("检测到主控已断开全部远程会话，清理残留 --cm 进程并收起悬浮窗")
                             last_killed_sig = cm_sig
                             cm_ended_since = 0.0
-                            for pid in list(rdesk_guard._CM_PIDS):
+                            for pid in list(rdesk_base._CM_PIDS):
                                 cm_start_map.pop(pid, None)
                                 pid_cache.pop(pid, None)
                             _kill_our_cm_pids()
@@ -418,7 +404,7 @@ def _start_cm_watcher():
                 else:
                     cm_ended_since = 0.0
 
-                if rdesk_guard._CM_PIDS:
+                if rdesk_base._CM_PIDS:
                     if not hud_shown:
                         hud_shown = True
                         try:
@@ -461,7 +447,7 @@ def _start_cm_watcher():
 
 def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_port=0, rev_token="", caller_name="", caller_avatar="", caller_avatar_rgb=None, caller_avatar_size=0, caller_machine_id="", caller_chain=None, caller_rd_id="", caller_hostname=""):
     """被控端收到已授权主控的桌面连接请求时调用：确保便携宿主运行、写入本次随机密码并返回连接参数。"""
-    global _HOST_PROC, _HOST_PW, _CM_FAST_UNTIL
+    global _HOST_PW, _CM_FAST_UNTIL
     if sys.platform not in ("win32", "darwin"):
         return {"ok": False, "error": "被控端内置远程桌面目前仅支持 Windows 与 macOS"}
     lb_err = rdesk_guard.check_inbound_loopback(
@@ -494,7 +480,7 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
         _LAST_CALLER["avatar_rgb"] = None
         _LAST_CALLER["avatar_size"] = 0
     _CM_FAST_UNTIL = time.time() + 18.0
-    if sys.platform == "win32" and rdesk_guard._CM_PIDS:
+    if sys.platform == "win32" and rdesk_base._CM_PIDS:
         try:
             from majing.core import rdesk_hud
             rdesk_hud.show_hud(
@@ -523,11 +509,11 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
             return {"ok": False, "error": "无法获取本机远程桌面 ID"}
 
         # 始终使用纯便携零管理员宿主（已取消系统服务模式，不碰用户原有 RustDesk）
-        need_restart = rotate_pw and _host_alive()
+        need_restart = rotate_pw and rdesk_base._host_alive()
         if need_restart:
             stop_host(keep_pw=True)
         rdesk_setup.write_config(server_ip=srv, permanent_password=_HOST_PW)
-        if not _host_alive():
+        if not rdesk_base._host_alive():
             log.info("启动便携零管理员远程桌面宿主（ID=%s, server=%s）", rd_id, srv)
             pop_kw = dict(
                 env=rdesk_base.rd_env(),
@@ -542,17 +528,17 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
             _hold_tray_lock()
             _kill_our_trays()
             _kill_stray_hosts()
-            _HOST_PROC = subprocess.Popen([exe, "--server"], **pop_kw)
+            rdesk_base._HOST_PROC = subprocess.Popen([exe, "--server"], **pop_kw)
             # 等待直连监听端口就绪并完成 hbbs 注册
             deadline = time.time() + (9.5 if sys.platform == "darwin" else 6.0)
             while time.time() < deadline:
-                if not _host_alive():
+                if not rdesk_base._host_alive():
                     break
                 if _port_open_local(rdesk_base.DIRECT_PORT):
                     time.sleep(0.5 if sys.platform == "darwin" else 0.15)
                     break
                 time.sleep(0.05)
-        if not _host_alive():
+        if not rdesk_base._host_alive():
             return {"ok": False, "error": "便携远程桌面进程未能正常启动"}
         if sys.platform == "win32":
             _start_cm_watcher()
@@ -601,7 +587,7 @@ def prepare_host(caller_public_ip="", rotate_pw=False, caller_lan_ips=None, rev_
 
 def stop_host(keep_pw=False):
     """停止便携远程桌面宿主并清空临时密码（关闭共享 / 撤销授权 / 退出工具箱时调用）。"""
-    global _HOST_PROC, _HOST_PW
+    global _HOST_PW
     rdesk_guard._clear_incoming_state()
     if not keep_pw:
         rdesk_bridge.close_enc_port()
@@ -612,8 +598,8 @@ def stop_host(keep_pw=False):
         except Exception:                                    # noqa: BLE001
             pass
     with rdesk_base._LOCK:
-        p = _HOST_PROC
-        _HOST_PROC = None
+        p = rdesk_base._HOST_PROC
+        rdesk_base._HOST_PROC = None
         if not keep_pw:
             _HOST_PW = ""
         if p is not None and p.poll() is None:
@@ -640,7 +626,7 @@ def host_status():
     probe = rdesk_net.network_probe()
     res = {
         "available": rdesk_base.available(),
-        "host_running": _host_alive(),
+        "host_running": rdesk_base._host_alive(),
         "tun_active": probe.get("tun_active", False),
         "tun_bypassed": probe.get("server_bypassed", True),
         "phys_alias": probe.get("phys_alias", ""),

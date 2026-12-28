@@ -9,11 +9,10 @@ import stat as statmod
 import time
 import paramiko
 
-from . import sshfs_edit, sshfs_list, sshfs_xfer
+from . import sshfs_base, sshfs_list
 from majing.core import localhost, sshagent
-from majing.core.sshconf import _put_status
 from majing.core.sshconn import _run, detect_os
-from majing.core.sshpool import NoSftp, _drop, _lease, _link_lost
+from majing.core.sshpool import NoSftp
 
 
 log = logging.getLogger("majing.ssh")
@@ -30,53 +29,10 @@ def fs_mkdir(alias, parent, name):
         except (FileNotFoundError, PermissionError):
             raise
         except IOError:                                  # 重名时服务器只回一句 Failure
-            if sshfs_xfer._remote_exists(sftp, path):
-                raise sshfs_edit.CantShow("exists", "已经有同名的文件或文件夹了。") from None
+            if sshfs_base._remote_exists(sftp, path):
+                raise sshfs_base.CantShow("exists", "已经有同名的文件或文件夹了。") from None
             raise
-    return _fs_op(alias, go)
-
-
-def _fs_op(alias, fn):
-    """跑一个文件操作；连不上就把主机状态点同步成失败。fn(sftp, client) 返回要带回前端的字段。每次借用独立的 SFTP 通道（可并发）。"""
-    try:
-        c = None
-        for attempt in (0, 1):
-            try:
-                with _lease(alias) as (c, sftp):
-                    extra = fn(sftp, c)
-                break
-            except (EOFError, paramiko.SSHException, OSError) as e:            # 长连接断了：重连再试一次
-                if attempt or isinstance(e, TimeoutError) or not _link_lost(e):
-                    raise
-                _drop(alias, c, soft=True)
-        return {"ok": True, **(extra or {})}
-    except NoSftp as e:
-        return {"ok": False, "error": str(e), "nosftp": True}
-    except ConnectionError as e:
-        _put_status(alias, {"ok": False, "error": str(e)})
-        return {"ok": False, "error": str(e), "conn": True}
-    except PermissionError:
-        return {"ok": False, "error": "没有权限。"}
-    except FileNotFoundError:
-        return {"ok": False, "error": "文件不存在", "why": "gone"}
-    except sshfs_edit.CantShow as e:
-        return {"ok": False, "error": str(e), "why": e.why}
-    except Exception as e:
-        return {"ok": False, "error": "操作失败：%s" % e}
-
-
-def _bad_name(n):
-    return not n or "/" in n or "\\" in n or n in (".", "..")
-
-
-def _rm_rf(sftp, p):
-    st = sftp.lstat(p)
-    if statmod.S_ISDIR(st.st_mode or 0):
-        for a in sftp.listdir_attr(p):
-            _rm_rf(sftp, posixpath.join(p, a.filename))
-        sftp.rmdir(p)
-    else:
-        sftp.remove(p)
+    return sshfs_base._fs_op(alias, go)
 
 
 def _cp_sftp(sftp, src, dst):
@@ -102,15 +58,15 @@ def _cp_sftp(sftp, src, dst):
 
 def fs_rename(alias, parent, old, new):
     new = (new or "").strip()
-    if _bad_name(new) or _bad_name(old):
+    if sshfs_base._bad_name(new) or sshfs_base._bad_name(old):
         return {"ok": False, "error": "名字不合法。"}
 
     def go(sftp, c):
         dst = posixpath.join(parent, new)
-        if new != old and sshfs_xfer._remote_exists(sftp, dst):
+        if new != old and sshfs_base._remote_exists(sftp, dst):
             raise ValueError("已经有同名的文件或文件夹了。")
         sftp.rename(posixpath.join(parent, old), dst)
-    r = _fs_op(alias, go)
+    r = sshfs_base._fs_op(alias, go)
     if not r["ok"] and r["error"].startswith("操作失败：已经有同名"):
         r["error"] = "已经有同名的文件或文件夹了。"
     return r
@@ -119,11 +75,11 @@ def fs_rename(alias, parent, old, new):
 def fs_delete(alias, parent, names):
     def go(sftp, c):
         for n in names:
-            if _bad_name(n):
+            if sshfs_base._bad_name(n):
                 raise ValueError("名字不合法：%s" % n)
-            _rm_rf(sftp, posixpath.join(parent, n))
+            sshfs_base._rm_rf(sftp, posixpath.join(parent, n))
         return {"count": len(names)}
-    return _fs_op(alias, go)
+    return sshfs_base._fs_op(alias, go)
 
 
 TRASH_LIMIT = 100 * 1024 * 1024          # 100MB 以内进垃圾目录（可撤销），超过的要用户确认后永久删除
@@ -187,7 +143,7 @@ def fs_trash(alias, parent, names):
 
     def go(sftp, c):
         for n in names:
-            if _bad_name(n):
+            if sshfs_base._bad_name(n):
                 raise ValueError("名字不合法：%s" % n)
         if localhost.is_local(alias) and localhost.WIN:
             return localhost.trash(parent, names, TRASH_LIMIT, _TRASH_WALK_MAX)
@@ -202,7 +158,7 @@ def fs_trash(alias, parent, names):
         pairs = []
         for n in names:
             src = posixpath.join(parent, n)
-            dst = sshfs_xfer._unique_remote(sftp, posixpath.join(files, n))
+            dst = sshfs_base._unique_remote(sftp, posixpath.join(files, n))
             try:
                 sftp.rename(src, dst)
             except IOError:                                 # 跨磁盘/分区 rename 不了：用对方的 mv
@@ -217,7 +173,7 @@ def fs_trash(alias, parent, names):
                 log.info("写 trashinfo 失败：%s", e)
             pairs.append([src, dst])
         return {"count": len(pairs), "pairs": pairs, "big": False}
-    return _fs_op(alias, go)
+    return sshfs_base._fs_op(alias, go)
 
 
 def fs_restore(alias, pairs):
@@ -225,7 +181,7 @@ def fs_restore(alias, pairs):
     def go(sftp, c):
         out = []
         for orig, trashed in pairs:
-            dst = sshfs_xfer._unique_remote(sftp, orig)
+            dst = sshfs_base._unique_remote(sftp, orig)
             sftp.rename(trashed, dst)
             if localhost.is_local(alias) and localhost.in_bin(trashed):
                 localhost.forget(trashed)
@@ -240,7 +196,7 @@ def fs_restore(alias, pairs):
                 pass
             out.append(dst)
         return {"count": len(out)}
-    return _fs_op(alias, go)
+    return sshfs_base._fs_op(alias, go)
 
 
 def _tops(paths):
@@ -265,16 +221,16 @@ def fs_move_to(alias, paths, dest):
     返回 pairs（实际的 原路径→新路径，撤销用）和 dirs（涉及的文件夹现在的内容，界面直接换上，不用再读一遍）；移了一半出错也带着。"""
     dest = posixpath.normpath(dest)
     ps = _tops(paths)
-    if any(_bad_name(posixpath.basename(p)) or not p.startswith("/") for p in ps) or not dest.startswith("/"):
+    if any(sshfs_base._bad_name(posixpath.basename(p)) or not p.startswith("/") for p in ps) or not dest.startswith("/"):
         return {"ok": False, "error": "路径不对。"}
     if any(p == dest or dest.startswith(p + "/") for p in ps):
         return {"ok": False, "error": "不能把文件夹移到它自己里面。"}
     r = None
     try:
-        ag = sshfs_list._agent(alias)[1]
+        ag = sshfs_base._agent(alias)[1]
         r = ag.call("mv", ps=ps, d=dest) if ag else None
     except (OSError, EOFError, paramiko.SSHException, NoSftp):
-        pass                                                     # 走下面，由 _fs_op 统一报错
+        pass                                                     # 走下面，由 sshfs_base._fs_op 统一报错
     if r and "pairs" in r[0]:
         h = r[0]
         out = {"ok": not h["err1"], "count": len(h["pairs"]), "pairs": h["pairs"], "dirs": {k: sshagent.entries(v) for k, v in h["dirs"].items()}}
@@ -287,13 +243,13 @@ def fs_move_to(alias, paths, dest):
     def go(sftp, c):
         for src in ps:
             if posixpath.dirname(src) != dest and not any(src == a for a, _ in pairs):
-                dst = sshfs_xfer._unique_remote(sftp, posixpath.join(dest, posixpath.basename(src)))
+                dst = sshfs_base._unique_remote(sftp, posixpath.join(dest, posixpath.basename(src)))
                 if localhost.is_local(alias):
                     localhost.move(src, dst)
                 else:
                     sftp.rename(src, dst)
                 pairs.append([src, dst])
-    out = _fs_op(alias, go)
+    out = sshfs_base._fs_op(alias, go)
     dirs = {}
     if not out.get("conn"):
         for d in dict.fromkeys([dest] + [posixpath.dirname(p) for p in ps]):
@@ -311,12 +267,12 @@ def fs_copy(alias, src_dir, names, dest):
         d = sftp.normalize(dest)
         created = []
         for n in names:
-            if _bad_name(n):
+            if sshfs_base._bad_name(n):
                 raise ValueError("名字不合法：%s" % n)
             src = posixpath.join(src_dir, n)
             if d == src.rstrip("/") or d.startswith(src.rstrip("/") + "/"):
                 raise ValueError("不能把文件夹复制到它自己里面。")
-            dst = sshfs_xfer._unique_remote(sftp, posixpath.join(d, n))
+            dst = sshfs_base._unique_remote(sftp, posixpath.join(d, n))
             if localhost.is_local(alias) and localhost.WIN:
                 localhost.copy(src, dst)
                 created.append(dst)
@@ -328,22 +284,22 @@ def fs_copy(alias, src_dir, names, dest):
             except Exception:
                 ok = False
             if not ok:
-                if sshfs_xfer._remote_exists(sftp, dst):
+                if sshfs_base._remote_exists(sftp, dst):
                     try:
-                        _rm_rf(sftp, dst)           # 清掉 cp 失败时留下的半成品
+                        sshfs_base._rm_rf(sftp, dst)           # 清掉 cp 失败时留下的半成品
                     except Exception:
                         pass
                 _cp_sftp(sftp, src, dst)
             created.append(dst)
         return {"count": len(names), "created": created}        # created：新生成的副本路径，撤销就是删掉它们
-    return _fs_op(alias, go)
+    return sshfs_base._fs_op(alias, go)
 
 
 def fs_symlink(alias, paths, dest):
     """在 dest 目录里为 paths 创建符号链接（同名自动加序号，不覆盖）。返回 created（新生成的链接路径，撤销即删除）。"""
     dest = posixpath.normpath(dest)
     ps = _tops(paths)
-    if any(_bad_name(posixpath.basename(p)) or not p.startswith("/") for p in ps) or not dest.startswith("/"):
+    if any(sshfs_base._bad_name(posixpath.basename(p)) or not p.startswith("/") for p in ps) or not dest.startswith("/"):
         return {"ok": False, "error": "路径不对。"}
 
     def go(sftp, c):
@@ -352,7 +308,7 @@ def fs_symlink(alias, paths, dest):
         created = []
         for src in ps:
             name = posixpath.basename(src)
-            dst = sshfs_xfer._unique_remote(sftp, posixpath.join(d, name))
+            dst = sshfs_base._unique_remote(sftp, posixpath.join(d, name))
             if is_win:
                 wsrc = re.sub(r"^/([A-Za-z]:)", r"\1", src).replace("/", "\\")
                 wdst = re.sub(r"^/([A-Za-z]:)", r"\1", dst).replace("/", "\\")
@@ -371,7 +327,7 @@ def fs_symlink(alias, paths, dest):
                         raise ValueError("创建链接失败：%s" % ((err or "").strip()[:120] or code))
             created.append(dst)
         return {"count": len(created), "created": created}
-    return _fs_op(alias, go)
+    return sshfs_base._fs_op(alias, go)
 
 
 def fs_move_paths(alias, pairs):
@@ -379,17 +335,17 @@ def fs_move_paths(alias, pairs):
     def go(sftp, c):
         out = []
         for a, b in pairs:
-            dst = sshfs_xfer._unique_remote(sftp, b)
+            dst = sshfs_base._unique_remote(sftp, b)
             sftp.rename(a, dst)
             out.append([a, dst])
         return {"count": len(out), "pairs": out}
-    return _fs_op(alias, go)
+    return sshfs_base._fs_op(alias, go)
 
 
 def fs_rm_paths(alias, paths):
     """按完整路径递归删除。撤销“复制”用（删掉当时生成的副本）。"""
     def go(sftp, c):
         for p in paths:
-            _rm_rf(sftp, p)
+            sshfs_base._rm_rf(sftp, p)
         return {"count": len(paths)}
-    return _fs_op(alias, go)
+    return sshfs_base._fs_op(alias, go)

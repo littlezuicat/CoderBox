@@ -8,7 +8,7 @@ from unittest import mock
 
 import sftpstub  # noqa: F401  （顺带把 py 目录加进搜索路径）
 import paramiko
-from majing.core import sshenv, sshfs, sshfs_list, sshpool, wandbcurves
+from majing.core import sshenv, sshfs, sshfs_base, sshfs_list, sshpool, wandbcurves
 
 
 class FakeClient:
@@ -45,7 +45,7 @@ class LinkKeepTest(unittest.TestCase):
             if "h" not in sshpool._POOL:
                 sshpool._POOL["h"] = (FakeClient(), None)
             yield sshpool._POOL["h"][0], sftp
-        with mock.patch.object(sshfs_list, "_agent", lambda a: (sshpool._POOL[a][0], None)), mock.patch.object(sshfs_list, "_listdir", lambda _s, p: listdir(p)), mock.patch.object(sshfs_list, "_lease", lease), mock.patch.object(sshfs_list, "_put_status", lambda *a: None):
+        with mock.patch.object(sshfs_base, "_agent", lambda a: (sshpool._POOL[a][0], None)), mock.patch.object(sshfs_list, "_listdir", lambda _s, p: listdir(p)), mock.patch.object(sshfs_list, "_lease", lease), mock.patch.object(sshfs_list, "_put_status", lambda *a: None):
             return sshfs.fs_list("h", "/x")
 
     def test_refusal_keeps_link(self):

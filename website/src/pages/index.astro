@@ -32,36 +32,31 @@ const faqs = [
   {
     title: '我的文件会被上传到服务器吗？',
     description:
-      '不会。PPT 定图、PDF 划词修复和格式转换都在你自己的电脑上完成，文件不经过任何服务器。SSH 管理只是你的电脑直接连接你自己的服务器。',
+      '不会。你的 SSH 主机配置、密码和密钥都只留在本机（Windows 与 macOS 加密存放），连接服务器也是由你的电脑直连，不经过我们的服务器。左下角小工具的文档处理同样全程在本机完成。',
   },
   {
     title: '要钱吗？',
-    description: '免费，以 GPL-3.0 协议开源，源码在 GitHub。没有会员、没有广告、不需要注册账号就能用全部本地功能。',
+    description: '免费，以 GPL-3.0 协议开源，源码在 GitHub。没有账号体系、没有会员、没有广告，下载就能用全部功能。',
   },
   {
-    title: '第一次运行 Windows 提示“已保护你的电脑”怎么办？',
+    title: '第一次打开被系统拦住怎么办？',
     description:
-      '点“更多信息”，再点“仍要运行”。程序暂未做数字签名，所以系统还不认识它；你可以对照 GitHub 上的源码和下载页的校验值自行确认。macOS 同理：先双击一次，再到“系统设置 → 隐私与安全性”点“仍要打开”。',
-  },
-  {
-    title: '需要装 PowerPoint 才能用 PPT 定图吗？',
-    description:
-      '需要。PPT 定图调用你电脑上真正的 PowerPoint 或 WPS 导出每一页，所以字体、排版和渲染和你平时看到的完全一致。其它功能不依赖 Office。',
+      '程序暂未购买数字签名，系统第一次会提醒。Windows 点“更多信息”→“仍要运行”；macOS 先双击一次，再到“系统设置 → 隐私与安全性”点“仍要打开”；Linux 安装 .deb 或给 .AppImage 加上执行权限即可运行。你可以对照 GitHub 源码和下载页的 SHA-256 校验值自行核对。',
   },
   {
     title: '支持哪些系统？',
     description:
-      'Windows 10 / 11（64 位）支持全部功能。macOS 12 以上（Apple 芯片和 Intel）提供 SSH 管理、实验记录、文件转换和 PDF 修复；PPT 定图依赖 Windows 版 Office，Mac 上暂不提供。',
+      '支持 Windows 10 / 11（64 位）、macOS 12+（Apple 芯片与 Intel）以及 Linux（Ubuntu 22.04+ / Debian 等 x86_64）。三个平台均提供 SSH 管理、远程文件与代码编辑、GPU 与训练监控、远程桌面和常用文件小工具。',
   },
   {
     title: '怎么更新？',
     description:
-      '程序自己检查更新。日常改动只下载约 0.5 MB 的增量包，下载后自动校验、替换并重启；你也可以随时回到这个网站下载最新安装包。',
+      '程序会自动检查更新，Windows、macOS 和 Linux 均支持增量更新。日常改动只需下载几 MB 的更新包，自动验签校验后替换重启；你也可以随时回到本站下载最新安装包。',
   },
   {
-    title: '“共享设备”是什么？',
+    title: '“共享设备”和“分享主机”是什么？',
     description:
-      '给你的电脑一个固定的 9 位用户 ID。对方输入 ID，你在弹窗里点“允许”，就能 SSH 或远程桌面连进来，不用自己做内网穿透、也不用开路由器端口。随时可以取消授权。',
+      '共享设备会给电脑分配固定的 9 位设备 ID，开启共享后对方凭一次性密码或经你弹窗允许即可 SSH 或远程桌面连进来（单次限时 1 小时，也可加为长期成员），全程端到端加密且无需内网穿透。分享主机则支持生成 6 位一次性分享码（1 小时内有效），安全地把 SSH 主机配置转给同事。',
   },
 ];
 ---
@@ -88,7 +83,7 @@ const faqs = [
           <Button variant="primary" text="免费下载" href={getPermalink('/download')} icon="tabler:download" />
           <Button text="GitHub" href={REPO} target="_blank" icon="tabler:brand-github" />
         </div>
-        <p class="text-sm text-balance text-muted">免费开源 · 支持 Windows 10+ · macOS 12+（Apple 芯片 / Intel）</p>
+        <p class="text-sm text-balance text-muted">免费开源 · 支持 Windows 10+ · macOS 12+（Apple 芯片 / Intel）· Linux</p>
       </div>
       <HeroShow items={features} />
     </div>
@@ -99,15 +94,15 @@ const faqs = [
     title="三步，不到一分钟"
     bg='<div class="absolute inset-0 bg-band"></div>'
     items={[
-      { title: '下载安装包', description: '从下载页拿到 Windows 或 macOS 版本，一个文件。', icon: 'tabler:download' },
+      { title: '下载安装包', description: '从下载页拿到对应系统的安装包，一个文件。', icon: 'tabler:download' },
       {
-        title: '双击安装',
-        description: '管理员确认一次即可，装在你的用户目录里，随时可以卸载。',
+        title: '安装或直接运行',
+        description: 'Windows 双击安装（管理员确认一次）；macOS 拖入应用程序；Linux 支持 .deb 或 .AppImage。',
         icon: 'tabler:player-play',
       },
       {
         title: '打开就用',
-        description: '导入 SSH 配置或添加一台训练机，即可浏览远程文件并查看 GPU。',
+        description: '导入现有 SSH 配置或粘贴 ssh 命令，即可浏览远程文件、写代码并查看 GPU。',
         icon: 'tabler:sparkles',
       },
     ]}
@@ -119,7 +114,7 @@ const faqs = [
     layout="banner"
     classes={{ container: 'pt-0 md:pt-0 lg:pt-0' }}
     title="现在就装一个试试"
-    subtitle="Windows 10 / 11 与 macOS 12+，下载后双击安装。"
+    subtitle="支持 Windows 10 / 11、macOS 12+ 与 Linux，免费开源。"
     actions={[
       { variant: 'primary', text: '前往下载', href: getPermalink('/download'), icon: 'tabler:download' },
       { text: '查看源码', href: REPO, target: '_blank', icon: 'tabler:brand-github' },

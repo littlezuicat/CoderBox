@@ -38,6 +38,21 @@ jobs:
           node ../tests/web.test.mjs
           node ../tools/test_pysem.mjs
 
+  mac-secrets:
+    name: macOS 真钥匙串
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 主机密码加密存放
+        working-directory: toolbox/tests
+        run: |
+          pip install -q paramiko requests cryptography PyYAML Pillow
+          python -m unittest -v test_secrets test_import_cycles
+
   py-check:
     name: Python 语法与离线单测
     runs-on: ubuntu-latest

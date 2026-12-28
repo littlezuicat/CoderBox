@@ -24,6 +24,12 @@ class StoreTest(unittest.TestCase):
         p = mock.patch.object(sshconf, "_data_dir", lambda: self.d)
         p.start()
         self.addCleanup(p.stop)
+        name = "cn.zuicat.majing.test-" + os.path.basename(self.d)          # 真 Mac 上别碰用户自己那条
+        for x in (mock.patch.object(sshconf, "_KC_NAME", name), mock.patch.dict(sshconf._KC, {"key": None, "wait": 0})):
+            x.start()
+            self.addCleanup(x.stop)
+        if sys.platform == "darwin":
+            self.addCleanup(lambda: subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", name], capture_output=True))
 
     def _disk(self):
         return b"".join(open(os.path.join(self.d, n), "rb").read() for n in os.listdir(self.d))
@@ -70,6 +76,99 @@ class StoreTest(unittest.TestCase):
         sshconf._store_pw({"a": "1"})
         self.assertEqual(open(sshconf._pw_path() + ".bad", "rb").read(), b"W1broken")
         self.assertEqual(sshconf._load_pw(), {"a": "1"})
+
+
+class FakeKeychain:
+    """假的 security 命令：记得住密钥，能装作锁着。"""
+
+    def __init__(self):
+        self.key, self.locked, self.argv = None, False, []
+
+    def __call__(self, args, text=None):
+        self.argv.append(args)
+        if self.locked:
+            return 36, ""
+        if args == ["-i"]:
+            self.key = self.key or text.split(' -w "')[1].split('"')[0]
+            return 0, ""
+        return (0, self.key) if self.key else (44, "")
+
+
+class MacTest(StoreTest):
+    """在任何系统上走一遍 Mac 那条路（钥匙串是假的），上面几条也照样要过。"""
+
+    def setUp(self):
+        super().setUp()
+        self.kc = FakeKeychain()
+        for x in (mock.patch.object(sshconf.sys, "platform", "darwin"), mock.patch.object(sshconf, "_security", self.kc)):
+            x.start()
+            self.addCleanup(x.stop)
+
+    def _restart(self):
+        sshconf._KC.update(key=None, wait=0)
+        sshconf._UPGRADED.clear()
+
+    def _tag(self):
+        with open(sshconf._pw_path(), "rb") as f:
+            return f.read(2)
+
+    def test_round_trip_and_not_plain(self):
+        sshconf._store_pw({"a": PW})
+        self._restart()
+        self.assertEqual(sshconf.get_password("a"), PW)
+        self.assertEqual(self._tag(), b"K1")
+        self.assertNotIn(b"w0rd", self._disk())
+        self.assertNotIn(self.kc.key, str(self.kc.argv), "密钥不能出现在命令行上")
+
+    def test_old_unencrypted_file_is_encrypted(self):
+        with open(sshconf._pw_path(), "wb") as f:
+            f.write(b"P0" + json.dumps({"a": PW}).encode())
+        self.kc.locked = True
+        self.assertEqual(sshconf.get_password("a"), PW)
+        self.assertEqual(self._tag(), b"P0", "钥匙串用不了就维持原样")
+        self.kc.locked = False
+        self._restart()
+        self.assertEqual(sshconf.get_password("a"), PW)
+        self.assertEqual(self._tag(), b"K1")
+        self._restart()
+        self.assertEqual(sshconf.get_password("a"), PW)
+
+    def test_locked_keychain_never_loses_passwords(self):
+        sshconf._store_pw({"a": PW})
+        self._restart()
+        self.kc.locked = True
+        d = sshconf._load_pw()
+        self.assertEqual(d, {})
+        sshconf._store_pw(d)
+        sshconf.clear_password("a")
+        d["b"] = "2"
+        with self.assertRaisesRegex(OSError, "钥匙串"):
+            sshconf._store_pw(d)
+        self.kc.locked = False                             # 偏偏在读和写中间解锁了：也不能盖掉
+        self._restart()
+        with self.assertRaisesRegex(OSError, "钥匙串"):
+            sshconf._store_pw(d)
+        self.assertEqual(sshconf._load_pw(), {"a": PW})
+        self.assertEqual(os.listdir(self.d), ["hosts_pw.bin"])
+
+    def test_lost_key_is_a_broken_file(self):
+        sshconf._store_pw({"a": PW})
+        self._restart()
+        self.kc.key = None
+        self.assertEqual(sshconf._load_pw(), {})
+        sshconf._store_pw({"b": "2"})
+        self.assertTrue(os.path.exists(sshconf._pw_path() + ".bad"))
+        self.assertEqual(sshconf._load_pw(), {"b": "2"})
+
+
+@unittest.skipUnless(sys.platform == "darwin", "要真的 Mac")
+class RealKeychainTest(StoreTest):
+    def test_real_keychain(self):
+        sshconf._store_pw({"a": PW})
+        with open(sshconf._pw_path(), "rb") as f:
+            self.assertEqual(f.read(2), b"K1", "没用上真的钥匙串")
+        sshconf._KC.update(key=None, wait=0)               # 当作重新打开
+        self.assertEqual(sshconf.get_password("a"), PW)
 
 
 class FakeApi:

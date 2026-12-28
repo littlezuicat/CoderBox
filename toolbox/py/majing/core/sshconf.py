@@ -6,7 +6,9 @@ import json
 import logging
 import os
 import re
+import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -665,19 +667,75 @@ def _pw_path():
 
 
 def _protect(data):
-    """Windows 上用当前用户的系统密钥加密，别的账户、拷走文件的人都解不开；macOS / Linux 靠文件权限只让自己读。"""
-    if sys.platform != "win32":
-        return b"P0" + data
-    return b"W1" + _dpapi("CryptProtectData", data)
+    """Windows 用当前用户的系统密钥加密，macOS 的密钥放在钥匙串里：别的账户、拷走文件的人都解不开。
+    Linux 不一定有钥匙串，靠文件权限只让自己读；Mac 的钥匙串用不了时也先这样存，下次启动再加密。"""
+    if sys.platform == "win32":
+        return b"W1" + _dpapi("CryptProtectData", data)
+    if sys.platform == "darwin":
+        try:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            n = secrets.token_bytes(12)
+            return b"K1" + n + AESGCM(_mac_key(True)).encrypt(n, data, b"K1")
+        except KeyBusy as e:
+            log.warning("钥匙串用不了，密码先只靠文件权限保护：%s", e)
+    return b"P0" + data
 
 
 def _unprotect(blob):
     tag, body = blob[:2], blob[2:]
     if tag == b"P0":
         return body
+    if tag == b"K1" and sys.platform == "darwin":
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        return AESGCM(_mac_key(False)).decrypt(body[:12], body[12:], b"K1")
     if tag != b"W1" or sys.platform != "win32":
         raise ValueError("bad blob")
     return _dpapi("CryptUnprotectData", body)
+
+
+class KeyBusy(OSError):
+    """钥匙串锁着、没响应：密码还在，只是这会儿读不了，不能当成坏文件。"""
+
+
+_KC_NAME = "cn.zuicat.majing.hosts"                        # 钥匙串里那一条的名字
+_KC = {"key": None, "wait": 0}                             # 读到的密钥；读不到时，过这个时间点再试
+
+
+def _security(args, text=None):
+    """跑系统自带的 security。text 从标准输入送：密钥写在命令行上，别的程序看得到。"""
+    try:
+        r = subprocess.run(["/usr/bin/security"] + args, input=text, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise KeyBusy(type(e).__name__) from None
+    return r.returncode, r.stdout.strip()
+
+
+def _mac_key(create):
+    """主机密码文件的密钥，32 字节，随机生成后只放在登录钥匙串里。"""
+    if _KC["key"]:
+        return _KC["key"]
+    if time.time() < _KC["wait"]:
+        raise KeyBusy("刚才没读到")
+    find = ["find-generic-password", "-s", _KC_NAME, "-a", "hosts", "-w"]
+    try:
+        rc, out = _security(find)
+        if rc == 44 and create:                            # 44 = 没有这一条
+            _security(["-i"], 'add-generic-password -s "%s" -a "hosts" -w "%s"\n' % (_KC_NAME, secrets.token_hex(32)))
+            rc, out = _security(find)                      # 以钥匙串里的为准：两个程序同时建，只有一个能建成
+            if rc == 44:
+                raise KeyBusy("存不进去")
+        if rc not in (0, 44):
+            raise KeyBusy("security 返回 %d" % rc)
+    except KeyBusy:
+        _KC["wait"] = time.time() + 60                     # 别每次读主机列表都卡 20 秒
+        raise
+    if rc == 44:
+        raise ValueError("钥匙串里没有密钥")
+    key = bytes.fromhex(out)
+    if len(key) != 32:
+        raise ValueError("钥匙串里的密钥不对")
+    _KC["key"] = key
+    return key
 
 
 def _dpapi(fn, body):
@@ -702,7 +760,7 @@ def _old_pw_path():
 
 
 def _read_pw():
-    """(密码表, 文件坏了没有)"""
+    """(密码表, 文件坏了没有)。钥匙串暂时读不了抛 KeyBusy。"""
     def rd():
         with open(_pw_path(), "rb") as f:
             return f.read()
@@ -712,14 +770,44 @@ def _read_pw():
         return (d, False) if isinstance(d, dict) else ({}, True)
     except FileNotFoundError:
         return {}, False
+    except KeyBusy:
+        raise
     except Exception as e:                                 # noqa: BLE001  换了系统账户、重置过系统密码就解不开
         log.warning("已存的主机密码读不出来：%s", e)
         return {}, True
 
 
+class _Unread(dict):
+    """钥匙串读不了时给出去的空密码表。认得出来，改完再存时就不会拿它盖掉原来的。"""
+
+
+_UPGRADED = set()                                          # 这次运行已经试过加密的文件
+
+
+def _encrypt_old(d):
+    """macOS 上以前没加密的文件，换成加密的。一次运行只试一回，不成就维持原样。"""
+    p = _pw_path()
+    if sys.platform != "darwin" or p in _UPGRADED or not os.path.isfile(p):
+        return
+    _UPGRADED.add(p)
+    try:
+        with open(p, "rb") as f:
+            plain = f.read(2) == b"P0"
+        if plain:
+            _write_pw(d)
+    except Exception as e:                                 # noqa: BLE001
+        log.warning("已存的主机密码没能换成加密的：%s", e)
+
+
 def _load_pw():
     with _PW_LOCK:
-        d, _bad = _read_pw()
+        try:
+            d, bad = _read_pw()
+        except KeyBusy as e:
+            log.warning("钥匙串暂时读不了，先当没存密码：%s", e)
+            return _Unread()
+        if not bad:
+            _encrypt_old(d)
         old = _old_pw_path()
         if not os.path.isfile(old):
             return d
@@ -736,19 +824,34 @@ def _load_pw():
 
 
 def _store_pw(d):
-    from majing.core import sshkeys
     with _PW_LOCK:
-        cur, bad = _read_pw()
+        try:
+            if isinstance(d, _Unread):
+                raise KeyBusy
+            cur, bad = _read_pw()
+        except KeyBusy:
+            if not d:
+                return                                     # 本来就没读到，没有要存的
+            raise OSError("钥匙串锁着，密码没存上。解锁后再试。") from None
         p = _pw_path()
         if cur == d and not bad and os.path.isfile(p):
             return
         if bad:
             os.replace(p, p + ".bad")                      # 解不开的留着，别直接盖掉
-        tmp = p + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(_protect(json.dumps(d, ensure_ascii=False).encode("utf-8")))
-        sshkeys._lock_down(tmp)
-        _patient(lambda: os.replace(tmp, p))
+        _write_pw(d)
+
+
+def _write_pw(d):
+    from majing.core import sshkeys
+    p = _pw_path()
+    tmp, data = p + ".tmp", json.dumps(d, ensure_ascii=False).encode("utf-8")
+    blob = _protect(data)
+    if _unprotect(blob) != data:
+        raise OSError("密码加密后读不回来，没有保存。")
+    with open(tmp, "wb") as f:
+        f.write(blob)
+    sshkeys._lock_down(tmp)
+    _patient(lambda: os.replace(tmp, p))
 
 
 def get_password(alias):

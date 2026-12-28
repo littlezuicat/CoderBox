@@ -12,7 +12,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "py"))
 import paramiko  # noqa: E402
 
-from majing.core import hostcheck, localhost, sshconn, sshfs, sshhosts, sshterm  # noqa: E402
+from majing.core import hostcheck, localhost, sshconn, sshfs, sshfs_ops, sshhosts, sshterm  # noqa: E402
 
 ME = localhost.ALIAS
 WIN = sys.platform == "win32"
@@ -235,11 +235,11 @@ class Windows(Base):
         finally:
             localhost._bin_ok = old
         self.assertTrue(r["ok"] and r["big"] and r["nobin"], r)
-        lim, sshfs.TRASH_LIMIT = sshfs.TRASH_LIMIT, 0
+        lim, sshfs_ops.TRASH_LIMIT = sshfs_ops.TRASH_LIMIT, 0
         try:
             self.assertTrue(sshfs.fs_trash(ME, self.p, ["a.txt"])["big"])
         finally:
-            sshfs.TRASH_LIMIT = lim
+            sshfs_ops.TRASH_LIMIT = lim
         self.assertEqual(os.listdir(self.d), ["a.txt"])
 
     def test_search(self):

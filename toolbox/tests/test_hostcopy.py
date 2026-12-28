@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import paramiko
+
 from sftpstub import Remote
 from majing.core import hostcopy, sshfs, sshhosts, xfer
 
@@ -21,7 +23,7 @@ class Client:
         return self.t
 
     def open_sftp(self):
-        return sshfs.paramiko.SFTPClient.from_transport(self.t)
+        return paramiko.SFTPClient.from_transport(self.t)
 
     def close(self):
         self.t.close()

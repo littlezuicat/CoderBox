@@ -20,7 +20,7 @@ os.makedirs(os.environ["CLAUDE_SSH_DIR"])
 
 import sftpstub  # noqa: E402,F401  （把 py 目录放进 sys.path）
 import paramiko  # noqa: E402
-from majing.core import rdesk, sharelink, sharetunnel, sshserver, sshshare  # noqa: E402
+from majing.core import rdesk, sharelink, sharetunnel, sshserver, sshserver_keys, sshshare  # noqa: E402
 
 
 class Person:
@@ -369,7 +369,7 @@ class Live(Dial):
         self.srv.open_share()
         self.enter()
         self.srv.stop(keep=True)
-        with mock.patch.object(sshserver, "RESUME_SECS", -1):  # 隔太久才打开
+        with mock.patch.object(sshserver_keys, "RESUME_SECS", -1):  # 隔太久才打开
             self.restart(False)
         self.assertFalse(self.srv.info()["sharing"])
         self.assertFalse(os.path.exists(sshserver._resume_path()))
@@ -464,7 +464,7 @@ class Members(Dial):
 
     def test_remove_that_cannot_be_saved_is_reported(self):
         self.join()
-        with mock.patch.object(sshserver, "_save_members", side_effect=OSError("满了")):
+        with mock.patch.object(sshserver_keys, "_save_members", side_effect=OSError("满了")):
             self.assertFalse(self.srv.revoke(GUEST)["ok"])
         self.assertTrue(self.user())
 

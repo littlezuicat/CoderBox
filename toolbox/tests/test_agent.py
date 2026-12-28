@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 import sftpstub  # noqa: F401  （顺带把 py 目录加进搜索路径）
-from majing.core import sshagent, sshfs
+from majing.core import sshagent, sshfs, sshfs_edit, sshfs_list, sshfs_ops
 
 
 def shut(f):
@@ -175,8 +175,8 @@ class AgentTest(unittest.TestCase):
         for n in ("s/x.tar.gz", "s/y", "t/x.tar.gz"):
             open(os.path.join(self.d, n), "w").close()
         r = stub.Remote(self.d)
-        with mock.patch.object(sshfs, "_agent", lambda a: (None, None)), mock.patch.object(sshfs, "_lease", r.lease), \
-                mock.patch.object(sshfs, "fs_list", lambda a, p: {"ok": True, "entries": sorted(os.listdir(r.real(p)))}):
+        with mock.patch.object(sshfs_list, "_agent", lambda a: (None, None)), mock.patch.object(sshfs_ops, "_lease", r.lease), \
+                mock.patch.object(sshfs_list, "fs_list", lambda a, p: {"ok": True, "entries": sorted(os.listdir(r.real(p)))}):
             out = sshfs.fs_move_to("h", ["/s/x.tar.gz", "/s/y", "/s/gone"], "/t")
         self.assertEqual((out["ok"], out["pairs"]), (False, [["/s/x.tar.gz", "/t/x (2).tar.gz"], ["/s/y", "/t/y"]]))
         self.assertEqual(out["dirs"], {"/t": ["x (2).tar.gz", "x.tar.gz", "y"], "/s": []}, "移了一半也要把现在的样子带回去")
@@ -208,7 +208,7 @@ class AgentTest(unittest.TestCase):
         def fail(_a):
             n.append(1)
             raise ConnectionError("连不上")
-        with mock.patch.object(sshfs, "_session", fail), mock.patch.object(sshfs, "_put_status", lambda *a: None):
+        with mock.patch.object(sshfs_list, "_session", fail), mock.patch.object(sshfs_edit, "_put_status", lambda *a: None):
             r = sshfs.fs_read_text("h", "/a.py")
         self.assertEqual((r["ok"], r["conn"], len(n)), (False, True, 1))
 

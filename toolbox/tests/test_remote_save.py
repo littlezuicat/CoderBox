@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from sftpstub import Remote
-from majing.core import sshfs, sshhosts
+from majing.core import sshfs, sshfs_list, sshhosts
 
 OLD, NEW = "x = 1\n" * 20000, "y = 22\n" * 20000
 
@@ -22,7 +22,7 @@ class SaveTest(unittest.TestCase):
             p = mock.patch.object(sshhosts, name, val)
             p.start()
             self.addCleanup(p.stop)
-        p = mock.patch.object(sshfs, "_agent", lambda a: (None, None))          # 这里只测 SFTP 那条路
+        p = mock.patch.object(sshfs_list, "_agent", lambda a: (None, None))          # 这里只测 SFTP 那条路
         p.start()
         self.addCleanup(p.stop)
         self.home = home.name

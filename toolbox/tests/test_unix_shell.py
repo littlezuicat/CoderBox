@@ -7,13 +7,13 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "py"))
-from majing.core import ffsetup, sshenv, sshfs
+from majing.core import ffsetup, sshenv, sshfs, sshfs_search
 
 
 class ShellTest(unittest.TestCase):
     def run_search(self, fn, *a, ret=(0, "./a.py\n", "")):
         seen = []
-        with mock.patch.object(sshfs, "_search_prep", lambda *_: None), mock.patch.object(sshfs, "_run_long", lambda c, cmd, *x, **k: seen.append(cmd) or ret):
+        with mock.patch.object(sshfs_search, "_search_prep", lambda *_: None), mock.patch.object(sshfs_search, "_run_long", lambda c, cmd, *x, **k: seen.append(cmd) or ret):
             r = fn("h", "/w", *a)
         return seen[0], r
 

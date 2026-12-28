@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
-from majing.core import lanpath, rdesk, rdesk_base, rdesk_setup, revpeer, sshdesk
+from majing.core import lanpath, rdesk, rdesk_base, rdesk_setup, revpeer, sshdesk, sshdesk_way
 
 
 class IdTest(unittest.TestCase):
@@ -66,7 +66,7 @@ class LanWayTest(unittest.TestCase):
         if back is not None:
             threading.Timer(back, b.ready_ev.set).start()
         t = time.time()
-        with mock.patch.object(sshdesk, "_desk_via", side_effect=lambda *a: borrow(b)) as via:
+        with mock.patch.object(sshdesk_way, "_desk_via", side_effect=lambda *a: borrow(b)) as via:
             r = sshdesk._lan_way("a", b, ["10.1.1.1"], 21118)
         return r, time.time() - t, via.called
 
@@ -244,7 +244,7 @@ class ViaTest(unittest.TestCase):
             self.assertGreater(idle, 5)                      # 主控没了要自己断开
             self.assertEqual(port, 40000)                    # 拨的是加密入口，不是明文的 21118
             return mock.Mock() if (via, ip) in ok else None
-        with mock.patch.object(sshdesk, "list_hosts", return_value=hosts), mock.patch.object(sshdesk, "exec_client"), \
+        with mock.patch.object(sshdesk_way, "list_hosts", return_value=hosts), mock.patch.object(sshdesk_way, "exec_client"), \
                 mock.patch.object(lanpath, "helpers", return_value=helpers), mock.patch.object(lanpath, "dial_back", side_effect=dial), mock.patch.object(rdesk, "lan_dialable", return_value=[]):
             return sshdesk._desk_via("a", self.bridge, ips, 40000)
 
@@ -259,7 +259,7 @@ class ViaTest(unittest.TestCase):
 
     def test_no_encrypted_entry_no_way(self):
         """旧版本没有加密入口：宁可走公网，也不去连明文的 21118。"""
-        with mock.patch.object(sshdesk, "list_hosts", return_value=[{"alias": "a"}]), mock.patch.object(lanpath, "dial_back") as d:
+        with mock.patch.object(sshdesk_way, "list_hosts", return_value=[{"alias": "a"}]), mock.patch.object(lanpath, "dial_back") as d:
             self.assertFalse(sshdesk._desk_via("a", self.bridge, ["10.20.93.31"], None))
         d.assert_not_called()
 

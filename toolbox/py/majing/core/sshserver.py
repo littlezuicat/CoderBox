@@ -6,890 +6,29 @@
 - 别人平时一律连不进来：要在界面上点「开始共享」（open_share），才有密码、才会弹窗询问；开到点结束或退出工具箱为止。每个人从连上起各算一小时（GUEST_SECS），密码用掉一次就换。
   没有长期密码，也没有“一直允许”。共享状态只在内存里，退出就清空；只有更新重启会接着共享、接着算（_resume）。
 - 共享结束或撤销某个人时：断开他的全部连接、结束他跑着的命令、停掉远程桌面并换密码。
-- 本机不监听任何端口：连接都是从中转那条通道里进来的。"""
-import hmac
+- 本机不监听任何端口：连接都是从中转那条通道里进来的。
+
+这个文件放共享本身（ShareServer）；会话在 sshserver_sess，本机数据在 sshserver_keys，内网地址在 sshserver_net。"""
 import json
 import logging
 import os
-import posixpath
-import re
 import secrets
-import select
-import socket
-import stat as statmod
-import subprocess
 import sys
 import threading
 import time
-
 import paramiko
 
+from . import sshserver_keys, sshserver_sess
 from majing.core import hosttransfer, linkwatch, sharelan, sharelink, sharetunnel
-from majing.settings import settings
-
-NOWIN = 0x08000000 if sys.platform == "win32" else 0
-
-
-def _gen_temp_pw():
-    """6 位数字，好念好输。只有一百万种，全靠 ShareServer.join_pw_done 限制试错次数，别单独拿去用。"""
-    return "%06d" % secrets.randbelow(1000000)
+from .sshserver_keys import RESUME_SECS, _host_key, _load_members, _members_path, _resume_path, _save_members, get_device_id  # noqa: F401
+from .sshserver_net import local_ips  # noqa: F401
+from .sshserver_sess import Runner, SessionIface, _Limiter, _SFTP, _Transport, _win_path  # noqa: F401
 
 
 log = logging.getLogger("majing.share")
-_KEY_TYPES = ("ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
-              "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com")
 
 
-RESUME_SECS = 300             # 更新重启最多隔这么久还接着共享
-
-
-def _approved_path():
-    return os.path.join(_data_dir(), "share_approved.json")
-
-
-def _clear_approved_file():
-    """删掉旧版存在硬盘上的已授权名单（现在授权只在内存里）。"""
-    try:
-        os.remove(_approved_path())
-    except OSError:
-        pass
-
-
-def _members_path():
-    return os.path.join(_data_dir(), "share_members.json")
-
-
-def _load_members():
-    """长期成员 {uid: {uid, name, ts}}：在这台电脑上点过「加为成员」的人，一直能连，直到被移除。
-    2.1 及以前按账号记的（uid 不是公钥哈希）认不出是哪台电脑，不再算。"""
-    try:
-        with open(_members_path(), encoding="utf-8") as f:
-            d = json.load(f)
-        return {str(k): v for k, v in d.items() if str(k).startswith("k:") and isinstance(v, dict) and v.get("name")}
-    except FileNotFoundError:
-        return {}
-    except Exception as e:                                   # noqa: BLE001
-        log.warning("成员名单读不出来，这次当作没有成员：%s", e)
-        return {}
-
-
-def _save_members(d):
-    p = _members_path()
-    with open(p + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(d, f, ensure_ascii=False)
-    os.replace(p + ".tmp", p)
-
-
-def _resume_path():
-    return os.path.join(_data_dir(), "share_resume.json")
-
-
-def _take_resume():
-    """更新重启前存下的共享状态，读一次就删。隔太久才启动的不算：不能过了半天一打开就悄悄在共享。"""
-    try:
-        with open(_resume_path(), encoding="utf-8") as f:
-            d = json.load(f)
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError):
-        d = None
-    try:
-        os.remove(_resume_path())
-    except OSError as e:                                     # 删不掉就不用：不然下次启动又会恢复一遍
-        log.warning("共享状态文件删不掉，这次不恢复共享：%s", e)
-        return None
-    try:
-        return d if 0 <= time.time() - float(d["t"]) <= RESUME_SECS else None
-    except (TypeError, KeyError, ValueError):
-        return None
-
-
-def _drop_unattended_password():
-    """旧版的长期密码（知道就能一直连进来）已经取消，把留在硬盘上的那份删掉。"""
-    try:
-        os.remove(os.path.join(_data_dir(), "share_unattended.json"))
-        log.info("长期密码已取消，已删除旧版保存的长期密码")
-    except OSError:
-        pass
-
-
-def _kill_tree(p):
-    """结束一条命令和它带起来的子进程。"""
-    if p.poll() is not None:
-        return
-    try:
-        if sys.platform == "win32":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=8, creationflags=NOWIN)
-        else:
-            os.killpg(p.pid, 9)                              # 别人的命令用 start_new_session 启动，进程组号就是它的 pid
-    except Exception:                                        # noqa: BLE001
-        pass
-    try:
-        p.kill()
-    except OSError:
-        pass
-
-
-def _auth_keys_path():
-    d = os.environ.get("CLAUDE_SSH_DIR") or os.path.join(os.path.expanduser("~"), ".ssh")
-    return os.path.join(d, "authorized_keys")
-
-
-def _temp_keys_state_path():
-    return os.path.join(_data_dir(), "share_temp_keys.json")
-
-
-def _extract_key_blob(line):
-    """从 authorized_keys 一行里提取 "<类型> <base64>"；注释/空行返回 None。"""
-    s = (line or "").lstrip("\ufeff").strip()
-    if not s or s.startswith("#"):
-        return None
-    parts = s.split()
-    for i, tok in enumerate(parts):
-        if tok in _KEY_TYPES and i + 1 < len(parts):
-            return "%s %s" % (tok, parts[i + 1])
-    return None
-
-
-def _authorized_blobs():
-    p = _auth_keys_path()
-    out = set()
-    try:
-        with open(p, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                b = _extract_key_blob(line)
-                if b:
-                    out.add(b)
-    except OSError:
-        pass
-    return out
-
-
-def _snapshot_auth_keys():
-    """开始共享时记录原有的 authorized_keys 快照，结束/崩溃恢复时只删除共享期间新增的公钥，绝不动用户原有的密钥。
-    只在有临时的人在的时候记（见 _approve_locked）：一直记着的话，用户自己平时加的公钥会被一起删掉。"""
-    p = _auth_keys_path()
-    state = {"existed": os.path.exists(p), "base_blobs": sorted(_authorized_blobs())}
-    sp = _temp_keys_state_path()
-    tmp = sp + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False)
-        os.replace(tmp, sp)
-    except OSError as e:
-        log.warning("保存共享密钥快照失败：%s", e)
-
-
-def cleanup_temp_keys():
-    """删除本次共享期间写入 authorized_keys 的临时公钥（保留开启共享前已有的公钥）。返回删除条数。"""
-    sp = _temp_keys_state_path()
-    if not os.path.exists(sp):
-        return 0
-    try:
-        with open(sp, encoding="utf-8") as f:
-            st = json.load(f)
-    except Exception:                                        # noqa: BLE001
-        st = None
-    removed = 0
-    if isinstance(st, dict):
-        existed = bool(st.get("existed"))
-        base = set(st.get("base_blobs") or [])
-        ak = _auth_keys_path()
-        if os.path.exists(ak):
-            try:
-                with open(ak, encoding="utf-8", errors="replace") as f:
-                    lines = f.readlines()
-                kept = []
-                for line in lines:
-                    b = _extract_key_blob(line)
-                    if b is not None and b not in base:
-                        removed += 1
-                    else:
-                        kept.append(line)
-                if removed:
-                    if not existed and not any(x.strip() for x in kept):
-                        os.remove(ak)
-                    else:
-                        tmp = ak + ".tmp-share"
-                        with open(tmp, "w", encoding="utf-8") as f:
-                            f.writelines(kept)
-                        os.replace(tmp, ak)
-                    log.info("共享关闭：已自动删除 %d 把临时配置的 SSH 公钥", removed)
-            except OSError as e:
-                log.warning("清理共享临时公钥失败：%s", e)
-    try:
-        os.remove(sp)
-    except OSError:
-        pass
-    return removed
-
-
-def get_device_id():
-    """获取（必要时自动生成）本机的固定 9 位数字用户 ID，设置页与共享页共用。"""
-    return sharetunnel.device_id(_host_key())
-
-
-def _data_dir():
-    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
-    d = os.path.join(base, "MajingToolbox")
-    os.makedirs(d, exist_ok=True)
-    return d
-
-
-def _host_key():
-    """固定的主机密钥（别人第一次连时记住指纹，之后不会因为重开服务而报“指纹变了”）。"""
-    path = os.path.join(_data_dir(), "share_host_ed25519")
-    if not os.path.exists(path):
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric import ed25519
-        k = ed25519.Ed25519PrivateKey.generate()
-        with open(path, "wb") as f:
-            f.write(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()))
-        from majing.core import sshhosts
-        sshhosts._lock_down(path)
-    return paramiko.PKey.from_path(path)
-
-
-def _win_ips():
-    """直接读网卡。按主机名查（getaddrinfo）在 DNS 坏了的电脑上会卡好几秒，局域网里找它的人早就不等了。"""
-    import ctypes
-    f, n = ctypes.WinDLL("iphlpapi").GetIpAddrTable, ctypes.c_ulong(0)
-    f(None, ctypes.byref(n), 0)
-    n.value += 1024                                          # 两次调用之间可能多出一块网卡
-    b = ctypes.create_string_buffer(n.value)
-    if f(b, ctypes.byref(n), 0):
-        return []
-    raw = b.raw
-    return [socket.inet_ntoa(raw[4 + 24 * i:8 + 24 * i]) for i in range(int.from_bytes(raw[:4], "little"))]
-
-
-def local_ips():
-    """这台电脑的 IPv4 地址（局域网 / VPN），主出口地址排第一。"""
-    ips = []
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("10.255.255.255", 1))
-        ips.append(s.getsockname()[0])
-        s.close()
-    except Exception:
-        pass
-    if sys.platform == "darwin":
-        # Mac 上按主机名查自己的地址（getaddrinfo）经常要卡几十秒，更新后旧程序因此退不掉；直接读网卡
-        try:
-            r = subprocess.run(["/sbin/ifconfig", "-a"], capture_output=True, text=True, timeout=3)
-            ips += re.findall(r"^\s+inet (\d+\.\d+\.\d+\.\d+)", r.stdout or "", re.M)
-        except Exception:
-            pass
-    elif sys.platform.startswith("linux"):
-        # Linux 在 DNS 损坏时 getaddrinfo(hostname) 可能卡数秒；优先直接读内核网卡地址
-        try:
-            r = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True, timeout=2)
-            ips += re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)/", r.stdout or "")
-        except Exception:
-            pass
-        if not ips:
-            try:
-                for ai in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-                    ips.append(ai[4][0])
-            except Exception:
-                pass
-    else:
-        try:
-            ips += _win_ips()
-        except Exception:
-            pass
-    out = []
-    for ip in ips:
-        if ip.startswith(("127.", "169.254.", "0.", "198.18.", "198.19.")) or ip in out:      # 198.18/15 是 Clash 等工具的虚拟网卡，别人连不上
-            continue
-        out.append(ip)
-
-    def rank(ip):                       # 常见局域网地址排前面，docker 之类的排最后
-        a = ip.split(".")
-        if ip.startswith("192.168."):
-            return 0
-        if a[0] == "10":
-            return 1
-        if a[0] == "172" and 16 <= int(a[1]) <= 31:
-            return 3 if a[1] in ("17", "18") else 2
-        return 4
-    out.sort(key=rank)
-    return out
-
-
-def _win_path(p):
-    """SFTP 虚拟路径 ↔ Windows 路径：/C:/Users/x ↔ C:\\Users\\x；根目录 / 列出所有盘符。"""
-    p = posixpath.normpath("/" + p.lstrip("/")) if p else "/"
-    m = re.match(r"^/([A-Za-z]):(/.*)?$", p)
-    if m:
-        return m.group(1) + ":" + (m.group(2) or "/")
-    return None
-
-
-class _Handle(paramiko.SFTPHandle):
-    def stat(self):
-        try:
-            return paramiko.SFTPAttributes.from_stat(os.fstat(self.readfile.fileno()))
-        except OSError as e:
-            return paramiko.SFTPServer.convert_errno(e.errno)
-
-    def chattr(self, attr):
-        return paramiko.SFTP_OK
-
-
-class _SFTP(paramiko.SFTPServerInterface):
-    """整盘可读写的 SFTP（权限=当前用户）。Windows 上路径形如 /C:/Users/…。"""
-    WIN = sys.platform == "win32"
-
-    def __init__(self, server, *a, **k):
-        super().__init__(server, *a, **k)
-
-    def _real(self, path):
-        if not self.WIN:
-            return posixpath.normpath("/" + path.lstrip("/")) if path else "/"
-        return _win_path(path)
-
-    def canonicalize(self, path):
-        if path in ("", "."):
-            home = os.path.expanduser("~")
-            return ("/" + home.replace("\\", "/")) if self.WIN else home
-        p = posixpath.normpath(path if path.startswith("/") else "/" + path)
-        try:                                         # 保存文件前会来问真实路径：不说出链接指向哪，保存就会把链接本身换成普通文件
-            r = self._real(p)
-            if r and os.path.islink(r):
-                t = os.path.realpath(r)
-                if not self.WIN:
-                    return t
-                if re.match(r"^[A-Za-z]:[\\/]", t):
-                    return "/" + t.replace("\\", "/")
-        except OSError:
-            pass
-        return p
-
-    def _lattr(self, r):
-        """不跟随链接的信息。Windows 的目录联接（junction）也算链接：当成普通文件夹的话，删它会把指向的那边删空。"""
-        st = os.lstat(r)
-        a = paramiko.SFTPAttributes.from_stat(st)
-        if getattr(st, "st_reparse_tag", 0) == 0xA0000003:                # IO_REPARSE_TAG_MOUNT_POINT
-            a.st_mode = statmod.S_IFLNK | 0o777
-        return a
-
-    def list_folder(self, path):
-        try:
-            r = self._real(path)
-            out = []
-            if r is None:
-                for d in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-                    if os.path.exists(d + ":\\"):
-                        a = paramiko.SFTPAttributes()
-                        a.filename = d + ":"
-                        a.st_mode = statmod.S_IFDIR | 0o755
-                        a.st_size = 0
-                        out.append(a)
-                return out
-            for fn in os.listdir(r):
-                try:
-                    a = self._lattr(os.path.join(r, fn))
-                except OSError:
-                    continue
-                a.filename = fn
-                out.append(a)
-            return out
-        except OSError as e:
-            return paramiko.SFTPServer.convert_errno(e.errno)
-
-    def stat(self, path):
-        try:
-            r = self._real(path)
-            if r is None:
-                a = paramiko.SFTPAttributes()
-                a.st_mode = statmod.S_IFDIR | 0o755
-                return a
-            return paramiko.SFTPAttributes.from_stat(os.stat(r))
-        except OSError as e:
-            return paramiko.SFTPServer.convert_errno(e.errno)
-
-    def lstat(self, path):
-        try:
-            r = self._real(path)
-            return self.stat(path) if r is None else self._lattr(r)
-        except OSError as e:
-            return paramiko.SFTPServer.convert_errno(e.errno)
-
-    def open(self, path, flags, attr):
-        try:
-            r = self._real(path)
-            flags |= getattr(os, "O_BINARY", 0)
-            fd = os.open(r, flags, 0o644)
-        except (OSError, TypeError) as e:
-            return paramiko.SFTPServer.convert_errno(getattr(e, "errno", 2) or 2)
-        if flags & os.O_WRONLY:
-            mode = "ab" if flags & os.O_APPEND else "wb"
-        elif flags & os.O_RDWR:
-            mode = "a+b" if flags & os.O_APPEND else "r+b"
-        else:
-            mode = "rb"
-        f = os.fdopen(fd, mode)
-        h = _Handle(flags)
-        h.filename, h.readfile, h.writefile = r, f, f
-        return h
-
-    def mkdir(self, path, attr):
-        return self._do(lambda r: os.mkdir(r))(path)
-
-    def rmdir(self, path):
-        return self._do(lambda r: os.rmdir(r))(path)
-
-    def remove(self, path):
-        return self._do(self._unlink)(path)
-
-    def _unlink(self, r):
-        try:
-            os.remove(r)
-        except PermissionError:
-            st = os.lstat(r)
-            if not self.WIN or st.st_mode & statmod.S_IWRITE:
-                raise
-            os.chmod(r, statmod.S_IWRITE)            # 只读文件在 Windows 上删不掉（.git 里的对象都是只读的）
-            try:
-                os.remove(r)
-            except OSError:
-                os.chmod(r, statmod.S_IREAD)
-                raise
-
-    def rename(self, old, new):
-        try:
-            os.replace(self._real(old), self._real(new))
-            return paramiko.SFTP_OK
-        except (OSError, TypeError) as e:
-            return paramiko.SFTPServer.convert_errno(getattr(e, "errno", 1) or 1)
-
-    def posix_rename(self, old, new):
-        return self.rename(old, new)                 # os.replace 本来就会覆盖，和 posix-rename 扩展的语义一样
-
-    def chattr(self, path, attr):
-        f = getattr(attr, "_flags", 0)
-
-        def go(r):
-            if not self.WIN:                         # 以前一律回“好了”却什么都没做，Mac 上保存脚本会丢掉可执行权限
-                if f & attr.FLAG_UIDGID:
-                    os.chown(r, attr.st_uid, attr.st_gid)
-                if f & attr.FLAG_PERMISSIONS:
-                    os.chmod(r, statmod.S_IMODE(attr.st_mode))
-            if f & attr.FLAG_AMTIME:
-                os.utime(r, (attr.st_atime, attr.st_mtime))
-        return self._do(go)(path)
-
-    def _do(self, fn):
-        def run(path):
-            try:
-                fn(self._real(path))
-                return paramiko.SFTP_OK
-            except (OSError, TypeError) as e:
-                return paramiko.SFTPServer.convert_errno(getattr(e, "errno", 1) or 1)
-        return run
-
-
-class _Recode:
-    """Windows 控制台程序按 OEM 代码页（中文系统是 GBK）输出；对外统一转成 UTF-8。已经是合法 UTF-8 的输出原样放行。"""
-
-    def __init__(self, on):
-        import codecs
-        self.on, self.dec, self.oem = on, codecs.getincrementaldecoder("utf-8")("strict"), None
-        self._codecs = codecs
-
-    def conv(self, b):
-        if not self.on:
-            return b
-        if self.oem is None:
-            try:
-                return self.dec.decode(b).encode("utf-8")
-            except UnicodeDecodeError:
-                try:
-                    import ctypes
-                    name = "cp%d" % ctypes.windll.kernel32.GetOEMCP()
-                    self._codecs.lookup(name)
-                except Exception:
-                    name = "cp936"
-                self.oem = self._codecs.getincrementaldecoder(name)("replace")
-                self.oem_first = True
-        return self.oem.decode(b).encode("utf-8")
-
-
-class _Limiter:
-    """同时服务的连接数上限：总数封顶 + 单个来源 IP 封顶。回环地址（127.0.0.1，经公网中转进来的访客都是这个来源）只计入总数，不受单 IP 限制。
-    思路借自 LocalSend（Apache-2.0）packages/core/src/http/server/connection_limit.rs，这里是自己重写的 Python 版。"""
-
-    def __init__(self, max_total, max_per_ip):
-        self.max_total, self.max_per_ip = max_total, max_per_ip
-        self.total = 0
-        self.per_ip = {}
-        self._lock = threading.Lock()
-
-    def acquire(self, ip):
-        loop = ip in ("127.0.0.1", "::1")
-        with self._lock:
-            if self.total >= self.max_total or (not loop and self.per_ip.get(ip, 0) >= self.max_per_ip):
-                return False
-            self.total += 1
-            if not loop:
-                self.per_ip[ip] = self.per_ip.get(ip, 0) + 1
-            return True
-
-    def settle(self, ip):
-        """登录成功了：不再算这个来源的名额，只算总数。单个来源的上限是防没登录的连接来占坑；自己的设备开几个终端就能超过它，
-        经同一台主机借道的几台电脑来源还是同一个。"""
-        self._leave(ip)
-
-    def release(self, ip, settled=False):
-        with self._lock:
-            self.total = max(0, self.total - 1)
-        if not settled:
-            self._leave(ip)
-
-    def _leave(self, ip):
-        with self._lock:
-            if ip not in ("127.0.0.1", "::1"):
-                n = self.per_ip.get(ip, 0) - 1
-                if n > 0:
-                    self.per_ip[ip] = n
-                else:
-                    self.per_ip.pop(ip, None)
-
-
-class SessionIface(paramiko.ServerInterface):
-    """登录以后的部分：终端、命令、文件。怎么算登录成功由子类定（paramiko 默认全部拒绝）。srv 是 Runner。"""
-
-    def __init__(self, srv, sid=None):
-        self.srv, self.sid = srv, sid
-        self.size = {}
-
-    def check_channel_request(self, kind, chanid):
-        return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
-
-    def check_channel_pty_request(self, channel, term, width, height, pw, ph, modes):
-        self.size[channel.chanid] = (width, height)
-        return True
-
-    def check_channel_window_change_request(self, channel, width, height, pw, ph):
-        self.size[channel.chanid] = (width, height)
-        self.srv._resize(channel, width, height)
-        return True
-
-    def check_channel_shell_request(self, channel):
-        self.srv._tag(self.sid, "终端")
-        threading.Thread(target=self.srv._shell, args=(channel, self.size.get(channel.chanid, (80, 24))), daemon=True).start()
-        return True
-
-    def check_channel_exec_request(self, channel, command):
-        self.srv._tag(self.sid, "命令")
-        channel.get_transport().after_reply(lambda: self.srv._exec(channel, command.decode("utf-8", "replace"), self.sid))
-        return True
-
-    def check_channel_env_request(self, channel, name, value):
-        return False
-
-    def check_channel_subsystem_request(self, channel, name):
-        self.srv._tag(self.sid, "SFTP" if name == "sftp" else name)
-        return super().check_channel_subsystem_request(channel, name)
-
-
-class _Iface(SessionIface):
-    def __init__(self, srv, ip, sid, t=None, pickup_only=False):
-        super().__init__(srv, sid)
-        self.pickup_only = pickup_only
-        self.ip, self.t = ip, t
-        self.join = None
-        self.pickup = False
-        self._payload = b""
-
-    def get_allowed_auths(self, username):
-        return "keyboard-interactive" if self.pickup_only else "publickey,keyboard-interactive"
-
-    def check_global_request(self, kind, msg):
-        if not self.pickup or kind != hosttransfer.REQUEST or not self._payload:
-            return False
-        part, self._payload = self._payload[:hosttransfer.CHUNK], self._payload[hosttransfer.CHUNK:]
-        return bool(self._payload), part
-
-    def check_auth_publickey(self, username, key):
-        if self.pickup_only or username == hosttransfer.USER:
-            return paramiko.AUTH_FAILED
-        # 验签之前就会问到这里；每条能登录成功的路都会在成功前重写 _pend_meta，拿别人的公钥来问一句不会留下别人的身份
-        return paramiko.AUTH_SUCCESSFUL if self.srv.key_login(key, self.sid) else paramiko.AUTH_FAILED
-
-    def check_auth_interactive(self, username, submethods):
-        self.join = None
-        if self.pickup_only and username == hosttransfer.USER and self.srv.on:
-            target = hosttransfer.Pickup(self.srv.transfers)
-        elif not self.pickup_only and username == sharelink.USER:
-            target = self.srv
-        else:
-            return paramiko.AUTH_FAILED
-        self.join = sharelink.ServerJoin(target, self.t, self.srv._hostkey)
-        return self.join.begin()
-
-    def check_auth_interactive_response(self, responses):
-        if not self.join:
-            return paramiko.AUTH_FAILED
-        result = self.join.answer(responses)
-        if result == paramiko.AUTH_SUCCESSFUL and isinstance(self.join.srv, hosttransfer.Pickup):
-            self.pickup = True
-            self._payload = self.join.srv.data
-            self.join = None
-        return result
-
-    def check_channel_request(self, kind, chanid):
-        if self.pickup:
-            return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
-        return super().check_channel_request(kind, chanid)
-
-
-class _Transport(paramiko.Transport):
-    """先把“命令已接受”发出去，再开始干活。命令太快的话，结果和关通道会抢在前面到，对方就报 Channel closed（2026-12-24 抓到）。"""
-
-    def after_reply(self, fn):
-        """只在处理请求的回调里用：等这个请求的答复发出去后，另起线程跑 fn。"""
-        todo = [fn]
-
-        def go():
-            try:
-                f = todo.pop()
-            except IndexError:
-                return
-            threading.Thread(target=f, daemon=True).start()
-        self._tb_next = go
-        t = threading.Timer(0.5, go)                         # 对方没要答复的话，不会有“发出去”这一步
-        t.daemon = True
-        t.start()
-
-    def _send_user_message(self, data):
-        super()._send_user_message(data)
-        if threading.current_thread() is self:
-            go = self.__dict__.pop("_tb_next", None)
-            if go:
-                go()
-
-
-class Runner:
-    """真正干活的：开终端、跑命令。共享给别人的（ShareServer）和本机自己用的（localhost.py）共用。"""
-
-    def __init__(self):
-        self._lock = threading.RLock()
-        self._procs = {}            # uid -> 正在跑的命令，授权结束时一起结束
-        self._ptys = {}             # id(通道) -> 终端
-
-    def _tag(self, sid, kind):
-        pass
-
-    def _win_env(self):
-        return None                 # None = 原样继承
-
-    def _resize(self, ch, w, h):
-        p = self._ptys.get(id(ch))
-        if not p:
-            return
-        try:
-            if sys.platform == "win32":
-                p["proc"].setwinsize(h, w)
-            else:
-                import fcntl
-                import struct
-                import termios
-                fcntl.ioctl(p["fd"], termios.TIOCSWINSZ, struct.pack("HHHH", h, w, 0, 0))
-        except Exception:
-            pass
-
-    def _shell(self, ch, size):
-        w, h = size
-        try:
-            if sys.platform == "win32":
-                self._shell_win(ch, w, h)
-            else:
-                self._shell_posix(ch, w, h)
-        except Exception:
-            pass
-        finally:
-            self._ptys.pop(id(ch), None)
-            try:
-                ch.send_exit_status(0)
-                ch.close()
-            except Exception:
-                pass
-
-    def _shell_win(self, ch, w, h):
-        from winpty import PtyProcess          # ConPTY：和本机终端一样的完整终端（方向键、vim 等都正常）
-        import codecs
-        dec = codecs.getincrementaldecoder("utf-8")("replace")          # 一个汉字可能分在两个包里到
-        proc = PtyProcess.spawn("cmd.exe", dimensions=(h, w), cwd=os.path.expanduser("~"), env=self._win_env())
-        self._ptys[id(ch)] = {"proc": proc}
-
-        def pump():
-            try:
-                while proc.isalive():
-                    d = proc.read(4096)
-                    if d:
-                        ch.send(d.encode("utf-8", "replace"))
-            except Exception:
-                pass
-            try:
-                ch.close()
-            except Exception:
-                pass
-        threading.Thread(target=pump, daemon=True).start()
-        ch.settimeout(0.5)
-        try:
-            while not ch.closed and proc.isalive():
-                try:
-                    d = ch.recv(4096)
-                except socket.timeout:
-                    continue
-                if not d:
-                    break
-                txt = dec.decode(d)
-                if txt:
-                    proc.write(txt)
-        finally:
-            try:
-                proc.terminate(force=True)
-            except Exception:
-                pass
-
-    def _posix_env(self):
-        env = dict(os.environ)
-        env.setdefault("TERM", "xterm-256color")
-        env.setdefault("LANG", "en_US.UTF-8")
-        env.setdefault("LC_ALL", "en_US.UTF-8")
-        if sys.platform == "darwin":
-            extra = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-            cur = [x for x in env.get("PATH", "").split(":") if x]
-            for p in extra:
-                if p not in cur:
-                    cur.append(p)
-            env["PATH"] = ":".join(cur)
-        return env
-
-    def _shell_posix(self, ch, w, h):
-        import fcntl
-        import pty
-        import struct
-        import termios
-        m, s = pty.openpty()
-        fcntl.ioctl(m, termios.TIOCSWINSZ, struct.pack("HHHH", h, w, 0, 0))
-        shell = os.environ.get("SHELL") or ("/bin/zsh" if sys.platform == "darwin" else "/bin/sh")
-
-        def _preexec():
-            os.setsid()
-            try:
-                fcntl.ioctl(s, termios.TIOCSCTTY, 0)
-            except OSError:
-                pass
-
-        p = subprocess.Popen(
-            [shell, "-l"],
-            stdin=s, stdout=s, stderr=s, close_fds=True,
-            preexec_fn=_preexec, cwd=os.path.expanduser("~"), env=self._posix_env(),
-        )
-        os.close(s)
-        self._ptys[id(ch)] = {"fd": m}
-        try:
-            while p.poll() is None and not ch.closed:
-                r, _, _ = select.select([m, ch], [], [], 0.1)
-                if m in r:
-                    d = os.read(m, 4096)
-                    if not d:
-                        break
-                    ch.send(d)
-                if ch.recv_ready():
-                    os.write(m, ch.recv(4096))
-        except OSError:
-            pass
-        finally:
-            try:
-                os.close(m)
-            except OSError:
-                pass
-            try:
-                if p.poll() is None:
-                    p.terminate()
-                    p.wait(timeout=1.5)
-            except Exception:
-                try:
-                    p.kill()
-                    p.wait(timeout=1.0)
-                except Exception:
-                    pass
-
-    def _exec(self, ch, cmd, sid=None):
-        self._run_cmd(ch, cmd, "")
-
-    def _run_cmd(self, ch, cmd, uid):
-        recode = sys.platform == "win32" and not cmd.strip().lower().startswith(("scp ", "scp.exe", "rsync", "sftp-server"))   # scp/rsync 走二进制协议，不能转码
-        pop_env = self._win_env()
-        if sys.platform == "win32":
-            argv = "cmd.exe /C " + cmd          # 和 Windows 自带 OpenSSH 服务端一样：原样交给 cmd
-        else:
-            shell = os.environ.get("SHELL") or ("/bin/zsh" if sys.platform == "darwin" else "/bin/sh")
-            argv = [shell, "-c", cmd]
-            pop_env = self._posix_env()
-        try:
-            p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN, cwd=os.path.expanduser("~"), env=pop_env,
-                                 start_new_session=sys.platform != "win32")
-        except OSError as e:
-            ch.send_stderr(("无法运行：%s\n" % e).encode())
-            ch.send_exit_status(127)
-            ch.close()
-            return
-        with self._lock:
-            self._procs.setdefault(uid, set()).add(p)
-
-        def feed():                              # scp / 管道需要把通道里的数据写进进程的 stdin
-            try:
-                while True:
-                    d = ch.recv(32768)
-                    if not d:
-                        break
-                    p.stdin.write(d)
-                    p.stdin.flush()
-            except Exception:
-                pass
-            try:
-                p.stdin.close()
-            except Exception:
-                pass
-
-        rc_out, rc_err = _Recode(recode), _Recode(recode)
-
-        def errs():
-            try:
-                for chunk in iter(lambda: p.stderr.read1(32768), b""):
-                    ch.send_stderr(rc_err.conv(chunk))
-            except Exception:
-                pass
-        threading.Thread(target=feed, daemon=True).start()
-        te = threading.Thread(target=errs, daemon=True)
-        te.start()
-        try:
-            for chunk in iter(lambda: p.stdout.read1(32768), b""):
-                ch.sendall(rc_out.conv(chunk))
-        except Exception:                         # 对方不等了：不接着读的话，管道一满命令就永远停在那里
-            try:
-                p.stdout.close()
-            except Exception:
-                pass
-        p.wait()
-        with self._lock:
-            self._procs.get(uid, set()).discard(p)
-        te.join(2)
-        try:                                      # 顺序和 OpenSSH 的 sshd 一致：数据 → EOF → 退出码 → 关闭
-            ch.shutdown_write()
-            ch.send_exit_status(p.returncode or 0)
-            ch.close()
-        except Exception:
-            pass
-
-
-class ShareServer(Runner):
+class ShareServer(sshserver_sess.Runner):
     MAX_CONNECTIONS = 64                         # 同时服务的连接总数
     MAX_PER_IP = 8                               # 同一个来源最多同时几个（VS Code Remote-SSH、Termius 这类客户端一个人会开好几条）；回环地址（中转）只算总数
     MAX_ASKS = 3                                 # 最多同时有几个人的弹窗在等
@@ -925,19 +64,19 @@ class ShareServer(Runner):
         self.share_on = False       # 有没有点「开始共享」；没开时别人连不进来
         self.device_code = ""
         self.transfers = hosttransfer.Transfers()
-        self._limiter = _Limiter(self.MAX_CONNECTIONS, self.MAX_PER_IP)
+        self._limiter = sshserver_sess._Limiter(self.MAX_CONNECTIONS, self.MAX_PER_IP)
         self.tunnel = sharetunnel.ShareTunnel(lambda: self._changed())      # 公网入口（反向隧道到 code.zuicat.cn，用固定设备 ID 上线）
         self.lan = sharelan.LanShareServer()                                # 局域网直连监听（同路由器下摆脱外网与 DNS 直接连）
-        cleanup_temp_keys()                                                 # 若上次异常退出残留共享期间配置的公钥，启动时立刻清掉
-        _clear_approved_file()
-        _drop_unattended_password()
+        sshserver_keys.cleanup_temp_keys()                                                 # 若上次异常退出残留共享期间配置的公钥，启动时立刻清掉
+        sshserver_keys._clear_approved_file()
+        sshserver_keys._drop_unattended_password()
 
     # ------------------------------------------------------------ 状态
     def device_id(self):
         with self._lock:
             if not self.device_code:
                 try:
-                    self._hostkey = self._hostkey or _host_key()
+                    self._hostkey = self._hostkey or sshserver_keys._host_key()
                     self.device_code = sharetunnel.device_id(self._hostkey)
                 except Exception as e:                       # noqa: BLE001
                     log.warning("生成用户 ID 失败：%s", e)
@@ -1037,8 +176,8 @@ class ShareServer(Runner):
         """放行一个人，从现在起一小时。长期成员见 add_member。"""
         prev = self._approved.get(uid) or {}
         if not self._temps():
-            cleanup_temp_keys()
-            _snapshot_auth_keys()
+            sshserver_keys.cleanup_temp_keys()
+            sshserver_keys._snapshot_auth_keys()
         self._approved[uid] = {
             "uid": uid, "name": name, "ts": time.time(), "mode": "temp", "until": time.time() + self.GUEST_SECS,
             "desk": bool(prev.get("desk")),                    # 拿到过远程桌面密码：结束时必须停掉远程桌面换密码
@@ -1055,7 +194,7 @@ class ShareServer(Runner):
         if self._temp_pw:
             self._pw_used.add(self._temp_pw)
         while not self._temp_pw or self._temp_pw in self._pw_used:
-            self._temp_pw = _gen_temp_pw()
+            self._temp_pw = sshserver_keys._gen_temp_pw()
 
     def _grant(self, uid):
         """这个人现在有效的授权；没有、一小时到了、共享已结束就返回 None。"""
@@ -1088,7 +227,7 @@ class ShareServer(Runner):
     # ------------------------------------------------------------ 长期成员（实验室多人共用一台电脑）
     def _store_members(self):
         """把内存里的成员写回文件（调用方已持锁）。写不进去就抛 OSError。"""
-        _save_members({u: {k: v.get(k) for k in ("uid", "name", "ts")} for u, v in self._approved.items() if v.get("mode") == "member"})
+        sshserver_keys._save_members({u: {k: v.get(k) for k in ("uid", "name", "ts")} for u, v in self._approved.items() if v.get("mode") == "member"})
 
     def add_member(self, uid):
         """把这次共享里已经允许的人留成长期成员：以后不用密码、不用有人点允许，直到被移除。只能从已经连上过的人里选，认的是他那台电脑的公钥。"""
@@ -1109,7 +248,7 @@ class ShareServer(Runner):
                         v["auth_mode"] = "member"              # 已经连着的那几条也跟着变，到点不断
                 self._note("%s 已加为成员" % (ent.get("name") or uid))
             if not self._temps():
-                cleanup_temp_keys()
+                sshserver_keys.cleanup_temp_keys()
         self._changed()
         return {"ok": True, **self.info()}
 
@@ -1196,21 +335,21 @@ class ShareServer(Runner):
         with self._lock:
             if self.on:
                 return {"ok": False, "error": "已经开启了。"}
-            cleanup_temp_keys()
+            sshserver_keys.cleanup_temp_keys()
             try:
-                self._hostkey = self._hostkey or _host_key()
+                self._hostkey = self._hostkey or sshserver_keys._host_key()
             except Exception as e:
                 return {"ok": False, "error": "生成主机密钥失败：%s" % e}
             self.device_code = sharetunnel.device_id(self._hostkey)
             self._temp_pw, self.share_on = "", False
             self._approved.clear()
-            for u, v in _load_members().items():
+            for u, v in sshserver_keys._load_members().items():
                 self._approved[u] = {"uid": u, "name": v["name"], "ts": v.get("ts") or 0, "mode": "member", "desk": False}
             self._pending.clear()
             self._desk.clear()
             self.started = time.time()
             self.log.clear()
-            self._resume(_take_resume())
+            self._resume(sshserver_keys._take_resume())
             self._stop.clear()
             self.on = True
             self._note("已开启，设备 ID %s" % self.device_code)
@@ -1233,7 +372,7 @@ class ShareServer(Runner):
             return
         temps = [v for v in temps if v["uid"].startswith("k:") and v["until"] > now and v["uid"] not in self._approved]
         if temps:
-            _snapshot_auth_keys()
+            sshserver_keys._snapshot_auth_keys()
         self._approved.update((v["uid"], v) for v in temps)
         self._pw_bad, self._pw_bad_all, self._pw_used = bad, bad_all, set()
         self._new_pw()
@@ -1243,9 +382,9 @@ class ShareServer(Runner):
     def _save_resume(self):
         try:
             d = {"t": time.time(), "bad": self._pw_bad, "bad_all": self._pw_bad_all, "temps": [{k: v[k] for k in ("uid", "name", "ts", "until")} for v in self._temps()]}
-            with open(_resume_path() + ".tmp", "w", encoding="utf-8") as f:
+            with open(sshserver_keys._resume_path() + ".tmp", "w", encoding="utf-8") as f:
                 json.dump(d, f, ensure_ascii=False)
-            os.replace(_resume_path() + ".tmp", _resume_path())
+            os.replace(sshserver_keys._resume_path() + ".tmp", sshserver_keys._resume_path())
         except OSError as e:
             log.warning("共享状态没存下来，重启后要重新开始共享：%s", e)
 
@@ -1253,7 +392,7 @@ class ShareServer(Runner):
         """keep：更新重启，正在共享的话存一下，新程序起来接着算（见 _resume）。平常退出不存。"""
         with self._lock:
             if not self.on:
-                cleanup_temp_keys()
+                sshserver_keys.cleanup_temp_keys()
                 self._approved.clear()
                 return
             if keep and self._sharing():
@@ -1279,12 +418,12 @@ class ShareServer(Runner):
                 rdesk.stop_host()                              # 关闭共享时同时停止便携远程桌面并清空密码
             except Exception:                                  # noqa: BLE001
                 pass
-            removed = cleanup_temp_keys()                      # 关闭共享后总是清理写入 authorized_keys 的临时公钥
+            removed = sshserver_keys.cleanup_temp_keys()                      # 关闭共享后总是清理写入 authorized_keys 的临时公钥
             self._approved.clear()
             procs, self._procs = [p for ps in self._procs.values() for p in ps], {}
             self._note(why + (("（已删除 %d 把临时密钥）" % removed) if removed else ""))
         for p in procs:
-            _kill_tree(p)
+            sshserver_keys._kill_tree(p)
         self._changed()
 
     def respond(self, req_id, allow):
@@ -1337,9 +476,9 @@ class ShareServer(Runner):
                     self._new_pw()                             # 特意请出去的：现在的密码他可能也看到了
                 self._note("%s：%s" % ((ent or {}).get("name") or "临时会话", why))
             if ent and ent.get("mode") == "temp" and not self._temps():
-                cleanup_temp_keys()
+                sshserver_keys.cleanup_temp_keys()
         for p in list(procs):
-            _kill_tree(p)
+            sshserver_keys._kill_tree(p)
         if stop_desk:
             self._swap_desk(uid)
         self._changed()
@@ -1395,12 +534,12 @@ class ShareServer(Runner):
         with self._lock:
             self._sid += 1
             sid = self._sid
-        t = _Transport(cl)
+        t = sshserver_sess._Transport(cl)
         try:
             t.add_server_key(self._hostkey)
-            t.set_subsystem_handler("sftp", paramiko.SFTPServer, _SFTP)
+            t.set_subsystem_handler("sftp", paramiko.SFTPServer, sshserver_sess._SFTP)
             t.tb_sid = sid
-            iface = _Iface(self, ip, sid, t, pickup_only)
+            iface = sshserver_sess._Iface(self, ip, sid, t, pickup_only)
             t.start_server(server=iface)
         except Exception:
             try:

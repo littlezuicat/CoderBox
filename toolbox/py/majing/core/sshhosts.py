@@ -12,6 +12,8 @@
 import sys
 
 from majing.core import sshconf, sshconn, sshdesk, sshenv, sshfs, sshkeys, sshpool, sshshare, sshsys, sshterm
+from majing.core import sshdesk_caller, sshdesk_linux, sshdesk_mac, sshdesk_way, sshdesk_win
+from majing.core import sshfs_arc, sshfs_edit, sshfs_list, sshfs_ops, sshfs_search, sshfs_xfer
 from majing.core.sshconf import (  # noqa: F401
     KEY_NAME, MARK, _ALIAS, _HOST_RE, _KV_RE, _LOCK, _MATCH_RE, _RAW, _addrs_for,
     _at, _blocks, _check, _config_path, _data_dir, _expand, _fields, _find_key,
@@ -55,7 +57,10 @@ from majing.core.sshenv import enter_line, env_info, run_line, set_env  # noqa: 
 from majing.core.sshshare import (  # noqa: F401
     _SHARE_FINISH_LOCK, _SHARE_WAITS, _SHARE_WAIT_LOCK, _query_share_mode, cancel_share_connect, cleanup_temp_shares, connect_share, desk_bye, desk_watch, disconnect_temp_share)
 
-_PARTS = (sshconf, sshconn, sshkeys, sshpool, sshterm, sshdesk, sshfs, sshsys, sshenv, sshshare)
+# 拆出去的子文件也要列在这里，不然给这里的名字赋值传不到它们
+_PARTS = (sshconf, sshconn, sshkeys, sshpool, sshterm, sshsys, sshenv, sshshare,
+          sshdesk, sshdesk_way, sshdesk_win, sshdesk_linux, sshdesk_mac, sshdesk_caller,
+          sshfs, sshfs_list, sshfs_ops, sshfs_arc, sshfs_edit, sshfs_search, sshfs_xfer)
 
 
 class _Entry(type(sys)):

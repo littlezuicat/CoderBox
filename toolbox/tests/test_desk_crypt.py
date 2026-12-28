@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
-from majing.core import rdesk, rdesk_base, rdesk_bridge, rdesk_client, rdesk_guard, rdesk_net, rdesk_viewer, revpeer, sshdesk
+from majing.core import rdesk, rdesk_base, rdesk_bridge, rdesk_client, rdesk_guard, rdesk_net, rdesk_viewer, revpeer, sshdesk, sshdesk_way
 
 SCREEN = b"SECRET-SCREEN-PIXELS-" * 400
 KEYS = b"SECRET-KEYSTROKES-" * 20
@@ -176,7 +176,7 @@ class CryptTest(unittest.TestCase):
             port = rdesk.open_enc_port(self.b.token)
         self.addCleanup(rdesk.close_enc_port)
         t = self._tap(port)
-        with mock.patch.object(sshdesk, "list_hosts", return_value=[{"alias": "a"}]), mock.patch.object(sshdesk.lanpath, "helpers", return_value=[]), \
+        with mock.patch.object(sshdesk_way, "list_hosts", return_value=[{"alias": "a"}]), mock.patch.object(sshdesk_way.lanpath, "helpers", return_value=[]), \
                 mock.patch.object(rdesk, "lan_dialable", return_value=["127.0.0.1"]):
             self.assertTrue(sshdesk._desk_via("a", self.b, ["127.0.0.1"], t.port))
         self._talk()
@@ -221,7 +221,7 @@ class CryptTest(unittest.TestCase):
     def test_secret_is_not_on_command_line(self):
         cmd = sshdesk._posix_rev(["10.0.0.2"], self.b, 20001)
         self.assertNotIn(self.b.token[:32], cmd)
-        with mock.patch.object(sshdesk, "_run_stdin") as r:
+        with mock.patch.object(sshdesk_way, "_run_stdin") as r:
             sshdesk._run_sec(None, cmd, self.b, 5)
         self.assertNotIn(self.b.token[:32], r.call_args[0][1])
         self.assertIn(self.b.token.encode(), r.call_args[0][2])

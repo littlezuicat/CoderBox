@@ -97,7 +97,7 @@ class SlowLookupTest(unittest.TestCase):
         self.assertEqual(srv.server_name, "localhost")
 
     def test_local_ips_on_mac(self):
-        from majing.core import sshserver
+        from majing.core import sshserver, sshserver_net
         text = """lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
 \tinet 127.0.0.1 netmask 0xff000000
 en7: flags=8863<UP> mtu 1500
@@ -106,9 +106,9 @@ en7: flags=8863<UP> mtu 1500
 utun4: flags=8051<UP> mtu 1380
 \tinet 10.8.0.2 --> 10.8.0.1 netmask 0xffffffff
 """
-        with mock.patch.object(sshserver.sys, "platform", "darwin"), mock.patch.object(sshserver.socket, "socket", side_effect=OSError), \
-                mock.patch.object(sshserver.socket, "getaddrinfo", side_effect=AssertionError("不该查名字")), \
-                mock.patch.object(sshserver.subprocess, "run", return_value=mock.Mock(stdout=text)):
+        with mock.patch.object(sshserver_net.sys, "platform", "darwin"), mock.patch.object(sshserver_net.socket, "socket", side_effect=OSError), \
+                mock.patch.object(sshserver_net.socket, "getaddrinfo", side_effect=AssertionError("不该查名字")), \
+                mock.patch.object(sshserver_net.subprocess, "run", return_value=mock.Mock(stdout=text)):
             self.assertEqual(sshserver.local_ips(), ["192.168.3.8", "10.8.0.2"])
 
 

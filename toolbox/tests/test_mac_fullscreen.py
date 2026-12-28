@@ -66,7 +66,7 @@ class MacFullscreen(unittest.TestCase):
             self.assertEqual(self.win.tb, "工具栏")
 
     def test_mixed_with_own_button(self):
-        with mock.patch.object(api_mod.sys, "platform", "darwin"):
+        with mock.patch.object(sys, "platform", "darwin"):
             self.win.toggleFullScreen_(None)                 # 绿色按钮进
             self.assertFalse(self.api.win_fullscreen(False))  # 界面上的按钮退
             self.assertFalse(self.win.full)

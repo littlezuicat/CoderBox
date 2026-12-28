@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
-"""从 py/api.py 的 Api 类生成前端用的接口类型 web/src/api-types.ts。
-前端写错接口名、多传少传参数，tsc 就会报错。改了 api.py 的公开方法后重跑一次；CI 用 --check 核对有没有忘记。"""
+"""从 py/api.py 的 Api 类和 py/majing/apis/ 下它的各个部分生成前端用的接口类型 web/src/api-types.ts。
+前端写错接口名、多传少传参数，tsc 就会报错。改了公开方法后重跑一次；CI 用 --check 核对有没有忘记。"""
 import ast
+import glob
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, "..", "py", "api.py")
+SRC = [os.path.join(HERE, "..", "py", "api.py")] + sorted(glob.glob(os.path.join(HERE, "..", "py", "majing", "apis", "*.py")))
 OUT = os.path.join(HERE, "..", "web", "src", "api-types.ts")
 RESERVED = set("break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with".split())
 
@@ -38,13 +39,16 @@ def signature(fn):
 
 
 def generate():
-    with open(SRC, encoding="utf-8") as f:
-        tree = ast.parse(f.read())
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Api")
+    body = []
+    for p in SRC:
+        with open(p, encoding="utf-8") as f:
+            body += [x for n in ast.parse(f.read()).body if isinstance(n, ast.ClassDef) and n.name.endswith("Api") for x in n.body]
     lines = ["// 由 tools/gen_api_types.py 从 py/api.py 生成，不要手改。", "/* eslint-disable */", "export interface Api {"]
     seen = {}
-    for fn in cls.body:
+    for fn in body:
         if isinstance(fn, ast.FunctionDef) and not fn.name.startswith("_") and not any(isinstance(d, ast.Name) and d.id == "property" for d in fn.decorator_list):
+            if fn.name in seen:
+                sys.exit("两个文件里都有接口 %s，后面的会盖掉前面的" % fn.name)
             seen[fn.name] = fn
     for name in sorted(seen):
         fn = seen[name]

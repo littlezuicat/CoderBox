@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "py"))
-from majing.core import sshconf, sshpool  # noqa: E402
+from majing.core import sshconf, sshhosts, sshpool  # noqa: E402
 
 
 class T(unittest.TestCase):
@@ -73,7 +73,7 @@ class T(unittest.TestCase):
             if x == "a":
                 raise PermissionError(13, "x")
             return real(x)
-        with mock.patch.object(api.sshhosts, "delete_host", fake), mock.patch("logging.Logger.exception"):
+        with mock.patch.object(sshhosts, "delete_host", fake), mock.patch("logging.Logger.exception"):
             r = a.ssh_delete_batch(["a", "b"])
         self.assertEqual((r["ok"], r["deleted"], r["failed"]), (False, ["b"], ["a"]))
         self.assertIn("占用", r["error"])

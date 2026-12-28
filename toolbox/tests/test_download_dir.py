@@ -9,6 +9,7 @@ from unittest import mock
 
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
 import api
+from majing.settings import settings
 from majing import installer
 
 
@@ -47,11 +48,11 @@ class DownloadDir(unittest.TestCase):
         a = api.Api.__new__(api.Api)
         d = os.path.join(self.home, "下载")
         with mock.patch.object(installer, "downloads_dir", lambda: d):
-            with mock.patch.object(api.settings, "get", lambda k, v=None: ""):
+            with mock.patch.object(settings, "get", lambda k, v=None: ""):
                 self.assertEqual(a.download_dir(), d)
                 self.assertTrue(os.path.isdir(d))                       # 没有就建好
             mine = os.path.join(self.home, "mine")
-            with mock.patch.object(api.settings, "get", lambda k, v=None: mine):
+            with mock.patch.object(settings, "get", lambda k, v=None: mine):
                 self.assertEqual(a.download_dir(), mine)
 
 

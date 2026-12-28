@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """点“立即更新”之后，不管后台在干什么、哪一步出错，界面都要收到结果，不能一直停在“更新中”。"""
+import os
+import sys
 import threading
 import time
 import types
@@ -60,7 +62,7 @@ class FlowTest(unittest.TestCase):
         a._upd_tag, a._upd_full_t = "", 0.0
         a._emit_hook = lambda t, d: got.append((t, d["state"]))
         tag, chk = mock.Mock(return_value="v1"), mock.Mock(return_value=None)
-        with mock.patch.object(updater, "feed_tag", tag), mock.patch.object(updater, "check", chk), mock.patch.object(api.sys, "platform", "win32"):
+        with mock.patch.object(updater, "feed_tag", tag), mock.patch.object(updater, "check", chk), mock.patch.object(sys, "platform", "win32"):
             a._update_watch()
             a._update_watch()
             self.assertEqual((chk.call_count, got), (1, [("update:state", "ok")]))
@@ -108,7 +110,7 @@ class FlowTest(unittest.TestCase):
         stuck = threading.Event()
         self.addCleanup(stuck.set)
         self.api._shutdown, self.api.QUIT_WAIT = lambda: stuck.wait(30), 0.2
-        with mock.patch.object(api.os, "_exit", side_effect=SystemExit) as ex:
+        with mock.patch.object(os, "_exit", side_effect=SystemExit) as ex:
             with self.assertRaises(SystemExit):
                 self.api._update_restart()
         ex.assert_called_once_with(0)
@@ -159,7 +161,7 @@ class FlowTest(unittest.TestCase):
         self.info.min_message = "求求你升个级吧"
         for plat in ("win32", "darwin", "linux"):
             del got[:]
-            with mock.patch.object(api.sys, "platform", plat):
+            with mock.patch.object(sys, "platform", plat):
                 self.api._update_check_run(manual=False)
             prompts = [d for t, d in got if t == "update:prompt"]
             self.assertEqual(len(prompts), 1, plat)

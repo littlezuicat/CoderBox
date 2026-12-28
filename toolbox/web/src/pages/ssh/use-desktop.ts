@@ -3,7 +3,8 @@ import { useRef, useState } from 'react'
 
 import { api } from '../../bridge'
 import { notify } from '../../components/notice'
-import { publishDeskStats, type EmbeddedDesktopSession } from '../../components/remote-desktop-pane'
+import { publishDeskStats } from '../../components/rdesk-stats'
+import type { EmbeddedDesktopSession } from '../../components/remote-desktop-pane'
 import { useEvent } from '../../hooks'
 import type { Host } from './shared'
 

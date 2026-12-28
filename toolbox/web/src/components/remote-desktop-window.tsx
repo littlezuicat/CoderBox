@@ -11,7 +11,8 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
 import Logo from './logo'
-import RemoteDesktopPane, { type EmbeddedDesktopSession, LiveStreamStatsTooltip, publishDeskStats } from './remote-desktop-pane'
+import { LiveStreamStatsTooltip, publishDeskStats } from './rdesk-stats'
+import RemoteDesktopPane, { type EmbeddedDesktopSession } from './remote-desktop-pane'
 
 type Props = {
   alias: string

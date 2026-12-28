@@ -1,216 +1,17 @@
 // 内嵌远程桌面视图：直接替换主机右侧红框区域（文件树 + 编辑器 + 终端），不再额外弹窗。
 // 使用自编译 RustDesk 1.5.5 无头核心（majing_rdesk_core）直出 WebCodecs 硬件解码 Canvas。
-import ErrorOutline from '@mui/icons-material/ErrorOutline'
-import FullscreenExitRounded from '@mui/icons-material/FullscreenExitRounded'
-import PowerSettingsNewRounded from '@mui/icons-material/PowerSettingsNewRounded'
-import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { alpha, Box, Button, CircularProgress, Divider, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Box, useTheme } from '@mui/material'
+import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../bridge'
 import { useEvent } from '../hooks'
 import { notify } from './notice'
+import { detectCodecSpec, H265_CODEC, hevcSpsSize } from './rdesk-codec'
 import { RdeskGlRenderer, type GlRenderMode } from './rdesk-gl'
-
-// 动感极速闪电图标（前倾锐角 + 左侧速度流线，体现内网直连速度感）
-export function FastBoltIcon({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ display: 'block', flexShrink: 0 }}>
-      <path d="M2.2 8.2H7.0" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity="0.6" />
-      <path d="M1.0 13.4H5.0" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity="0.38" />
-      <path d="M15.8 2.0L6.6 13.1H12.2L10.1 22.0L20.8 10.0H14.9L15.8 2.0Z" fill="currentColor" />
-    </svg>
-  )
-}
-
-// 正在远程桌面控制中的动态蓝色窗口图标（替代主机列表绿点：屏幕微光脉冲 + 窗口内鼠标指针持续游动）
-// still：正在看桌面时不要动画，免得一直重绘、跟视频画面抢主线程
-export function ActiveRdeskIcon({ reconnecting = false, still = false }: { reconnecting?: boolean; still?: boolean }) {
-  return (
-    <Box
-      component="span"
-      sx={(th) => {
-        const col = reconnecting ? th.palette.warning.main : th.palette.primary.main
-        return {
-          position: 'relative',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: 16,
-          height: 16,
-          mr: 0.55,
-          ml: -0.25,
-          flexShrink: 0,
-          color: col,
-          '&::before': {
-            content: '""',
-            position: 'absolute',
-            inset: -2,
-            borderRadius: '5px',
-            bgcolor: alpha(col, 0.22),
-            animation: 'mj-rd-halo 1.8s ease-in-out infinite',
-          },
-          // 指针和小点各放一层：svg 里面的元素不能由显卡合成，桌面连着的时候会一直占着主线程重画
-          '& .mj-rd-cur, & .mj-rd-dot': { position: 'absolute', left: 0.5, top: 0.5, width: 15, height: 15, zIndex: 1 },
-          '& .mj-rd-cur': {
-            animation: 'mj-rd-cursor 2.2s ease-in-out infinite',
-          },
-          '& .mj-rd-dot': {
-            animation: 'mj-rd-blink 1.2s ease-in-out infinite',
-          },
-          ...(still && { '&&::before, && .mj-rd-cur, && .mj-rd-dot': { animation: 'none' } }),
-          '@keyframes mj-rd-halo': {
-            '0%, 100%': { opacity: 0.25, transform: 'scale(0.92)' },
-            '50%': { opacity: 0.85, transform: 'scale(1.12)' },
-          },
-          '@keyframes mj-rd-cursor': {
-            '0%, 100%': { transform: 'translate(-1.125px, -0.75px)' },
-            '35%': { transform: 'translate(1.5px, 0.25px)' },
-            '70%': { transform: 'translate(0.3125px, 1.375px)' },
-          },
-          '@keyframes mj-rd-blink': {
-            '0%, 100%': { opacity: 0.35 },
-            '50%': { opacity: 1 },
-          },
-        }
-      }}
-    >
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" style={{ position: 'relative', zIndex: 1, display: 'block' }}>
-        <rect x="2.2" y="3.5" width="19.6" height="13.5" rx="2.8" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="2.1" />
-        <path d="M8.5 20.5H15.5M12 17V20.5" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
-      </svg>
-      <span className="mj-rd-dot"><svg width="15" height="15" viewBox="0 0 24 24" style={{ display: 'block' }}><circle cx="5.7" cy="6.8" r="1.15" fill="currentColor" /></svg></span>
-      <span className="mj-rd-cur"><svg width="15" height="15" viewBox="0 0 24 24" style={{ display: 'block' }}><path d="M10.2 7.2L15.4 10.6L12.7 11.3L14.2 13.7L12.9 14.5L11.4 12.1L9.8 13.6Z" fill="currentColor" /></svg></span>
-    </Box>
-  )
-}
-
-export type StreamStats = {
-  res: string
-  codec: string
-  fps: number
-  low1Fps: number | null
-  latencyMs: number | null
-  dropPct: number
-  bitrateMbps: number
-  elapsedSec: number
-}
-
-function formatDurationHms(sec: number): string {
-  const s = Math.max(0, Math.floor(sec))
-  const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  const r = s % 60
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
-}
-
-// 内网直连实时串流数据条（仅在内网直连模式下展示：分辨率/编码 | 帧率 & 1%低帧 | 串流延迟/丢帧数/码率 | 连接时长）
-// 实时串流数据单独放一个小仓库：每 0.5 秒刷新一次，只让订阅它的统计条重绘。
-// 以前放在主机页 / 远控面板的 state 里，每次刷新整页重渲染 50～90 ms，期间解码好的画面出不来（延迟尖峰）。
-const deskStatsMap = new Map<string, StreamStats>()
-const deskStatsSubs = new Set<() => void>()
-export function publishDeskStats(key: string, st: StreamStats | null) {
-  if (st) deskStatsMap.set(key, st)
-  else if (deskStatsMap.has(key)) deskStatsMap.delete(key)
-  else return
-  deskStatsSubs.forEach((f) => f())
-}
-const subscribeDeskStats = (f: () => void) => { deskStatsSubs.add(f); return () => { deskStatsSubs.delete(f) } }
-
-export function LiveStreamStatsBar({ statsKey, darkSurface = false, compact = false }: { statsKey: string; darkSurface?: boolean; compact?: boolean }) {
-  const st = useSyncExternalStore(subscribeDeskStats, () => deskStatsMap.get(statsKey) ?? null)
-  return st ? <StreamStatsBar stats={st} darkSurface={darkSurface} compact={compact} /> : null
-}
-
-// 供顶栏 (i) 悬停浮窗复用的实时串流指标块：仅在鼠标悬停展开 Tooltip 时才挂载订阅，平时零重渲染
-export function LiveStreamStatsTooltip({ statsKey }: { statsKey: string }) {
-  const st = useSyncExternalStore(subscribeDeskStats, () => deskStatsMap.get(statsKey) ?? null)
-  if (!st) return null
-  const bitrateText = st.bitrateMbps >= 0.05
-    ? `${st.bitrateMbps.toFixed(1)} Mbps`
-    : st.bitrateMbps > 0
-      ? `${Math.round(st.bitrateMbps * 1000)} Kbps`
-      : '0.0 Mbps'
-  return (
-    <Box sx={{ mt: 0.7, pt: 0.7, borderTop: '1px solid rgba(255,255,255,0.16)', fontSize: 12, lineHeight: 1.7, fontVariantNumeric: 'tabular-nums' }}>
-      <Box sx={{ whiteSpace: 'pre' }}>{`画面  ${st.res || '--'}${st.codec ? ` · ${st.codec}` : ''}`}</Box>
-      <Box sx={{ whiteSpace: 'pre' }}>{`帧率  ${st.fps} fps${st.low1Fps !== null ? ` · 1% 低帧 ${st.low1Fps} fps` : ''}`}</Box>
-      <Box sx={{ whiteSpace: 'pre' }}>{`延迟  ${st.latencyMs !== null ? `${st.latencyMs} ms` : '--'} · 丢帧 ${st.dropPct.toFixed(1)}% · 码率 ${bitrateText}`}</Box>
-      <Box sx={{ whiteSpace: 'pre' }}>{`时长  ${formatDurationHms(st.elapsedSec)}`}</Box>
-    </Box>
-  )
-}
-
-export function StreamStatsBar({ stats, darkSurface = false, compact = false }: { stats: StreamStats; darkSurface?: boolean; compact?: boolean }) {
-  const mono = {
-    fontFamily: 'Consolas, "JetBrains Mono", ui-monospace, monospace',
-    fontVariantNumeric: 'tabular-nums',
-  } as const
-  const labelColor = darkSurface ? 'rgba(226, 232, 240, 0.62)' : 'rgba(51, 65, 85, 0.65)'
-  const valColor = darkSurface ? '#f8fafc' : '#0f172a'
-  const unitColor = darkSurface ? 'rgba(226, 232, 240, 0.72)' : 'rgba(51, 65, 85, 0.72)'
-  const divColor = darkSurface ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.13)'
-  const dropColor = stats.dropPct >= 1 ? (darkSurface ? '#fbbf24' : '#d97706') : valColor
-  const latColor = stats.latencyMs !== null && stats.latencyMs >= 40 ? (darkSurface ? '#fbbf24' : '#d97706') : valColor
-  const bitrateText = stats.bitrateMbps >= 0.05
-    ? `${stats.bitrateMbps.toFixed(1)}`
-    : stats.bitrateMbps > 0
-      ? `${Math.round(stats.bitrateMbps * 1000)}`
-      : '0.0'
-  const bitrateUnit = stats.bitrateMbps > 0 && stats.bitrateMbps < 0.05 ? 'Kbps' : 'Mbps'
-  const sep = <Box component="span" sx={{ width: '1px', height: 11, bgcolor: divColor, mx: compact ? 0.55 : 0.75, flexShrink: 0 }} />
-
-  return (
-    <Box
-      sx={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        minWidth: 0,
-        overflow: 'hidden',
-        whiteSpace: 'nowrap',
-        px: compact ? 0.9 : 1.15,
-        py: compact ? 0.25 : 0.35,
-        borderRadius: 999,
-        bgcolor: darkSurface ? 'rgba(15, 23, 42, 0.72)' : 'rgba(15, 23, 42, 0.045)',
-        border: '1px solid',
-        borderColor: darkSurface ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.08)',
-        fontSize: compact ? 11 : 11.5,
-        lineHeight: 1.2,
-        userSelect: 'none',
-        flexShrink: 1,
-      }}
-    >
-      <Box component="span" sx={{ ...mono, fontWeight: 700, color: valColor }}>
-        {stats.res || '--'}
-      </Box>
-      {stats.codec && (
-        <Box component="span" sx={{ ...mono, fontWeight: 700, color: valColor, ml: 0.7 }}>
-          {stats.codec}
-        </Box>
-      )}
-      {sep}
-      <Box component="span" sx={{ color: labelColor, mr: 0.45 }}>帧率</Box>
-      <Box component="span" sx={{ ...mono, fontWeight: 700, color: valColor }}>{stats.fps}</Box>
-      <Box component="span" sx={{ ...mono, fontSize: 10.5, color: unitColor, ml: 0.25 }}>fps</Box>
-      <Box component="span" sx={{ color: labelColor, ml: 0.85, mr: 0.45 }}>1% 低帧</Box>
-      <Box component="span" sx={{ ...mono, fontWeight: 700, color: valColor }}>{stats.low1Fps !== null ? stats.low1Fps : '--'}</Box>
-      {stats.low1Fps !== null && <Box component="span" sx={{ ...mono, fontSize: 10.5, color: unitColor, ml: 0.25 }}>fps</Box>}
-      {sep}
-      <Box component="span" sx={{ color: labelColor, mr: 0.45 }}>串流延迟</Box>
-      <Box component="span" sx={{ ...mono, fontWeight: 700, color: latColor }}>{stats.latencyMs !== null ? stats.latencyMs : '--'}</Box>
-      {stats.latencyMs !== null && <Box component="span" sx={{ ...mono, fontSize: 10.5, color: unitColor, ml: 0.25 }}>ms</Box>}
-      <Box component="span" sx={{ color: labelColor, ml: 0.85, mr: 0.45 }}>丢帧数</Box>
-      <Box component="span" sx={{ ...mono, fontWeight: 700, color: dropColor }}>{stats.dropPct.toFixed(1)}%</Box>
-      <Box component="span" sx={{ color: labelColor, ml: 0.85, mr: 0.45 }}>码率</Box>
-      <Box component="span" sx={{ ...mono, fontWeight: 700, color: valColor }}>{bitrateText}</Box>
-      <Box component="span" sx={{ ...mono, fontSize: 10.5, color: unitColor, ml: 0.25 }}>{bitrateUnit}</Box>
-      {sep}
-      <Box component="span" sx={{ ...mono, fontWeight: 600, color: valColor }}>
-        {formatDurationHms(stats.elapsedSec)}
-      </Box>
-    </Box>
-  )
-}
+import { CODE_TO_CONTROL_KEY, codeToBaseChar, VK_OEM_CHR, VK_TO_CONTROL_KEY } from './rdesk-keys'
+import { FullscreenBar, NotConnectedCard, ReconnectingCard } from './rdesk-overlays'
+import { useRecovery, type DeskStatus } from './rdesk-recovery'
+import { publishDeskStats, type StreamStats } from './rdesk-stats'
 
 export type EmbeddedDesktopSession = {
   alias: string
@@ -236,16 +37,6 @@ type DisplayMeta = {
   scale?: number
 }
 
-const RECOVER_TIMEOUT_MS = 5 * 60 * 1000 // 被控掉线后持续尝试恢复 5 分钟，超时再断开
-const RECOVER_BACKOFF_MS = [1500, 2500, 4000, 6000, 8000]
-
-function formatCountdown(sec: number): string {
-  const s = Math.max(0, Math.ceil(sec))
-  const m = Math.floor(s / 60)
-  const r = s % 60
-  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
-}
-
 type Props = {
   alias: string
   session: EmbeddedDesktopSession
@@ -264,56 +55,6 @@ type Props = {
   onStats?: (stats: StreamStats | null) => void
 }
 
-// Windows 虚拟键码 (VK) → RustDesk ControlKey（用于低级钩子拦截 Win+E/R/D/Tab、Alt+Tab 等系统快捷键）
-const VK_TO_CONTROL_KEY: Record<number, number> = {
-  0x08: 2, 0x09: 31, 0x0D: 27,
-  0x10: 29, 0xA0: 29, 0xA1: 73,
-  0x11: 4, 0xA2: 4, 0xA3: 74,
-  0x12: 1, 0xA4: 1, 0xA5: 75,
-  0x13: 46, 0x14: 3, 0x1B: 8, 0x20: 30,
-  0x21: 26, 0x22: 25, 0x23: 7, 0x24: 21,
-  0x25: 22, 0x26: 32, 0x27: 28, 0x28: 6,
-  0x2C: 57, 0x2D: 58, 0x2E: 5,
-  0x5B: 23, 0x5C: 64, 0x5D: 65,
-  0x70: 9, 0x71: 13, 0x72: 14, 0x73: 15, 0x74: 16, 0x75: 17,
-  0x76: 18, 0x77: 19, 0x78: 20, 0x79: 10, 0x7A: 11, 0x7B: 12,
-}
-
-const VK_OEM_CHR: Record<number, number> = {
-  0xBA: 59, 0xBB: 61, 0xBC: 44, 0xBD: 45, 0xBE: 46, 0xBF: 47,
-  0xC0: 96, 0xDB: 91, 0xDC: 92, 0xDD: 93, 0xDE: 39,
-}
-
-// RustDesk ControlKey protobuf 枚举值映射（与 message.proto 保持一致）
-const CODE_TO_CONTROL_KEY: Record<string, number> = {
-  AltLeft: 1, AltRight: 75, Backspace: 2, CapsLock: 3, ControlLeft: 4, ControlRight: 74,
-  Delete: 5, ArrowDown: 6, End: 7, Escape: 8,
-  F1: 9, F2: 13, F3: 14, F4: 15, F5: 16, F6: 17, F7: 18, F8: 19, F9: 20, F10: 10, F11: 11, F12: 12,
-  Home: 21, ArrowLeft: 22, MetaLeft: 23, MetaRight: 64, PageDown: 25, PageUp: 26,
-  Enter: 27, NumpadEnter: 72, ArrowRight: 28, ShiftLeft: 29, ShiftRight: 73,
-  Space: 30, Tab: 31, ArrowUp: 32, Insert: 58, Pause: 46, ScrollLock: 62, NumLock: 63,
-  ContextMenu: 65, PrintScreen: 57,
-  Numpad0: 33, Numpad1: 34, Numpad2: 35, Numpad3: 36, Numpad4: 37,
-  Numpad5: 38, Numpad6: 39, Numpad7: 40, Numpad8: 41, Numpad9: 42,
-  NumpadMultiply: 66, NumpadAdd: 67, NumpadSubtract: 68, NumpadDecimal: 69, NumpadDivide: 70,
-}
-
-// 物理主键区字符键 → 未按 Shift 时的基础 ASCII 码：
-// 走 RustDesk Legacy chr（服务端 enigo Key::Layout → SendInput 虚拟键码）而非 KEYEVENTF_UNICODE，
-// 远端 Windows/macOS/Linux 输入法（微软拼音/搜狗/微信/Fcitx 等）才能正常接收按键组词；
-// 同时即使用户本机误开中文输入法导致浏览器回报 e.key==='Process'，e.code 依然精准透传。
-const CODE_TO_CHAR: Record<string, number> = {
-  Minus: 45, Equal: 61, BracketLeft: 91, BracketRight: 93, Backslash: 92,
-  Semicolon: 59, Quote: 39, Backquote: 96, Comma: 44, Period: 46, Slash: 47,
-}
-function codeToBaseChar(code: string): number {
-  if (/^Key[A-Z]$/.test(code)) return code.charCodeAt(3) + 32
-  if (/^Digit[0-9]$/.test(code)) return code.charCodeAt(5)
-  return CODE_TO_CHAR[code] || 0
-}
-
-type CodecSpec = { name: string; codec: string; is444?: boolean }
-
 // 静止兜底刷新：静止且无操作满这么久才补关键帧；两次之间的最短间隔
 const SETTLE_QUIET_MS = 3000
 // 解码积压上限：送进解码器还没出画面的帧超过这么多、或最老的一帧等了这么久，就丢到下一个关键帧，
@@ -327,115 +68,8 @@ const WS_LAG_MS = 500
 const DROP_FRAMES = 15
 const DROP_MS = 1500
 const SETTLE_COOLDOWN_MS = 20000
-// 公网下想用 H.265（同码率画质更好）前先确认本机能硬解
-const H265_CODEC = 'hvc1.1.6.L153.B0'
 // 本机（主控）实测解 H.264 跟不上时记下来，之后连接直接要 VP9
 const VP9_PREF_KEY = 'rdesk.preferVp9'
-
-/** 从 H.265 关键帧（Annex B）的 SPS 读出显示尺寸（已扣掉 conformance window）。
- * WebView2（Edge 159）的 H.265 硬解把 configure 里的尺寸当成可见区域，不给就用默认的 1280×720：
- * 4K 被控端只显示左上角 1280×720 并被拉满（2026-12-15 worker 4K 实测）。H.264 没有这个问题。 */
-function hevcSpsSize(payload: Uint8Array): { w: number; h: number } | null {
-  try {
-    let sps: Uint8Array | null = null
-    for (let i = 0; i + 4 < payload.length; i++) {
-      if (payload[i] === 0 && payload[i + 1] === 0 && payload[i + 2] === 1) {
-        if (((payload[i + 3] >> 1) & 0x3f) === 33) {
-          let end = payload.length
-          for (let j = i + 3; j + 2 < payload.length; j++) {
-            if (payload[j] === 0 && payload[j + 1] === 0 && (payload[j + 2] === 1 || payload[j + 2] === 0)) { end = j; break }
-          }
-          sps = payload.subarray(i + 5, end)
-          break
-        }
-        i += 2
-      }
-    }
-    if (!sps) return null
-    const rb: number[] = []
-    let z = 0
-    for (const x of sps) {
-      if (z >= 2 && x === 3) { z = 0; continue }
-      rb.push(x)
-      z = x === 0 ? z + 1 : 0
-    }
-    let p = 0
-    const u = (n: number) => {
-      let v = 0
-      for (let k = 0; k < n; k++) {
-        if ((p >> 3) >= rb.length) throw new Error('eof')
-        v = v * 2 + ((rb[p >> 3] >> (7 - (p & 7))) & 1)
-        p++
-      }
-      return v
-    }
-    const ue = () => {
-      let lz = 0
-      while (u(1) === 0) { if (++lz > 31) throw new Error('bad ue') }
-      return (2 ** lz) - 1 + u(lz)
-    }
-    u(4)
-    const msl = u(3)
-    u(1)
-    u(2); u(1); u(5); u(32); u(48); u(8) // general profile_tier_level
-    const sub: [number, number][] = []
-    for (let k = 0; k < msl; k++) sub.push([u(1), u(1)])
-    if (msl > 0) for (let k = msl; k < 8; k++) u(2)
-    for (const [pp, lp] of sub) { if (pp) u(88); if (lp) u(8) }
-    ue()
-    const cf = ue()
-    if (cf === 3) u(1)
-    let w = ue()
-    let h = ue()
-    if (u(1)) {
-      const sx = cf === 1 || cf === 2 ? 2 : 1
-      const sy = cf === 1 ? 2 : 1
-      const l = ue(), r = ue(), t = ue(), b = ue()
-      w -= sx * (l + r)
-      h -= sy * (t + b)
-    }
-    if (w < 16 || h < 16 || w > 16384 || h > 16384) return null
-    return { w, h }
-  } catch {
-    return null
-  }
-}
-
-function avcSpsCodec(payload: Uint8Array): string | null {
-  try {
-    for (let i = 0; i + 6 < payload.length; i++) {
-      if (payload[i] === 0 && payload[i + 1] === 0 && payload[i + 2] === 1) {
-        const nal = payload[i + 3] & 0x1f
-        if (nal === 7 && i + 6 < payload.length) {
-          const p = payload[i + 4].toString(16).padStart(2, '0')
-          const c = payload[i + 5].toString(16).padStart(2, '0')
-          const l = payload[i + 6].toString(16).padStart(2, '0')
-          return `avc1.${p}${c}${l}`
-        }
-        i += 2
-      }
-    }
-  } catch { /* */ }
-  return null
-}
-
-function detectCodecSpec(codecId: number, payload: Uint8Array, isKey: boolean): CodecSpec | null {
-  if (codecId === 1) {
-    // VP9 uncompressed header byte 0: [frame_marker:2=0b10][profile_low:1][profile_high:1]...
-    if (isKey && payload.length > 0 && (payload[0] & 0xC0) === 0x80) {
-      const profile = ((payload[0] >> 5) & 1) | (((payload[0] >> 4) & 1) << 1)
-      if (profile === 1) return { name: 'VP9 4:4:4', codec: 'vp09.01.41.08', is444: true }
-      if (profile === 2) return { name: 'VP9 10bit', codec: 'vp09.02.41.10' }
-      if (profile === 3) return { name: 'VP9 4:4:4 10bit', codec: 'vp09.03.41.10', is444: true }
-    }
-    return { name: 'VP9', codec: 'vp09.00.41.08' }
-  }
-  if (codecId === 2) return { name: 'VP8', codec: 'vp8' }
-  if (codecId === 3) return { name: 'H.264', codec: (isKey ? avcSpsCodec(payload) : null) || 'avc1.640033' }
-  if (codecId === 4) return { name: 'AV1', codec: 'av01.0.08M.08' }
-  if (codecId === 5) return { name: 'H.265', codec: H265_CODEC }
-  return null
-}
 
 export default function RemoteDesktopPane({
   alias,
@@ -520,13 +154,10 @@ export default function RemoteDesktopPane({
     return () => ro.disconnect()
   }, [])
 
-  const [status, setStatus] = useState<'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'error'>('connecting')
+  const [status, setStatus] = useState<DeskStatus>('connecting')
   const [statusMsg, setStatusMsg] = useState('正在连接远程桌面…')
   /** 线路状态的一句话（网络卡住、正在传大图片）；空 = 正常 */
   const [netTip, setNetTip] = useState('')
-  const [recoverAttempt, setRecoverAttempt] = useState(0)
-  const [recoverRemainSec, setRecoverRemainSec] = useState(300)
-  const [recoverLastErr, setRecoverLastErr] = useState('')
   const [focused, setFocused] = useState(false)
   const [fsBarOpen, setFsBarOpen] = useState(false)
   const fsHideTimerRef = useRef<number | null>(null)
@@ -534,167 +165,12 @@ export default function RemoteDesktopPane({
 
   const closingRef = useRef(closing)
   closingRef.current = closing
-  const onRecoverRef = useRef(onRecover)
-  onRecoverRef.current = onRecover
-  const onRecoveryTimeoutRef = useRef(onRecoveryTimeout)
-  onRecoveryTimeoutRef.current = onRecoveryTimeout
-  const onReconnectingChangeRef = useRef(onReconnectingChange)
-  onReconnectingChangeRef.current = onReconnectingChange
-  const unmountedRef = useRef(false)
-  const recoverDeadlineRef = useRef(0)
   // 这个窗格是否连上过；当前链路（lan/p2p/relay），用来识别“公网中转线路被占用”
   const everConnectedRef = useRef(false)
   const linkModeRef = useRef('')
-  const recoverAttemptRef = useRef(0)
-  const recoverInFlightRef = useRef(false)
-  const recoverTimerRef = useRef<number | null>(null)
-  const recoverTickRef = useRef<number | null>(null)
-  const wsGuardTimerRef = useRef<number | null>(null)
-
-  const clearRecoverTimers = () => {
-    if (recoverTimerRef.current !== null) {
-      window.clearTimeout(recoverTimerRef.current)
-      recoverTimerRef.current = null
-    }
-    if (recoverTickRef.current !== null) {
-      window.clearInterval(recoverTickRef.current)
-      recoverTickRef.current = null
-    }
-    if (wsGuardTimerRef.current !== null) {
-      window.clearTimeout(wsGuardTimerRef.current)
-      wsGuardTimerRef.current = null
-    }
-  }
-
-  const stopRecovery = () => {
-    const wasActive = recoverDeadlineRef.current > 0
-    recoverDeadlineRef.current = 0
-    recoverAttemptRef.current = 0
-    recoverInFlightRef.current = false
-    clearRecoverTimers()
-    setRecoverAttempt(0)
-    setRecoverLastErr('')
-    if (wasActive) {
-      onReconnectingChangeRef.current?.({ active: false, remainingSec: 0, attempt: 0 })
-    }
-  }
-
-  const runRecoveryAttemptRef = useRef<() => void>(() => {})
-
-  const scheduleRecoveryAttempt = (delayMs: number) => {
-    if (unmountedRef.current || closingRef.current || recoverDeadlineRef.current <= 0) return
-    if (recoverTimerRef.current !== null) {
-      window.clearTimeout(recoverTimerRef.current)
-      recoverTimerRef.current = null
-    }
-    const left = recoverDeadlineRef.current - Date.now()
-    if (left <= 0) {
-      stopRecovery()
-      onRecoveryTimeoutRef.current?.()
-      return
-    }
-    recoverTimerRef.current = window.setTimeout(() => {
-      recoverTimerRef.current = null
-      runRecoveryAttemptRef.current()
-    }, Math.min(delayMs, left))
-  }
-
-  const runRecoveryAttempt = async () => {
-    if (unmountedRef.current || closingRef.current || recoverDeadlineRef.current <= 0) return
-    if (Date.now() >= recoverDeadlineRef.current) {
-      stopRecovery()
-      onRecoveryTimeoutRef.current?.()
-      return
-    }
-    if (recoverInFlightRef.current) return
-    const fn = onRecoverRef.current
-    if (!fn) return
-    recoverInFlightRef.current = true
-    const nextAttempt = recoverAttemptRef.current + 1
-    recoverAttemptRef.current = nextAttempt
-    setRecoverAttempt(nextAttempt)
-    const remSec = Math.max(0, Math.ceil((recoverDeadlineRef.current - Date.now()) / 1000))
-    setRecoverRemainSec(remSec)
-    onReconnectingChangeRef.current?.({ active: true, remainingSec: remSec, attempt: nextAttempt })
-    try {
-      const r = await fn()
-      recoverInFlightRef.current = false
-      if (unmountedRef.current || closingRef.current || recoverDeadlineRef.current <= 0) return
-      if (r?.ok) {
-        setRecoverLastErr('')
-        // 新 ws_url 已下发，若 12 秒内未能收到 peer_info 则继续下一轮重连（保留原始 5 分钟截止时间）
-        if (wsGuardTimerRef.current !== null) window.clearTimeout(wsGuardTimerRef.current)
-        wsGuardTimerRef.current = window.setTimeout(() => {
-          wsGuardTimerRef.current = null
-          if (!unmountedRef.current && !closingRef.current && recoverDeadlineRef.current > 0) {
-            scheduleRecoveryAttempt(1500)
-          }
-        }, 12000)
-        return
-      }
-      setRecoverLastErr(r?.error || '目标主机暂不可达')
-    } catch (e: any) {
-      recoverInFlightRef.current = false
-      if (unmountedRef.current || closingRef.current || recoverDeadlineRef.current <= 0) return
-      setRecoverLastErr(e?.message || '重连请求异常')
-    }
-    if (Date.now() >= recoverDeadlineRef.current) {
-      stopRecovery()
-      onRecoveryTimeoutRef.current?.()
-      return
-    }
-    const idx = Math.min(recoverAttemptRef.current, RECOVER_BACKOFF_MS.length - 1)
-    scheduleRecoveryAttempt(RECOVER_BACKOFF_MS[idx])
-  }
-  runRecoveryAttemptRef.current = () => { void runRecoveryAttempt() }
-
-  const beginRecovery = (reason: string) => {
-    if (unmountedRef.current || closingRef.current) return
-    if (!onRecoverRef.current) {
-      setStatus('disconnected')
-      setStatusMsg(reason || '远程桌面已断开')
-      return
-    }
-    const now = Date.now()
-    if (recoverDeadlineRef.current <= 0) {
-      recoverDeadlineRef.current = now + RECOVER_TIMEOUT_MS
-      recoverAttemptRef.current = 0
-      setRecoverAttempt(0)
-      setRecoverLastErr('')
-    }
-    const remMs = recoverDeadlineRef.current - now
-    if (remMs <= 0) {
-      stopRecovery()
-      onRecoveryTimeoutRef.current?.()
-      return
-    }
-    const remSec = Math.ceil(remMs / 1000)
-    setStatus('reconnecting')
-    setStatusMsg(reason || '远端已掉线，正在尝试恢复连接…')
-    setRecoverRemainSec(remSec)
-    onReconnectingChangeRef.current?.({ active: true, remainingSec: remSec, attempt: recoverAttemptRef.current })
-
-    if (recoverTickRef.current === null) {
-      recoverTickRef.current = window.setInterval(() => {
-        if (unmountedRef.current || closingRef.current || recoverDeadlineRef.current <= 0) {
-          clearRecoverTimers()
-          return
-        }
-        const leftSec = Math.max(0, Math.ceil((recoverDeadlineRef.current - Date.now()) / 1000))
-        setRecoverRemainSec(leftSec)
-        onReconnectingChangeRef.current?.({ active: true, remainingSec: leftSec, attempt: recoverAttemptRef.current })
-        if (leftSec <= 0) {
-          stopRecovery()
-          onRecoveryTimeoutRef.current?.()
-        }
-      }, 1000)
-    }
-
-    if (!recoverInFlightRef.current) {
-      const idx = Math.min(recoverAttemptRef.current, RECOVER_BACKOFF_MS.length - 1)
-      scheduleRecoveryAttempt(RECOVER_BACKOFF_MS[idx])
-    }
-  }
+  const unmountedRef = useRef(false)
+  const { recoverDeadlineRef, attempt: recoverAttempt, remainSec: recoverRemainSec, lastErr: recoverLastErr, beginRecovery, stopRecovery, clearRecoverTimers, retryNow } =
+    useRecovery({ onRecover, onRecoveryTimeout, onReconnectingChange, closingRef, unmountedRef, setStatus, setStatusMsg })
 
   // 主动关闭动画开始时立即终止任何重连与 WebSocket，避免误触发掉线恢复
   useEffect(() => {
@@ -1703,7 +1179,7 @@ export default function RemoteDesktopPane({
 
   const isLan = session.mode === 'lan'
   const isRelay = session.mode === 'relay'
-  const closeLabel = '关闭远控'
+  const closeDesk = () => { onExitFullscreen?.(); onClose(false) }
   const connLabel = isLan
     ? '内网直连'
     : isRelay
@@ -1730,67 +1206,11 @@ export default function RemoteDesktopPane({
     >
       {/* 全屏状态：顶部边缘触发区 + 滑出悬浮工具栏 */}
       {fsActive && (
-        <>
-          <Box
-            onMouseEnter={() => showFsBar(0)}
-            sx={{ position: 'fixed', top: 0, left: 0, right: 0, height: 6, zIndex: 13004 }}
-          />
-          <Box
-            onMouseEnter={() => { clearFsTimer(); setFsBarOpen(true) }}
-            onMouseLeave={() => scheduleHideFsBar(360)}
-            sx={{
-              position: 'fixed',
-              top: 0,
-              left: '50%',
-              transform: fsBarOpen ? 'translate(-50%, 10px)' : 'translate(-50%, -120%)',
-              opacity: fsBarOpen ? 1 : 0,
-              pointerEvents: fsBarOpen ? 'auto' : 'none',
-              transition: 'transform 180ms ease, opacity 180ms ease',
-              zIndex: 13005,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 0.9,
-              px: 1.5,
-              py: 0.55,
-              borderRadius: 2.5,
-              bgcolor: 'rgba(15, 23, 42, 0.88)',
-              backdropFilter: 'blur(12px)',
-              border: '1px solid rgba(255, 255, 255, 0.14)',
-              boxShadow: '0 10px 30px rgba(0, 0, 0, 0.45)',
-              color: '#f8fafc',
-              maxWidth: 'calc(100vw - 32px)',
-              userSelect: 'none',
-            }}
-          >
-            <Typography sx={{ fontSize: 13, fontWeight: 700, color: '#fff', flexShrink: 0 }}>{alias}</Typography>
-            <Tooltip title={connLabel}>
-              <Box sx={{
-                display: 'inline-flex', alignItems: 'center',
-                color: isLan ? '#38bdf8' : isRelay ? '#fbbf24' : '#60a5fa',
-              }}>
-                {isRelay ? <ErrorOutline sx={{ fontSize: 16, flexShrink: 0 }} /> : <FastBoltIcon size={17} />}
-              </Box>
-            </Tooltip>
-            {isLan && <LiveStreamStatsBar statsKey={paneStatsKey} darkSurface compact />}
-            <Divider orientation="vertical" flexItem sx={{ borderColor: 'rgba(255,255,255,0.16)', my: 0.4 }} />
-            <Button
-              size="small"
-              startIcon={<FullscreenExitRounded sx={{ fontSize: 16 }} />}
-              onClick={() => onExitFullscreen?.()}
-              sx={{ color: '#f8fafc', fontWeight: 600, fontSize: 12.5, px: 1, py: 0.25, borderRadius: 1.5, textTransform: 'none', flexShrink: 0, '&:hover': { bgcolor: 'rgba(255,255,255,0.12)' } }}
-            >
-              退出全屏
-            </Button>
-            <Button
-              size="small"
-              startIcon={<PowerSettingsNewRounded sx={{ fontSize: 15 }} />}
-              onClick={() => { onExitFullscreen?.(); onClose(false) }}
-              sx={{ color: '#fca5a5', fontWeight: 600, fontSize: 12.5, px: 1, py: 0.25, borderRadius: 1.5, textTransform: 'none', flexShrink: 0, '&:hover': { bgcolor: 'rgba(239,68,68,0.2)', color: '#fecaca' } }}
-            >
-              {closeLabel}
-            </Button>
-          </Box>
-        </>
+        <FullscreenBar
+          alias={alias} isLan={isLan} isRelay={isRelay} connLabel={connLabel} statsKey={paneStatsKey} open={fsBarOpen}
+          onShow={() => showFsBar(0)} onEnter={() => { clearFsTimer(); setFsBarOpen(true) }} onLeave={() => scheduleHideFsBar(360)}
+          onExitFullscreen={() => onExitFullscreen?.()} onClose={closeDesk}
+        />
       )}
 
       {/* 桌面画布区域（100% 占满红框区域 / 全屏整屏，留边与工具箱同色） */}
@@ -1837,114 +1257,16 @@ export default function RemoteDesktopPane({
           </Box>
         )}
         {!closing && status === 'reconnecting' && (
-          <Box sx={{
-            position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
-            bgcolor: alpha(theme.palette.mode === 'dark' ? '#0b1120' : '#0f172a', 0.52),
-            backdropFilter: 'blur(6px)',
-            zIndex: 3, p: 2,
-          }}>
-            <Box sx={{
-              width: '100%', maxWidth: 360,
-              px: 3, py: 2.6, borderRadius: 3,
-              bgcolor: alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.92 : 0.96),
-              border: 1, borderColor: 'divider',
-              boxShadow: '0 18px 48px rgba(0, 0, 0, 0.28)',
-              display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.4, textAlign: 'center',
-            }}>
-              <CircularProgress size={30} thickness={4} color="warning" />
-              <Box>
-                <Typography sx={{ fontSize: 15, fontWeight: 700, color: 'text.primary' }}>
-                  与 {alias} 的连接已断开，正在恢复…
-                </Typography>
-                <Typography variant="caption" sx={{ display: 'block', mt: 0.45, color: 'text.secondary' }}>
-                  {statusMsg}
-                </Typography>
-              </Box>
-              <Box sx={{ width: '100%' }}>
-                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
-                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-                    {recoverAttempt > 0 ? `第 ${recoverAttempt} 次尝试重连` : '准备重新连接…'}
-                  </Typography>
-                  <Typography variant="caption" sx={{ fontFamily: 'Consolas, monospace', fontWeight: 700, color: 'warning.main' }}>
-                    剩余 {formatCountdown(recoverRemainSec)}
-                  </Typography>
-                </Box>
-                <LinearProgress
-                  variant="determinate"
-                  color="warning"
-                  value={Math.max(0, Math.min(100, (recoverRemainSec / (RECOVER_TIMEOUT_MS / 1000)) * 100))}
-                  sx={{ height: 5, borderRadius: 999 }}
-                />
-                {recoverLastErr && (
-                  <Typography variant="caption" color="text.disabled" noWrap sx={{ display: 'block', mt: 0.55 }} title={recoverLastErr}>
-                    {recoverLastErr}
-                  </Typography>
-                )}
-              </Box>
-              <Box sx={{ display: 'flex', gap: 1, pt: 0.4, flexWrap: 'wrap', justifyContent: 'center' }}>
-                <Button
-                  size="small"
-                  variant="contained"
-                  startIcon={<RefreshRounded sx={{ fontSize: 16 }} />}
-                  onClick={() => {
-                    if (recoverTimerRef.current !== null) {
-                      window.clearTimeout(recoverTimerRef.current)
-                      recoverTimerRef.current = null
-                    }
-                    runRecoveryAttemptRef.current()
-                  }}
-                  sx={{ textTransform: 'none', borderRadius: 1.5, fontWeight: 600 }}
-                >
-                  立即重试
-                </Button>
-                {!standalone && onBackToIde && (
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    color="inherit"
-                    onClick={onBackToIde}
-                    sx={{ textTransform: 'none', borderRadius: 1.5 }}
-                  >
-                    返回文件
-                  </Button>
-                )}
-                <Button
-                  size="small"
-                  variant="outlined"
-                  color="error"
-                  startIcon={<PowerSettingsNewRounded sx={{ fontSize: 15 }} />}
-                  onClick={() => { onExitFullscreen?.(); onClose(false) }}
-                  sx={{ textTransform: 'none', borderRadius: 1.5 }}
-                >
-                  {closeLabel}
-                </Button>
-              </Box>
-            </Box>
-          </Box>
+          <ReconnectingCard
+            alias={alias} statusMsg={statusMsg} attempt={recoverAttempt} remainSec={recoverRemainSec} lastErr={recoverLastErr}
+            onRetry={retryNow} onBack={standalone ? undefined : onBackToIde} onClose={closeDesk}
+          />
         )}
         {!closing && status !== 'connected' && status !== 'reconnecting' && (
-          <Box sx={{
-            position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-            gap: 1.5, bgcolor: alpha(canvasBg, 0.92), color: 'text.primary', zIndex: 2, p: 2, textAlign: 'center',
-          }}>
-            {status === 'connecting' && <CircularProgress size={28} color="primary" />}
-            <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{statusMsg || '正在连接远程桌面…'}</Typography>
-            {status !== 'connecting' && (
-              <Box sx={{ display: 'flex', gap: 1 }}>
-                <Button size="small" variant="contained" onClick={onReconnect} sx={{ textTransform: 'none', borderRadius: 1.5 }}>
-                  重新连接
-                </Button>
-                {!standalone && onBackToIde && (
-                  <Button size="small" variant="outlined" color="inherit" onClick={onBackToIde} sx={{ textTransform: 'none', borderRadius: 1.5 }}>
-                    返回文件与终端
-                  </Button>
-                )}
-                <Button size="small" variant="outlined" color="error" startIcon={<PowerSettingsNewRounded sx={{ fontSize: 15 }} />} onClick={() => { onExitFullscreen?.(); onClose(false) }} sx={{ textTransform: 'none', borderRadius: 1.5 }}>
-                  {closeLabel}
-                </Button>
-              </Box>
-            )}
-          </Box>
+          <NotConnectedCard
+            connecting={status === 'connecting'} statusMsg={statusMsg}
+            onReconnect={onReconnect} onBack={standalone ? undefined : onBackToIde} onClose={closeDesk}
+          />
         )}
       </Box>
     </Box>

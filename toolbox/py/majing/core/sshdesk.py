@@ -309,11 +309,27 @@ def _lan_way(alias, bridge, lan_ips, port, wait=1.5):
 _LINUX_PW = {}
 
 
-def _linux_set_pw(pw):
-    """下发会话密码的命令。RustDesk 正在重启时设不进去，但退出码照样是 0，只能看它有没有说 Done。"""
+_LINUX_SUDO = "S=''; [ \"$(id -u)\" = 0 ] || ! sudo -n true 2>/dev/null || S='sudo -n'; "
+
+
+def _linux_rd_up():
+    """对方的 RustDesk 没在跑就替他启动（主机重启过、开机自启被关掉时就是这样），起不来回 RD_STOPPED。
+    只 start 不 enable：开机要不要自启是对方自己的设置。"""
     return (
-        "PWOK=0; S=''; [ \"$(id -u)\" = 0 ] || ! sudo -n true 2>/dev/null || S='sudo -n'; "
-        "for i in 1 2 3 4 5; do O=$($S rustdesk --password %s 2>&1); "
+        "if ! pgrep -f '[r]ustdesk --(service|server)' >/dev/null 2>&1; then "
+        + _LINUX_SUDO +
+        "$S systemctl --no-ask-password start rustdesk >/dev/null 2>&1 && "
+        "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do pgrep -f '[r]ustdesk --server' >/dev/null 2>&1 && break; sleep 0.5; done; "
+        "pgrep -f '[r]ustdesk --(service|server)' >/dev/null 2>&1 || { echo RD_STOPPED; exit 0; }; sleep 1; fi; "
+    )
+
+
+def _linux_set_pw(pw):
+    """下发会话密码的命令。RustDesk 正在重启时设不进去，但退出码照样是 0，只能看它有没有说 Done。
+    密码从标准输入交给 sudo 里面的 sh：直接写在 sudo 后面会被记进对方的系统日志。"""
+    return (
+        "PWOK=0; " + _LINUX_SUDO +
+        "for i in 1 2 3 4 5; do O=$(echo %s | $S sh -c 'read -r P; rustdesk --password \"$P\"' 2>&1); "
         "case \"$O\" in *Done*) PWOK=1; break;; *rivilege*) break;; esac; sleep 0.4; done; "
     ) % pw
 
@@ -1355,6 +1371,7 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
             "if [ \"$DESK\" = \"0\" ]; then echo 'NO_DESKTOP'; exit 0; fi; "
             "if ! command -v rustdesk >/dev/null 2>&1; then echo 'NO_RUSTDESK'; exit 0; fi; "
             "%s"
+            "%s"
             "RDID=''; for cf in \"$HOME/.config/rustdesk/RustDesk.toml\" /root/.config/rustdesk/RustDesk.toml; do "
             "  if [ -r \"$cf\" ]; then RDID=$(sed -En \"s/^[[:space:]]*id[[:space:]]*=[[:space:]]*['\\\"]?([0-9]{6,}).*/\\1/p\" \"$cf\" | head -n1); [ -n \"$RDID\" ] && break; fi; "
             "done; "
@@ -1363,9 +1380,11 @@ def open_remote_desktop(alias, force_relay=False, on_progress=None, _allow_auto_
             "%s"
             "PUB=$(curl -fsS --max-time 0.7 http://%s:%d/myip 2>/dev/null || true); "
             "echo \"RDID=$RDID PUB=$PUB PWOK=$PWOK LANS=$LANS\""
-        ) % (rev_snippet, _linux_set_pw(sess_pw), srv_ip, rdesk.RELAY_PORT)
-        _c2, out2, _e2 = _run_sec(c, probe_cmd, bridge, 14)
+        ) % (_linux_rd_up(), rev_snippet, _linux_set_pw(sess_pw), srv_ip, rdesk.RELAY_PORT)
+        _c2, out2, _e2 = _run_sec(c, probe_cmd, bridge, 22)          # 可能要先启动对方的 RustDesk
         s2 = (out2 or "").strip()
+        if "RD_STOPPED" in s2:
+            return {"ok": False, "error": "对方的 RustDesk 没在运行，自动启动失败（需要免密 sudo）。"}
         if "NO_DESKTOP" in s2:
             return {"ok": False, "no_desktop": True, "error": "未检测到远程桌面"}
         if "NO_RUSTDESK" in s2:

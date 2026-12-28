@@ -211,7 +211,10 @@ class LinuxPasswordTest(unittest.TestCase):
         sh = shutil.which("sh") or r"C:\Program Files\Git\bin\sh.exe"
         if not os.path.isfile(sh):
             self.skipTest("没有 sh")
-        fake = "N=0; id() { echo 0; }; sleep() { :; }; rustdesk() { echo x >>n; case $(wc -l <n) in *%d) echo 'Done!';; *) echo '%s';; esac; }; " % says
+        with open(os.path.join(self.d, "rustdesk"), "w", encoding="utf-8", newline="\n") as f:   # 里层还有一个 sh，shell 函数传不进去
+            f.write("#!/bin/sh\necho x >>n; case $(wc -l <n) in *%d) echo 'Done!';; *) echo '%s';; esac\n" % says)
+        os.chmod(f.name, 0o755)
+        fake = 'PATH="$PWD:$PATH"; id() { echo 0; }; sleep() { :; }; '
         r = subprocess.run([sh, "-c", fake + sshdesk._linux_set_pw("pw") + "echo $PWOK $(wc -l <n)"], cwd=self.d, capture_output=True, text=True, timeout=20)
         return r.stdout.split()
 

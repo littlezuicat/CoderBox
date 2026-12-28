@@ -28,7 +28,7 @@ def _default_upstream_host():
             return ip
     except OSError:
         pass
-    return "10.0.0.2"
+    raise SystemExit("查不到本机网卡地址，请用 GUARD_UPSTREAM_HOST 指定 hbbr 的地址")
 
 
 LISTEN_HOST = os.environ.get("GUARD_LISTEN_HOST", "0.0.0.0")

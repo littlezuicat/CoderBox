@@ -21,7 +21,7 @@ log = logging.getLogger("majing.share")
 
 CFG = {
     "host": os.environ.get("MAJING_RELAY_HOST") or "code.zuicat.cn",
-    "port": int(os.environ.get("MAJING_RELAY_PORT") or 41764),     # SakuraFrp TCP 隧道 tb_share_ssh→ 服务器 127.0.0.1:22301 的中转程序
+    "port": int(os.environ.get("MAJING_RELAY_PORT") or 41764),     # 公网 TCP 隧道，通到服务器上的中转程序
 }
 
 ID_RE = re.compile(r"^[1-9]\d{8}$")

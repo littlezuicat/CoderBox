@@ -57,6 +57,7 @@ cd web; npm run dev                                               # 浏览器里
 - **每做完一处改动就 `git commit`**，中文一句话说清改了什么，别攒着。开源仓库 https://github.com/littlezuicat/CoderBox 。
 - **改了功能就发布新版本**，不用等用户点头，但先自己跑通能跑的验证。发布后确认 `git status -sb` 不显示 ahead；没推上去就在 Bash 工具里 `git push origin main`。
 - **绝不入库**：`release.config.json`、日志、`stage/ dist/ build/`、签名私钥、用户的密码/令牌/私钥、SakuraFrp 令牌、服务器凭证。
+- **运维信息和别人的信息也不入库**（仓库是公开的）：服务器登录方式、内外网 IP、端口、隧道编号、备份位置、别人的设备 ID / IP、没发表的实验和项目名，一律写进本机的 `~\.majing-release\ops\`；仓库里要举例就用 `192.0.2.x`、`example.com`。
 - **更新包签名**：私钥在 `~\.majing-release\update_ed25519.pem`，只在这台电脑上，不进仓库、不上服务器；公钥写在 `updatesig.py`。丢了私钥，旧客户端就收不到更新了。和 Windows 数字签名无关（那个**不做**，用户已决定）。
 - 新增第三方依赖或新的标准库导入会让运行时 id 变，所有人要重下 94 MB 整包；能用已有导入就别加新的（`tools\build_payload.py` 会打印 id）。
 - 服务器只做分发：别动它的 nginx、防火墙、服务，需要时告诉用户、拿到授权再做。

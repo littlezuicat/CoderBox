@@ -228,10 +228,10 @@ const pdfOld = () => (S.pdfOld ||= ['paper.pdf', 'resnet.pdf'].map((name, i) =>
   ({ id: 'old' + i, name, path: 'C:\\Users\\demo\\Downloads\\' + name, time: Math.floor(Date.now() / 1000) - 600 * (i + 1), size: 2_400_000 * (i + 1) })))
 const pdfDrop = (id: string) => { S.pdfOld = pdfOld().filter((x: any) => x.id !== id); return pdfWatch() }
 const pdfWatch = () => ({
-  supported: true, installed: !!S.pdfWatch, running: !!S.pdfWatch, dirs: [...(S.pdfDirs ||= ['C:\\Users\\demo\\Downloads'])], recycle: S.pdfWatch ? pdfOld() : [],
+  supported: true, installed: !!S.pdfWatch, running: !!S.pdfWatch, dir: (S.pdfDir ||= 'C:\\Users\\demo\\Downloads'), recycle: S.pdfWatch ? pdfOld() : [],
   fixed: S.pdfWatch ? 2 : 0, problem: '',
   current: S.pdfWatch ? { name: 'attention-is-all-you-need.pdf', page: 1 + (Math.floor(Date.now() / 700) % 15), pages: 15 } : null,
-  queue: S.pdfWatch ? ['diffusion-models.pdf'] : [],
+  queue: S.pdfWatch ? ['diffusion-models.pdf'] : [], waiting: S.pdfWatch ? 28 : 0, skipped: S.pdfWatch ? 1 : 0,
   recent: S.pdfWatch ? [pdfDone('paper.pdf', 120, 'fixed', '', 3.2), pdfDone('invoice.pdf', 900, 'skipped', '不是英文论文', 0.1), pdfDone('resnet.pdf', 90000, 'fixed', '', 1.8)] : [],
 })
 
@@ -313,8 +313,7 @@ export const mock: any = {
   pdf_recycle_clear: () => { S.pdfOld = []; return pdfWatch() },
   pdf_watch_install: async () => { await sleep(900); S.pdfWatch = true; return pdfWatch() },
   pdf_watch_uninstall: async () => { await sleep(500); S.pdfWatch = false; return pdfWatch() },
-  pdf_watch_add_dir: () => { if (!S.pdfDirs.includes('D:\\论文')) S.pdfDirs.push('D:\\论文'); return pdfWatch() },
-  pdf_watch_remove_dir: (d: string) => { if (S.pdfDirs.length > 1) S.pdfDirs = S.pdfDirs.filter((x: string) => x !== d); return pdfWatch() },
+  pdf_watch_choose_dir: () => { S.pdfDir = 'D:\\论文'; return pdfWatch() },
   host_share_create: () => ({ ok: true, id: 'mock-send', code: 'K7M2R8', seconds: 3600 }),
   host_share_status: () => 'active',
   host_share_discard: () => undefined,

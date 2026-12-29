@@ -43,8 +43,9 @@ def recycle():
     return pdfrecycle.Recycle(_file("pdf-recycle"))
 
 
-def watch_dirs():
-    return list(settings.get("pdf_watch_dirs") or []) or [download_dir()]
+def watch_dir():
+    """修哪个文件夹（只能选一个），里面的全部修。没选过就是下载文件夹。"""
+    return settings.get("pdf_watch_dir", "") or download_dir()
 
 
 def status():
@@ -56,8 +57,9 @@ def status():
 
 
 def _write_status(watcher):
-    data = {"version": APP_VERSION, "fixed": watcher.fixed, "current": watcher.current, "queue": watcher.queued(), "recent": watcher.recent,
-            "problem": watcher.problem}
+    queue = watcher.queued()
+    data = {"version": APP_VERSION, "fixed": watcher.fixed, "skipped": watcher.skipped, "current": watcher.current, "queue": queue[:5],
+            "waiting": len(queue), "recent": watcher.recent, "problem": watcher.problem}
     tmp = _file("pdfwatch-status.json.tmp")
     for _ in range(5):                                        # 界面正读着的那一下换不上，等一下再换
         try:
@@ -215,9 +217,7 @@ def install():
         if not settings.get("pdf_watch", False):
             stop()
             _forget()
-            settings.set("pdf_watch_dirs", watch_dirs())          # 记下来：以后改下载位置不会悄悄换了盯的地方
-            # 现在就记下已有的文件：从点“安装”这一刻起算新文件
-            pdfwatch.Watcher(recycle, _file("pdfwatch.json")).set_dirs(watch_dirs())
+            settings.set("pdf_watch_dir", watch_dir())            # 记下来：以后改下载位置不会悄悄换了修的地方
             settings.set("pdf_watch", True)
         _set_boot(True)
         if not start():
@@ -296,7 +296,7 @@ def run():
 
     watcher = pdfwatch.Watcher(recycle, _file("pdfwatch.json"), cancelled=quitting)
     old = status()                                                # 重启、更新之后记录接着留着
-    watcher.fixed, watcher.recent = old.get("fixed", 0), list(old.get("recent") or [])
+    watcher.fixed, watcher.skipped, watcher.recent = old.get("fixed", 0), old.get("skipped", 0), list(old.get("recent") or [])
     watcher.notify = lambda: _write_status(watcher)
     changes = _Changes()
     log.info("开始运行 %s", APP_VERSION)
@@ -306,8 +306,9 @@ def run():
         while not (quitting() if busy else changes.wait(event, pdfwatch.EVERY * 1000)) and settings.get("pdf_watch", False):
             busy = False
             try:
-                if watch_dirs() != watcher.dirs:
-                    watcher.set_dirs(watch_dirs())
+                dirs = [watch_dir()]
+                if dirs != watcher.dirs:
+                    watcher.set_dirs(dirs)
                 changes.watch(watcher.dirs)
                 watcher.scan()
                 busy = watcher.work()                             # 一次修一个，修完马上接着看

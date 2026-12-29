@@ -269,9 +269,10 @@ class ToolsApi:
     def pdf_watch_info(self):
         from majing.core import pdfagent
         on, st = bool(settings.get("pdf_watch", False)), pdfagent.status()
-        return {"supported": pdfagent.supported(), "installed": on, "running": on and pdfagent.running(), "dirs": pdfagent.watch_dirs(),
+        return {"supported": pdfagent.supported(), "installed": on, "running": on and pdfagent.running(), "dir": pdfagent.watch_dir(),
                 "recycle": pdfagent.recycle().items(),
-                "fixed": st.get("fixed", 0), "current": st.get("current") if on else None, "queue": st.get("queue", []) if on else [],
+                "fixed": st.get("fixed", 0), "skipped": st.get("skipped", 0), "current": st.get("current") if on else None,
+                "queue": st.get("queue", []) if on else [], "waiting": st.get("waiting", 0) if on else 0,
                 "recent": st.get("recent", []), "problem": st.get("problem", "")}
 
     def pdf_watch_install(self):
@@ -299,24 +300,15 @@ class ToolsApi:
         pdfagent.recycle().clear()
         return self.pdf_watch_info()
 
-    def pdf_watch_add_dir(self):
+    def pdf_watch_choose_dir(self):
         import webview
+        from majing.core import pdfagent
         dlg = getattr(webview, "FileDialog", None)
-        r = self._window.create_file_dialog(dlg.FOLDER if dlg else webview.FOLDER_DIALOG, directory=self.download_dir())
+        r = self._window.create_file_dialog(dlg.FOLDER if dlg else webview.FOLDER_DIALOG, directory=pdfagent.watch_dir())
         if not r:
             return self.pdf_watch_info()
-        from majing.core import pdfagent
         d = os.path.abspath(r if isinstance(r, str) else r[0])
         if os.path.dirname(d) == d:
             return {**self.pdf_watch_info(), "error": "不能选整个盘。"}
-        dirs = pdfagent.watch_dirs()
-        if os.path.normcase(d) not in [os.path.normcase(x) for x in dirs]:
-            settings.set("pdf_watch_dirs", dirs + [d])
-        return self.pdf_watch_info()
-
-    def pdf_watch_remove_dir(self, path):
-        from majing.core import pdfagent
-        dirs = [d for d in pdfagent.watch_dirs() if d != path]
-        if dirs:                                                     # 至少留一个；一个都不想盯就卸载
-            settings.set("pdf_watch_dirs", dirs)
+        settings.set("pdf_watch_dir", d)
         return self.pdf_watch_info()

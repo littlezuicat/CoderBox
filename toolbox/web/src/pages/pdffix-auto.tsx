@@ -1,11 +1,11 @@
 // “PDF 修复”页：“划词自动修复”组件的介绍、安装卸载和修复进度。装上以后有个后台进程盯着文件夹，工具箱关着也在修
 // （py/majing/core/pdfagent.py）。用不了这个组件的系统（macOS / Linux）显示 fallback，也就是手动拖文件修。
-import AddRounded from '@mui/icons-material/AddRounded'
 import AutoFixHighRounded from '@mui/icons-material/AutoFixHighRounded'
 import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded'
 import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded'
 import DownloadRounded from '@mui/icons-material/DownloadRounded'
 import ErrorRounded from '@mui/icons-material/ErrorRounded'
+import FolderRounded from '@mui/icons-material/FolderRounded'
 import RemoveCircleRounded from '@mui/icons-material/RemoveCircleRounded'
 import ScheduleRounded from '@mui/icons-material/ScheduleRounded'
 import { alpha, Box, Button, ButtonBase, Chip, CircularProgress, IconButton, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material'
@@ -18,13 +18,13 @@ import { notify } from '../components/notice'
 type Done = { name: string; path: string; time: number; result: 'fixed' | 'skipped' | 'failed'; note: string; seconds: number }
 type Old = { id: string; name: string; path: string; time: number; size: number }
 type Info = {
-  supported: boolean; installed: boolean; running: boolean; dirs: string[]; recycle: Old[]; fixed: number
+  supported: boolean; installed: boolean; running: boolean; dir: string; recycle: Old[]; fixed: number; skipped: number; waiting: number
   current: { name: string; page: number; pages: number } | null; queue: string[]; recent: Done[]; problem: string; error?: string
 }
 
 const STEPS = [
+  ['选文件夹', '里面已有的英文论文会全部修一遍，以后新放进来的也自动修。'],
   ['安装', '后台运行，开机自动启动，工具箱关着也在修。'],
-  ['照常下载', '下载或复制进下面文件夹的英文论文自动修好；认不出是英文论文的不动。安装前就有的也不动，想修就再复制一份进来。'],
   ['直接打开', '还没修完就打开，会停在“正在打开”，修完自动进去。'],
 ]
 
@@ -94,7 +94,7 @@ export function AutoFix({ active, fallback }: { active?: boolean; fallback: Reac
             : <Button variant="contained" disabled={!!doing} startIcon={<DownloadRounded />} sx={{ ...rounded, px: 2.4 }} onClick={() => run('install')}>{doing === 'install' ? '安装中…' : '安装'}</Button>}
         </Box>
 
-        <Typography variant="body2" sx={{ mt: 1.2 }}>有些论文 PDF 在 WPS 里划词、翻译时会画歪。它在后台把新来的英文论文修好，版面看起来不变。只改认得出是英文论文的，中文文件、发票、合同、幻灯片等一律不动。</Typography>
+        <Typography variant="body2" sx={{ mt: 1.2 }}>有些论文 PDF 在 WPS 里划词、翻译时会画歪。它在后台把英文论文修好，版面看起来不变。只改认得出是英文论文的，中文文件、发票、合同、幻灯片等一律不动。</Typography>
         <Box sx={{ mt: 1.2, display: 'flex', flexDirection: 'column', gap: 0.8 }}>
           {STEPS.map(([title, text], i) => (
             <Box key={title} sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>
@@ -104,11 +104,12 @@ export function AutoFix({ active, fallback }: { active?: boolean; fallback: Reac
           ))}
         </Box>
 
-        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mt: 1.4 }}>
-          {info.dirs.map((d) => <Chip key={d} label={d} title={d} onDelete={info.installed && info.dirs.length > 1 ? () => apply(api.pdf_watch_remove_dir(d)) : undefined} sx={{ maxWidth: 360, borderRadius: 1.5 }} />)}
-          {info.installed && <Button size="small" startIcon={<AddRounded />} sx={rounded} onClick={() => apply(api.pdf_watch_add_dir())}>添加文件夹</Button>}
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1.4, pl: 1.2, pr: 0.6, py: 0.6, border: 1, borderColor: 'divider', borderRadius: 2 }}>
+          <FolderRounded sx={{ fontSize: 19, color: 'primary.main', flexShrink: 0 }} />
+          <Typography variant="body2" noWrap title={info.dir} sx={{ flex: 1, minWidth: 0 }}>{info.dir}</Typography>
+          <Button size="small" sx={{ ...rounded, flexShrink: 0 }} onClick={() => apply(api.pdf_watch_choose_dir())}>更换文件夹</Button>
         </Box>
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.8 }}>修好的文件名字不变；原件收在回收站，随时能找回。</Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.8 }}>修好的版本会替换原文件（名字不变），原件收在回收站，随时能找回。</Typography>
       </Box>
 
       <Box sx={{ ...card, flex: 1, minHeight: 150, display: 'flex', flexDirection: 'column' }}>
@@ -117,7 +118,9 @@ export function AutoFix({ active, fallback }: { active?: boolean; fallback: Reac
             <ButtonBase key={key} onClick={() => setTab(key)} sx={{ px: 1.4, py: 0.5, borderRadius: 1.5, fontSize: 13.5, fontWeight: 700, color: tab === key ? 'primary.main' : 'text.secondary', bgcolor: tab === key ? alpha(main, 0.12) : 'transparent' }}>{label}</ButtonBase>
           ))}
           <Box sx={{ flex: 1 }} />
-          {tab === 'progress' && info.fixed > 0 && <Typography variant="caption" color="text.secondary">共修好 {info.fixed} 个</Typography>}
+          {tab === 'progress' && info.fixed + info.skipped + info.waiting > 0 && (
+            <Typography variant="caption" color="text.secondary">{info.waiting ? `还剩 ${info.waiting} 个 · ` : ''}已修好 {info.fixed} · 没改 {info.skipped}</Typography>
+          )}
           {tab === 'recycle' && info.recycle.length > 0 && <>
             <Typography variant="caption" color="text.secondary">占用 {mb(info.recycle.reduce((n, x) => n + x.size, 0))}</Typography>
             <Button size="small" color="error" sx={rounded} onClick={() => setAsk({ title: '清空回收站？', text: `${info.recycle.length} 个原件会永久删除，修好的文件不受影响。`, ok: '清空', go: () => api.pdf_recycle_clear() })}>清空</Button>
@@ -164,6 +167,9 @@ export function AutoFix({ active, fallback }: { active?: boolean; fallback: Reac
               <Typography variant="caption" color="text.secondary">排队中</Typography>
             </Box>
           ))}
+          {tab === 'progress' && info.waiting > info.queue.length && (
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', px: 1, py: 0.4 }}>还有 {info.waiting - info.queue.length} 个在排队</Typography>
+          )}
           {tab === 'progress' && info.recent.map((r) => (
             <ButtonBase key={r.path} onClick={() => api.open_path(r.path)} title={r.path} sx={{ width: '100%', display: 'flex', alignItems: 'center', gap: 1.2, py: 0.7, px: 1, borderRadius: 2, textAlign: 'left', '&:hover': { bgcolor: 'action.hover' } }}>
               {r.result === 'fixed' ? <CheckCircleRounded color="success" sx={{ fontSize: 18 }} />

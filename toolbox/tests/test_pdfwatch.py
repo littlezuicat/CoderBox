@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""新 PDF 自动划词修复：原来就有的不动，新来的备份后原地换掉，签名 / 加密 / 占用中的不能弄坏。"""
+"""划词自动修复：选中的文件夹里已有的、新来的都修，原件进回收站；不该改的、占用中的不能弄坏。"""
 import os
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -68,9 +69,15 @@ class PdfWatch(unittest.TestCase):
                 pass
         return [r["name"] for r in w.recent if r["path"] not in before]
 
-    def test_new_file_is_swapped_and_backed_up(self):
+    def test_files_already_there_are_fixed_too(self):
         make_pdf(self.path("old.pdf"))
-        old = read(self.path("old.pdf"))
+        make_pdf(self.path("sub", "deep.pdf"))
+        w = self.watcher()
+        self.assertEqual(sorted(self.run_once(w)), ["deep.pdf", "old.pdf"])
+        self.assertTrue(pdffix.inspect_pdf(self.path("old.pdf"))["fixed"])
+        self.assertEqual(self.run_once(self.watcher(), 2000), [])      # 重启后不重看
+
+    def test_new_file_is_swapped_and_backed_up(self):
         w = self.watcher()
         make_pdf(self.path("sub", "new.pdf"))
         os.utime(self.path("sub", "new.pdf"), (1_600_000_000, 1_600_000_000))
@@ -79,7 +86,6 @@ class PdfWatch(unittest.TestCase):
         self.assertEqual(w.queued(), ["new.pdf"])                      # 完整的 PDF 第一眼就占住，不用等
         self.assertTrue(w.work())
         self.assertFalse(w.work())
-        self.assertEqual(read(self.path("old.pdf")), old)
         self.assertTrue(pdffix.inspect_pdf(self.path("sub", "new.pdf"))["fixed"])
         (item,) = self.bin.items()
         self.assertEqual((item["name"], item["size"]), ("new.pdf", len(orig)))
@@ -247,23 +253,49 @@ class PdfWatch(unittest.TestCase):
         self.assertEqual(self.run_once(w, 3e9), ["open.pdf"])
         self.assertEqual((w.fixed, w.problem), (1, ""))
 
-    def test_restart_catches_up_and_uninstall_forgets(self):
-        make_pdf(self.path("old.pdf"))
-        self.watcher()
-        make_pdf(self.path("while_closed.pdf"))                        # 工具箱没开时到的
+    def test_read_only_file_is_fixed_and_stays_read_only(self):
+        make_pdf(self.path("ro.pdf"))
+        original = read(self.path("ro.pdf"))
+        os.chmod(self.path("ro.pdf"), stat.S_IREAD)
+        self.addCleanup(lambda: os.chmod(self.path("ro.pdf"), stat.S_IWRITE))
+        self.run_once(self.watcher())
+        self.assertTrue(pdffix.inspect_pdf(self.path("ro.pdf"))["fixed"])
+        self.assertFalse(os.stat(self.path("ro.pdf")).st_mode & stat.S_IWRITE)
+        self.assertEqual(self.bin.restore(self.bin.items()[0]["id"]), "")
+        self.assertEqual(read(self.path("ro.pdf")), original)
+        self.assertFalse(os.stat(self.path("ro.pdf")).st_mode & stat.S_IWRITE)
+
+    def test_gives_up_on_a_file_it_cannot_write(self):
+        make_pdf(self.path("locked.pdf"))
         w = self.watcher()
-        self.assertEqual(self.run_once(w), ["while_closed.pdf"])
+        with mock.patch.object(pdfwatch, "Hold", side_effect=PermissionError()):
+            for i in range(20):
+                w.scan(1000 + i * 10)
+        self.assertEqual((w.recent[0]["result"], w.recent[0]["note"], len(w.recent), w.problem), ("failed", "没有写入权限", 1, ""))
+
+    def test_reinstall_does_not_fix_twice_and_dropped_folder_is_released(self):
+        make_pdf(self.path("a.pdf"))
+        self.run_once(self.watcher())
+        fixed = read(self.path("a.pdf"))
         os.remove(self.state)                                          # 卸载时记录一起删掉
-        make_pdf(self.path("while_off.pdf"))
-        self.assertEqual(self.run_once(self.watcher(), 5000), [])
+        w = self.watcher()
+        self.run_once(w, 2000)
+        self.assertEqual((read(self.path("a.pdf")), w.recent[0]["note"], len(self.bin.items())), (fixed, "已经修过", 1))
+        make_pdf(self.path("b.pdf"))
+        w.scan(3000)
+        self.assertEqual(w.queued(), ["b.pdf"])
+        w.set_dirs([])                                                 # 文件夹去掉了：马上放开
+        self.assertEqual(w.queued(), [])
+        self.assertTrue(read(self.path("b.pdf")))
 
     def test_folder_gone_for_a_while(self):
         make_pdf(self.path("old.pdf"))
         w = self.watcher()
+        self.run_once(w)
         os.rename(self.dir, self.dir + "_away")
         w.scan(10)
         os.rename(self.dir + "_away", self.dir)
-        self.assertEqual(self.run_once(w), [])                         # 盘拔了又插回来，老文件还是老文件
+        self.assertEqual(self.run_once(w, 2000), [])                   # 盘拔了又插回来，处理过的不重看
 
 
 @unittest.skipUnless(os.name == "nt", "Windows")
@@ -296,16 +328,16 @@ class Component(unittest.TestCase):
         self.assertEqual(pdfagent.install(), "")
         self.assertTrue(pdfagent.running())
         make_pdf(os.path.join(self.dir, "new.pdf"))
-        self.wait(lambda: pdfagent.status().get("fixed") == 1)
+        self.wait(lambda: pdfagent.status().get("fixed") == 2)        # 原来就在的和新来的都修
         self.assertTrue(self.fixed("new.pdf"))
-        self.assertFalse(self.fixed("old.pdf"))
+        self.assertTrue(self.fixed("old.pdf"))
         self.assertEqual(pdfagent.uninstall(), "")
         self.assertFalse(pdfagent.running())
         self.assertFalse(settings.get("pdf_watch"))
         make_pdf(os.path.join(self.dir, "after.pdf"))
         time.sleep(8)
         self.assertFalse(self.fixed("after.pdf"))
-        self.assertEqual([x["name"] for x in pdfagent.recycle().items()], ["new.pdf"])   # 卸载了原件还在
+        self.assertEqual(sorted(x["name"] for x in pdfagent.recycle().items()), ["new.pdf", "old.pdf"])   # 卸载了原件还在
         self.assertEqual(sorted(os.listdir(self.dir)), ["after.pdf", "new.pdf", "old.pdf"])  # 下载文件夹里不多出东西
 
 

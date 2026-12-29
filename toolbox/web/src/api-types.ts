@@ -69,10 +69,9 @@ export interface Api {
   pdf_recycle_clear(): Promise<any>
   pdf_recycle_delete(item_id: any): Promise<any>
   pdf_recycle_restore(item_id: any): Promise<any>
-  pdf_watch_add_dir(): Promise<any>
+  pdf_watch_choose_dir(): Promise<any>
   pdf_watch_info(): Promise<any>
   pdf_watch_install(): Promise<any>
-  pdf_watch_remove_dir(path: any): Promise<any>
   pdf_watch_uninstall(): Promise<any>
   pick_files(kind?: string): Promise<any>
   /** 选择 SSH 私钥或公钥/证书文件，默认打开 ~/.ssh 目录。 */

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""盯着指定的文件夹，新来的 PDF 自动做划词修复：原件先收进回收站（pdfrecycle.py），再在原文件上换成修好的内容，文件名不变。
+"""盯着指定的文件夹，里面的 PDF 全部做划词修复（选中时就在的、以后新来的都算）：原件先收进回收站（pdfrecycle.py），再在原文件上换成修好的内容，文件名不变。
 
-- 开始盯的时候就在那儿的文件一律不动，只处理之后新出现的；工具箱没开时到的，下次开起来补上。
+- 处理过的（修好的、判定不改的）记下大小和时间，不再看第二遍；内容变了才重新看。
 - 只改认得出是英文论文的；加密、打开时要修补（多半还没下完）、太大、有页面没修成的也不改。
 - 没修完就被打开：文件一写完就用 Hold 占住，对方的程序停在“正在打开”，修完放开后它读到的就是修好的，不弹任何错。
 - 不装监听库，看文件夹靠扫描。由后台组件（pdfagent.py）驱动，工具箱界面关着也在跑。
@@ -14,14 +14,18 @@ import sys
 import time
 
 from majing.core import pdffix
+from majing.core.pdfrecycle import writable
 
 log = logging.getLogger("majing.pdfwatch")
 
 EVERY = 2                              # 没有动静时几秒看一遍
 SETTLE = 3                             # 结尾不像完整 PDF 的，大小和时间这么久没变才算写完
 RETRY = 4                              # 文件开着或写不进，过多久再看
+TRIES = 5                              # 写不进的试几次就算了（开着的一直等）
 DEPTH = 3                              # 往下看几层子文件夹
-KEEP = 30                              # 记录里留几条
+KEEP = 300                             # 记录里留几条
+MAX_HELD = 600                         # 一次最多占住几个，多出来的下一轮再说
+CLOUD_ONLY = 0x1000 | 0x400000         # 网盘里还没下到本机的占位文件：一读就会触发下载，不碰
 MAX_BYTES = 300 * 1024 * 1024
 SKIPPED = {"already_fixed": "已经修过", "no_text": "没有可修的文字（多半是扫描件）", "unsupported_fonts": "字体暂不支持"}
 
@@ -96,9 +100,10 @@ class Hold:
             self._h = self._open(path)
 
     def _open(self, path):
-        h = self._k.CreateFileW(path, 0xC0000000, 0x7, None, 3, 0x40000000, None)   # 读写；不挡别人；overlapped
-        if h == ctypes.c_void_p(-1).value:
+        with writable(path):
+            h = self._k.CreateFileW(path, 0xC0000000, 0x7, None, 3, 0x40000000, None)   # 读写；不挡别人；overlapped
             code = ctypes.get_last_error()
+        if h == ctypes.c_void_p(-1).value:
             if code == 32:
                 raise InUse()
             raise ctypes.WinError(code)
@@ -206,7 +211,8 @@ def _walk(root, skip_key):
                     if depth < DEPTH and not e.name.startswith(".") and _key(e.path) != skip_key:
                         stack.append((e.path, depth + 1))
                 elif e.name.lower().endswith(".pdf") and not e.name.startswith(("~$", ".")):
-                    found[_key(e.path)] = (e.path, _sig(e.path))
+                    if not getattr(e.stat(), "st_file_attributes", 0) & CLOUD_ONLY:
+                        found[_key(e.path)] = (e.path, _sig(e.path))
             except OSError:
                 failed.append(_key(folder))
     return found, failed
@@ -262,7 +268,7 @@ def swap(hold, path, mtime_ns, recycle, progress=None, cancelled=lambda: False):
 
 
 class Watcher:
-    """state["files"]：键 -> None（开始盯时就在，永远不动）或处理过后的 [大小, 修改时间]。"""
+    """state["files"]：键 -> 处理过后的 [大小, 修改时间]。"""
 
     def __init__(self, recycle, state_path, notify=lambda: None, cancelled=lambda: False):
         self.recycle = recycle                 # 函数：回收站（pdfrecycle.Recycle）
@@ -271,22 +277,25 @@ class Watcher:
         self.cancelled = cancelled             # 要退出了：修到一半的放弃
         self.dirs = []
         self.fixed = 0
+        self.skipped = 0
         self.recent = []                       # 处理过的，新的在前
         self.current = None                    # 正在修的 {name, path, page, pages}
         self.problem = ""
         self._queue = {}                       # 键 -> (路径, 大小和时间, 占着它的 Hold)
         self._pending = {}                     # 键 -> (大小和时间, 第一次看到的时刻)
         self._later = {}                       # 键 -> 什么时候再试
+        self._asked = {}                       # 键 -> 什么时候发现有人在等它
+        self._tries = {}                       # 键 -> 没做成几次了
         self._looked = 0.0
         self._state = self._load()
 
     def _load(self):
         try:
             with open(self.state_path, encoding="utf-8") as f:
-                s = json.load(f)
-            return {"dirs": list(s["dirs"]), "files": dict(s["files"])}
-        except (OSError, ValueError, KeyError, TypeError):
-            return {"dirs": [], "files": {}}
+                files = json.load(f)["files"]
+            return {"files": {k: v for k, v in files.items() if v}}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {"files": {}}
 
     def _save(self):
         try:
@@ -297,25 +306,12 @@ class Watcher:
         except OSError as e:
             log.warning("记录没写进去：%s", e)
 
-    def _baseline(self, folder):
-        """把现在就在的文件记成“不动”。文件夹读不了就下次再记。"""
-        found, failed = _walk(folder, _key(self.recycle().folder))
-        if _key(folder) in failed:
-            return
-        for k in found:
-            self._state["files"].setdefault(k, None)
-        self._state["dirs"].append(_key(folder))
-
     def set_dirs(self, dirs):
         self.dirs = list(dirs)
         keys = [_key(d) for d in self.dirs]
-        self._state["dirs"] = [d for d in self._state["dirs"] if d in keys]
         self._state["files"] = {k: v for k, v in self._state["files"].items() if any(_under(k, d) for d in keys)}
         for k in [k for k in self._queue if not any(_under(k, d) for d in keys)]:
             self._queue.pop(k)[2].close()
-        for d in self.dirs:
-            if _key(d) not in self._state["dirs"]:
-                self._baseline(d)
         self._save()
 
     def queued(self):
@@ -327,20 +323,16 @@ class Watcher:
             self._queue.popitem()[1][2].close()
 
     def scan(self, now=None):
-        """看一遍，写完了的新文件马上占住、排进队里。"""
+        """看一遍，写完了、还没处理过的马上占住、排进队里。"""
         now = time.time() if now is None else now
         self._looked = time.time()
         dirty, added = False, False
         files = self._state["files"]
         for folder in self.dirs:
             root = _key(folder)
-            if root not in self._state["dirs"]:
-                self._baseline(folder)
-                dirty = True
-                continue
             found, failed = _walk(folder, _key(self.recycle().folder))
             if root in failed:
-                continue                               # 盘没插、网盘掉线：记录留着，回来了不当新文件
+                continue                               # 盘没插、网盘掉线：记录留着，回来了不用重看
             gone = [k for k in files if _under(k, root) and k not in found and not any(_under(k, d) for d in failed)]
             for k in gone:
                 del files[k]
@@ -350,7 +342,7 @@ class Watcher:
             for k, (path, sig) in found.items():
                 if k in self._queue or (self.current and self.current["path"] == path):
                     continue
-                if (k in files and (files[k] is None or files[k] == sig)) or self._later.get(k, 0) > now:
+                if files.get(k) == sig or self._later.get(k, 0) > now or len(self._queue) >= MAX_HELD:
                     continue
                 seen = self._pending.get(k)
                 if not seen or seen[0] != sig:
@@ -383,7 +375,11 @@ class Watcher:
         if isinstance(e, InUse):
             why = "正开着，关掉后自动修"
         else:
-            why = "没有写入权限，稍后再试" if isinstance(e, PermissionError) else pdffix.friendly_error(e)
+            why = "没有写入权限" if isinstance(e, PermissionError) else pdffix.friendly_error(e)
+            self._tries[key] = self._tries.get(key, 0) + 1
+            if self._tries[key] >= TRIES:
+                self._done(key, path, "failed", why)          # 文件变了会重新看
+                return
         problem = "%s：%s" % (os.path.basename(path), why)
         if problem != self.problem:
             log.warning("自动修复暂时没做成 %s", problem)
@@ -394,6 +390,7 @@ class Watcher:
         name = os.path.basename(path)
         self._pending.pop(key, None)
         self._later.pop(key, None)
+        self._tries.pop(key, None)
         try:
             self._state["files"][key] = _sig(path)
             self._save()
@@ -401,23 +398,34 @@ class Watcher:
             pass                                       # 修的时候被移走或删掉了
         if result == "fixed":
             self.fixed += 1
+        else:
+            self.skipped += 1
         if self.problem.startswith(name + "："):
             self.problem = ""
         item = {"name": name, "path": path, "time": int(time.time()), "result": result, "note": note, "seconds": seconds}
         self.recent = [item] + [r for r in self.recent if r.get("path") != path][:KEEP - 1]
         self.notify()
 
+    def _note_waiting(self):
+        for k, v in self._queue.items():
+            if k not in self._asked and v[2].wanted():
+                self._asked[k] = time.time()
+
     def _progress(self, page, pages):
         self.current.update(page=page, pages=pages)
         if time.time() - self._looked >= 0.5:
             self.scan()                                # 修着一个的时候又来了新的，也要马上占住
+        self._note_waiting()
         self.notify()
 
     def work(self):
-        """修队里的一个（有人在等的先修）。队是空的返回 False。"""
+        """修队里的一个。有人在等的先修，最近一个来等的最优先（多半就是用户刚点开的那篇）。队是空的返回 False。"""
         if not self._queue:
             return False
-        key = next((k for k, v in self._queue.items() if v[2].wanted()), next(iter(self._queue)))
+        self._note_waiting()
+        waiting = [k for k in self._queue if k in self._asked]
+        key = max(waiting, key=self._asked.get) if waiting else next(iter(self._queue))
+        self._asked.pop(key, None)
         path, sig, hold = self._queue.pop(key)
         name, started = os.path.basename(path), time.time()
         self.current = {"name": name, "path": path, "page": 0, "pages": 0}

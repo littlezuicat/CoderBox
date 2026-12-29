@@ -4,14 +4,29 @@
 每个原件两个文件：<编号>.pdf 和 <编号>.json（原来在哪、什么时候改的）。后台组件往里放，界面往外拿，
 两个进程不共用索引文件，踩不到对方。keep.json 记着“找回过的”：只有界面写，后台组件看到它就不再改。
 """
+import contextlib
 import hashlib
 import json
 import logging
 import os
+import stat
 import time
 import uuid
 
 log = logging.getLogger("majing.pdfrecycle")
+
+
+@contextlib.contextmanager
+def writable(path):
+    """文件是“只读”属性的：这一段里先摘掉，出来放回去。只读只在打开、替换的那一刻查，拿到的写句柄之后照样能写。"""
+    readonly = os.path.isfile(path) and not os.stat(path).st_mode & stat.S_IWRITE
+    if readonly:
+        os.chmod(path, stat.S_IWRITE)
+    try:
+        yield
+    finally:
+        if readonly:
+            os.chmod(path, stat.S_IREAD)
 
 
 def _sha(data):
@@ -134,7 +149,8 @@ class Recycle:
             tmp = os.path.join(os.path.dirname(target), ".~clpdf_r%d.tmp" % os.getpid())
             _put(tmp, data)
             os.utime(tmp, ns=(time.time_ns(), meta.get("mtime_ns") or time.time_ns()))
-            os.replace(tmp, target)
+            with writable(target):
+                os.replace(tmp, target)
         except OSError as e:
             if saved:
                 self.delete(saved)

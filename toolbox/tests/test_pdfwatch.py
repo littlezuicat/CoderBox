@@ -202,15 +202,18 @@ class PdfWatch(unittest.TestCase):
         for name, kw in others.items():
             make_pdf(self.path(name), **kw)
         make_pdf(self.path("arxiv.pdf"), pages=(("arXiv:2401.01234v2 [cs.CV]", "A BSTRACT"), ("Method", "text")))
-        make_pdf(self.path("cn.pdf"), pages=(("摘  要：划词", "正文"), ("参考文献（References）", "[1] 某某.")))
+        chinese = ("本文研究划词修复的方法和实现细节",) * 6
+        make_pdf(self.path("cn.pdf"), pages=(("摘  要", "Abstract: a study") + chinese, chinese + ("References", "[1] A. Author.")))
+        others["cn.pdf"] = None                                       # 中文论文带英文摘要和 References，也不改
         make_pdf(self.path("doi.pdf"), pages=(("https://doi.org/10.1038/s41586-026-00001-1", "text"), ("7. References", "[1]")))
         before = {n: read(self.path(n)) for n in others}
         self.run_once(w)
+        notes = {n: "不像论文" for n in others}
+        notes.update({"cn.pdf": "不是英文论文", "invoice.pdf": "不是英文论文", "resume.pdf": "不是英文论文"})
         self.assertEqual({n: read(self.path(n)) for n in before}, before)
         results = {r["name"]: (r["result"], r["note"]) for r in w.recent}
-        self.assertEqual({n: results[n] for n in others}, {n: ("skipped", "不像论文") for n in others})
-        self.assertEqual({n: results[n][0] for n in ("arxiv.pdf", "cn.pdf", "doi.pdf")},
-                         {"arxiv.pdf": "fixed", "cn.pdf": "fixed", "doi.pdf": "fixed"})
+        self.assertEqual({n: results[n] for n in others}, {n: ("skipped", notes[n]) for n in others})
+        self.assertEqual({n: results[n][0] for n in ("arxiv.pdf", "doi.pdf")}, {"arxiv.pdf": "fixed", "doi.pdf": "fixed"})
 
     def test_write_failure_puts_the_original_back(self):
         w = self.watcher()

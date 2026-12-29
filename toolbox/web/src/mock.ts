@@ -232,7 +232,7 @@ const pdfWatch = () => ({
   fixed: S.pdfWatch ? 2 : 0, problem: '',
   current: S.pdfWatch ? { name: 'attention-is-all-you-need.pdf', page: 1 + (Math.floor(Date.now() / 700) % 15), pages: 15 } : null,
   queue: S.pdfWatch ? ['diffusion-models.pdf'] : [],
-  recent: S.pdfWatch ? [pdfDone('paper.pdf', 120, 'fixed', '', 3.2), pdfDone('invoice.pdf', 900, 'skipped', '不像论文', 0.1), pdfDone('resnet.pdf', 90000, 'fixed', '', 1.8)] : [],
+  recent: S.pdfWatch ? [pdfDone('paper.pdf', 120, 'fixed', '', 3.2), pdfDone('invoice.pdf', 900, 'skipped', '不是英文论文', 0.1), pdfDone('resnet.pdf', 90000, 'fixed', '', 1.8)] : [],
 })
 
 export const mock: any = {

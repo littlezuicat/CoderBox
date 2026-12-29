@@ -24,7 +24,7 @@ type Info = {
 
 const STEPS = [
   ['安装', '后台运行，开机自动启动，工具箱关着也在修。'],
-  ['照常下载', '下载或复制进下面文件夹的论文自动修好；认不出是论文的不动。安装前就有的也不动，想修就再复制一份进来。'],
+  ['照常下载', '下载或复制进下面文件夹的英文论文自动修好；认不出是英文论文的不动。安装前就有的也不动，想修就再复制一份进来。'],
   ['直接打开', '还没修完就打开，会停在“正在打开”，修完自动进去。'],
 ]
 
@@ -94,7 +94,7 @@ export function AutoFix({ active, fallback }: { active?: boolean; fallback: Reac
             : <Button variant="contained" disabled={!!doing} startIcon={<DownloadRounded />} sx={{ ...rounded, px: 2.4 }} onClick={() => run('install')}>{doing === 'install' ? '安装中…' : '安装'}</Button>}
         </Box>
 
-        <Typography variant="body2" sx={{ mt: 1.2 }}>有些论文 PDF 在 WPS 里划词、翻译时会画歪。它在后台把新来的论文修好，版面看起来不变。只改认得出是论文的，发票、合同、简历、幻灯片等一律不动。</Typography>
+        <Typography variant="body2" sx={{ mt: 1.2 }}>有些论文 PDF 在 WPS 里划词、翻译时会画歪。它在后台把新来的英文论文修好，版面看起来不变。只改认得出是英文论文的，中文文件、发票、合同、幻灯片等一律不动。</Typography>
         <Box sx={{ mt: 1.2, display: 'flex', flexDirection: 'column', gap: 0.8 }}>
           {STEPS.map(([title, text], i) => (
             <Box key={title} sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>

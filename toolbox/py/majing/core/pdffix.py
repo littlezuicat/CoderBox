@@ -55,13 +55,22 @@ def inspect_pdf(path):
         return {"ok": False, "error": "无法读取 PDF：%s" % (str(e) or e.__class__.__name__)}
 
 
-# 论文的几样特征。标题要单独成行才算（正文里提到 abstract 不算）；LaTeX 小型大写抽出来常是 “A BSTRACT”
-_ABSTRACT = re.compile(r"^[ \t]*(?:a[ \t]?bstract\b|[【\[]?\s*摘\s*要(?=\s|[:：】\]]|$))", re.I | re.M)
-# 知网的常见写法是“参考文献(References)”，有的排版还会抽成一个字一行
-_REFERENCES = re.compile(r"^[ \t]*(?:(?:\d+|[ivx]+)[ \t.、]+)?[【\[]?[ \t]*(?:r[ \t]?eferences?|b[ \t]?ibliography|参\s*考\s*文\s*献)\s*[】\]]?"
-                         r"\s*(?:[(（]\s*references?\s*[)）])?[ \t]*[:：]?[ \t]*$", re.I | re.M)
+# 只改英文论文（用户定的）。论文的几样特征：标题要在行首才算（正文里提到 abstract 不算）；LaTeX 小型大写抽出来常是 “A BSTRACT”
+_ABSTRACT = re.compile(r"^[ \t]*a[ \t]?bstract\b", re.I | re.M)
+_REFERENCES = re.compile(r"^[ \t]*(?:(?:\d+|[ivx]+)[ \t.、]+)?(?:r[ \t]?eferences?|b[ \t]?ibliography)[ \t]*[:：]?[ \t]*$", re.I | re.M)
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")        # 汉字、假名、谚文
+_WORD = re.compile(r"[A-Za-z]{2,}")
 _ARXIV = re.compile(r"arxiv[ \t]*:[ \t]*\d{4}\.\d{4,5}", re.I)
 _DOI = re.compile(r"\b10\.\d{4,9}/[^\s]+")
+
+
+def mostly_english(doc):
+    """正文以英文为主。抽几页看（开头三页加中段）：中文学位论文前面常有英文摘要，只看开头不准。
+    夹几个中文名字、例句的英文论文算英文。"""
+    n = doc.page_count
+    text = "".join(doc[i].get_text() for i in sorted({0, 1, 2, n // 2, n * 3 // 4} & set(range(n))))
+    words, cjk = len(_WORD.findall(text)), len(_CJK.findall(text))
+    return words > 0 and cjk < (cjk + words) * 0.2
 
 
 def looks_like_paper(doc):
@@ -92,6 +101,8 @@ def leave_alone(path):
             return "加密"
         if doc.is_repaired:
             return "文件不完整或已损坏"
+        if not mostly_english(doc):
+            return "不是英文论文"
         if not looks_like_paper(doc):
             return "不像论文"
     return ""

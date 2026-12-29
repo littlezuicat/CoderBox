@@ -59,7 +59,7 @@ def status():
 def _write_status(watcher):
     queue = watcher.queued()
     data = {"version": APP_VERSION, "fixed": watcher.fixed, "skipped": watcher.skipped, "current": watcher.current, "queue": queue[:5],
-            "waiting": len(queue), "recent": watcher.recent, "problem": watcher.problem}
+            "waiting": len(queue), "open": watcher.opened()[:20], "recent": watcher.recent, "problem": watcher.problem}
     tmp = _file("pdfwatch-status.json.tmp")
     for _ in range(5):                                        # 界面正读着的那一下换不上，等一下再换
         try:

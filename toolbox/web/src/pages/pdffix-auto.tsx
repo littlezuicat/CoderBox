@@ -19,7 +19,7 @@ type Done = { name: string; path: string; time: number; result: 'fixed' | 'skipp
 type Old = { id: string; name: string; path: string; time: number; size: number }
 type Info = {
   supported: boolean; installed: boolean; running: boolean; dir: string; recycle: Old[]; fixed: number; skipped: number; waiting: number
-  current: { name: string; page: number; pages: number } | null; queue: string[]; recent: Done[]; problem: string; error?: string
+  current: { name: string; page: number; pages: number } | null; queue: string[]; open: string[]; recent: Done[]; problem: string; error?: string
 }
 
 const STEPS = [
@@ -75,7 +75,7 @@ export function AutoFix({ active, fallback }: { active?: boolean; fallback: Reac
   const main = theme.palette.primary.main
   const card = { borderRadius: 3, bgcolor: dark ? '#282a36' : '#ffffff', border: 1, borderColor: 'divider', px: 2, py: 1.6 } as const
   const cur = info.current
-  const empty = !cur && !info.queue.length && !info.recent.length
+  const empty = !cur && !info.queue.length && !info.open.length && !info.recent.length
 
   return (
     <Box sx={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', gap: 1.4 }}>
@@ -170,6 +170,13 @@ export function AutoFix({ active, fallback }: { active?: boolean; fallback: Reac
           {tab === 'progress' && info.waiting > info.queue.length && (
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', px: 1, py: 0.4 }}>还有 {info.waiting - info.queue.length} 个在排队</Typography>
           )}
+          {tab === 'progress' && info.open.map((name, i) => (
+            <Box key={`open-${name}-${i}`} sx={{ display: 'flex', alignItems: 'center', gap: 1.2, py: 0.7, px: 1 }}>
+              <ScheduleRounded sx={{ fontSize: 18, color: 'text.disabled' }} />
+              <Typography variant="body2" noWrap title={name} sx={{ flex: 1 }}>{name}</Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>正开着，关掉后自动修</Typography>
+            </Box>
+          ))}
           {tab === 'progress' && info.recent.map((r) => (
             <ButtonBase key={r.path} onClick={() => api.open_path(r.path)} title={r.path} sx={{ width: '100%', display: 'flex', alignItems: 'center', gap: 1.2, py: 0.7, px: 1, borderRadius: 2, textAlign: 'left', '&:hover': { bgcolor: 'action.hover' } }}>
               {r.result === 'fixed' ? <CheckCircleRounded color="success" sx={{ fontSize: 18 }} />

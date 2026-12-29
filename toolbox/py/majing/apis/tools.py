@@ -273,6 +273,7 @@ class ToolsApi:
                 "recycle": pdfagent.recycle().items(),
                 "fixed": st.get("fixed", 0), "skipped": st.get("skipped", 0), "current": st.get("current") if on else None,
                 "queue": st.get("queue", []) if on else [], "waiting": st.get("waiting", 0) if on else 0,
+                "open": st.get("open", []) if on else [],
                 "recent": st.get("recent", []), "problem": st.get("problem", "")}
 
     def pdf_watch_install(self):

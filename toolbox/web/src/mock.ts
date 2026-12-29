@@ -231,7 +231,7 @@ const pdfWatch = () => ({
   supported: true, installed: !!S.pdfWatch, running: !!S.pdfWatch, dir: (S.pdfDir ||= 'C:\\Users\\demo\\Downloads'), recycle: S.pdfWatch ? pdfOld() : [],
   fixed: S.pdfWatch ? 2 : 0, problem: '',
   current: S.pdfWatch ? { name: 'attention-is-all-you-need.pdf', page: 1 + (Math.floor(Date.now() / 700) % 15), pages: 15 } : null,
-  queue: S.pdfWatch ? ['diffusion-models.pdf'] : [], waiting: S.pdfWatch ? 28 : 0, skipped: S.pdfWatch ? 1 : 0,
+  queue: S.pdfWatch ? ['diffusion-models.pdf'] : [], waiting: S.pdfWatch ? 28 : 0, open: S.pdfWatch ? ['vision-transformer.pdf'] : [], skipped: S.pdfWatch ? 1 : 0,
   recent: S.pdfWatch ? [pdfDone('paper.pdf', 120, 'fixed', '', 3.2), pdfDone('invoice.pdf', 900, 'skipped', '不是英文论文', 0.1), pdfDone('resnet.pdf', 90000, 'fixed', '', 1.8)] : [],
 })
 

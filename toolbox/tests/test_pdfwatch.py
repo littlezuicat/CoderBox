@@ -248,10 +248,10 @@ class PdfWatch(unittest.TestCase):
         with open(self.path("open.pdf"), "rb"):                        # 像 WPS 那样开着
             with mock.patch.object(pdffix, "fix_pdf", side_effect=AssertionError("开着的时候不该修")):
                 self.assertEqual(self.run_once(w), [])
-            self.assertIn("关掉后自动修", w.problem)
+            self.assertEqual((w.opened(), w.problem), (["open.pdf"], ""))    # 开着不算出错
         self.assertEqual(read(self.path("open.pdf")), orig)
         self.assertEqual(self.run_once(w, 3e9), ["open.pdf"])
-        self.assertEqual((w.fixed, w.problem), (1, ""))
+        self.assertEqual((w.fixed, w.opened()), (1, []))
 
     def test_read_only_file_is_fixed_and_becomes_writable(self):
         make_pdf(self.path("ro.pdf"))

@@ -281,7 +281,8 @@ class Watcher:
         self.skipped = 0
         self.recent = []                       # 处理过的，新的在前
         self.current = None                    # 正在修的 {name, path, page, pages}
-        self.problem = ""
+        self.problem = ""                      # 出错的那一条（开着的不算出错，在 opened() 里）
+        self._open = {}                        # 键 -> 文件名：别的程序开着，关掉后再修
         self._queue = {}                       # 键 -> (路径, 大小和时间, 占着它的 Hold)
         self._pending = {}                     # 键 -> (大小和时间, 第一次看到的时刻)
         self._later = {}                       # 键 -> 什么时候再试
@@ -313,7 +314,11 @@ class Watcher:
         self._state["files"] = {k: v for k, v in self._state["files"].items() if any(_under(k, d) for d in keys)}
         for k in [k for k in self._queue if not any(_under(k, d) for d in keys)]:
             self._queue.pop(k)[2].close()
+        self._open = {k: v for k, v in self._open.items() if any(_under(k, d) for d in keys)}
         self._save()
+
+    def opened(self):
+        return list(self._open.values())
 
     def queued(self):
         return [os.path.basename(p) for p, _s, _h in self._queue.values()]
@@ -340,6 +345,9 @@ class Watcher:
                 self._pending.pop(k, None)
                 self._later.pop(k, None)
                 dirty = True
+            for k in [k for k in self._open if _under(k, root) and k not in found]:
+                del self._open[k]                      # 开着的时候被挪走、删掉了
+                added = True
             for k, (path, sig) in found.items():
                 if k in self._queue or (self.current and self.current["path"] == path):
                     continue
@@ -360,6 +368,7 @@ class Watcher:
                         continue                       # 可能还没写完
                     self._queue[k], hold, added = (path, sig, hold), None, True
                     self._pending.pop(k, None)
+                    self._open.pop(k, None)
                 except OSError as e:
                     if settled:                        # 还在写的先不吭声
                         self._postpone(k, path, e, now)
@@ -373,14 +382,18 @@ class Watcher:
 
     def _postpone(self, key, path, e, now):
         self._later[key] = now + RETRY
-        if isinstance(e, InUse):
-            why = "正开着，关掉后自动修"
-        else:
-            why = "没有写入权限" if isinstance(e, PermissionError) else pdffix.friendly_error(e)
-            self._tries[key] = self._tries.get(key, 0) + 1
-            if self._tries[key] >= TRIES:
-                self._done(key, path, "failed", why)          # 文件变了会重新看
-                return
+        if isinstance(e, InUse):                             # 开着是正常情况，不当出错报
+            if key not in self._open:
+                self._open[key] = os.path.basename(path)
+                log.info("开着，关掉后再修：%s", os.path.basename(path))
+                self.notify()
+            return
+        self._open.pop(key, None)
+        why = "没有写入权限" if isinstance(e, PermissionError) else pdffix.friendly_error(e)
+        self._tries[key] = self._tries.get(key, 0) + 1
+        if self._tries[key] >= TRIES:
+            self._done(key, path, "failed", why)             # 文件变了会重新看
+            return
         problem = "%s：%s" % (os.path.basename(path), why)
         if problem != self.problem:
             log.warning("自动修复暂时没做成 %s", problem)
@@ -392,6 +405,7 @@ class Watcher:
         self._pending.pop(key, None)
         self._later.pop(key, None)
         self._tries.pop(key, None)
+        self._open.pop(key, None)
         try:
             self._state["files"][key] = _sig(path)
             self._save()

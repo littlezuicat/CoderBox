@@ -222,7 +222,18 @@ if __name__ == "__main__":
 const mockRev = (t: string) => `${t.length}:${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}`
 S.nick = '快乐土豆'      // 这台电脑显示给别人看的名字
 
-const pdfWatch = () => ({ supported: true, installed: !!S.pdfWatch, running: !!S.pdfWatch, dirs: [...(S.pdfDirs ||= ['C:\\Users\\demo\\Downloads'])], backup: 'C:\\Users\\demo\\Downloads\\PDF原件备份', has_backup: !!S.pdfWatch, fixed: S.pdfWatch ? 2 : 0, last: S.pdfWatch ? 'paper.pdf' : '', problem: '' })
+const pdfDone = (name: string, ago: number, result: string, note: string, seconds: number) =>
+  ({ name, path: 'C:\\Users\\demo\\Downloads\\' + name, time: Math.floor(Date.now() / 1000) - ago, result, note, seconds })
+const pdfOld = () => (S.pdfOld ||= ['paper.pdf', 'resnet.pdf'].map((name, i) =>
+  ({ id: 'old' + i, name, path: 'C:\\Users\\demo\\Downloads\\' + name, time: Math.floor(Date.now() / 1000) - 600 * (i + 1), size: 2_400_000 * (i + 1) })))
+const pdfDrop = (id: string) => { S.pdfOld = pdfOld().filter((x: any) => x.id !== id); return pdfWatch() }
+const pdfWatch = () => ({
+  supported: true, installed: !!S.pdfWatch, running: !!S.pdfWatch, dirs: [...(S.pdfDirs ||= ['C:\\Users\\demo\\Downloads'])], recycle: S.pdfWatch ? pdfOld() : [],
+  fixed: S.pdfWatch ? 2 : 0, problem: '',
+  current: S.pdfWatch ? { name: 'attention-is-all-you-need.pdf', page: 1 + (Math.floor(Date.now() / 700) % 15), pages: 15 } : null,
+  queue: S.pdfWatch ? ['diffusion-models.pdf'] : [],
+  recent: S.pdfWatch ? [pdfDone('paper.pdf', 120, 'fixed', '', 3.2), pdfDone('invoice.pdf', 900, 'skipped', '不像论文', 0.1), pdfDone('resnet.pdf', 90000, 'fixed', '', 1.8)] : [],
+})
 
 export const mock: any = {
   autostart_get: () => ({ enabled: !!S.autostart, supported: true, exe: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox\\ClaudeToolbox.exe' }),
@@ -297,6 +308,9 @@ export const mock: any = {
   },
   pdf_fix_stop: () => true,
   pdf_watch_info: () => pdfWatch(),
+  pdf_recycle_restore: (id: string) => pdfDrop(id),
+  pdf_recycle_delete: (id: string) => pdfDrop(id),
+  pdf_recycle_clear: () => { S.pdfOld = []; return pdfWatch() },
   pdf_watch_install: async () => { await sleep(900); S.pdfWatch = true; return pdfWatch() },
   pdf_watch_uninstall: async () => { await sleep(500); S.pdfWatch = false; return pdfWatch() },
   pdf_watch_add_dir: () => { if (!S.pdfDirs.includes('D:\\论文')) S.pdfDirs.push('D:\\论文'); return pdfWatch() },

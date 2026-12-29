@@ -270,8 +270,9 @@ class ToolsApi:
         from majing.core import pdfagent
         on, st = bool(settings.get("pdf_watch", False)), pdfagent.status()
         return {"supported": pdfagent.supported(), "installed": on, "running": on and pdfagent.running(), "dirs": pdfagent.watch_dirs(),
-                "backup": pdfagent.backup_dir(), "has_backup": os.path.isdir(pdfagent.backup_dir()),
-                "fixed": st.get("fixed", 0), "last": st.get("last", ""), "problem": st.get("problem", "")}
+                "recycle": pdfagent.recycle().items(),
+                "fixed": st.get("fixed", 0), "current": st.get("current") if on else None, "queue": st.get("queue", []) if on else [],
+                "recent": st.get("recent", []), "problem": st.get("problem", "")}
 
     def pdf_watch_install(self):
         from majing.core import pdfagent
@@ -282,6 +283,21 @@ class ToolsApi:
         from majing.core import pdfagent
         error = pdfagent.uninstall()
         return {**self.pdf_watch_info(), "error": error}
+
+    def pdf_recycle_restore(self, item_id):
+        from majing.core import pdfagent
+        error = pdfagent.recycle().restore(item_id)
+        return {**self.pdf_watch_info(), "error": error}
+
+    def pdf_recycle_delete(self, item_id):
+        from majing.core import pdfagent
+        pdfagent.recycle().delete(item_id)
+        return self.pdf_watch_info()
+
+    def pdf_recycle_clear(self):
+        from majing.core import pdfagent
+        pdfagent.recycle().clear()
+        return self.pdf_watch_info()
 
     def pdf_watch_add_dir(self):
         import webview

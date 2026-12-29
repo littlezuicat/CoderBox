@@ -123,7 +123,7 @@ export function Uninstaller() {
     <Frame side={side} actions={<><Button onClick={() => api.installer_exit()} sx={rounded}>取消</Button><Button variant="contained" color="error" sx={rounded} onClick={async () => { setErr(''); setStep(1); await api.uninstall_run({ remove_data: data }) }}>卸载</Button></>}>
       <Typography sx={{ fontSize: 22, fontWeight: 800, mb: 1.5 }}>卸载码境工具箱</Typography>
       <Typography color="text.secondary" sx={{ mb: 2.5, lineHeight: 1.9 }}>将删除程序文件和快捷方式，~/.ssh 里的密钥和配置不动。</Typography>
-      <FormControlLabel control={<Checkbox checked={data} onChange={(_, v) => setData(v)} />} label="同时删除我的设置和主机列表" />
+      <FormControlLabel control={<Checkbox checked={data} onChange={(_, v) => setData(v)} />} label="同时删除我的设置和主机列表（含 PDF 回收站里的原件）" />
       {err && <Alert severity="error" sx={{ mt: 2, borderRadius: 2, userSelect: 'text' }}>{err}</Alert>}
     </Frame>
   )

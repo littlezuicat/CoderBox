@@ -16,7 +16,7 @@ import sys
 import time
 
 from majing import APP_VERSION, installer
-from majing.core import pdfwatch
+from majing.core import pdfrecycle, pdfwatch
 from majing.settings import _path as _settings_path, settings
 
 log = logging.getLogger("majing.pdfagent")
@@ -38,8 +38,9 @@ def download_dir():
     return settings.get("download_dir", "") or installer.downloads_dir()
 
 
-def backup_dir():
-    return os.path.join(download_dir(), pdfwatch.BACKUP_NAME)
+def recycle():
+    """原件收在工具箱自己的数据目录里，卸载组件也留着。"""
+    return pdfrecycle.Recycle(_file("pdf-recycle"))
 
 
 def watch_dirs():
@@ -55,13 +56,55 @@ def status():
 
 
 def _write_status(watcher):
-    try:
-        tmp = _file("pdfwatch-status.json.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"version": APP_VERSION, "fixed": watcher.fixed, "last": watcher.last, "problem": watcher.problem}, f, ensure_ascii=False)
-        os.replace(tmp, _file("pdfwatch-status.json"))
-    except OSError:
-        pass
+    data = {"version": APP_VERSION, "fixed": watcher.fixed, "current": watcher.current, "queue": watcher.queued(), "recent": watcher.recent,
+            "problem": watcher.problem}
+    tmp = _file("pdfwatch-status.json.tmp")
+    for _ in range(5):                                        # 界面正读着的那一下换不上，等一下再换
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, _file("pdfwatch-status.json"))
+            return
+        except OSError:
+            time.sleep(0.05)
+
+
+class _Changes:
+    """文件夹里一有动静就叫醒：新文件要赶在别人打开之前占住，光靠隔几秒扫一遍来不及。"""
+
+    def __init__(self):
+        from ctypes import wintypes as W
+        self.k = k = _kernel()
+        k.FindFirstChangeNotificationW.restype = W.HANDLE
+        k.FindFirstChangeNotificationW.argtypes = [W.LPCWSTR, W.BOOL, W.DWORD]
+        k.FindNextChangeNotification.argtypes = k.FindCloseChangeNotification.argtypes = [W.HANDLE]
+        k.WaitForMultipleObjects.argtypes = [W.DWORD, ctypes.POINTER(W.HANDLE), W.BOOL, W.DWORD]
+        self.handle_type = W.HANDLE
+        self.dirs, self.handles = None, []
+
+    def watch(self, dirs):
+        if dirs == self.dirs and len(self.handles) == len(dirs):
+            return
+        self.close()
+        self.dirs = list(dirs)
+        for d in dirs[:60]:
+            h = self.k.FindFirstChangeNotificationW(d, True, 0x1 | 0x8 | 0x10)     # 文件名、大小、写入时间
+            if h and h != ctypes.c_void_p(-1).value:
+                self.handles.append(h)
+
+    def wait(self, event, ms):
+        """等到要退出（返回 True）、文件夹有动静或超时。"""
+        all_ = [event] + self.handles
+        r = self.k.WaitForMultipleObjects(len(all_), (self.handle_type * len(all_))(*all_), False, ms)
+        if 0 < r < len(all_):
+            self.k.FindNextChangeNotification(all_[r])
+            return self.k.WaitForSingleObject(event, 150) == 0                    # 一连串动静攒一下再看
+        return r == 0
+
+    def close(self):
+        for h in self.handles:
+            self.k.FindCloseChangeNotification(h)
+        self.handles = []
 
 
 # ------------------------------------------------------------------ 进程
@@ -174,7 +217,7 @@ def install():
             _forget()
             settings.set("pdf_watch_dirs", watch_dirs())          # 记下来：以后改下载位置不会悄悄换了盯的地方
             # 现在就记下已有的文件：从点“安装”这一刻起算新文件
-            pdfwatch.Watcher(backup_dir, _file("pdfwatch.json")).set_dirs(watch_dirs())
+            pdfwatch.Watcher(recycle, _file("pdfwatch.json")).set_dirs(watch_dirs())
             settings.set("pdf_watch", True)
         _set_boot(True)
         if not start():
@@ -187,7 +230,7 @@ def install():
 
 
 def uninstall():
-    """返回出错原因，成功返回空串。备份文件夹不动。"""
+    """返回出错原因，成功返回空串。回收站不动。"""
     settings.set("pdf_watch", False)
     if not supported():
         return ""
@@ -251,22 +294,28 @@ def run():
     def quitting(ms=0):
         return k.WaitForSingleObject(event, ms) == 0
 
-    watcher = pdfwatch.Watcher(backup_dir, _file("pdfwatch.json"), cancelled=quitting)
+    watcher = pdfwatch.Watcher(recycle, _file("pdfwatch.json"), cancelled=quitting)
+    old = status()                                                # 重启、更新之后记录接着留着
+    watcher.fixed, watcher.recent = old.get("fixed", 0), list(old.get("recent") or [])
     watcher.notify = lambda: _write_status(watcher)
+    changes = _Changes()
     log.info("开始运行 %s", APP_VERSION)
     _write_status(watcher)
     try:
-        while not quitting(pdfwatch.EVERY * 1000) and settings.get("pdf_watch", False):
+        busy = False
+        while not (quitting() if busy else changes.wait(event, pdfwatch.EVERY * 1000)) and settings.get("pdf_watch", False):
+            busy = False
             try:
                 if watch_dirs() != watcher.dirs:
                     watcher.set_dirs(watch_dirs())
-                for item in watcher.scan():
-                    if quitting():
-                        break
-                    watcher.handle(*item)
+                changes.watch(watcher.dirs)
+                watcher.scan()
+                busy = watcher.work()                             # 一次修一个，修完马上接着看
             except Exception:                                    # noqa: BLE001
                 log.exception("看文件夹出错")
     finally:
+        watcher.close()
+        changes.close()
         k.CloseHandle(event)
     log.info("退出")
     return 0

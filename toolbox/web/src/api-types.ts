@@ -66,6 +66,9 @@ export interface Api {
   pdf_fix_stop(): Promise<any>
   /** 批量预检 PDF：返回 {path: {ok, pages, fixed, encrypted, error?}}，避免对已修复文件重复处理。 */
   pdf_inspect(paths: any): Promise<any>
+  pdf_recycle_clear(): Promise<any>
+  pdf_recycle_delete(item_id: any): Promise<any>
+  pdf_recycle_restore(item_id: any): Promise<any>
   pdf_watch_add_dir(): Promise<any>
   pdf_watch_info(): Promise<any>
   pdf_watch_install(): Promise<any>

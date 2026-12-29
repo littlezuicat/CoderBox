@@ -55,15 +55,45 @@ def inspect_pdf(path):
         return {"ok": False, "error": "无法读取 PDF：%s" % (str(e) or e.__class__.__name__)}
 
 
+# 论文的几样特征。标题要单独成行才算（正文里提到 abstract 不算）；LaTeX 小型大写抽出来常是 “A BSTRACT”
+_ABSTRACT = re.compile(r"^[ \t]*(?:a[ \t]?bstract\b|[【\[]?\s*摘\s*要(?=\s|[:：】\]]|$))", re.I | re.M)
+# 知网的常见写法是“参考文献(References)”，有的排版还会抽成一个字一行
+_REFERENCES = re.compile(r"^[ \t]*(?:(?:\d+|[ivx]+)[ \t.、]+)?[【\[]?[ \t]*(?:r[ \t]?eferences?|b[ \t]?ibliography|参\s*考\s*文\s*献)\s*[】\]]?"
+                         r"\s*(?:[(（]\s*references?\s*[)）])?[ \t]*[:：]?[ \t]*$", re.I | re.M)
+_ARXIV = re.compile(r"arxiv[ \t]*:[ \t]*\d{4}\.\d{4,5}", re.I)
+_DOI = re.compile(r"\b10\.\d{4,9}/[^\s]+")
+
+
+def looks_like_paper(doc):
+    """认得出是论文才返回 True，拿不准的一律算不是：这是“要不要动别人的文件”的把关。
+    出版社下载的论文常带数字签名，照改（用户定的；修完那份签名失效，原件有备份）；发票、合同靠这里挡住。
+
+    竖版、至少两页，并且：有参考文献一节，同时开头有摘要、DOI 或 arXiv 号；或者开头同时有摘要和 arXiv 号。
+    发票、合同、简历、幻灯片、说明书这些过不了。
+    """
+    n = doc.page_count
+    if n < 2:
+        return False
+    if sum(doc[i].rect.width > doc[i].rect.height for i in range(min(n, 5))) * 2 > min(n, 5):
+        return False                                         # 横版的多半是幻灯片
+    head = "\n".join(doc[i].get_text() for i in range(min(n, 3)))
+    abstract, arxiv = bool(_ABSTRACT.search(head)), bool(_ARXIV.search(head))
+    if abstract and arxiv:
+        return True
+    if not (abstract or arxiv or _DOI.search(head)):
+        return False
+    return any(_REFERENCES.search(doc[i].get_text()) for i in range(n - 1, max(-1, n - 80), -1))
+
+
 def leave_alone(path):
     """后台自动替换原件前的把关。返回不该改的原因，可以改返回空串。打不开就抛异常。"""
     with LOCK, pymupdf.open(path) as doc:
         if doc.needs_pass or (doc.metadata or {}).get("encryption"):
             return "加密"
-        if doc.get_sigflags() > 0:                           # 不是表单时返回 -1
-            return "带数字签名"
         if doc.is_repaired:
             return "文件不完整或已损坏"
+        if not looks_like_paper(doc):
+            return "不像论文"
     return ""
 
 

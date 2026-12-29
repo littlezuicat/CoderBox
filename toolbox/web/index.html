@@ -65,6 +65,8 @@
         var d = document.documentElement.classList; d.add('booting'); setTimeout(function () { d.remove('booting') }, 920) } }
       // 兜底：界面 5 秒还没就绪（脚本出错之类）就自己放，免得一直空白
       setTimeout(window.__splashGo, 5000)
+      // 官网的可操作演示：脚本要下载一阵，地址带 splash=now 时不等界面就绪，马上放起来（动画由显卡合成，解析脚本时也不停）
+      if (/[?&]splash=now\b/.test(location.search)) window.__splashGo()
     </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -24,7 +24,7 @@ const { items } = Astro.props;
   class="hero-show block scroll-mt-20"
   data-light={JSON.stringify({ src: lightVideo, ...lightMeta })}
   data-dark={JSON.stringify({ src: darkVideo, ...darkMeta })}
-  data-live={getPermalink('/demo/index.html?preview=windows&nosplash=1')}
+  data-live={getPermalink('/demo/index.html?preview=windows&splash=now')}
 >
   <div class="lid">
     <div class="screen">
@@ -318,7 +318,8 @@ const { items } = Astro.props;
         if (on) {
           const frame = document.createElement('iframe');
           frame.title = '码境工具箱交互演示';
-          frame.src = this.dataset.live! + (isDark() ? '&dark=1' : '');
+          // t= 让开屏动画一上来就跟官网同一个深浅色
+          frame.src = this.dataset.live! + (isDark() ? '&dark=1&t=dark' : '&t=light');
           live.replaceChildren(frame);
           this.dataset.mode = 'live';
         } else {

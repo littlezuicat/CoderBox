@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""小工具：PPT 定图、格式转换、PDF 划词修复（含后台自动修复），把输出文件拖出窗口。"""
+"""小工具：PPT 定图、格式转换，把输出文件拖出窗口。"""
 import logging
 import os
 import sys
@@ -9,7 +9,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 from majing.apis.common import _unique_out
 from majing.core import ffsetup, media, ppt_engine
-from majing.settings import settings
 
 
 class ToolsApi:
@@ -209,107 +208,3 @@ class ToolsApi:
         finally:
             self._busy.pop("cv", None)
             self._emit("cv:done", None)
-
-    def pdf_inspect(self, paths):
-        """批量预检 PDF：返回 {path: {ok, pages, fixed, encrypted, error?}}，避免对已修复文件重复处理。"""
-        from majing.core import pdffix
-        out = {}
-        for p in paths or []:
-            out[p] = pdffix.inspect_pdf(p)
-        return out
-
-    def pdf_fix_start(self, files, opts=None):
-        if "pdf" in self._busy:
-            return False
-        self._pdf_stop = False
-        self._busy["pdf"] = "PDF 划词修复还在进行"
-        self._thread(self._pdf_run, list(files))
-        return True
-
-    def pdf_fix_stop(self):
-        self._pdf_stop = True
-        return True
-
-    def _pdf_run(self, files):
-        from majing.core import pdffix
-        out_dir = self.download_dir()
-        used = set()
-        try:
-            for idx, path in enumerate(files):
-                if self._pdf_stop:
-                    self._emit("pdf:file", {"idx": idx, "path": path, "state": "cancel"})
-                    continue
-                self._emit("pdf:file", {"idx": idx, "path": path, "state": "run"})
-                try:
-                    r = pdffix.fix_pdf(
-                        path,
-                        out_dir=out_dir,
-                        used=used,
-                        on_progress=lambda i, n, idx=idx, path=path: self._emit("pdf:progress", {"idx": idx, "path": path, "i": i, "n": n}),
-                        is_cancelled=lambda: self._pdf_stop,
-                    )
-                    if r["status"] == "skipped":
-                        self._emit("pdf:file", {"idx": idx, "path": path, "state": "skip", "reason": r["reason"], "pages": r.get("pages", 0), "size": r.get("size", 0)})
-                    else:
-                        self._made.add(r["output"])
-                        self._emit("pdf:file", {
-                            "idx": idx, "path": path, "output": r["output"], "state": "done",
-                            "pages": r["pages"], "coverage": r["coverage"], "seconds": r["seconds"],
-                            "size": r["size"], "old_size": r["old_size"], "errors": r["errors"],
-                        })
-                except pdffix.Cancelled:
-                    self._emit("pdf:file", {"idx": idx, "path": path, "state": "cancel"})
-                except Exception as e:                           # noqa: BLE001
-                    self._emit("pdf:file", {"idx": idx, "path": path, "state": "err", "error": pdffix.friendly_error(e)})
-        finally:
-            self._busy.pop("pdf", None)
-            self._emit("pdf:done", None)
-
-    # ---- 划词自动修复组件 ----
-    def pdf_watch_info(self):
-        from majing.core import pdfagent
-        on, st = bool(settings.get("pdf_watch", False)), pdfagent.status()
-        return {"supported": pdfagent.supported(), "installed": on, "running": on and pdfagent.running(), "dir": pdfagent.watch_dir(),
-                "recycle": pdfagent.recycle().items(),
-                "fixed": st.get("fixed", 0), "skipped": st.get("skipped", 0), "current": st.get("current") if on else None,
-                "queue": st.get("queue", []) if on else [], "waiting": st.get("waiting", 0) if on else 0,
-                "open": st.get("open", []) if on else [],
-                "recent": st.get("recent", []), "problem": st.get("problem", "")}
-
-    def pdf_watch_install(self):
-        from majing.core import pdfagent
-        error = pdfagent.install()
-        return {**self.pdf_watch_info(), "error": error}
-
-    def pdf_watch_uninstall(self):
-        from majing.core import pdfagent
-        error = pdfagent.uninstall()
-        return {**self.pdf_watch_info(), "error": error}
-
-    def pdf_recycle_restore(self, item_id):
-        from majing.core import pdfagent
-        error = pdfagent.recycle().restore(item_id)
-        return {**self.pdf_watch_info(), "error": error}
-
-    def pdf_recycle_delete(self, item_id):
-        from majing.core import pdfagent
-        pdfagent.recycle().delete(item_id)
-        return self.pdf_watch_info()
-
-    def pdf_recycle_clear(self):
-        from majing.core import pdfagent
-        pdfagent.recycle().clear()
-        return self.pdf_watch_info()
-
-    def pdf_watch_choose_dir(self):
-        import webview
-        from majing.core import pdfagent
-        dlg = getattr(webview, "FileDialog", None)
-        r = self._window.create_file_dialog(dlg.FOLDER if dlg else webview.FOLDER_DIALOG, directory=pdfagent.watch_dir())
-        if not r:
-            return self.pdf_watch_info()
-        d = os.path.abspath(r if isinstance(r, str) else r[0])
-        if os.path.dirname(d) == d:
-            return {**self.pdf_watch_info(), "error": "不能选整个盘。"}
-        settings.set("pdf_watch_dir", d)
-        return self.pdf_watch_info()

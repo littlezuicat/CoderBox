@@ -222,19 +222,6 @@ if __name__ == "__main__":
 const mockRev = (t: string) => `${t.length}:${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}`
 S.nick = '快乐土豆'      // 这台电脑显示给别人看的名字
 
-const pdfDone = (name: string, ago: number, result: string, note: string, seconds: number) =>
-  ({ name, path: 'C:\\Users\\demo\\Downloads\\' + name, time: Math.floor(Date.now() / 1000) - ago, result, note, seconds })
-const pdfOld = () => (S.pdfOld ||= ['paper.pdf', 'resnet.pdf'].map((name, i) =>
-  ({ id: 'old' + i, name, path: 'C:\\Users\\demo\\Downloads\\' + name, time: Math.floor(Date.now() / 1000) - 600 * (i + 1), size: 2_400_000 * (i + 1) })))
-const pdfDrop = (id: string) => { S.pdfOld = pdfOld().filter((x: any) => x.id !== id); return pdfWatch() }
-const pdfWatch = () => ({
-  supported: true, installed: !!S.pdfWatch, running: !!S.pdfWatch, dir: (S.pdfDir ||= 'C:\\Users\\demo\\Downloads'), recycle: S.pdfWatch ? pdfOld() : [],
-  fixed: S.pdfWatch ? 2 : 0, problem: '',
-  current: S.pdfWatch ? { name: 'attention-is-all-you-need.pdf', page: 1 + (Math.floor(Date.now() / 700) % 15), pages: 15 } : null,
-  queue: S.pdfWatch ? ['diffusion-models.pdf'] : [], waiting: S.pdfWatch ? 28 : 0, open: S.pdfWatch ? ['vision-transformer.pdf'] : [], skipped: S.pdfWatch ? 1 : 0,
-  recent: S.pdfWatch ? [pdfDone('paper.pdf', 120, 'fixed', '', 3.2), pdfDone('invoice.pdf', 900, 'skipped', '不是英文论文', 0.1), pdfDone('resnet.pdf', 90000, 'fixed', '', 1.8)] : [],
-})
-
 export const mock: any = {
   autostart_get: () => ({ enabled: !!S.autostart, supported: true, exe: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox\\ClaudeToolbox.exe' }),
   autostart_set: (on: boolean) => { S.autostart = !!on; return { ok: true, enabled: !!S.autostart, supported: true } },
@@ -253,7 +240,7 @@ export const mock: any = {
   pick_ssh_file: (kind = 'key') => (kind === 'pub' ? '~/.ssh/id_ed25519.pub' : '~/.ssh/id_ed25519'),
   reveal: () => true, start_drag: () => true,
   open_url: (u: string) => { window.open(u, '_blank'); return true },
-  file_info: (paths: string[], kind: string) => paths.filter((p) => kind === 'any' || (kind === 'ppt' ? /\.(pptx?|ppsx)$/i.test(p) : kind === 'pdf' ? /\.pdf$/i.test(p) : /\.(mp4|mp3|wav|png|jpg)$/i.test(p))).map((p) => ({ path: p, name: p.split(/[\\/]/).pop(), size: kind === 'pdf' ? 2_450_000 : 48_000_000, kind: kind === 'ppt' ? 'ppt' : kind === 'pdf' ? 'pdf' : kind === 'media' ? (/\.(mp3|wav)$/i.test(p) ? 'audio' : /\.(png|jpg)$/i.test(p) ? 'image' : 'video') : 'file' })),
+  file_info: (paths: string[], kind: string) => paths.filter((p) => kind === 'any' || (kind === 'ppt' ? /\.(pptx?|ppsx)$/i.test(p) : /\.(mp4|mp3|wav|png|jpg)$/i.test(p))).map((p) => ({ path: p, name: p.split(/[\\/]/).pop(), size: 48_000_000, kind: kind === 'ppt' ? 'ppt' : kind === 'media' ? (/\.(mp3|wav)$/i.test(p) ? 'audio' : /\.(png|jpg)$/i.test(p) ? 'image' : 'video') : 'file' })),
   busy_text: () => [],
   ppt_detect: () => 'Microsoft PowerPoint',
   ppt_start: async (files: any[]) => {
@@ -287,33 +274,6 @@ export const mock: any = {
     return true
   },
   convert_stop: () => true,
-  pdf_inspect: async (paths: string[]) => Object.fromEntries(paths.map((p) => [p, { ok: true, pages: 12, fixed: /fixed|已修/i.test(p), encrypted: false }])),
-  pdf_fix_start: async (files: string[]) => {
-    ;(async () => {
-      for (let i = 0; i < files.length; i++) {
-        const path = files[i]
-        emitLocal('pdf:file', { idx: i, path, state: 'run' })
-        if (/fixed|已修/i.test(path)) {
-          await sleep(180)
-          emitLocal('pdf:file', { idx: i, path, state: 'skip', reason: 'already_fixed', pages: 12, size: 2_450_000 })
-          continue
-        }
-        for (let k = 1; k <= 8; k++) { await sleep(140); emitLocal('pdf:progress', { idx: i, path, i: k, n: 8 }) }
-        const out = path.replace(/\.pdf$/i, '_划词修复.pdf')
-        emitLocal('pdf:file', { idx: i, path, output: out, state: 'done', pages: 12, coverage: 99.4, seconds: 1.6, size: 3_120_000, old_size: 2_450_000, errors: [] })
-      }
-      emitLocal('pdf:done')
-    })()
-    return true
-  },
-  pdf_fix_stop: () => true,
-  pdf_watch_info: () => pdfWatch(),
-  pdf_recycle_restore: (id: string) => pdfDrop(id),
-  pdf_recycle_delete: (id: string) => pdfDrop(id),
-  pdf_recycle_clear: () => { S.pdfOld = []; return pdfWatch() },
-  pdf_watch_install: async () => { await sleep(900); S.pdfWatch = true; return pdfWatch() },
-  pdf_watch_uninstall: async () => { await sleep(500); S.pdfWatch = false; return pdfWatch() },
-  pdf_watch_choose_dir: () => { S.pdfDir = 'D:\\论文'; return pdfWatch() },
   host_share_create: () => ({ ok: true, id: 'mock-send', code: 'K7M2R8', seconds: 3600 }),
   host_share_status: () => 'active',
   host_share_discard: () => undefined,

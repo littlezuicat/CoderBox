@@ -334,7 +334,6 @@ class LibreOfficeEngine:
     def convert(self, path, opt, progress, cancelled):
         from pptx import Presentation
         import pymupdf
-        from majing.core.pdffix import LOCK
 
         source = Path(path).resolve()
         res = PptResult()
@@ -355,11 +354,10 @@ class LibreOfficeEngine:
                     if cancelled():
                         raise Cancelled()
                     if not opt.skip_hidden or slide.element.get("show") not in ("0", "false"):
+                        page = pdf[i]
+                        pix = page.get_pixmap(matrix=pymupdf.Matrix(opt.width / page.rect.width, opt.width / page.rect.width))
                         png = str(work / ("%d.png" % i))
-                        with LOCK:
-                            page = pdf[i]
-                            pix = page.get_pixmap(matrix=pymupdf.Matrix(opt.width / page.rect.width, opt.width / page.rect.width))
-                            pix.save(png)
+                        pix.save(png)
                         image, size = _post_image(png, opt.jpeg)
                         notes = None
                         if opt.notes and slide.has_notes_slide:

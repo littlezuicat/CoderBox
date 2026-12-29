@@ -206,8 +206,6 @@ class UpdateApi:
             updater.download_payload(info, prog)
         else:
             f = updater.download(info, prog)
-            from majing.core import pdfagent
-            pdfagent.stop()                          # 它占着程序文件；重启后界面会把它拉起来
             updater.replace(f, updater.exe_path())
         self._update_pending = info
         return True

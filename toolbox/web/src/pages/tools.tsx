@@ -1,5 +1,4 @@
 // 小工具：头像菜单里打开的大弹窗。顶上一排切换，各页保活（切走、关掉弹窗都不影响正在跑的转换）
-import PictureAsPdfOutlined from '@mui/icons-material/PictureAsPdfOutlined'
 import PublicOutlined from '@mui/icons-material/PublicOutlined'
 import SlideshowOutlined from '@mui/icons-material/SlideshowOutlined'
 import SwapHorizRounded from '@mui/icons-material/SwapHorizRounded'
@@ -14,14 +13,12 @@ import { PanelDialog } from '../components/panel-dialog'
 import { useEvent, useSetting } from '../hooks'
 import ConvertPage from './convert'
 import OnlinePage from './online'
-import PdfFixPage from './pdffix'
 import PptPage from './ppt'
 
-export type ToolKey = 'ppt' | 'convert' | 'pdf' | 'online'
+export type ToolKey = 'ppt' | 'convert' | 'online'
 const TABS: { key: ToolKey; label: string; icon: ReactNode; info?: string; Page: React.ComponentType<any> }[] = [
   { key: 'ppt', label: 'PPT 定图', icon: <SlideshowOutlined />, info: '把每页变成高清图片装回 PPT，换电脑也不会乱版。', Page: memo(PptPage) },
   { key: 'convert', label: '格式转换', icon: <SwapHorizRounded />, Page: memo(ConvertPage) },
-  { key: 'pdf', label: 'PDF 修复', icon: <PictureAsPdfOutlined />, info: '修复 WPS 里选 PDF 文字会跳行的问题，外观不变。', Page: memo(PdfFixPage) },
   { key: 'online', label: '网页工具', icon: <PublicOutlined />, Page: memo(OnlinePage) },
 ]
 const isTool = (v: unknown): v is ToolKey => TABS.some((t) => t.key === v)
@@ -42,15 +39,14 @@ export function ToolsDialog({ open, onClose }: { open: boolean; onClose: () => v
 
   // 弹窗开着时拖进来的文件：按类型换到对应的那一页
   useEvent('files:tools', async (paths: string[]) => {
-    for (const [kind, k] of [['pdf', 'pdf'], ['ppt', 'ppt'], ['media', 'convert']] as const) {
+    for (const [kind, k] of [['ppt', 'ppt'], ['media', 'convert']] as const) {
       if ((await api.file_info(paths, kind)).length) { pick(k); emitLocal(`files:${k}`, paths); return }
     }
     emitLocal(`files:${tabRef.current}`, paths)
   })
   const onPpt = useCallback((v: boolean) => setBusy((m) => ({ ...m, ppt: v })), [])
   const onConvert = useCallback((v: boolean) => setBusy((m) => ({ ...m, convert: v })), [])
-  const onPdf = useCallback((v: boolean) => setBusy((m) => ({ ...m, pdf: v })), [])
-  const onBusy: Partial<Record<ToolKey, (v: boolean) => void>> = { ppt: onPpt, convert: onConvert, pdf: onPdf }
+  const onBusy: Partial<Record<ToolKey, (v: boolean) => void>> = { ppt: onPpt, convert: onConvert }
   const info = TABS.find((t) => t.key === tab)?.info
 
   const macGlass = typeof document !== 'undefined' && document.documentElement.dataset.macGlass === '1'

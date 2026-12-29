@@ -62,17 +62,6 @@ export interface Api {
   open_url(url: any): Promise<any>
   /** 用本机的 VS Code（Remote-SSH 扩展）打开这台主机：`code --folder-uri vscode-remote://ssh-remote+别名/路径`。 */
   open_vscode(alias: any, path?: string): Promise<any>
-  pdf_fix_start(files: any, opts?: any): Promise<any>
-  pdf_fix_stop(): Promise<any>
-  /** 批量预检 PDF：返回 {path: {ok, pages, fixed, encrypted, error?}}，避免对已修复文件重复处理。 */
-  pdf_inspect(paths: any): Promise<any>
-  pdf_recycle_clear(): Promise<any>
-  pdf_recycle_delete(item_id: any): Promise<any>
-  pdf_recycle_restore(item_id: any): Promise<any>
-  pdf_watch_choose_dir(): Promise<any>
-  pdf_watch_info(): Promise<any>
-  pdf_watch_install(): Promise<any>
-  pdf_watch_uninstall(): Promise<any>
   pick_files(kind?: string): Promise<any>
   /** 选择 SSH 私钥或公钥/证书文件，默认打开 ~/.ssh 目录。 */
   pick_ssh_file(kind?: string, current?: string): Promise<any>

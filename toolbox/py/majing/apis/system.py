@@ -133,7 +133,6 @@ class SystemApi:
     def pick_files(self, kind="any"):
         import webview
         types = {"ppt": ("演示文稿 (*.pptx;*.ppt;*.pptm;*.ppsx;*.pps;*.potx;*.pot;*.odp;*.dps;*.dpt)", "所有文件 (*.*)"),
-                 "pdf": ("PDF 文件 (*.pdf)", "所有文件 (*.*)"),
                  "media": ("音视频和图片 (*.*)",), "any": ("所有文件 (*.*)",)}.get(kind, ("所有文件 (*.*)",))
         dlg = getattr(webview, "FileDialog", None)
         mode = dlg.OPEN if dlg else webview.OPEN_DIALOG
@@ -199,10 +198,6 @@ class SystemApi:
                 if os.path.splitext(p)[1].lower() not in ppt_engine.PPT_EXTS:
                     return
                 k = "ppt"
-            elif kind == "pdf":
-                if os.path.splitext(p)[1].lower() != ".pdf":
-                    return
-                k = "pdf"
             elif kind == "media":
                 k = media.kind_of(p)
                 if not k:

@@ -10,10 +10,6 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-if "--pdffix-agent" in sys.argv[1:]:              # 划词自动修复的后台进程：没有界面，下面那一大串导入也用不着
-    from majing.core import pdfagent
-    sys.exit(pdfagent.run())
-
 # 必须赶在 pywebview 之前：它启动时会调 SetProcessDPIAware()（“系统级”DPI 感知，只认主屏缩放）。
 # 一旦窗口挪到缩放不同的显示器（比如主屏 150%、外接 1080P 是 100%），系统会把整个窗口位图拉伸，文字就发糊。
 # 先声明“每显示器 V2”感知，WebView2 就会按窗口所在显示器的真实缩放渲染；进程的 DPI 感知只能设一次，pywebview 之后那次调用会被忽略。

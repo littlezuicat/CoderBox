@@ -1,4 +1,4 @@
-// 文件页三个功能（PPT 定图 / 格式转换 / PDF 划词修复）共用的版式：没文件时整页是拖放区，放进来就收成一张列表卡，
+// 文件页两个功能（PPT 定图 / 格式转换）共用的版式：没文件时整页是拖放区，放进来就收成一张列表卡，
 // 每个文件在自己那一行里从等待走到完成，设置和开始按钮在卡片底部。完成的行可以直接拖出窗口保存。
 import AddRounded from '@mui/icons-material/AddRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'

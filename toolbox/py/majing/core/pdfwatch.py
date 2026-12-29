@@ -3,7 +3,7 @@
 
 - 开始盯的时候就在那儿的文件一律不动，只处理之后新出现的；工具箱没开时到的，下次开起来补上。
 - 不改的：加密、带数字签名（电子发票、合同，一改签名就失效）、打开时要修补（多半还没下完）、太大、有页面没修成的。
-- 不装监听库，隔几秒看一遍文件夹。
+- 不装监听库，隔几秒看一遍文件夹。由后台组件（pdfagent.py）驱动，工具箱界面关着也在跑。
 """
 import ctypes
 import json
@@ -11,7 +11,6 @@ import logging
 import os
 import shutil
 import sys
-import threading
 import time
 
 from majing.core import pdffix
@@ -145,17 +144,15 @@ def swap(path, sig, backup_dir, cancelled=lambda: False):
 class Watcher:
     """state["files"]：键 -> None（开始盯时就在，永远不动）或处理过后的 [大小, 修改时间]。"""
 
-    def __init__(self, backup_dir, state_path, notify=lambda: None):
+    def __init__(self, backup_dir, state_path, notify=lambda: None, cancelled=lambda: False):
         self.backup_dir = backup_dir           # 函数：备份放哪
         self.state_path = state_path
         self.notify = notify
+        self.cancelled = cancelled             # 要退出了：修到一半的放弃
         self.dirs = []
         self.fixed = 0
         self.last = ""
         self.problem = ""
-        self._lock = threading.Lock()
-        self._stop = threading.Event()
-        self._thread = None
         self._pending = {}                     # 键 -> (大小和时间, 第一次看到的时刻)
         self._hold = {}                        # 键 -> 什么时候再试
         self._state = self._load()
@@ -187,53 +184,51 @@ class Watcher:
         self._state["dirs"].append(_key(folder))
 
     def set_dirs(self, dirs):
-        with self._lock:
-            self.dirs = list(dirs)
-            keys = [_key(d) for d in self.dirs]
-            self._state["dirs"] = [d for d in self._state["dirs"] if d in keys]
-            self._state["files"] = {k: v for k, v in self._state["files"].items() if any(_under(k, d) for d in keys)}
-            for d in self.dirs:
-                if _key(d) not in self._state["dirs"]:
-                    self._baseline(d)
-            self._save()
+        self.dirs = list(dirs)
+        keys = [_key(d) for d in self.dirs]
+        self._state["dirs"] = [d for d in self._state["dirs"] if d in keys]
+        self._state["files"] = {k: v for k, v in self._state["files"].items() if any(_under(k, d) for d in keys)}
+        for d in self.dirs:
+            if _key(d) not in self._state["dirs"]:
+                self._baseline(d)
+        self._save()
 
     def scan(self, now=None):
         """看一遍，返回写完了、该处理的 [(键, 路径, 大小和时间)]。"""
         now = time.time() if now is None else now
         ready, dirty = [], False
-        with self._lock:
-            files = self._state["files"]
-            for folder in self.dirs:
-                root = _key(folder)
-                if root not in self._state["dirs"]:
-                    self._baseline(folder)
-                    dirty = True
+        files = self._state["files"]
+        for folder in self.dirs:
+            root = _key(folder)
+            if root not in self._state["dirs"]:
+                self._baseline(folder)
+                dirty = True
+                continue
+            found, failed = _walk(folder, _key(self.backup_dir()))
+            if root in failed:
+                continue                               # 盘没插、网盘掉线：记录留着，回来了不当新文件
+            gone = [k for k in files if _under(k, root) and k not in found and not any(_under(k, d) for d in failed)]
+            for k in gone:
+                del files[k]
+                self._pending.pop(k, None)
+                self._hold.pop(k, None)
+                dirty = True
+            for k, (path, sig) in found.items():
+                if (k in files and (files[k] is None or files[k] == sig)) or self._hold.get(k, 0) > now:
                     continue
-                found, failed = _walk(folder, _key(self.backup_dir()))
-                if root in failed:
-                    continue                               # 盘没插、网盘掉线：记录留着，回来了不当新文件
-                gone = [k for k in files if _under(k, root) and k not in found and not any(_under(k, d) for d in failed)]
-                for k in gone:
-                    del files[k]
-                    self._pending.pop(k, None)
-                    self._hold.pop(k, None)
-                    dirty = True
-                for k, (path, sig) in found.items():
-                    if (k in files and (files[k] is None or files[k] == sig)) or self._hold.get(k, 0) > now:
-                        continue
-                    seen = self._pending.get(k)
-                    if not seen or seen[0] != sig:
-                        self._pending[k] = (sig, now)
-                    elif now - seen[1] >= SETTLE and all(k != r[0] for r in ready):
-                        ready.append((k, path, sig))
-            if dirty:
-                self._save()
+                seen = self._pending.get(k)
+                if not seen or seen[0] != sig:
+                    self._pending[k] = (sig, now)
+                elif now - seen[1] >= SETTLE and all(k != r[0] for r in ready):
+                    ready.append((k, path, sig))
+        if dirty:
+            self._save()
         return ready
 
     def handle(self, key, path, sig):
         name = os.path.basename(path)
         try:
-            changed = swap(path, sig, self.backup_dir(), self._stop.is_set)
+            changed = swap(path, sig, self.backup_dir(), self.cancelled)
         except (pdffix.Cancelled, Changed):
             self._pending.pop(key, None)
             return
@@ -261,35 +256,8 @@ class Watcher:
             new = _sig(path)
         except OSError:
             return
-        with self._lock:
-            self._pending.pop(key, None)
-            if any(_under(key, _key(d)) for d in self.dirs):
-                self._state["files"][key] = new
-                self._save()
+        self._pending.pop(key, None)
+        if any(_under(key, _key(d)) for d in self.dirs):
+            self._state["files"][key] = new
+            self._save()
         self.notify()
-
-    def start(self):
-        if self._thread and self._thread.is_alive() and not self._stop.is_set():
-            return
-        self._stop = stop = threading.Event()
-
-        def loop():
-            while not stop.wait(EVERY):
-                try:
-                    for item in self.scan():
-                        if stop.is_set():
-                            return
-                        self.handle(*item)
-                except Exception:                          # noqa: BLE001
-                    log.exception("看文件夹出错")
-        self._thread = threading.Thread(target=loop, daemon=True)
-        self._thread.start()
-
-    def stop(self, forget=False):
-        """forget：用户关掉了开关，记录一起丢掉，下次开启时在的文件仍然不动。"""
-        self._stop.set()
-        if forget:
-            with self._lock:
-                self.dirs = []
-                self._state = {"dirs": [], "files": {}}
-                _rm_quiet(self.state_path)

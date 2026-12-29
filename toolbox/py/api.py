@@ -42,7 +42,6 @@ class Api(SystemApi, ChromeApi, MacWindowApi, WindowApi, ToolsApi,
         self._cv_jobs = set()
         self._cv_stop = False
         self._pdf_stop = False
-        self._pdf_watcher = None
         self.mode = "app"                  # app / installer / uninstaller，由 main.py 按启动方式决定
         self._ssh_stop = False
         self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i), on_ask=self._on_share_ask)
@@ -106,7 +105,11 @@ class Api(SystemApi, ChromeApi, MacWindowApi, WindowApi, ToolsApi,
         self._thread(self._auto_tun_bypass)          # 启动后台静默自动绕过代理 TUN（无需用户点按钮）
         self._thread(self._warmup_rdesk)             # 首次启动后后台预解压内置远程桌面，缩短首次远控等待
         if self.mode == "app" and settings.get("pdf_watch", False):
-            self._thread(self._pdf_watch_apply)      # 新 PDF 自动划词修复
+            self._thread(self._pdf_agent_ensure)     # 划词自动修复组件：让它在运行、是当前版本
+
+    def _pdf_agent_ensure(self):
+        from majing.core import pdfagent
+        pdfagent.ensure()
 
     def _auto_tun_bypass(self):
         time.sleep(3)

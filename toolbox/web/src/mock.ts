@@ -222,7 +222,7 @@ if __name__ == "__main__":
 const mockRev = (t: string) => `${t.length}:${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}`
 S.nick = '快乐土豆'      // 这台电脑显示给别人看的名字
 
-const pdfWatch = () => ({ on: !!S.pdfWatch, dirs: [...(S.pdfDirs ||= ['C:\\Users\\demo\\Downloads'])], backup: 'C:\\Users\\demo\\Downloads\\PDF原件备份', has_backup: !!S.pdfWatch, fixed: S.pdfWatch ? 2 : 0, last: S.pdfWatch ? 'paper.pdf' : '', problem: '' })
+const pdfWatch = () => ({ supported: true, installed: !!S.pdfWatch, running: !!S.pdfWatch, dirs: [...(S.pdfDirs ||= ['C:\\Users\\demo\\Downloads'])], backup: 'C:\\Users\\demo\\Downloads\\PDF原件备份', has_backup: !!S.pdfWatch, fixed: S.pdfWatch ? 2 : 0, last: S.pdfWatch ? 'paper.pdf' : '', problem: '' })
 
 export const mock: any = {
   autostart_get: () => ({ enabled: !!S.autostart, supported: true, exe: 'C:\\Users\\demo\\AppData\\Local\\Programs\\ClaudeToolbox\\ClaudeToolbox.exe' }),
@@ -297,9 +297,10 @@ export const mock: any = {
   },
   pdf_fix_stop: () => true,
   pdf_watch_info: () => pdfWatch(),
-  pdf_watch_set: (on: boolean) => { S.pdfWatch = !!on; return pdfWatch() },
+  pdf_watch_install: async () => { await sleep(900); S.pdfWatch = true; return pdfWatch() },
+  pdf_watch_uninstall: async () => { await sleep(500); S.pdfWatch = false; return pdfWatch() },
   pdf_watch_add_dir: () => { if (!S.pdfDirs.includes('D:\\论文')) S.pdfDirs.push('D:\\论文'); return pdfWatch() },
-  pdf_watch_remove_dir: (d: string) => { S.pdfDirs = S.pdfDirs.filter((x: string) => x !== d); if (!S.pdfDirs.length) { S.pdfWatch = false; S.pdfDirs = ['C:\\Users\\demo\\Downloads'] } return pdfWatch() },
+  pdf_watch_remove_dir: (d: string) => { if (S.pdfDirs.length > 1) S.pdfDirs = S.pdfDirs.filter((x: string) => x !== d); return pdfWatch() },
   host_share_create: () => ({ ok: true, id: 'mock-send', code: 'K7M2R8', seconds: 3600 }),
   host_share_status: () => 'active',
   host_share_discard: () => undefined,

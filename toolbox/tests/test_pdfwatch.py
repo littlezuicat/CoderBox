@@ -3,13 +3,15 @@
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 import pymupdf
 
 import sftpstub  # noqa: F401  （把 py 目录放进 sys.path）
-from majing.core import pdffix, pdfwatch
+from majing.core import pdfagent, pdffix, pdfwatch
+from majing.settings import settings
 
 
 def make_pdf(path, signed=False, password=""):
@@ -122,13 +124,13 @@ class PdfWatch(unittest.TestCase):
             w.handle(*item)
         self.assertEqual((w.fixed, w.problem), (1, ""))
 
-    def test_restart_catches_up_and_switching_off_forgets(self):
+    def test_restart_catches_up_and_uninstall_forgets(self):
         make_pdf(self.path("old.pdf"))
         self.watcher()
         make_pdf(self.path("while_closed.pdf"))                        # 工具箱没开时到的
         w = self.watcher()
         self.assertEqual([os.path.basename(p) for _k, p, _s in self.run_once(w)], ["while_closed.pdf"])
-        w.stop(forget=True)
+        os.remove(self.state)                                          # 卸载时记录一起删掉
         make_pdf(self.path("while_off.pdf"))
         self.assertEqual(self.run_once(self.watcher(), 5000), [])
 
@@ -139,6 +141,48 @@ class PdfWatch(unittest.TestCase):
         w.scan(10)
         os.rename(self.dir + "_away", self.dir)
         self.assertEqual(self.run_once(w), [])                         # 盘拔了又插回来，老文件还是老文件
+
+
+@unittest.skipUnless(os.name == "nt", "Windows")
+class Component(unittest.TestCase):
+    """真的起后台进程：装上 → 放进文件就修 → 卸载后进程走掉、不再修。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        p = mock.patch.dict(os.environ, {"APPDATA": os.path.join(self.root, "ad"), "LOCALAPPDATA": os.path.join(self.root, "lad")})
+        p.start()
+        self.addCleanup(p.stop)
+        self.dir = os.path.join(self.root, "下载")
+        os.makedirs(self.dir)
+        settings.data.clear()
+        settings.set("download_dir", self.dir)
+        self.addCleanup(pdfagent.stop)
+
+    def wait(self, what, limit=40):
+        end = time.time() + limit
+        while not what():
+            self.assertLess(time.time(), end, "等超时了")
+            time.sleep(0.3)
+
+    def fixed(self, name):
+        return pdffix.inspect_pdf(os.path.join(self.dir, name)).get("fixed")
+
+    def test_install_fix_uninstall(self):
+        make_pdf(os.path.join(self.dir, "old.pdf"))
+        self.assertEqual(pdfagent.install(), "")
+        self.assertTrue(pdfagent.running())
+        make_pdf(os.path.join(self.dir, "new.pdf"))
+        self.wait(lambda: pdfagent.status().get("fixed") == 1)
+        self.assertTrue(self.fixed("new.pdf"))
+        self.assertFalse(self.fixed("old.pdf"))
+        self.assertEqual(pdfagent.uninstall(), "")
+        self.assertFalse(pdfagent.running())
+        self.assertFalse(settings.get("pdf_watch"))
+        make_pdf(os.path.join(self.dir, "after.pdf"))
+        time.sleep(8)
+        self.assertFalse(self.fixed("after.pdf"))
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, pdfwatch.BACKUP_NAME, "new.pdf")))
 
 
 if __name__ == "__main__":

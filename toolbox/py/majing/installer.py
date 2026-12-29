@@ -339,6 +339,9 @@ def install(opts, emit):
             return {"ok": False, "error": "没有管理员确认，没有安装。"}
     try:
         emit(3, "准备安装目录…")
+        if sys.platform == "win32":
+            from majing.core import pdfagent
+            pdfagent.stop()                          # 旧的后台组件占着程序文件
         os.makedirs(d, exist_ok=True)
         if os.path.exists(target):
             try:
@@ -490,6 +493,11 @@ def uninstall(opts, emit):
     try:
         if sys.platform == "win32":
             emit(3, "关闭正在运行的码境工具箱…")
+            try:
+                from majing.core import pdfagent
+                pdfagent.uninstall()                 # 划词自动修复组件一起卸掉
+            except Exception:                        # noqa: BLE001
+                pass
             try:
                 quit_running(exe)
             except Exception:                        # noqa: BLE001

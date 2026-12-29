@@ -12,6 +12,7 @@ import io
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 
@@ -23,6 +24,7 @@ log = logging.getLogger("majing.pdffix")
 
 PDF_EXTS = {".pdf"}
 _BAD_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+LOCK = threading.RLock()          # pymupdf 不能几个线程同时用：手动修复、后台自动修复、PPT 渲染都拿它
 
 
 class Cancelled(Exception):
@@ -45,12 +47,24 @@ def inspect_pdf(path):
     if not path or not os.path.isfile(path):
         return {"ok": False, "error": "找不到文件"}
     try:
-        with pymupdf.open(path) as doc:
+        with LOCK, pymupdf.open(path) as doc:
             if doc.needs_pass:
                 return {"ok": True, "pages": 0, "fixed": False, "encrypted": True}
             return {"ok": True, "pages": doc.page_count, "fixed": is_fixed_doc(doc), "encrypted": False}
     except Exception as e:                                   # noqa: BLE001
         return {"ok": False, "error": "无法读取 PDF：%s" % (str(e) or e.__class__.__name__)}
+
+
+def leave_alone(path):
+    """后台自动替换原件前的把关。返回不该改的原因，可以改返回空串。打不开就抛异常。"""
+    with LOCK, pymupdf.open(path) as doc:
+        if doc.needs_pass or (doc.metadata or {}).get("encryption"):
+            return "加密"
+        if doc.get_sigflags() > 0:                           # 不是表单时返回 -1
+            return "带数字签名"
+        if doc.is_repaired:
+            return "文件不完整或已损坏"
+    return ""
 
 
 def friendly_error(e):
@@ -120,7 +134,13 @@ def _unique_out(folder, src, used=None):
     return p
 
 
-def fix_pdf(src, out_dir="", used=None, on_progress=None, is_cancelled=None):
+def fix_pdf(*args, **kwargs):
+    """修复 PDF 划词跳行问题并输出到新文件，参数和返回值见 _fix_pdf。"""
+    with LOCK:
+        return _fix_pdf(*args, **kwargs)
+
+
+def _fix_pdf(src, out_dir="", used=None, on_progress=None, is_cancelled=None):
     """修复 PDF 划词跳行问题并输出到新文件（不修改源文件）。
 
     返回值：

@@ -66,6 +66,10 @@ export interface Api {
   pdf_fix_stop(): Promise<any>
   /** 批量预检 PDF：返回 {path: {ok, pages, fixed, encrypted, error?}}，避免对已修复文件重复处理。 */
   pdf_inspect(paths: any): Promise<any>
+  pdf_watch_add_dir(): Promise<any>
+  pdf_watch_info(): Promise<any>
+  pdf_watch_remove_dir(path: any): Promise<any>
+  pdf_watch_set(on: any): Promise<any>
   pick_files(kind?: string): Promise<any>
   /** 选择 SSH 私钥或公钥/证书文件，默认打开 ~/.ssh 目录。 */
   pick_ssh_file(kind?: string, current?: string): Promise<any>

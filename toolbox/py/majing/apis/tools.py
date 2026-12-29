@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""小工具：PPT 定图、格式转换、PDF 划词修复，把输出文件拖出窗口。"""
+"""小工具：PPT 定图、格式转换、PDF 划词修复（含后台自动修复），把输出文件拖出窗口。"""
 import logging
 import os
 import sys
@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from majing.apis.common import _unique_out
 from majing.core import ffsetup, media, ppt_engine
+from majing.settings import _path as _settings_path, settings
 
 
 class ToolsApi:
@@ -263,3 +264,58 @@ class ToolsApi:
         finally:
             self._busy.pop("pdf", None)
             self._emit("pdf:done", None)
+
+    # ---- 新 PDF 自动修复 ----
+    def _pdf_backup_dir(self):
+        from majing.core import pdfwatch
+        return os.path.join(self.download_dir(), pdfwatch.BACKUP_NAME)
+
+    def _pdf_watch_dirs(self):
+        return list(settings.get("pdf_watch_dirs") or []) or [self.download_dir()]
+
+    def _pdf_watch_apply(self):
+        """按设置开或停后台盯文件夹。"""
+        from majing.core import pdfwatch
+        if self._pdf_watcher is None:
+            state = os.path.join(os.path.dirname(_settings_path()), "pdfwatch.json")
+            self._pdf_watcher = pdfwatch.Watcher(self._pdf_backup_dir, state, lambda: self._emit("pdf:watch", self.pdf_watch_info()))
+        if settings.get("pdf_watch", False):
+            self._pdf_watcher.set_dirs(self._pdf_watch_dirs())
+            self._pdf_watcher.start()
+        else:
+            self._pdf_watcher.stop(forget=True)
+
+    def pdf_watch_info(self):
+        w = self._pdf_watcher
+        return {"on": bool(settings.get("pdf_watch", False)), "dirs": self._pdf_watch_dirs(), "backup": self._pdf_backup_dir(), "has_backup": os.path.isdir(self._pdf_backup_dir()),
+                "fixed": w.fixed if w else 0, "last": w.last if w else "", "problem": w.problem if w else ""}
+
+    def pdf_watch_set(self, on):
+        if on:
+            settings.set("pdf_watch_dirs", self._pdf_watch_dirs())      # 记下来：以后改下载位置不会悄悄换了盯的地方
+        settings.set("pdf_watch", bool(on))
+        self._pdf_watch_apply()
+        return self.pdf_watch_info()
+
+    def pdf_watch_add_dir(self):
+        import webview
+        dlg = getattr(webview, "FileDialog", None)
+        r = self._window.create_file_dialog(dlg.FOLDER if dlg else webview.FOLDER_DIALOG, directory=self.download_dir())
+        if not r:
+            return self.pdf_watch_info()
+        d = os.path.abspath(r if isinstance(r, str) else r[0])
+        if os.path.dirname(d) == d:
+            return {**self.pdf_watch_info(), "problem": "不能选整个盘。"}
+        dirs = self._pdf_watch_dirs()
+        if os.path.normcase(d) not in [os.path.normcase(x) for x in dirs]:
+            settings.set("pdf_watch_dirs", dirs + [d])
+            self._pdf_watch_apply()
+        return self.pdf_watch_info()
+
+    def pdf_watch_remove_dir(self, path):
+        dirs = [d for d in self._pdf_watch_dirs() if d != path]
+        settings.set("pdf_watch_dirs", dirs)
+        if not dirs:
+            settings.set("pdf_watch", False)                         # 一个文件夹都不盯了就关掉
+        self._pdf_watch_apply()
+        return self.pdf_watch_info()

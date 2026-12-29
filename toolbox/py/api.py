@@ -22,6 +22,7 @@ from majing.apis.update import UpdateApi
 from majing.apis.vscode import VscodeApi
 from majing.apis.window import WindowApi
 from majing.core import gpumon, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpool, sshserver
+from majing.settings import settings
 
 
 class Api(SystemApi, ChromeApi, MacWindowApi, WindowApi, ToolsApi,
@@ -41,6 +42,7 @@ class Api(SystemApi, ChromeApi, MacWindowApi, WindowApi, ToolsApi,
         self._cv_jobs = set()
         self._cv_stop = False
         self._pdf_stop = False
+        self._pdf_watcher = None
         self.mode = "app"                  # app / installer / uninstaller，由 main.py 按启动方式决定
         self._ssh_stop = False
         self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i), on_ask=self._on_share_ask)
@@ -103,6 +105,8 @@ class Api(SystemApi, ChromeApi, MacWindowApi, WindowApi, ToolsApi,
         self._thread(rdesk.start_local_rpc)          # 本机 Session-1 回环桥（支持经 Windows OpenSSH 直接拉起远程桌面）
         self._thread(self._auto_tun_bypass)          # 启动后台静默自动绕过代理 TUN（无需用户点按钮）
         self._thread(self._warmup_rdesk)             # 首次启动后后台预解压内置远程桌面，缩短首次远控等待
+        if self.mode == "app" and settings.get("pdf_watch", False):
+            self._thread(self._pdf_watch_apply)      # 新 PDF 自动划词修复
 
     def _auto_tun_bypass(self):
         time.sleep(3)

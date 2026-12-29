@@ -6,6 +6,7 @@ import { BasePage } from '../components/base-page'
 import { StateChip } from '../components/common'
 import { BarSwitch, FileFlow } from '../components/flow'
 import { human, useEvent, useSetting } from '../hooks'
+import { AutoFix } from './pdffix-auto'
 
 type SkipReason = 'already_fixed' | 'no_text' | 'unsupported_fonts'
 
@@ -43,7 +44,7 @@ function chipOf(x: Q): StateChip | undefined {
   return { label: '等待', color: 'default' }
 }
 
-export default function PdfFixPage({ onBusyChange }: { onBusyChange?: (busy: boolean) => void } = {}) {
+export default function PdfFixPage({ active, onBusyChange }: { active?: boolean; onBusyChange?: (busy: boolean) => void } = {}) {
   const [items, setItems] = useState<Q[]>([])
   const [busy, setBusy] = useState(false)
   const [batch, setBatch] = useState({ n: 0, done: 0 })
@@ -172,15 +173,18 @@ export default function PdfFixPage({ onBusyChange }: { onBusyChange?: (busy: boo
 
   return (
     <BasePage
-      contentStyle={{ height: '100%' }}
+      contentStyle={{ height: '100%', display: 'flex', flexDirection: 'column' }}
       title="PDF 修复"
       info="修复 WPS 里选 PDF 文字会跳行的问题，外观不变。"
     >
+      <AutoFix active={active} />
+      <div style={{ flex: 1, minHeight: 0 }}>
       <FileFlow title="拖入或点击选择 PDF" startLabel="开始修复" busy={busy} text={text} percent={percent} pending={pending.length}
         files={items.map((x) => ({ key: x.path, chip: 'PDF', color: 'error', name: x.out ? base(x.out) : x.name, meta: x.meta || x.info, state: chipOf(x), progress: x.state === 'run' ? x.progress : null, done: x.state === 'done', out: x.out }))}
         onPick={async () => { const f = await api.pick_files('pdf'); if (f?.length) add(f) }} onClear={() => { setItems([]); setStatus('') }} onRemove={(i) => { setItems((a) => a.filter((_, k) => k !== i)); setStatus('') }}
         onStart={start} onStop={() => { api.pdf_fix_stop(); setStopping(true) }}
         settings={<BarSwitch label="修完自动打开" checked={autoOpen} disabled={busy} onChange={setAutoOpen} />} />
+      </div>
     </BasePage>
   )
 }

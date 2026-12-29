@@ -281,7 +281,7 @@ class PdfWatch(unittest.TestCase):
         os.remove(self.state)                                          # 卸载时记录一起删掉
         w = self.watcher()
         self.run_once(w, 2000)
-        self.assertEqual((read(self.path("a.pdf")), w.recent[0]["note"], len(self.bin.items())), (fixed, "已经修过", 1))
+        self.assertEqual((read(self.path("a.pdf")), w.recent, w.skipped, len(self.bin.items())), (fixed, [], 0, 1))   # 修过的不再报一遍
         make_pdf(self.path("b.pdf"))
         w.scan(3000)
         self.assertEqual(w.queued(), ["b.pdf"])

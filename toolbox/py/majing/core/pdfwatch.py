@@ -411,6 +411,9 @@ class Watcher:
             self._save()
         except OSError:
             pass                                       # 修的时候被移走或删掉了
+        if note == SKIPPED["already_fixed"]:           # 修好的文件又动过（批注后保存之类）：不用再报一遍
+            self.notify()
+            return
         if result == "fixed":
             self.fixed += 1
         else:

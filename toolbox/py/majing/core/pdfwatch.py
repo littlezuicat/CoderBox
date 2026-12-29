@@ -10,6 +10,7 @@ import ctypes
 import json
 import logging
 import os
+import stat
 import sys
 import time
 
@@ -443,6 +444,12 @@ class Watcher:
         finally:
             hold.close()                                           # 先放开，等着的程序这就能读到结果
             self.current = None
+        if result == "fixed":
+            try:
+                if not os.stat(path).st_mode & stat.S_IWRITE:
+                    os.chmod(path, stat.S_IWRITE)                  # 原来是只读的：修过就让它可写（用户定的）
+            except OSError:
+                pass
         if error:
             self._postpone(key, path, error, time.time())
         elif result:

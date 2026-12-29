@@ -253,14 +253,15 @@ class PdfWatch(unittest.TestCase):
         self.assertEqual(self.run_once(w, 3e9), ["open.pdf"])
         self.assertEqual((w.fixed, w.problem), (1, ""))
 
-    def test_read_only_file_is_fixed_and_stays_read_only(self):
+    def test_read_only_file_is_fixed_and_becomes_writable(self):
         make_pdf(self.path("ro.pdf"))
         original = read(self.path("ro.pdf"))
         os.chmod(self.path("ro.pdf"), stat.S_IREAD)
         self.addCleanup(lambda: os.chmod(self.path("ro.pdf"), stat.S_IWRITE))
         self.run_once(self.watcher())
         self.assertTrue(pdffix.inspect_pdf(self.path("ro.pdf"))["fixed"])
-        self.assertFalse(os.stat(self.path("ro.pdf")).st_mode & stat.S_IWRITE)
+        self.assertTrue(os.stat(self.path("ro.pdf")).st_mode & stat.S_IWRITE)
+        os.chmod(self.path("ro.pdf"), stat.S_IREAD)                    # 找回时目标是只读的也换得进去
         self.assertEqual(self.bin.restore(self.bin.items()[0]["id"]), "")
         self.assertEqual(read(self.path("ro.pdf")), original)
         self.assertFalse(os.stat(self.path("ro.pdf")).st_mode & stat.S_IWRITE)

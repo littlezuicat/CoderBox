@@ -135,11 +135,11 @@ def _verify_key(p):
 
 
 def setup_key_for(alias, on_step=None):
-    """给还没有配置密钥的主机配上通用密钥：写公钥、验证能用密钥登录、把 ssh config 里的 IdentityFile 指向它。
-    主机已有私钥或已通过现有密钥登录时直接跳过，绝不覆盖旧密钥。返回 {ok, error, note}。"""
+    """给主机配上通用密钥：写公钥、验证能用密钥登录、把 ssh config 里的 IdentityFile 指向它。
+    已经指着通用密钥但对方不认（换了机器、重装过）的，会重新写公钥。主机用着别的私钥、或现有密钥能登录时直接跳过，绝不覆盖旧密钥。返回 {ok, error, note}。"""
     log.info("配置通用密钥 [%s] 开始", alias)
     p = _params(alias)
-    if p.get("identity"):
+    if p.get("identity") and not p.get("common_key"):
         log.info("  主机 [%s] 已配置私钥 %s，跳过自动配置（不覆盖旧密钥）", alias, p.get("identity"))
         return {"ok": True, "key_added": False}
     st = ensure_key()
@@ -195,7 +195,7 @@ def setup_key_for(alias, on_step=None):
     finally:
         c.close()
     ident = "~/.ssh/" + KEY_NAME
-    if p.get("identity") != ident:
+    if not p.get("common_key"):
         set_identity(alias, ident)
         log.info("  第5步 ssh config 里的 IdentityFile 改为 %s", ident)
     log.info("配置通用密钥 [%s] 完成", alias)

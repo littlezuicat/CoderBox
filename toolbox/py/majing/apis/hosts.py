@@ -85,43 +85,50 @@ class HostsApi:
         if localhost.is_local(alias) or (h and not h.get("temp_share")):
             pylsetup.auto(alias, again)
 
+    @staticmethod
+    def _key_fixable(h):
+        """能不能替这台主机配通用密钥：没配密钥的，或者用的就是通用密钥的。用户自己指定的私钥、证书、临时共享的都不碰。"""
+        return bool(h) and not h.get("temp_share") and not h.get("cert") and (not h.get("identity") or bool(h.get("common_key")))
+
     def _maybe_auto_key(self, alias, via=None):
+        """每次连上都看一眼密钥还好不好使：配过通用密钥却是用密码才登上的，说明对方不认它了（换了机器、重装过），补配一次。"""
         if not alias or via == "key":
             return
         h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
-        if not h or h.get("temp_share") or h.get("identity") or h.get("cert"):
+        if not self._key_fixable(h) or (h.get("identity") and via != "password"):
             return
         self._thread(self._auto_setup_key, alias)
 
     def _auto_setup_key(self, alias):
-        """没有密钥的主机用密码连接成功后，静默在后台配好本机的通用 SSH 密钥（不打扰用户，且绝不覆盖已有密钥）。"""
+        """用密码连接成功后，静默在后台配好本机的通用 SSH 密钥（不打扰用户，且绝不覆盖已有密钥）。"""
         alias = (alias or "").strip()
         if not alias:
             return
         h = next((x for x in sshhosts.list_hosts() if x["alias"] == alias), None)
-        if not h or h.get("temp_share") or h.get("identity") or h.get("cert"):
+        if not self._key_fixable(h):
             return
         now = time.time()
+        target = (h.get("user"), h.get("jump"), tuple((a["host"], a["port"]) for a in h["addrs"]))      # 换了地址就是另一台机器，上次的结果不算数
         st = self._key_auto.get(alias)
-        if st and (st.get("run") or (st.get("ok") and h.get("common_key")) or now - st.get("t", 0) < min(86400, 600 * 4 ** (st.get("fails", 1) - 1))):      # 配不上的（对方不许用密钥等）越隔越久再试
+        if st and st.get("run"):
             return
-        if h.get("common_key"):
-            last_st = sshhosts.load_status().get(alias) or {}
-            if last_st.get("ok") and last_st.get("via") == "key":
-                self._key_auto[alias] = {"ok": True, "t": now, "run": False}
-                return
-        fails = (st or {}).get("fails", 0)
-        self._key_auto[alias] = {"ok": False, "t": now, "run": True, "fails": fails + 1}
+        if st and st.get("target") != target:
+            st = None
+        fails = st["fails"] if st else 0
+        # 配不上的（对方不许用密钥等）越隔越久再试；刚配好的一小时内不重来（配好之前建的长连接还会报“密码登录”，不能每次定时检测都再连一遍）
+        if st and now - st["t"] < (min(86400, 600 * 4 ** (fails - 1)) if fails else 3600):
+            return
+        self._key_auto[alias] = {"target": target, "t": now, "run": True, "fails": fails}
         with self._key_lock:
             try:
                 r = sshhosts.setup_key_for(alias)
                 ok = bool(r and r.get("ok"))
-                self._key_auto[alias] = {"ok": ok, "t": time.time(), "run": False, "fails": 0 if ok else fails + 1}
+                self._key_auto[alias] = {"target": target, "t": time.time(), "run": False, "fails": 0 if ok else fails + 1}
                 if ok:
                     self._emit("ssh:keyauto", {"alias": alias, "ok": True})
             except Exception as e:                           # noqa: BLE001
                 logging.getLogger("majing.ssh").info("自动配置通用密钥 %s 跳过：%s", alias, e)
-                self._key_auto[alias] = {"ok": False, "t": time.time(), "run": False, "fails": fails + 1}
+                self._key_auto[alias] = {"target": target, "t": time.time(), "run": False, "fails": fails + 1}
 
     def ssh_save(self, h, old_alias=None):
         def login(alias):

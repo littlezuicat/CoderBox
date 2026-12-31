@@ -85,6 +85,7 @@ def fs_rename(alias, parent, old, new):
 
 def _rm_many(sftp, c, paths):
     """删掉这些路径。走 SFTP 是一个文件一趟来回，几千个文件的文件夹要删好几分钟，所以先让对方自己 rm，剩下的再一个个来、好报出原因。"""
+    sshfs_base._in_drive(c, paths)
     if detect_os(c) != "Windows" and all(p.startswith("/") and posixpath.normpath(p).count("/") > 1 for p in paths):
         for part in _chunks([(p,) for p in paths], 60000):
             code, _, err = _run_long(c, "rm -rf -- " + " ".join(shlex.quote(p) for (p,) in part))
@@ -201,6 +202,7 @@ def fs_trash(alias, parent, names):
                 raise ValueError("名字不合法：%s" % n)
         if localhost.is_local(alias) and localhost.WIN:
             return localhost.trash(parent, names, TRASH_LIMIT, _TRASH_WALK_MAX)
+        sshfs_base._in_drive(c, [posixpath.join(parent, n) for n in names])
         quick = detect_os(c) == "Linux"
         acc = _tree_size_there(c, [posixpath.join(parent, n) for n in names]) if quick and parent.startswith("/") else None
         for n in names if acc is None else []:

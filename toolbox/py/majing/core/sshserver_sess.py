@@ -50,7 +50,10 @@ class _SFTP(paramiko.SFTPServerInterface):
     def _real(self, path):
         if not self.WIN:
             return posixpath.normpath("/" + path.lstrip("/")) if path else "/"
-        return _win_path(path)
+        r = _win_path(path)
+        if r is None and posixpath.normpath("/" + (path or "").lstrip("/")) != "/":
+            raise FileNotFoundError(2, "没有这个路径")             # 只有 / 是列盘符的那一层。都答“有”的话，对方找不重名的名字会一直找下去
+        return r
 
     def canonicalize(self, path):
         if path in ("", "."):
@@ -161,14 +164,20 @@ class _SFTP(paramiko.SFTPServerInterface):
                 raise
 
     def rename(self, old, new):
+        return self._mv(old, new, False)
+
+    def _mv(self, old, new, over):
         try:
-            os.replace(self._real(old), self._real(new))
+            a, b = self._real(old), self._real(new)
+            if not over and os.path.lexists(b) and os.path.normcase(a) != os.path.normcase(b):
+                return paramiko.SFTP_FAILURE         # 和 OpenSSH 一样：普通改名不盖掉已有的
+            os.replace(a, b)
             return paramiko.SFTP_OK
         except (OSError, TypeError) as e:
             return paramiko.SFTPServer.convert_errno(getattr(e, "errno", 1) or 1)
 
     def posix_rename(self, old, new):
-        return self.rename(old, new)                 # os.replace 本来就会覆盖，和 posix-rename 扩展的语义一样
+        return self._mv(old, new, True)
 
     def chattr(self, path, attr):
         f = getattr(attr, "_flags", 0)

@@ -83,5 +83,20 @@ class NewNames(unittest.TestCase):
         self.assertFalse(_case_only(Sftp("B.txt"), "/d/B.txt", "/e/b.txt"))
 
 
+class InDrive(unittest.TestCase):
+    def test_only_inside_a_drive(self):
+        """整个盘、盘符外面的路径不许删。只用假连接测。"""
+        from unittest import mock
+        with mock.patch.object(sshfs_base, "detect_os", lambda _c: "Windows"), mock.patch.object(sshfs_ops, "detect_os", lambda _c: "Windows"):
+            for p in ("/", "/C:", "/C:/", "/C://", "/C:/x/..", "/C:/../D:", "/tmp/x", "/tmp/x/C:/y", "C:/x"):
+                sftp = mock.Mock()
+                with self.assertRaises(ValueError, msg=p):
+                    sshfs_ops._rm_many(sftp, None, [p])
+                self.assertEqual(sftp.mock_calls, [], p)     # 一个请求都没发出去
+            sshfs_base._in_drive(None, ["/C:/x", "/d:/a/b", "/C:/x/../y"])
+        with mock.patch.object(sshfs_base, "detect_os", lambda _c: "Linux"):
+            sshfs_base._in_drive(None, ["/tmp/x"])
+
+
 if __name__ == "__main__":
     unittest.main()

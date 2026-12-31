@@ -102,6 +102,12 @@ def _win_path(p):
     return re.sub(r"^/([A-Za-z]:)$", r"\1/", p).lstrip("/") if re.match(r"^/[A-Za-z]:", p) else p
 
 
+def _in_drive(c, paths):
+    """要删、要移的东西得在某个盘里面：整个盘、盘符外面的路径都不碰。旧版工具箱当被控端时，对不认识的路径会答“是文件夹，里面是各个盘符”，不能信它。"""
+    if detect_os(c) == "Windows" and not all(re.match(r"^/[A-Za-z]:/+[^/]", posixpath.normpath(p)) for p in paths):
+        raise ValueError("路径不对。")
+
+
 def _win_ps(ps):
     ps = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + ps
     return "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.b64encode(ps.encode("utf-16-le")).decode()
@@ -167,4 +173,6 @@ def _next_name(p, isdir, busy):
     k = 2
     while busy("%s (%d)%s" % (base, k, ext)):
         k += 1
+        if k > 9999:
+            raise ValueError("重名的太多了。")
     return "%s (%d)%s" % (base, k, ext)

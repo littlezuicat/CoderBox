@@ -78,7 +78,7 @@ def _explain(e, host, port):
     if isinstance(e, paramiko.SSHException) and "banner" in str(e).lower():
         if isinstance(e.__cause__ or e.__context__, (socket.timeout, TimeoutError)):
             return "连接 %s:%d 超时，请检查 IP、端口和网络。" % (host, port)
-        return "%s:%d 的 SSH 握手被中途断开了（中转或网络不稳，已自动重试仍失败），请稍后再试。" % (host, port)
+        return "%s:%d 接通了，但对方没有回应 SSH：可能关机了、SSH 没开，或者中转不稳。" % (host, port)
     if isinstance(e, paramiko.BadHostKeyException):
         return "主机“%s”的身份和上次记录的不一致（可能被冒充，也可能重装过系统）。如果确认是重装，请删掉应用数据目录里 known_hosts 对应的行。" % host
     if isinstance(e, paramiko.AuthenticationException):

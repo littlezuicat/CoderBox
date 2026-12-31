@@ -4,6 +4,8 @@ import { api, on } from '../bridge'
 import { getSetting } from '../hooks'
 import { readRemote } from './file-cache'
 import { monaco } from './monaco'
+import { StandaloneServices } from 'monaco-editor/esm/vs/editor/standalone/browser/standaloneServices'
+import { ITextModelService } from 'monaco-editor/esm/vs/editor/common/services/resolverService'
 import { docAround, docToMd, itemToMd, paramOf, splitHover } from './pydoc'
 
 type M = monaco.editor.ITextModel
@@ -78,8 +80,9 @@ async function ask(model: M, method: string, params: any, ms = 4000): Promise<an
   if (!h || !d || d.model !== model) return null
   if (!h.sid && !(await Promise.race([ensure(h, d.path), wait(ms)]))) return null
   await flush(h)
+  if (model.isDisposed()) return null
   const r = await api.ssh_py_ask(h.alias, h.sid, method, { path: d.path, ...params })
-  return r?.ok ? r : null
+  return r?.ok && !model.isDisposed() ? r : null             // 等结果的时候标签被关掉了：当没有
 }
 
 export type Loc = { path: string; r: R4 }
@@ -159,10 +162,25 @@ export function dropTemp(alias: string, path: string) { const k = uriOf(alias, p
 async function borrow(alias: string, paths: string[]) {
   const need = new Set(paths.map((p) => uriOf(alias, p).toString()))
   for (const [k, m] of temps) if (!need.has(k)) { temps.delete(k); m.dispose() }
-  await Promise.all(paths.filter((p) => !monaco.editor.getModel(uriOf(alias, p))).slice(0, 60).map(async (p) => {
-    const r = await readRemote(alias, p).catch(() => null), u = uriOf(alias, p)
-    if (r?.ok && typeof r.text === 'string' && !monaco.editor.getModel(u)) temps.set(u.toString(), monaco.editor.createModel(r.text, 'python', u))
-  }))
+  await Promise.all(paths.filter((p) => !monaco.editor.getModel(uriOf(alias, p))).slice(0, 60).map((p) => lend(alias, p)))
+}
+async function lend(alias: string, p: string) {
+  const r = await readRemote(alias, p).catch(() => null), u = uriOf(alias, p)
+  if (r?.ok && typeof r.text === 'string' && !monaco.editor.getModel(u)) temps.set(u.toString(), monaco.editor.createModel(r.text, 'python', u))
+}
+
+/** 按住 Ctrl 悬停时，Monaco 要先拿到目标文件才画下划线、出代码预览；没打开过的文件它直接报 Model not found。这里临时读进来 */
+function lendModels() {
+  const svc: any = StandaloneServices.get(ITextModelService as any), orig = svc.createModelReference.bind(svc)
+  svc.createModelReference = async (uri: monaco.Uri) => {
+    if (uri.scheme === 'remote' && !monaco.editor.getModel(uri)) {
+      const old = [...temps].filter(([, m]) => !m.isAttachedToEditor())
+      for (const [k, m] of old.slice(0, Math.max(0, temps.size - 30))) { temps.delete(k); m.dispose() }
+      await lend(uri.authority, uri.path)
+    }
+    // 读不到（没权限、太大、连不上）：给一个空的，它就不画下划线，不当成出错
+    return monaco.editor.getModel(uri) || uri.scheme !== 'remote' ? orig(uri) : { object: null, dispose() { /* */ } }
+  }
 }
 
 // 语义着色的分类（后端已经换算好，顺序和 pyls.py 的 SEM 对应），颜色在 code-theme.ts
@@ -201,6 +219,7 @@ let installed = false
 export function installPyls() {
   if (installed) return
   installed = true
+  lendModels()
   on('py:diag', (e: any) => { const h = hosts.get(e.alias), d = h?.docs.get(e.path); if (h && d && h.sid === e.sid) {
     d.diag = e.items; showDiag(e.alias, d)
     const undef = (e.items as any[]).filter((x) => x.c === 'reportUndefinedVariable').map((x) => x.r as R4)
@@ -242,6 +261,7 @@ export function installPyls() {
     releaseDocumentSemanticTokens() { /* 没有要释放的 */ },
     async provideDocumentSemanticTokens(model) {
       const r = await ask(model, 'textDocument/semanticTokens/full', {}, 6000).catch(() => null)
+      if (model.isDisposed()) return null
       if (r) return { data: plain(tidy(model, r.r || []), hosts.get(model.uri.authority)?.docs.get(model.uri.path)?.undef) }
       // 分析在跑，只是这次被更新的请求顶掉了：抛 busy，编辑器会留着原来的颜色等下一次；返回空会把颜色清掉、闪一下
       if (hosts.get(model.uri.authority)?.sid) throw new Error('busy')

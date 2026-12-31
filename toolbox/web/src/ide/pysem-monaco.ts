@@ -69,6 +69,7 @@ export function installPython() {
       if (model.uri.scheme !== 'remote') return null
       const { alias, path } = parse(model)
       const s = await definition(model, pos)
+      if (model.isDisposed()) return null
       if (s) return [{ uri: uriOf(alias, s.path), range: new monaco.Range(s.r[0] + 1, s.r[1] + 1, s.r[2] + 1, s.r[3] + 1) }]
       const r = await engineOf(alias).analyze(path, model.getValue(), pos.lineNumber, pos.column).catch(() => null)
       const d: Loc | null | undefined = r?.def

@@ -24,6 +24,7 @@ CFG = {
     "port": int(os.environ.get("MAJING_RELAY_PORT") or 41764),     # 公网 TCP 隧道，通到服务器上的中转程序
 }
 
+SHORT_LIFE = 30              # 上线不到这么久就断，算“刚上线就被顶掉”
 ID_RE = re.compile(r"^[1-9]\d{8}$")
 
 
@@ -116,9 +117,9 @@ class ShareTunnel:
             self._serve(chan)
 
     def _loop(self, gen, stop_ev):
-        delay = 3
+        delay, short = 3, 0                          # short：连着几次刚上线就断
         while not stop_ev.is_set() and gen == self._gen:
-            c = paramiko.SSHClient()
+            c, up = paramiko.SSHClient(), 0
             kh = os.path.join(_dir(), "share_tunnel_known_hosts")
             if os.path.exists(kh):
                 try:
@@ -140,7 +141,7 @@ class ShareTunnel:
                 linkwatch.watch(tr, "共享通道")                                  # 放在登记之后：登记也是一问一答，回音会串
                 log.info("共享设备已上线：%s@%s:%s", self._code, host, port)
                 self._set({"host": host, "port": port, "code": self._code}, "", gen)
-                delay = 3
+                up = time.monotonic()
                 while not stop_ev.is_set() and gen == self._gen and tr.is_active():
                     time.sleep(0.2)
             except Exception as e:                   # noqa: BLE001
@@ -159,8 +160,15 @@ class ShareTunnel:
                     pass
             if stop_ev.is_set() or gen != self._gen:
                 break
+            if up:
+                lived = time.monotonic() - up
+                short = short + 1 if lived < SHORT_LIFE else 0
+                # 中转上同一个设备 ID 只留最新的一条。两个工具箱用着同一个 ID（旧进程没退干净、整盘克隆的电脑）时会互相顶掉，
+                # 都固定 3 秒就重连的话能这样闹一整夜（2026-12-30 真出过，14 小时重连了 5900 次），所以越等越久
+                delay = 3 if short < 3 else min(3 * 2 ** (short - 1), 120)
+                log.info("公网入口断开了（在线 %.0f 秒），%d 秒后重连", lived, delay)
             if self.public:
-                self._set(None, "公网入口断开了，正在重连…", gen)
-            if stop_ev.wait(delay):
+                self._set(None, "公网入口断开了，正在重连…" if short < 3 else "公网入口一连上就断，可能有另一个码境工具箱在用同一个设备 ID", gen)
+            if stop_ev.wait(delay * (0.8 + os.urandom(1)[0] / 640)):        # 错开一点，免得两边同时醒来又撞上
                 break
-            delay = min(delay * 2, 30)
+            delay = min(delay * 2, 30) if not up else 3

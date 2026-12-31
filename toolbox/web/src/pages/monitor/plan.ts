@@ -50,7 +50,7 @@ export function fullest(disks?: Disk[]) {
   return (real.length ? real : l).reduce<Disk | null>((a, d) => (!a || pct(d) > pct(a) ? d : a), null)
 }
 export const DISK_BAD = 90, HOT = 85
-export const RELEASE_HIDE_SEC = 24 * 3600                            // 插件同步的主机释放满 24 小时后不再在大屏显示（主机记录保留）
+export const RELEASE_HIDE_SEC = 12 * 3600                            // 插件同步的主机释放满 12 小时后不再在大屏显示（主机记录保留）
 export const releasedHidden = (releasedAt: number | undefined, now: number) => !!releasedAt && now - releasedAt >= RELEASE_HIDE_SEC
 /** 这台有什么要留意的；没有就是空串。 */
 export function trouble(s?: WallSample) {

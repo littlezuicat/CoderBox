@@ -8,7 +8,7 @@
 本机导入的插件仅存放在 %APPDATA%\\MajingToolbox\\plugins\\，不做设备绑定；
 登录凭据加密存放在 plugins_auth.bin（与 hosts_pw.bin 共用 DPAPI / 钥匙串保护）。
 同步出的实例会在 host_meta 里记录 provider 与 released_at：
-释放/关机后不删除主机记录，大屏模式在 24 小时内继续显示离线，超过 24 小时自动隐藏。"""
+释放/关机后不删除主机记录，大屏模式在 12 小时内继续显示离线，超过 12 小时自动隐藏。"""
 import json
 import logging
 import os
@@ -24,7 +24,7 @@ log = logging.getLogger("majing.plugins")
 
 MAX_PKG_BYTES = 5 * 1024 * 1024
 MAX_EXTRACT_BYTES = 10 * 1024 * 1024
-RELEASE_HIDE_SEC = 24 * 3600
+RELEASE_HIDE_SEC = 12 * 3600
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
 _FIELD_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,31}$")
@@ -635,7 +635,7 @@ def sync(pid):
                     meta_changed = True
                 released += 1
 
-        # 平台列表里已消失的实例：保留主机记录，记下释放时间（24 小时后大屏自动隐藏）
+        # 平台列表里已消失的实例：保留主机记录，记下释放时间（12 小时后大屏自动隐藏）
         for iid, al in by_iid.items():
             if iid in seen_iids:
                 continue

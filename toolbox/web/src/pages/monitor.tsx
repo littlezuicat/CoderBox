@@ -6,6 +6,7 @@ import DriveFileRenameOutline from '@mui/icons-material/DriveFileRenameOutline'
 import EditOutlined from '@mui/icons-material/EditOutlined'
 import FullscreenRounded from '@mui/icons-material/FullscreenRounded'
 import LogoutRounded from '@mui/icons-material/LogoutRounded'
+import PersonRounded from '@mui/icons-material/PersonRounded'
 import TuneRounded from '@mui/icons-material/TuneRounded'
 import VisibilityOffOutlined from '@mui/icons-material/VisibilityOffOutlined'
 import { Alert, alpha, Box, ButtonBase, Checkbox, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, TextField, ThemeProvider, Tooltip, useTheme, type Theme } from '@mui/material'
@@ -163,6 +164,7 @@ function Me() {
   useEffect(() => { api.share_device_id().then((r: any) => setId(r?.id || '')).catch(() => { /* 没拿到就只显示名字 */ }) }, [])
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2, mr: 2, minWidth: 0, fontSize: 13, fontWeight: 600, color: 'text.secondary', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+      <PersonRounded aria-hidden sx={{ fontSize: 18, mr: -0.7, flexShrink: 0 }} />
       <Box component="span" sx={{ maxWidth: '8em', overflow: 'hidden', textOverflow: 'ellipsis', color: 'text.primary' }}>{name}</Box>
       {id && <span>ID&ensp;{id.replace(/(\d{3})(?=\d)/g, '$1 ')}</span>}
     </Box>
@@ -335,7 +337,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
         </Box>, slots.name)}
       {slots && createPortal(
         <Box role="toolbar" sx={{ display: 'flex', alignItems: 'center' }}>
-          {box.w >= 1060 && <Me />}
+          {box.w >= 1080 && <Me />}
           <Clock />
           {btn('添加主机', <AddRounded sx={{ fontSize: 21 }} />, () => { setPick(null); setDlg({ host: null }) })}
           {btn('选择主机', <TuneRounded sx={{ fontSize: 19 }} />, (e) => setPick(e.currentTarget), !!pick)}

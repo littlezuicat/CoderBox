@@ -6,7 +6,7 @@ import types
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "py"))
-from majing.core import sshfs as F  # noqa: E402
+from majing.core import sshfs as F, sshfs_base, sshfs_ops  # noqa: E402
 
 
 class Sftp:
@@ -38,20 +38,20 @@ class T(unittest.TestCase):
         # 和已有的、和这一批里刚定下的都不能重
         want = ["/d/a (2).txt", "/d/a (2) (2).txt", "/d/v1.5 (2)", "/d/c"]
         for quick in (True, False):
-            self.assertEqual(F.sshfs_base._spread(s, "/d", ["a.txt", "a (2).txt", "v1.5", "c"], quick), want)
+            self.assertEqual(sshfs_base._spread(s, "/d", ["a.txt", "a (2).txt", "v1.5", "c"], quick), want)
 
     def test_old_names(self):
-        bad = F.sshfs_base._bad_old
+        bad = sshfs_base._bad_old
         self.assertFalse(bad("/tmp", "a\\b.txt"))                # Windows 压缩包在 Linux 上解出来的，得能删
         for parent, n in (("/C:/x", "a\\b.txt"), ("/C:/x", ".."), ("/tmp", ".."), ("/tmp", ""), ("/tmp", "a/b")):
             self.assertTrue(bad(parent, n), (parent, n))
 
     def test_chunks(self):
         rows = [("x" * 100,)] * 10
-        parts = list(F.sshfs_ops._chunks(rows, 300))
+        parts = list(sshfs_ops._chunks(rows, 300))
         self.assertEqual(sum(map(len, parts)), 10)
         self.assertTrue(all(len(p) == 2 for p in parts))
-        self.assertEqual(len(list(F.sshfs_ops._chunks([("x" * 900,)], 300))), 1)
+        self.assertEqual(len(list(sshfs_ops._chunks([("x" * 900,)], 300))), 1)
 
 
 if __name__ == "__main__":

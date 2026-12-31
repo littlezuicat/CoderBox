@@ -4,7 +4,7 @@
 
 这个文件只是出口。代码在 sshfs_base（公用底子）、sshfs_list（列目录）、sshfs_ops（增删改移、回收站）、sshfs_arc（压缩包）、sshfs_edit（读写内容）、
 sshfs_search（搜索）、sshfs_xfer（上传下载）；测试要替换某个函数或常量时，替换它所在的那个文件里的。"""
-from .sshfs_base import CantShow, _agent, _bad_name, _fs_op, _remote_exists, _rm_rf, _unique_remote  # noqa: F401
+from .sshfs_base import CantShow, _agent, _bad_name, _bad_old, _fs_op, _remote_exists, _rm_rf, _unique_remote  # noqa: F401
 from .sshfs_list import _link_targets, _listdir, fs_find_module, fs_list  # noqa: F401
 from .sshfs_ops import (  # noqa: F401
     TRASH_LIMIT, _TRASH_WALK_MAX, _cp_sftp, _mkdirs, _quote_path, _tops, _trash_dirs, _tree_size, fs_copy,

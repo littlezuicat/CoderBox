@@ -66,7 +66,9 @@ if($b){
 E $b
 Get-ChildItem "$b\envs","$u\.conda\envs" -Directory|%{E $_.FullName}
 Get-Content "$u\.conda\environments.txt" -Encoding UTF8|?{$_}|%{E $_}}
-$p=(Get-Command python -All -CommandType Application|?{$_.Source -notmatch 'WindowsApps' -and !(Test-Path "$(Split-Path $_.Source)\conda-meta")}|select -First 1).Source
+$a=@(Get-Command python -All -CommandType Application|?{$_.Source -notmatch 'WindowsApps'}|%{$_.Source})
+$f=if($a){Split-Path $a[0]};if($f -and (Test-Path "$f\conda-meta")){"CUR=$($f.ToLower())"}
+$p=$a|?{!(Test-Path "$(Split-Path $_)\conda-meta")}|select -First 1
 if($p){"PYX=$p";"PY="+(& $p --version 2>&1);"TORCH="+(& $p -c 'import importlib.metadata as m;print(m.version(chr(116)+chr(111)+chr(114)+chr(99)+chr(104)))' 2>$null)}
 'DONE=1'
 """

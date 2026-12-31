@@ -369,6 +369,7 @@ def fresh_env():
     清掉这些变量并设 PYINSTALLER_RESET_ENVIRONMENT=1，让新进程自己重新解压。"""
     env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI") and k != "_MEIPASS2"}
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep) if "_MEI" not in p)       # pywebview 每次启动都往前面加几条，不清掉的话每更新一次就叠一层
     return env
 
 

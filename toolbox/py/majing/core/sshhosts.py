@@ -45,7 +45,7 @@ from majing.core.sshdesk import (  # noqa: F401
 from majing.core.sshfs import (  # noqa: F401
     BYTES_LIMIT, Cancelled, ClipSource, EDIT_LIMIT, NeedInplace, READ_CHUNK, SaveConflict, TRASH_LIMIT, _ARC_EXT,
     _Meter, _PY_UNZIP, _PY_ZIP, _SAVE_LOCKS, _SAVE_TAG, _SAVE_TMP, _SKIP_DIRS, _TRASH_WALK_MAX, _arc_kind,
-    _bad_name, _check_rev, _cp_sftp, _decode_text, _extract_script, _fs_op, _keep_local, _link_targets, _mkdirs,
+    _bad_name, _bad_old, _check_rev, _cp_sftp, _decode_text, _extract_script, _fs_op, _keep_local, _link_targets, _mkdirs,
     _put_verified, _q, _quote_path, _read_all, _remote_exists, _replace_via_tmp, _rev, _rm_rf, _safe_write,
     _save_lock, _save_result, _trash_dirs, _tree_size, _unique_local, _unique_remote, _write_inplace, download,
     fs_arc_list, fs_archive, fs_copy, fs_delete, fs_extract, fs_find_module, fs_list, fs_mkdir, fs_move_paths, fs_move_to, fs_read_bytes, fs_read_image,

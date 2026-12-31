@@ -43,7 +43,7 @@ def _plan(c, sftp, items, denied):
     out = []
     for path in sshfs._tops([i["path"] for i in items]):
         name = posixpath.basename(path)
-        if sshhosts._bad_name(name):
+        if sshhosts._bad_old(posixpath.dirname(path), name):
             raise ValueError("名字不合法：%s" % name)
         st = sftp.stat(path)
         if not statmod.S_ISDIR(st.st_mode or 0):
@@ -153,7 +153,8 @@ def _there(sftp, p):
 def _by_files(src, dst, plan, dest, emit, stop, made):
     """made：边做边记下目标里新出现的最外层路径，中途失败也能告诉界面、能撤销。"""
     conns = xfer._Conns(src, 1)
-    plain = bool(_WIN.match(plan[0][0]) or _WIN.match(dest))       # 有一头是 Windows：权限位没有意义，不带
+    win = bool(_WIN.match(dest))
+    plain = win or bool(_WIN.match(plan[0][0]))                    # 有一头是 Windows：权限位没有意义，不带
     tops, full = set(), threading.Event()
 
     def prepare(_c, sftp):
@@ -166,7 +167,9 @@ def _by_files(src, dst, plan, dest, emit, stop, made):
 
     def lay(sftp):
         jobs, taken = [], set()
+        fix = xfer._safe_name if win else str                   # 冒号在 Windows 上是“附加数据流”：10:20.log 会写成一个空的 10
         for path, name, isdir, size, rows in plan:
+            name = fix(name)
             top = _free(sftp, dest, name, isdir, taken)
             if not isdir:
                 tops.add(top)
@@ -175,10 +178,11 @@ def _by_files(src, dst, plan, dest, emit, stop, made):
             sftp.mkdir(top)
             made.append(top)
             for rel, d, sz in rows:
+                to = posixpath.join(top, *map(fix, rel.split("/")))
                 if d:
-                    sftp.mkdir(posixpath.join(top, rel))
+                    sftp.mkdir(to)
                 else:
-                    jobs.append(xfer.Job(posixpath.join(path, rel), posixpath.join(top, rel), sz, 0))
+                    jobs.append(xfer.Job(posixpath.join(path, rel), to, sz, 0))
         return jobs
 
     def stuck(chan, size, n):

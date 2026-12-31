@@ -39,6 +39,9 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(r["envs"][1]["name"], "sr/.conda")
 
     def test_cut_off(self):
+        # Windows 上 python 指向 Anaconda：没手动选过时默认就是它，不是那个空的“系统环境”
+        r = sshenv._parse("BASE=C:\\ana\nENV=C:\\ana|c:\\ana|3.8.19-x.json|\nCUR=c:\\ana\nDONE=1", True, "cmd")
+        self.assertEqual((r["default"], r["envs"][1]["exe"]), ("C:\\ana", "C:\\ana\\python.exe"))
         self.assertIsNone(sshenv._parse(OUT.replace("DONE=1", "")))
 
 

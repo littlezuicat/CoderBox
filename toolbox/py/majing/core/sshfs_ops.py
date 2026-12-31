@@ -94,6 +94,12 @@ def _rm_many(sftp, c, paths):
                 break
         else:
             return
+    elif detect_os(c) == "Windows" and (getattr(c, "tb_addr", None) or {}).get("host") != "127.0.0.1":            # 本机一个个删就很快
+        dirs = [p for p in paths if statmod.S_ISDIR(sftp.lstat(p).st_mode or 0)]             # 链接不算文件夹，走下面
+        for part in _chunks([(p,) for p in dirs], 1500):
+            q = ",".join("'" + sshfs_base._win_path(p).replace("'", "''") + "'" for (p,) in part)
+            _run_long(c, sshfs_base._win_ps("foreach($p in %s){try{[IO.Directory]::Delete($p,$true)}catch{}}" % q))       # 只读、被占用的会剩下，下面接着删并报原因
+        paths = [p for p in paths if p not in dirs or sshfs_base._lexists(sftp, p)]
     for p in paths:
         if len(paths) == 1 or sshfs_base._lexists(sftp, p):
             sshfs_base._rm_rf(sftp, p)

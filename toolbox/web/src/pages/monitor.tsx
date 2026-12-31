@@ -314,7 +314,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
     <Box sx={{ position: 'absolute', inset: 0, zIndex: 1, display: 'flex', flexDirection: 'column', p: '10px', bgcolor: 'background.default', color: 'text.primary', fontVariantNumeric: 'tabular-nums', userSelect: 'none' }}>
       {slots && createPortal(
         <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.4, whiteSpace: 'nowrap', fontSize: 13, color: 'text.secondary' }}>
-          <Box sx={{ fontSize: 15, fontWeight: 700, color: 'text.primary' }}>监控模式</Box>
+          <Box sx={{ fontSize: 15, fontWeight: 700, color: 'text.primary' }}>大屏模式</Box>
           {!!shown.length && <span>{up}/{shown.length} 在线</span>}
           {nBad > 0 && <Box component="span" sx={{ color: 'error.main', fontWeight: 600 }}>{nBad} 台异常</Box>}
         </Box>, slots.name)}
@@ -324,7 +324,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
           {btn('添加主机', <AddRounded sx={{ fontSize: 21 }} />, () => { setPick(null); setDlg({ host: null }) })}
           {btn('选择主机', <TuneRounded sx={{ fontSize: 19 }} />, (e) => setPick(e.currentTarget), !!pick)}
           {!fs && btn('全屏（F11）', <FullscreenRounded sx={{ fontSize: 21 }} />, onFs)}
-          {btn('退出监控', <LogoutRounded sx={{ fontSize: 18 }} />, onExit)}
+          {btn('退出大屏', <LogoutRounded sx={{ fontSize: 18 }} />, onExit)}
         </Box>, slots.tools)}
       <Bubble anchor={pick} onClose={() => setPick(null)} width={260} label="选择主机">
         <Box sx={{ p: 0.8, maxHeight: 'min(420px, 70vh)', overflowY: 'auto' }}>
@@ -392,7 +392,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
         </MenuItem>
         <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); if (!hidden.includes(h.alias)) toggle(h.alias) }}>
           <ListItemIcon><VisibilityOffOutlined fontSize="small" /></ListItemIcon>
-          <ListItemText>从监控隐藏</ListItemText>
+          <ListItemText>从大屏隐藏</ListItemText>
         </MenuItem>
         <Divider sx={{ my: 0.5, mx: 1.2 }} />
         <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); setDelDlg({ host: h, busy: false }) }} sx={{ color: 'error.main', '& .MuiListItemIcon-root': { color: 'error.main' } }}>

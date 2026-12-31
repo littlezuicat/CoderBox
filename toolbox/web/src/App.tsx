@@ -560,7 +560,7 @@ export default function App() {
               {windowsPreview ? <SshPage active initialHost={previewExperiment.host} initialFile={previewExperiment.file} /> : <Hosts active={!wall} macGlass={macGlass} />}
             </ErrorBoundary>
           </Box>
-          {wall && <ErrorBoundary name="监控"><MonitorWall fs={fs} onFs={toggleFs} onExit={() => openWall(false)} /></ErrorBoundary>}
+          {wall && <ErrorBoundary name="大屏模式"><MonitorWall fs={fs} onFs={toggleFs} onExit={() => openWall(false)} /></ErrorBoundary>}
         </Box>
       </Paper>
       {!windowsPreview && <>

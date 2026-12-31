@@ -41,8 +41,8 @@ export function HostRail({ macGlass = false, hosts, sel, chk, gpuSamples, desk, 
           <Tooltip title="添加主机" placement="right"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
         </Box>
       )}
-      <Tooltip title="监控模式" placement="right">
-        <ButtonBase aria-label="监控模式" onClick={() => emitLocal('ui:open', 'wall')} sx={{ flexShrink: 0, width: 44, height: 40, borderRadius: macGlass ? '9px' : 2, color: 'primary.main', '&:hover, &:focus-visible': { bgcolor: macGlass ? 'var(--lg-item-hover-bg)' : 'action.hover' } }}><SpaceDashboardRounded sx={{ fontSize: 21 }} /></ButtonBase>
+      <Tooltip title="大屏模式" placement="right">
+        <ButtonBase aria-label="大屏模式" onClick={() => emitLocal('ui:open', 'wall')} sx={{ flexShrink: 0, width: 44, height: 40, borderRadius: macGlass ? '9px' : 2, color: 'primary.main', '&:hover, &:focus-visible': { bgcolor: macGlass ? 'var(--lg-item-hover-bg)' : 'action.hover' } }}><SpaceDashboardRounded sx={{ fontSize: 21 }} /></ButtonBase>
       </Tooltip>
       <Box sx={{ flexShrink: 0, width: 28, height: '1px', bgcolor: 'divider', my: 0.6 }} />
       <Box className={macGlass ? 'lg-sidebar-scroll' : undefined} sx={{ flex: 1, minHeight: 0, width: '100%', overflow: 'hidden auto', '&::-webkit-scrollbar': { width: 0 } }}>

@@ -1,4 +1,4 @@
-// 左栏的主机列表：多选条、监控模式的入口、主机卡片；添加、收起按钮挂在顶栏 LOGO 右边。收起后是 host-rail.tsx 的窄边
+// 左栏的主机列表：多选条、大屏模式的入口、主机卡片；添加、收起按钮挂在顶栏 LOGO 右边。收起后是 host-rail.tsx 的窄边
 import SpaceDashboardRounded from '@mui/icons-material/SpaceDashboardRounded'
 import AddRounded from '@mui/icons-material/AddRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
@@ -103,11 +103,11 @@ export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active
           <Tooltip title="添加主机"><IconButton size="small" aria-label="添加主机" onClick={onAdd}><AddRounded fontSize="small" /></IconButton></Tooltip>
           <PanelToggleButton open onClick={onCollapse} label="主机列表" />
         </>, slot)}
-      {/* 监控模式是一个要进去的页面，和主机卡片同样式排在最上面，不跟着列表滚走 */}
+      {/* 大屏模式是一个要进去的页面，和主机卡片同样式排在最上面，不跟着列表滚走 */}
       <ButtonBase className={macGlass ? 'lg-host-card' : undefined} data-selected="0" onClick={() => emitLocal('ui:open', 'wall')}
         sx={{ flexShrink: 0, justifyContent: 'flex-start', gap: 1, height: 40, pl: macGlass ? 1.25 : 1.5, pr: 1, mr: macGlass ? 0 : 0.25, borderRadius: 2, fontFamily: 'inherit', fontSize: 14, fontWeight: 700,
           ...(!macGlass && { bgcolor: (th: any) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff'), transition: 'background-color .15s', '&:hover, &:focus-visible': { bgcolor: (th: any) => (th.palette.mode === 'dark' ? '#33364a' : '#eeeeee') } }) }}>
-        <SpaceDashboardRounded sx={{ fontSize: 19, color: 'primary.main' }} />监控模式
+        <SpaceDashboardRounded sx={{ fontSize: 19, color: 'primary.main' }} />大屏模式
       </ButtonBase>
       <Box sx={{ flexShrink: 0, height: '1px', bgcolor: 'divider', mx: 1.25, my: 0.9 }} />
       {body}

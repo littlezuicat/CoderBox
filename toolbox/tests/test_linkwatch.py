@@ -77,6 +77,32 @@ class LinkWatchTest(unittest.TestCase):
             time.sleep(0.02)
         return not t.is_active()
 
+    def test_reply_and_next_request_in_one_look(self):
+        """回音和下一次请求落在两次查看之间：也算有东西没回音，很快就问；问完有答复就停，不会一直问。"""
+        k = linkwatch._Link(mock.Mock(remote_version="x"), "a", 1, 0.0)
+        k.answers, counts, asks = True, [5, 5], []
+        with mock.patch.object(linkwatch, "_counts", lambda _t: tuple(counts)), \
+                mock.patch.object(linkwatch, "_spawn", lambda fn, *a: asks.append(fn)):
+            linkwatch.step(k, 0.0)
+            counts[:] = [6, 7]
+            linkwatch.step(k, 0.1)
+            linkwatch.step(k, 0.4)
+            self.assertEqual(asks, [linkwatch._ask])
+            counts[:] = [7, 8]                               # 问话发出去了，答复也到了
+            linkwatch.step(k, 0.5)
+            for i in range(4):
+                linkwatch.step(k, 0.7 + i * 0.1)
+            self.assertEqual(len(asks), 1)
+
+    def test_closed_client_is_seen_as_lost(self):
+        from majing.core import sshpool
+        c = linkwatch.Client()
+        c._transport = self.net().t
+        c.close()
+        with self.assertRaises(Exception) as e:
+            c.open_sftp()
+        self.assertTrue(sshpool._link_lost(e.exception), e.exception)
+
     def test_idle_link_stays(self):
         n = self.net()
         linkwatch.watch(n.t, "a:1", 0.6)

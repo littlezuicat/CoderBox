@@ -331,7 +331,7 @@ def _pin(code, key):
     _trust_openssh_known_host(share_name(code), 22, key)
 
 
-class _ShareClient(paramiko.SSHClient):
+class _ShareClient(linkwatch.Client):
     """里层 SSH；关的时候把到中转的外层连接一起关掉。"""
     tb_outer = None
 
@@ -672,7 +672,7 @@ def _connect_try(p, timeout=10, use_password=True, use_key=True, retry_slow=True
     max_tries = 4 if not retry_slow else 3
     for via, kp in attempts:
         for tries in range(max_tries):
-            c = paramiko.SSHClient()
+            c = linkwatch.Client()
             kh = _known_hosts()
             if os.path.exists(kh):
                 try:

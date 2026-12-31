@@ -21,7 +21,7 @@ import time
 
 import paramiko
 
-from majing.core import sshserver, winopen
+from majing.core import linkwatch, sshserver, winopen
 
 log = logging.getLogger("majing.local")
 
@@ -88,7 +88,7 @@ def connect():
     pw = secrets.token_hex(32)
     a, b = socket.socketpair()
     t = None
-    c = paramiko.SSHClient()
+    c = linkwatch.Client()
     try:
         t = sshserver._Transport(b)
         t.add_server_key(key)

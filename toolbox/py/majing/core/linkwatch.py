@@ -25,6 +25,16 @@ _FRESH = {}                               # 名字 -> 最近一次新连通的�
 _ANSWERS = set()                          # 回答过问话的服务器版本：下次连同样的就不用先摸底
 
 
+class Client(paramiko.SSHClient):
+    """关掉以后还留着 transport。paramiko 原来的 close() 会把它置空，别的线程正要用这条连接时就报
+    “'NoneType' object has no attribute …”，认不出是断线，也就不会重连重试。"""
+
+    def close(self):
+        t = self._transport
+        super().close()
+        self._transport = t
+
+
 class _Link:
     def __init__(self, t, name, grace, now):
         self.t, self.name, self.grace = t, name, grace
@@ -76,7 +86,9 @@ def step(k, now):
             k.answers = True
             _ANSWERS.add(k.ver)
         waiting = k.asked if k.answers is None else 0.0      # 第一次问话还没答：别的数据不算数，接着等
-        k.n_in, k.n_out, k.at, k.sent, k.asked = n_in, n_out, now, 0.0, waiting
+        # 同一秒里又收又发：分不清发的那条是不是在回音之后，当它还没有回音。收到的是我们自己问话的答复就不算，不然会一直问下去
+        sent = now if n_out != k.n_out and not k.asked else 0.0
+        k.n_in, k.n_out, k.at, k.sent, k.asked = n_in, n_out, now, sent, waiting
         if k.answers is not None:
             return True
     if k.asked:

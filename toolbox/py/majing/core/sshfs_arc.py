@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """压缩包：解压、看里面有什么、打包下载。"""
-import base64
 import os
 import posixpath
 import re
@@ -131,7 +130,7 @@ def fs_extract(alias, parent, names, here=False):
             code, out, err = _run_long(c, cmd)
             if code != 0 and kind == "zip" and detect_os(c) == "Windows":       # tar 认不出包里带表情的名字，会跳过它们
                 q = lambda s: "'" + s.replace("'", "''") + "'"   # noqa: E731
-                code, out, err = _run_long(c, _win_ps(_NET_UNZIP % (q(_win_path(arc)), q(_win_path(dest)))))
+                code, out, err = _run_long(c, sshfs_base._win_ps(_NET_UNZIP % (q(sshfs_base._win_path(arc)), q(sshfs_base._win_path(dest)))))
             if code != 0:
                 if not here:
                     try:
@@ -153,16 +152,7 @@ def _q(s):
 def _win_tar(cwd, *args):
     """Windows 主机没有 sh，用系统自带的 tar.exe（Win10 起都有，zip / tar / 7z 都认）。默认 shell 可能是 cmd 也可能是 PowerShell，编码后两边都能跑。"""
     q = lambda s: "'" + s.replace("'", "''") + "'"               # noqa: E731
-    return _win_ps("Set-Location -LiteralPath %s;& \"$env:SystemRoot\\System32\\tar.exe\" %s;exit $LASTEXITCODE" % (q(_win_path(cwd)), " ".join(q(a) for a in args)))
-
-
-def _win_path(p):
-    return re.sub(r"^/([A-Za-z]:)$", r"\1/", p).lstrip("/") if re.match(r"^/[A-Za-z]:", p) else p
-
-
-def _win_ps(ps):
-    ps = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + ps
-    return "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.b64encode(ps.encode("utf-16-le")).decode()
+    return sshfs_base._win_ps("Set-Location -LiteralPath %s;& \"$env:SystemRoot\\System32\\tar.exe\" %s;exit $LASTEXITCODE" % (q(sshfs_base._win_path(cwd)), " ".join(q(a) for a in args)))
 
 
 # Windows 自带的 tar.exe 碰到系统代码页里没有的字（中文系统上的表情、韩文）会直接崩（0xC0000005），一个文件就连累整个包。
@@ -192,7 +182,7 @@ def _win_zip(c, sftp, parent, rel, names):
     try:
         with sftp.open(lst, "wb") as f:
             f.write("\n".join(names).encode("utf-8"))
-        return _run_long(c, _win_ps(_NET_ZIP % (q(_win_path(parent)), q(_win_path(lst)), q(rel))))
+        return _run_long(c, sshfs_base._win_ps(_NET_ZIP % (q(sshfs_base._win_path(parent)), q(sshfs_base._win_path(lst)), q(rel))))
     finally:
         try:
             sftp.remove(lst)

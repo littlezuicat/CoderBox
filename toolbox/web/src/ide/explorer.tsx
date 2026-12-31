@@ -761,8 +761,8 @@ const Explorer = memo(function Explorer({ alias, active, connected = true, compa
     try {
       for (const [dir, names] of groups) {
         const r = await api.ssh_trash(alias, dir, names)
+        if (!r.big) trashed.push(...(r.pairs || []))                  // 删了一半出错的，已经删掉的那些也要能撤销
         if (!r.ok) { e = r.error || '删除失败'; break }
-        if (!r.big) trashed.push(...(r.pairs || []))
         if (r.big) {
           if (!window.confirm(`“${names.join('、')}”${r.nobin ? '所在的盘没有回收站' : '超过 100MB'}，删除后无法恢复，确定删除吗？`)) continue
           const r2 = await api.ssh_rm(alias, dir, names)

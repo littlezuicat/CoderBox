@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """远程文件各部分共用的底子：借通道跑一个操作、小助手、重名和名字检查。
 只能被 sshfs_* 引用，不能反过来引用它们（tests/test_import_cycles.py 会查）。"""
+import base64
 import posixpath
 import re
 import stat as statmod
@@ -77,6 +78,15 @@ def _rm_rf(sftp, p):
         sftp.remove(p)
 
 
+def _win_path(p):
+    return re.sub(r"^/([A-Za-z]:)$", r"\1/", p).lstrip("/") if re.match(r"^/[A-Za-z]:", p) else p
+
+
+def _win_ps(ps):
+    ps = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + ps
+    return "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.b64encode(ps.encode("utf-16-le")).decode()
+
+
 def _quiet_rm(sftp, p):
     try:
         sftp.remove(p)
@@ -92,19 +102,49 @@ def _remote_exists(sftp, p):
         return False
 
 
-def _unique_remote(sftp, p, isdir=None):
-    """重名就在名字后面加序号。文件夹的点不是扩展名（“数据 v1.5” → “数据 v1.5 (2)”），.tar.gz 这种双扩展名不拆开。"""
-    if not _remote_exists(sftp, p):
+def _lexists(sftp, p):
+    try:
+        sftp.lstat(p)
+        return True
+    except IOError:
+        return False
+
+
+def _unique_remote(sftp, p, isdir=None, taken=()):
+    """重名就在名字后面加序号；taken 是这一批里已经定下、还没建出来的。文件夹的点不是扩展名（“数据 v1.5” → “数据 v1.5 (2)”），.tar.gz 这种双扩展名不拆开。"""
+    def busy(x):
+        return x in taken or _remote_exists(sftp, x)
+    if not busy(p):
         return p
     if isdir is None:
         try:
             isdir = statmod.S_ISDIR(sftp.stat(p).st_mode or 0)
         except (IOError, AttributeError):
             isdir = False
+    return _next_name(p, isdir, busy)
+
+
+def _spread(sftp, d, names, quick):
+    """names 放进文件夹 d 时各自该叫什么（不和已有的、也不互相重名），返回完整路径。
+    quick（对方是 Linux）时先把 d 列一遍：几十个名字挨个去问，每个都是好几趟来回。"""
+    out, taken = [], set()
+    have = {a.filename: statmod.S_ISDIR(a.st_mode or 0) for a in sftp.listdir_attr(d)} if quick and len(names) > 3 else None
+    for n in names:
+        p = posixpath.join(d, n)
+        if have is None:
+            p = _unique_remote(sftp, p, taken=taken)
+        elif n in have or p in taken:
+            p = _next_name(p, have.get(n, False), lambda x: x in taken or posixpath.basename(x) in have)
+        taken.add(p)
+        out.append(p)
+    return out
+
+
+def _next_name(p, isdir, busy):
     base, ext = (p, "") if isdir else posixpath.splitext(p)
     if posixpath.splitext(base)[1].lower() == ".tar":
         base, ext = base[:-4], base[-4:] + ext
     k = 2
-    while _remote_exists(sftp, "%s (%d)%s" % (base, k, ext)):
+    while busy("%s (%d)%s" % (base, k, ext)):
         k += 1
     return "%s (%d)%s" % (base, k, ext)

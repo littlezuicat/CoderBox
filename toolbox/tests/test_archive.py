@@ -30,6 +30,29 @@ class T(unittest.TestCase):
         self.assertEqual(F._unique_remote(Sftp(files=["/d/a.tar.gz"]), "/d/a.tar.gz"), "/d/a (2).tar.gz")
         self.assertEqual(F._unique_remote(Sftp(files=["/d/.tar"]), "/d/.tar"), "/d/.tar (2)")
 
+    def test_spread(self):
+        class S(Sftp):
+            def listdir_attr(self, d):
+                return [types.SimpleNamespace(filename=p.rsplit("/", 1)[1], st_mode=m) for p, m in self.m.items()]
+        s = S(files=["/d/a.txt", "/d/b (2).txt"], dirs=["/d/v1.5"])
+        # 和已有的、和这一批里刚定下的都不能重
+        want = ["/d/a (2).txt", "/d/a (2) (2).txt", "/d/v1.5 (2)", "/d/c"]
+        for quick in (True, False):
+            self.assertEqual(F.sshfs_base._spread(s, "/d", ["a.txt", "a (2).txt", "v1.5", "c"], quick), want)
+
+    def test_old_names(self):
+        bad = F.sshfs_base._bad_old
+        self.assertFalse(bad("/tmp", "a\\b.txt"))                # Windows 压缩包在 Linux 上解出来的，得能删
+        for parent, n in (("/C:/x", "a\\b.txt"), ("/C:/x", ".."), ("/tmp", ".."), ("/tmp", ""), ("/tmp", "a/b")):
+            self.assertTrue(bad(parent, n), (parent, n))
+
+    def test_chunks(self):
+        rows = [("x" * 100,)] * 10
+        parts = list(F.sshfs_ops._chunks(rows, 300))
+        self.assertEqual(sum(map(len, parts)), 10)
+        self.assertTrue(all(len(p) == 2 for p in parts))
+        self.assertEqual(len(list(F.sshfs_ops._chunks([("x" * 900,)], 300))), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

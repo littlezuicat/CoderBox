@@ -1021,7 +1021,7 @@ def _run_stdin_once(c, cmd, stdin_bytes, timeout):
             pass
 
 
-def _run_long(c, cmd, timeout=3600, cap=0, partial=False, stop=None):
+def _run_long(c, cmd, timeout=86400, cap=0, partial=False, stop=None):
     """跑一条可能很久的命令（压缩/解压大文件）：边跑边把输出读走，免得缓冲区塞满卡住。返回 (退出码, 标准输出, 错误输出)。
     输出太长时默认只留最后 30KB（给提示用）；cap>0 表示要完整输出（搜索），最多收 cap 字节，超出就停。
     partial：到时间不报错，把已经收到的交出去，退出码给 -1。stop：返回真就不等了，同样给 -1（换了关键词，上一次搜索不用再跑）。"""

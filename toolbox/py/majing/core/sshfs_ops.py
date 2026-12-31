@@ -11,7 +11,7 @@ import paramiko
 
 from . import sshfs_base, sshfs_list
 from majing.core import localhost, sshagent
-from majing.core.sshconn import _run, detect_os
+from majing.core.sshconn import _run, _run_long, detect_os
 from majing.core.sshpool import NoSftp
 
 
@@ -72,12 +72,27 @@ def fs_rename(alias, parent, old, new):
     return r
 
 
+def _rm_many(sftp, c, paths):
+    """删掉这些路径。走 SFTP 是一个文件一趟来回，几千个文件的文件夹要删好几分钟，所以先让对方自己 rm，剩下的再一个个来、好报出原因。"""
+    if detect_os(c) != "Windows" and all(p.startswith("/") and posixpath.normpath(p).count("/") > 1 for p in paths):
+        for part in _chunks([(p,) for p in paths], 60000):
+            code, _, err = _run_long(c, "rm -rf -- " + " ".join(shlex.quote(p) for (p,) in part))
+            if code != 0:
+                log.info("rm 没删干净：%s", err.strip()[:200])
+                break
+        else:
+            return
+    for p in paths:
+        if len(paths) == 1 or sshfs_base._lexists(sftp, p):
+            sshfs_base._rm_rf(sftp, p)
+
+
 def fs_delete(alias, parent, names):
     def go(sftp, c):
         for n in names:
             if sshfs_base._bad_old(parent, n):
                 raise ValueError("名字不合法：%s" % n)
-            sshfs_base._rm_rf(sftp, posixpath.join(parent, n))
+        _rm_many(sftp, c, [posixpath.join(parent, n) for n in names])
         return {"count": len(names)}
     return sshfs_base._fs_op(alias, go)
 
@@ -137,6 +152,34 @@ def _quote_path(p):
     return quote(p, safe="/")
 
 
+def _tree_size_there(c, paths):
+    """让对方自己量：[总字节, 条目数]。逐层走 SFTP 的话，几百个子文件夹要问一分多钟。对方的 find 不认 -printf（busybox）时返回 None。"""
+    total = [0, 0]
+    for part in _chunks([(p,) for p in paths], 60000):
+        cmd = "find %s -printf '%%y %%s\\n' 2>/dev/null | head -n %d | awk '{n++; if($1!=\"d\"&&$1!=\"l\")s+=$2} END{printf \"%%.0f %%d\\n\",s,n}'" % (" ".join(shlex.quote(p) for (p,) in part), _TRASH_WALK_MAX + 1)
+        code, out, _ = _run(c, "sh -c " + shlex.quote(cmd), 60)
+        m = re.match(r"(\d+) (\d+)\s*$", out)
+        if code != 0 or not m or not int(m[2]):
+            return None
+        total = [total[0] + int(m[1]), total[1] + int(m[2])]
+    return total
+
+
+def _trash_there(c, sftp, parent, names, files, info, stamp):
+    """一批移进垃圾目录，一趟来回。返回 (移成的 [原路径, 垃圾目录里的路径], 没移成时的原因)。"""
+    pairs = list(zip([posixpath.join(parent, n) for n in names], sshfs_base._spread(sftp, files, names, True)))
+    done, why, q = [], "", shlex.quote
+    for part in _chunks([(a, b, a, b) for a, b in pairs], 60000):
+        rows = ["mv -- %s %s && echo MJOK %d && printf '%%s' %s > %s" % (
+            q(a), q(b), i, q("[Trash Info]\nPath=%s\nDeletionDate=%s\n" % (_quote_path(a), stamp)), q(posixpath.join(info, posixpath.basename(b) + ".trashinfo"))) for i, (a, b, _a, _b) in enumerate(part)]
+        _code, out, err = _run_long(c, "sh -c " + q("\n".join(rows)))
+        ok = {int(x) for x in re.findall(r"^MJOK (\d+)$", out, re.M)}
+        done += [[a, b] for i, (a, b, _a, _b) in enumerate(part) if i in ok]
+        if len(ok) < len(part):
+            why = "有 %d 个没删掉：%s" % (len(part) - len(ok), (err.strip().splitlines() or ["原因不明"])[0][:160])
+    return done, why
+
+
 def fs_trash(alias, parent, names):
     """删除：100MB 以内的移进对方机器的垃圾目录（可用 fs_restore 恢复），超过的什么都不做、返回 big=True 让前端确认后走 fs_delete。"""
     import shlex
@@ -147,14 +190,21 @@ def fs_trash(alias, parent, names):
                 raise ValueError("名字不合法：%s" % n)
         if localhost.is_local(alias) and localhost.WIN:
             return localhost.trash(parent, names, TRASH_LIMIT, _TRASH_WALK_MAX)
-        acc = [0, 0]
-        for n in names:
+        quick = detect_os(c) == "Linux"
+        acc = _tree_size_there(c, [posixpath.join(parent, n) for n in names]) if quick and parent.startswith("/") else None
+        for n in names if acc is None else []:
+            acc = acc or [0, 0]
             _tree_size(sftp, posixpath.join(parent, n), acc)
             if acc[0] > TRASH_LIMIT or acc[1] > _TRASH_WALK_MAX:
-                log.info("删除 %s：超过 100MB（或条目太多），需要确认后永久删除", names)
-                return {"big": True, "count": 0}
+                break
+        if acc and (acc[0] > TRASH_LIMIT or acc[1] > _TRASH_WALK_MAX):
+            log.info("删除 %s：超过 100MB（或条目太多），需要确认后永久删除", names)
+            return {"big": True, "count": 0}
         files, info = _trash_dirs(sftp)
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
+        if quick and info and len(names) > 1:
+            pairs, err = _trash_there(c, sftp, parent, names, files, info, stamp)
+            return {"count": len(pairs), "pairs": pairs, "big": False, **({"ok": False, "error": err} if err else {})}
         pairs = []
         for n in names:
             src = posixpath.join(parent, n)
@@ -162,7 +212,7 @@ def fs_trash(alias, parent, names):
             try:
                 sftp.rename(src, dst)
             except IOError:                                 # 跨磁盘/分区 rename 不了：用对方的 mv
-                code, _, err = _run(c, "mv -- %s %s" % (shlex.quote(src), shlex.quote(dst)), 600)
+                code, _, err = _run_long(c, "mv -- %s %s" % (shlex.quote(src), shlex.quote(dst)))
                 if code != 0:
                     raise IOError("无法移到垃圾目录：%s" % (err or "").strip()[:120])
             try:
@@ -176,11 +226,27 @@ def fs_trash(alias, parent, names):
     return sshfs_base._fs_op(alias, go)
 
 
+def _restore_there(c, pairs):
+    """一批放回去，一趟来回。返回放好的下标；原位置被占的、出错的留给后面一个个处理。"""
+    done, at, q = set(), 0, shlex.quote
+    for part in _chunks([(a, b, a, b) for a, b in pairs], 60000):
+        rows = []
+        for i, (orig, trashed, _a, _b) in enumerate(part):
+            info = posixpath.join(posixpath.dirname(posixpath.dirname(trashed)), "info", posixpath.basename(trashed) + ".trashinfo")
+            rows.append("[ -e %s ] || [ -L %s ] || { mv -- %s %s && echo MJOK %d && rm -f -- %s; }" % (q(orig), q(orig), q(trashed), q(orig), at + i, q(info)))
+        done |= {int(x) for x in re.findall(r"^MJOK (\d+)$", _run_long(c, "sh -c " + q("\n".join(rows)))[1], re.M)}
+        at += len(part)
+    return done
+
+
 def fs_restore(alias, pairs):
     """把 fs_trash 移走的东西放回原处（原位置被占了就自动加序号）。pairs 是 fs_trash 返回的 [原路径, 垃圾目录里的路径]。"""
     def go(sftp, c):
-        out = []
-        for orig, trashed in pairs:
+        out, left = [], pairs
+        if len(pairs) > 3 and detect_os(c) == "Linux":
+            done = _restore_there(c, pairs)
+            out, left = [pairs[i][0] for i in done], [x for i, x in enumerate(pairs) if i not in done]
+        for orig, trashed in left:
             dst = sshfs_base._unique_remote(sftp, orig)
             sftp.rename(trashed, dst)
             if localhost.is_local(alias) and localhost.in_bin(trashed):
@@ -259,39 +325,71 @@ def fs_move_to(alias, paths, dest):
     return {**out, "count": len(pairs), "pairs": pairs, "dirs": dirs}
 
 
-def fs_copy(alias, src_dir, names, dest):
-    """把 src_dir 里的 names 复制到 dest 目录里（同名自动加序号）。优先用对方的 cp（不占本机网速），不行再经本机中转。"""
-    import shlex
+def _chunks(pairs, size):
+    """按拼出来的长度分批：命令行有上限（Linux 一个参数 128 KB，Windows 整条 8191 字）。"""
+    out, n = [], 0
+    for x in pairs:
+        k = sum(len(p.encode("utf-8")) + 24 for p in x)
+        if out and n + k > size:
+            yield out
+            out, n = [], 0
+        out.append(x)
+        n += k
+    if out:
+        yield out
 
+
+_FULL = re.compile(r"No space left|quota exceeded|空间不足|磁盘空间|not enough space", re.I)
+
+
+def _cp_there(c, win, pairs):
+    """在对方机器上复制一批，一趟来回。返回没成的那几对的下标。不限 10 分钟：几百 GB 的数据集要复制很久。"""
+    bad, at = [], 0
+    for part in _chunks(pairs, 1500 if win else 60000):
+        if win:
+            q = lambda s: "'" + sshfs_base._win_path(s).replace("'", "''") + "'"          # noqa: E731
+            one = "try{Copy-Item -LiteralPath %s -Destination %s -Recurse -Force -EA Stop}catch{'MJBAD %d';[Console]::Error.WriteLine($_.Exception.Message)}"
+            cmd = sshfs_base._win_ps("\n".join(one % (q(a), q(b), at + i) for i, (a, b) in enumerate(part)))
+        else:
+            q = shlex.quote
+            cmd = "sh -c " + q("\n".join("cp -a -- %s %s || echo MJBAD %d" % (q(a), q(b), at + i) for i, (a, b) in enumerate(part)))
+        code, out, err = _run_long(c, cmd)
+        miss = [int(x) for x in re.findall(r"^MJBAD (\d+)\s*$", out, re.M)]
+        if _FULL.search(err):
+            raise ValueError("对方磁盘满了，没有复制完。")
+        bad += miss if code == 0 or miss else range(at, at + len(part))
+        at += len(part)
+    return bad
+
+
+def fs_copy(alias, src_dir, names, dest):
+    """把 src_dir 里的 names 复制到 dest 目录里（同名自动加序号）。用对方自己的命令一批做完（不占本机网速），没成的那几个再经本机中转。"""
     def go(sftp, c):
         d = sftp.normalize(dest)
-        created = []
         for n in names:
             if sshfs_base._bad_old(src_dir, n):
                 raise ValueError("名字不合法：%s" % n)
             src = posixpath.join(src_dir, n)
             if d == src.rstrip("/") or d.startswith(src.rstrip("/") + "/"):
                 raise ValueError("不能把文件夹复制到它自己里面。")
-            dst = sshfs_base._unique_remote(sftp, posixpath.join(d, n))
-            if localhost.is_local(alias) and localhost.WIN:
-                localhost.copy(src, dst)
-                created.append(dst)
-                continue
-            ok = False
-            try:
-                code, _, _ = _run(c, "cp -a -- %s %s" % (shlex.quote(src), shlex.quote(dst)), 600)
-                ok = code == 0
-            except Exception:
-                ok = False
-            if not ok:
-                if sshfs_base._remote_exists(sftp, dst):
-                    try:
-                        sshfs_base._rm_rf(sftp, dst)           # 清掉 cp 失败时留下的半成品
-                    except Exception:
-                        pass
-                _cp_sftp(sftp, src, dst)
-            created.append(dst)
-        return {"count": len(names), "created": created}        # created：新生成的副本路径，撤销就是删掉它们
+        here = localhost.is_local(alias) and localhost.WIN
+        kind = "" if here else detect_os(c)
+        if here:
+            pairs = []
+            for n in names:
+                pairs.append((posixpath.join(src_dir, n), sshfs_base._unique_remote(sftp, posixpath.join(d, n))))
+                localhost.copy(*pairs[-1])
+        else:
+            pairs = list(zip([posixpath.join(src_dir, n) for n in names], sshfs_base._spread(sftp, d, names, kind == "Linux")))
+        for i in [] if here else _cp_there(c, kind == "Windows", pairs):
+            src, dst = pairs[i]
+            if sshfs_base._remote_exists(sftp, dst):
+                try:
+                    sshfs_base._rm_rf(sftp, dst)               # 清掉没复制完的半成品
+                except Exception:                              # noqa: BLE001
+                    pass
+            _cp_sftp(sftp, src, dst)
+        return {"count": len(names), "created": [b for _a, b in pairs]}        # created：新生成的副本路径，撤销就是删掉它们
     return sshfs_base._fs_op(alias, go)
 
 
@@ -345,7 +443,6 @@ def fs_move_paths(alias, pairs):
 def fs_rm_paths(alias, paths):
     """按完整路径递归删除。撤销“复制”用（删掉当时生成的副本）。"""
     def go(sftp, c):
-        for p in paths:
-            sshfs_base._rm_rf(sftp, p)
+        _rm_many(sftp, c, paths)
         return {"count": len(paths)}
     return sshfs_base._fs_op(alias, go)

@@ -1,19 +1,14 @@
 # -*- coding: utf-8 -*-
 """按文件名、按内容搜索。"""
+import re
+
+from . import sshfs_winsearch
 from majing.core import localhost
 from majing.core.sshconn import _run_long, detect_os
 from majing.core.sshpool import exec_client
 
 
 _SKIP_DIRS = (".git", "node_modules", "__pycache__", ".venv", "venv", ".cache", ".idea", ".mypy_cache", ".pytest_cache", ".tox", "site-packages")
-
-
-def _search_prep(alias, root):
-    """搜索用：返回 (连接, 去掉前导 / 的根目录)；Windows 主机没有 find/grep，直接报错。"""
-    c = exec_client(alias)
-    if detect_os(c) == "Windows":
-        raise ValueError("这台是 Windows 主机，暂不支持在编辑器里搜索（Linux/macOS 主机可以）。")
-    return c
 
 
 _SEARCH_SECS = 20          # 大盘、网络盘上翻一遍要几分钟：到点就把已经找到的交出去
@@ -40,7 +35,10 @@ def fs_search_files(alias, root, limit=30000):
     try:
         if localhost.is_local(alias) and localhost.WIN:
             return localhost.search_files(root, _SKIP_DIRS, int(limit))
-        c = _search_prep(alias, root)
+        c = exec_client(alias)
+        if detect_os(c) == "Windows":
+            files, late = sshfs_winsearch.win_search(c, root, "", False, None, None, _SKIP_DIRS, limit, _SEARCH_SECS)
+            return {"ok": True, "files": files[:limit], "limitHit": len(files) > limit, "partial": late}
         prune = " -o ".join("-name %s" % shlex.quote(d) for d in _SKIP_DIRS)
         skip = " ".join("-g %s" % shlex.quote("!" + d) for d in _SKIP_DIRS)
         cmd = ("cd %s || exit 9; %s; if [ -n \"$RG\" ]; then $T \"$RG\" --files --hidden --no-ignore --no-messages %s; else $T find . \\( %s \\) -prune -o -type f -print; fi 2>/dev/null | head -n %d"
@@ -64,7 +62,13 @@ def fs_search_text(alias, root, pattern, regex=False, case=False, word=False, in
     try:
         if localhost.is_local(alias) and localhost.WIN:
             return localhost.search_text(root, pattern, regex, case, word, includes, excludes, _SKIP_DIRS, int(limit))
-        c = _search_prep(alias, root)
+        c = exec_client(alias)
+        if detect_os(c) == "Windows":
+            src = pattern if regex else re.sub(r"([\\^$.|?*+()\[\]{}#])", r"\\\1", pattern)
+            rows, late = sshfs_winsearch.win_search(c, root, r"(?<!\w)(?:%s)(?!\w)" % src if word else src, case, includes, excludes, _SKIP_DIRS, limit, _SEARCH_SECS,
+                                             stop=lambda: _SEARCH_NOW.get(alias) is not me)
+            res = [{"path": a[0], "line": int(a[1]), "text": a[2]} for a in (r.split("\t", 2) for r in rows) if len(a) == 3 and a[1].isdigit()]
+            return {"ok": True, "matches": res[:limit], "limitHit": len(res) > limit, "partial": late}
         # 先用 find 挑出要搜的文件（跳过 .git/node_modules 等目录和超过 2MB 的文件，按 include/exclude 通配符过滤），再 4 路并行 grep
         prune = " -o ".join("-name %s" % q(x) for x in _SKIP_DIRS)
         flt = ""

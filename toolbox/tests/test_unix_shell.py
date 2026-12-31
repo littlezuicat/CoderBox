@@ -13,7 +13,7 @@ from majing.core import ffsetup, sshenv, sshfs, sshfs_search
 class ShellTest(unittest.TestCase):
     def run_search(self, fn, *a, ret=(0, "./a.py\n", "")):
         seen = []
-        with mock.patch.object(sshfs_search, "_search_prep", lambda *_: None), mock.patch.object(sshfs_search, "_run_long", lambda c, cmd, *x, **k: seen.append(cmd) or ret):
+        with mock.patch.object(sshfs_search, "exec_client", lambda *_: None), mock.patch.object(sshfs_search, "detect_os", lambda *_: "Linux"), mock.patch.object(sshfs_search, "_run_long", lambda c, cmd, *x, **k: seen.append(cmd) or ret):
             r = fn("h", "/w", *a)
         return seen[0], r
 

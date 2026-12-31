@@ -16,5 +16,5 @@ from .sshfs_edit import (  # noqa: F401
     _put_verified, _read_all, _replace_via_tmp, _rev, _safe_write, _save_lock, _save_result, _write_inplace, fs_read_bytes, fs_read_image,
     fs_read_text, fs_remove_path, fs_rename_path, fs_stat, fs_tail, fs_write_bytes, fs_write_text,
 )
-from .sshfs_search import _SKIP_DIRS, _search_prep, fs_search_files, fs_search_text  # noqa: F401
+from .sshfs_search import _SKIP_DIRS, fs_search_files, fs_search_text  # noqa: F401
 from .sshfs_xfer import Cancelled, ClipSource, _Meter, _unique_local, download, upload  # noqa: F401

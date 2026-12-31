@@ -13,7 +13,7 @@ import sys
 
 from majing.core import sshconf, sshconn, sshdesk, sshenv, sshfs, sshkeys, sshpool, sshshare, sshsys, sshterm
 from majing.core import sshdesk_caller, sshdesk_linux, sshdesk_mac, sshdesk_way, sshdesk_win
-from majing.core import sshfs_arc, sshfs_base, sshfs_edit, sshfs_list, sshfs_ops, sshfs_search, sshfs_xfer
+from majing.core import sshfs_arc, sshfs_base, sshfs_edit, sshfs_list, sshfs_ops, sshfs_search, sshfs_winsearch, sshfs_xfer
 from majing.core.sshconf import (  # noqa: F401
     KEY_NAME, MARK, _ALIAS, _HOST_RE, _KV_RE, _LOCK, _MATCH_RE, _RAW, _addrs_for,
     _at, _blocks, _check, _config_path, _data_dir, _expand, _fields, _find_key,
@@ -47,7 +47,7 @@ from majing.core.sshfs import (  # noqa: F401
     _Meter, _PY_UNZIP, _PY_ZIP, _SAVE_LOCKS, _SAVE_TAG, _SAVE_TMP, _SKIP_DIRS, _TRASH_WALK_MAX, _arc_kind,
     _bad_name, _check_rev, _cp_sftp, _decode_text, _extract_script, _fs_op, _keep_local, _link_targets, _mkdirs,
     _put_verified, _q, _quote_path, _read_all, _remote_exists, _replace_via_tmp, _rev, _rm_rf, _safe_write,
-    _save_lock, _save_result, _search_prep, _trash_dirs, _tree_size, _unique_local, _unique_remote, _write_inplace, download,
+    _save_lock, _save_result, _trash_dirs, _tree_size, _unique_local, _unique_remote, _write_inplace, download,
     fs_arc_list, fs_archive, fs_copy, fs_delete, fs_extract, fs_find_module, fs_list, fs_mkdir, fs_move_paths, fs_move_to, fs_read_bytes, fs_read_image,
     fs_read_text, fs_remove_path, fs_rename, fs_rename_path, fs_restore, fs_rm_paths, fs_search_files, fs_search_text, fs_symlink, fs_tail,
     fs_stat, fs_trash, fs_write_bytes, fs_write_text, upload)
@@ -60,7 +60,7 @@ from majing.core.sshshare import (  # noqa: F401
 # 拆出去的子文件也要列在这里，不然给这里的名字赋值传不到它们
 _PARTS = (sshconf, sshconn, sshkeys, sshpool, sshterm, sshsys, sshenv, sshshare,
           sshdesk, sshdesk_way, sshdesk_win, sshdesk_linux, sshdesk_mac, sshdesk_caller,
-          sshfs, sshfs_base, sshfs_list, sshfs_ops, sshfs_arc, sshfs_edit, sshfs_search, sshfs_xfer)
+          sshfs, sshfs_base, sshfs_list, sshfs_ops, sshfs_arc, sshfs_edit, sshfs_search, sshfs_winsearch, sshfs_xfer)
 
 
 class _Entry(type(sys)):

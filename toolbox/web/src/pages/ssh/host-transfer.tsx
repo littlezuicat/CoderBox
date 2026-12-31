@@ -1,7 +1,9 @@
 import CheckRounded from '@mui/icons-material/CheckRounded'
+import ComputerRounded from '@mui/icons-material/ComputerRounded'
 import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
 import LockOutlined from '@mui/icons-material/LockOutlined'
-import { Alert, Box, Checkbox, TextField, Typography } from '@mui/material'
+import RefreshRounded from '@mui/icons-material/RefreshRounded'
+import { Alert, Box, ButtonBase, Checkbox, CircularProgress, IconButton, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useState, type ReactNode } from 'react'
 import { api, isReal } from '../../bridge'
 import { AskDialog } from '../../components/common'
@@ -11,6 +13,8 @@ import { findHostCode, isHostCode, needsJump, pickShare } from './host-share'
 type Row = Pick<Host, 'alias' | 'user' | 'remark' | 'has_password' | 'addrs'> & { source?: string; same?: string }
 type Offer = { id: string; code: string; seconds: number }
 type Preview = { id: string; hosts: Row[] }
+type LanPeer = { id: string; name: string }
+const groupId = (v: string) => v.replace(/(\d{3})(?=\d)/g, '$1 ')
 
 // 码要等接口回来才有，macOS 的 WebKit 只认点击当下发起的复制，所以先把“稍后给内容”交给剪贴板
 async function copyWhenReady(text: Promise<string>) {
@@ -49,10 +53,35 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [lanPeers, setLanPeers] = useState<LanPeer[]>([])
+  const [lanScanning, setLanScanning] = useState(false)
+  const [lanBusy, setLanBusy] = useState('')
+  const [lanSent, setLanSent] = useState<Record<string, boolean>>({})
   const { send, skip } = pickShare(hosts, aliases, isShared)
   const invalid = aliases.some(a => !hosts.some(h => h.alias === a)) ? '所选主机已变动，请重新选择。' : !send.length ? '选中的主机都不能分享。' : ''
   const active = !!offer && status === 'active'
   const again = !!offer && !active && status !== 'claimed'
+
+  const scanLan = async () => {
+    setLanScanning(true)
+    try {
+      const r: any = await api.host_share_lan_peers()
+      if (r?.ok) setLanPeers(r.peers || [])
+    } catch { /* */ }
+    finally { setLanScanning(false) }
+  }
+  useEffect(() => { if (!offer && !invalid) void scanLan() }, [])
+
+  const pushToLan = async (peer: LanPeer) => {
+    if (busy || lanBusy || invalid) return
+    setError(''); setLanBusy(peer.id)
+    try {
+      const r: any = await api.host_share_lan_push(peer.id, send.map(h => h.alias))
+      if (r?.ok) setLanSent(m => ({ ...m, [peer.id]: true }))
+      else setError(r?.error || `发送给 ${peer.name} 失败。`)
+    } catch { setError(`发送给 ${peer.name} 失败，请重试。`) }
+    finally { setLanBusy('') }
+  }
 
   useEffect(() => {
     if (!offer || status !== 'active') return
@@ -70,7 +99,7 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
   }, [offer, status, until])
 
   // 关掉窗口不撤销：码在一小时内一直能领
-  const close = () => { if (!busy) onClose() }
+  const close = () => { if (!busy && !lanBusy) onClose() }
   const flash = () => { setCopied(true); window.setTimeout(() => setCopied(false), 1800) }
   const submit = async () => {
     if (busy) return
@@ -97,8 +126,8 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
   // 分享码还有效时只能点叉关，免得误点一下就看不到码了
   return <AskDialog open width={448} title={!offer ? '分享 ' + send.length + ' 台主机？' : active ? '一次性分享码' : endTitle}
     text={!offer ? '包含已保存的密码，不含私钥和跳板机。领取后无法撤回。' : active ? '1 小时内有效，只能领取一次。' : endText}
-    onClose={active ? undefined : close} onCancel={close} cancelDisabled={busy}
-    okDisabled={busy || ((!offer || again) && !!invalid)} onOk={() => void submit()}
+    onClose={active ? undefined : close} onCancel={close} cancelDisabled={busy || !!lanBusy}
+    okDisabled={busy || !!lanBusy || ((!offer || again) && !!invalid)} onOk={() => void submit()}
     ok={!offer ? busy ? '生成中…' : '生成分享码' : again ? busy ? '生成中…' : '重新生成' : !active ? '完成'
       : <>{copied ? <CheckRounded fontSize="small" /> : <ContentCopyRounded fontSize="small" />}&nbsp;{copied ? '已复制' : '复制分享码'}</>}>
     {!offer && (send.length + skip.length > 0) && <ListBox>
@@ -116,6 +145,44 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
         </Box>
       ))}
     </ListBox>}
+    {!offer && !invalid && (
+      <Box sx={{ mt: 1.6 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', mb: 0.6 }}>
+          <Typography sx={{ fontSize: 12.5, fontWeight: 700, color: 'text.secondary' }}>局域网设备</Typography>
+          <Tooltip title="重新查找">
+            <span>
+              <IconButton size="small" aria-label="重新查找局域网设备" disabled={lanScanning || !!lanBusy} onClick={() => void scanLan()} sx={{ ml: 0.3, p: 0.35, color: 'text.secondary' }}>
+                <RefreshRounded className={lanScanning ? 'mj-spin' : undefined} sx={{ fontSize: 15 }} />
+              </IconButton>
+            </span>
+          </Tooltip>
+        </Box>
+        {lanPeers.length > 0 ? (
+          <ListBox>
+            {lanPeers.map((p) => {
+              const sending = lanBusy === p.id, sent = !!lanSent[p.id]
+              return (
+                <ButtonBase key={p.id} disabled={busy || !!lanBusy} onClick={() => void pushToLan(p)}
+                  sx={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: 1.1, px: 1.4, py: 1, fontFamily: 'inherit', '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}>
+                  <ComputerRounded sx={{ fontSize: 19, color: sent ? 'success.main' : 'primary.main', flexShrink: 0 }} />
+                  <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600 }}>{p.name}</Typography>
+                    <Typography sx={{ fontSize: 11.5, color: 'text.secondary', fontFamily: 'Consolas, Menlo, Monaco, monospace' }}>{groupId(p.id)}</Typography>
+                  </Box>
+                  {sending ? <CircularProgress size={15} thickness={5} />
+                    : sent ? <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.3, fontSize: 12.5, fontWeight: 600, color: 'success.main', flexShrink: 0 }}><CheckRounded sx={{ fontSize: 15 }} />已发送</Box>
+                    : <Typography sx={{ fontSize: 12.5, fontWeight: 700, color: 'primary.main', flexShrink: 0 }}>发送</Typography>}
+                </ButtonBase>
+              )
+            })}
+          </ListBox>
+        ) : (
+          <Typography sx={{ fontSize: 12.5, color: 'text.disabled', py: 0.4 }}>
+            {lanScanning ? '正在查找同一路由器下的设备…' : '同一路由器下未发现其他设备'}
+          </Typography>
+        )}
+      </Box>
+    )}
     {active && <>
       <Typography aria-label={offer!.code} sx={{ py: 1.6, bgcolor: 'action.hover', borderRadius: 2, userSelect: 'all', textAlign: 'center',
         fontFamily: 'monospace', fontWeight: 700, fontSize: 'clamp(20px, 6vw, 32px)', letterSpacing: '0.13em', color: 'primary.main' }}>

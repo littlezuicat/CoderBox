@@ -43,7 +43,7 @@ class Api(SystemApi, ChromeApi, MacWindowApi, WindowApi, ToolsApi,
         self._cv_stop = False
         self.mode = "app"                  # app / installer / uninstaller，由 main.py 按启动方式决定
         self._ssh_stop = False
-        self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i), on_ask=self._on_share_ask)
+        self._share = sshserver.ShareServer(on_change=lambda i: self._emit("share:state", i), on_ask=self._on_share_ask, on_lan_hosts=self._on_lan_hosts)
         pyls.emit = self._emit
         pyls.missing = lambda alias: self._thread(self._auto_pyls, alias, True)
         pylsetup.on_ready = pyls.ready

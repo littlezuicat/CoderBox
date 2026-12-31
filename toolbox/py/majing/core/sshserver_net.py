@@ -6,8 +6,8 @@ import subprocess
 import sys
 
 
-def _win_ips():
-    """直接读网卡。按主机名查（getaddrinfo）在 DNS 坏了的电脑上会卡好几秒，局域网里找它的人早就不等了。"""
+def _win_ip_masks():
+    """直接读网卡的 (IPv4, 子网掩码前缀长度)。不走 getaddrinfo，DNS 坏了也不会卡。"""
     import ctypes
     f, n = ctypes.WinDLL("iphlpapi").GetIpAddrTable, ctypes.c_ulong(0)
     f(None, ctypes.byref(n), 0)
@@ -16,7 +16,48 @@ def _win_ips():
     if f(b, ctypes.byref(n), 0):
         return []
     raw = b.raw
-    return [socket.inet_ntoa(raw[4 + 24 * i:8 + 24 * i]) for i in range(int.from_bytes(raw[:4], "little"))]
+    out = []
+    for i in range(int.from_bytes(raw[:4], "little")):
+        off = 4 + 24 * i
+        ip = socket.inet_ntoa(raw[off:off + 4])
+        mask = int.from_bytes(raw[off + 8:off + 12], "big")
+        out.append((ip, bin(mask).count("1")))
+    return out
+
+
+def _win_ips():
+    return [ip for ip, _ in _win_ip_masks()]
+
+
+def local_subnets():
+    """返回本机可用 IPv4 网卡的 [(ip, prefixlen), ...]，供同路由器子网校验使用。"""
+    pairs = []
+    if sys.platform == "darwin":
+        try:
+            r = subprocess.run(["/sbin/ifconfig", "-a"], capture_output=True, text=True, timeout=3)
+            for ip, hm in re.findall(r"^\s+inet (\d+\.\d+\.\d+\.\d+)\s+netmask\s+0x([0-9a-fA-F]+)", r.stdout or "", re.M):
+                pairs.append((ip, bin(int(hm, 16)).count("1")))
+        except Exception:
+            pass
+    elif sys.platform.startswith("linux"):
+        try:
+            r = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True, timeout=2)
+            for ip, pf in re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)/(\d+)", r.stdout or ""):
+                pairs.append((ip, int(pf)))
+        except Exception:
+            pass
+    else:
+        try:
+            pairs = _win_ip_masks()
+        except Exception:
+            pass
+    out, seen = [], set()
+    for ip, pf in pairs:
+        if ip.startswith(("127.", "169.254.", "0.", "198.18.", "198.19.")) or ip in seen:
+            continue
+        seen.add(ip)
+        out.append((ip, int(pf)))
+    return out
 
 
 def local_ips():

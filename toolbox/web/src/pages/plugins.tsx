@@ -233,7 +233,7 @@ export default function PluginsPage({ active }: { active?: boolean }) {
           {view === 0 && (
             <Button size="small" variant="contained" disabled={importing}
               startIcon={<UploadFileOutlined />} onClick={() => void pickImport()}
-              sx={{ ...rounded, px: 1.5, height: 32 }}>
+              sx={{ ...rounded, px: 1.5, height: 32, textTransform: 'none' }}>
               {importing ? '导入中…' : '导入 .coderland'}
             </Button>
           )}

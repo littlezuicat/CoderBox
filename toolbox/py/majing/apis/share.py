@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """共享这台电脑、连别人的电脑、用分享码分享主机。"""
-from majing.core import hostcheck, hosttransfer, rdesk, sshhosts, wallmon
+from majing.core import hostcheck, hosttransfer, lanbind, rdesk, sshhosts, sshserver_keys, wallmon
 
 
 class ShareApi:
@@ -32,6 +32,32 @@ class ShareApi:
     def host_share_import(self, ticket, names=None):
         with self._key_lock:
             return self._host_transfer(self._share.transfers.accept, ticket, names)
+
+    def host_share_lan_peers(self):
+        """扫描同一路由器局域网内在线的码境设备，分享时可直接点一下丢过去。"""
+        try:
+            peers = lanbind.discover_peers(my_id=self._share.device_id(), timeout=0.65)
+            self._lan_peers_cache = {p["id"]: p for p in peers}
+            return {"ok": True, "peers": [{"id": p["id"], "name": p["name"]} for p in peers]}
+        except Exception as e:                               # noqa: BLE001
+            return {"ok": False, "error": str(e), "peers": []}
+
+    def host_share_lan_push(self, peer_id, aliases):
+        """直接把选中的主机丢给同一路由器下的局域网设备（对方免确认自动接收）。"""
+        try:
+            hk = self._share._hostkey or sshserver_keys._host_key()
+            hint = (getattr(self, "_lan_peers_cache", None) or {}).get(str(peer_id or "").strip())
+            return lanbind.push_hosts(peer_id, aliases, hk, my_id=self._share.device_id(), peer_hint=hint)
+        except lanbind.LanPushError as e:
+            return {"ok": False, "error": str(e)}
+        except Exception:
+            return {"ok": False, "error": "发送失败，请确认两台电脑连着同一个路由器。"}
+
+    def _on_lan_hosts(self, peer, saved, updated):
+        self._emit("hosts:synced", {})
+        self._emit("lan:received", {"from": peer.get("name") or "局域网设备", "saved": saved, "updated": updated})
+        for alias in list(saved) + list(updated):
+            self._thread(self._plugin_connect_host, alias)
 
     # --- 共享本机 SSH（别人连这台电脑）
     def _wake_window(self):

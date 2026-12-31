@@ -322,7 +322,30 @@ class LanShareServer:
                 if self._stop.wait(0.05):
                     break
                 continue
-            if not data.startswith(MAGIC_REQ) or len(data) > 256:
+            if len(data) > 256:
+                continue
+            if data.startswith(b"MJLAN2Q "):
+                try:
+                    req = json.loads(data[8:].decode("utf-8"))
+                except Exception:                            # noqa: BLE001
+                    continue
+                if not isinstance(req, dict) or not self.port or not self.code:
+                    continue
+                from majing.core import lanbind, myname
+                if not lanbind.same_router_peer(addr[0]):
+                    continue
+                nonce = str(req.get("n") or "")[:32]
+                rsp = lanbind.MAGIC_PEERS_R + json.dumps(
+                    {"c": self.code, "n": nonce, "p": self.port, "name": myname.get()},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                try:
+                    udp.sendto(rsp, addr)
+                except OSError:
+                    pass
+                continue
+            if not data.startswith(MAGIC_REQ):
                 continue
             try:
                 req = json.loads(data[len(MAGIC_REQ):].decode("utf-8"))

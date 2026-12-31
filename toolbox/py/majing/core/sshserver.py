@@ -37,10 +37,11 @@ class ShareServer(sshserver_sess.Runner):
     PW_TRIES_ALL = 20                            # 所有人加起来最多错几次，到了就停用密码（换着公钥猜也没用），只能点「允许」
     GUEST_SECS = 3600                            # 每个人连上后能用多久，到点只断他自己。由这边断，不靠对方自觉
 
-    def __init__(self, on_change=None, on_ask=None):
+    def __init__(self, on_change=None, on_ask=None, on_lan_hosts=None):
         super().__init__()
         self.on_change = on_change or (lambda info: None)
         self.on_ask = on_ask or (lambda req: None)
+        self.on_lan_hosts = on_lan_hosts or (lambda peer, saved, updated: None)
         self.on = False
         self.started = 0
         self.sessions = {}          # sid -> {since, transport, kinds, uid, name, auth_mode}
@@ -517,20 +518,20 @@ class ShareServer(sshserver_sess.Runner):
             except OSError:
                 pass
             return
-        threading.Thread(target=self._serve_limited, args=(sock, ip), daemon=True).start()
+        threading.Thread(target=self._serve_limited, args=(sock, ip, False, True), daemon=True).start()
 
-    def _serve_limited(self, cl, ip, pickup_only=False):
+    def _serve_limited(self, cl, ip, pickup_only=False, is_lan=False):
         settled = []
 
         def settle():
             self._limiter.settle(ip)
             settled.append(1)
         try:
-            self._serve(cl, ip, settle, pickup_only)
+            self._serve(cl, ip, settle, pickup_only, is_lan)
         finally:
             self._limiter.release(ip, bool(settled))
 
-    def _serve(self, cl, ip, settle, pickup_only=False):
+    def _serve(self, cl, ip, settle, pickup_only=False, is_lan=False):
         with self._lock:
             self._sid += 1
             sid = self._sid
@@ -539,7 +540,7 @@ class ShareServer(sshserver_sess.Runner):
             t.add_server_key(self._hostkey)
             t.set_subsystem_handler("sftp", paramiko.SFTPServer, sshserver_sess._SFTP)
             t.tb_sid = sid
-            iface = sshserver_sess._Iface(self, ip, sid, t, pickup_only)
+            iface = sshserver_sess._Iface(self, ip, sid, t, pickup_only, is_lan=is_lan)
             t.start_server(server=iface)
         except Exception:
             try:
@@ -562,7 +563,7 @@ class ShareServer(sshserver_sess.Runner):
                 self._pend_kinds.pop(sid, None)
             t.close()
             return
-        if iface.pickup:
+        if iface.pickup or iface.lan_push:
             with self._lock:
                 self._pend_meta.pop(sid, None)
             deadline = time.monotonic() + 30

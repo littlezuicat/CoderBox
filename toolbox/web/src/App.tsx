@@ -17,7 +17,7 @@ import { ShareApprovalDialog, ShareToast } from './components/share-people'
 import RemoteDesktopWindow from './components/remote-desktop-window'
 import { Reveal } from './components/reveal'
 import { ErrorBoundary } from './components/error-boundary'
-import { NoticeHost } from './components/notice'
+import { NoticeHost, notify } from './components/notice'
 import { AskDialog } from './components/common'
 import { useMorph } from './components/morph'
 import { Installer, Uninstaller } from './pages/installer'
@@ -292,6 +292,10 @@ export default function App() {
     })
   }
   useEvent('ui:open', (k: string) => { if (k === 'update') openUpdate(); else if (k === 'wall') openWall(true); else if (k === 'tools' || k === 'settings') setPanel(k) })
+  useEvent('lan:received', (d: any) => {
+    const n = (d?.saved?.length || 0) + (d?.updated?.length || 0)
+    if (n) notify(`已收到来自 ${d?.from || '局域网设备'} 的 ${n} 台主机`, 'success')
+  })
   const closePanel = useCallback(() => setPanel(''), [])
 
   // 用顶部栏当标题栏：去掉系统标题栏；最大化状态要跟着窗口变化，好换最大化/还原图标

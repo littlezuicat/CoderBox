@@ -11,7 +11,7 @@ import sys
 import threading
 import paramiko
 
-from majing.core import hosttransfer, sharelink
+from majing.core import hosttransfer, lanbind, sharelink, sharetunnel
 
 
 NOWIN = 0x08000000 if sys.platform == "win32" else 0
@@ -295,18 +295,40 @@ class SessionIface(paramiko.ServerInterface):
 
 
 class _Iface(SessionIface):
-    def __init__(self, srv, ip, sid, t=None, pickup_only=False):
+    def __init__(self, srv, ip, sid, t=None, pickup_only=False, is_lan=False):
         super().__init__(srv, sid)
         self.pickup_only = pickup_only
+        self.is_lan = is_lan
         self.ip, self.t = ip, t
         self.join = None
         self.pickup = False
+        self.lan_push = False
+        self._push_sender = ""
+        self._push_buf = bytearray()
         self._payload = b""
 
     def get_allowed_auths(self, username):
         return "keyboard-interactive" if self.pickup_only else "publickey,keyboard-interactive"
 
     def check_global_request(self, kind, msg):
+        if self.lan_push and kind == lanbind.REQ_PUSH:
+            try:
+                more = msg.get_boolean()
+                sender_name = msg.get_string().decode("utf-8", "replace")
+                chunk = msg.get_string()
+            except Exception:                                # noqa: BLE001
+                return False
+            if not (0 < len(chunk) <= hosttransfer.CHUNK) or len(self._push_buf) + len(chunk) > hosttransfer.MAX_BYTES:
+                self._push_buf.clear()
+                return False
+            self._push_buf.extend(chunk)
+            if more:
+                return True
+            raw = bytes(self._push_buf)
+            self._push_buf.clear()
+            import json
+            res = lanbind.receive_push(self._push_sender, sender_name, raw, on_received=getattr(self.srv, "on_lan_hosts", None))
+            return (json.dumps(res, ensure_ascii=False).encode("utf-8"),)
         if not self.pickup or kind != hosttransfer.REQUEST or not self._payload:
             return False
         part, self._payload = self._payload[:hosttransfer.CHUNK], self._payload[hosttransfer.CHUNK:]
@@ -315,6 +337,19 @@ class _Iface(SessionIface):
     def check_auth_publickey(self, username, key):
         if self.pickup_only or username == hosttransfer.USER:
             return paramiko.AUTH_FAILED
+        if username == lanbind.USER_PUSH:
+            if not self.is_lan or not self.srv.on or self.t is None or self.t.sock is None:
+                return paramiko.AUTH_FAILED
+            try:
+                local_ip = self.t.sock.getsockname()[0]
+                cid = sharetunnel.device_id(key)
+            except Exception:                                # noqa: BLE001
+                return paramiko.AUTH_FAILED
+            if not lanbind.same_router(local_ip, self.ip):
+                return paramiko.AUTH_FAILED
+            self.lan_push = True
+            self._push_sender = cid
+            return paramiko.AUTH_SUCCESSFUL
         # 验签之前就会问到这里；每条能登录成功的路都会在成功前重写 _pend_meta，拿别人的公钥来问一句不会留下别人的身份
         return paramiko.AUTH_SUCCESSFUL if self.srv.key_login(key, self.sid) else paramiko.AUTH_FAILED
 
@@ -340,7 +375,7 @@ class _Iface(SessionIface):
         return result
 
     def check_channel_request(self, kind, chanid):
-        if self.pickup:
+        if self.pickup or self.lan_push:
             return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
         return super().check_channel_request(kind, chanid)
 

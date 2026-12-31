@@ -36,7 +36,7 @@ export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active
   const { multiMode, multiSel } = m
   const act = useRef<Act>(null!)
   act.current = { m, onChoose, onEdit, onCheck, onOpen: (a) => { onChoose(a); if (!(deskSessions[a] && desk.deskView[a])) desk.openDesktop(a) } }
-  const list = useFlip(hosts.map((h) => h.alias).join('\n'))      // 置顶、删除后其余的平滑移过去
+  const list = useFlip(hosts.map((h) => h.alias).join('\n'), { cur: multiMode || macGlass ? '' : sel })      // 置顶、删除后其余的平滑移过去；切主机时蓝底滑过去
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   useLayoutEffect(() => setSlot(document.getElementById('mj-bar-list')), [])
   const allSelectableAliases = hosts.filter((h) => !h.local).map((h) => h.alias)
@@ -81,7 +81,7 @@ export function HostList({ macGlass = false, hosts, sel, chk, gpuSamples, active
                 </Tooltip>
               </Box>
             </Reveal>
-            <Box ref={list} className={macGlass ? 'lg-sidebar-scroll' : undefined} sx={{ flex: 1, minHeight: 60, overflow: 'hidden auto', ml: macGlass ? 0 : -0.25, mr: macGlass ? 0 : -0.5, pr: 0, scrollbarGutter: macGlass ? 'auto' : 'stable',      // Windows 用 stable 预留滚动条防卡片抖动；macOS 原生侧栏不预留右侧空白沟槽，让主机项左右对称撑满侧栏
+            <Box ref={list} className={macGlass ? 'lg-sidebar-scroll' : undefined} sx={{ flex: 1, minHeight: 60, position: 'relative', isolation: 'isolate', overflow: 'hidden auto', ml: macGlass ? 0 : -0.25, mr: macGlass ? 0 : -0.5, pr: 0, scrollbarGutter: macGlass ? 'auto' : 'stable',      // Windows 用 stable 预留滚动条防卡片抖动；macOS 原生侧栏不预留右侧空白沟槽，让主机项左右对称撑满侧栏
               '&::-webkit-scrollbar': { width: macGlass ? 5 : 6 }, '&::-webkit-scrollbar-thumb': { borderWidth: '0 1px' } }}>
               {hosts.map((h) => (
                 <HostCard key={h.alias} macGlass={macGlass} h={h} c={chk[h.alias]} sample={gpuSamples[h.alias]} on={multiMode ? multiSel.includes(h.alias) : sel === h.alias} multi={multiMode} active={active} preview={preview} act={act}
@@ -134,11 +134,16 @@ const HostCard = memo(function HostCard({ macGlass, h, c, sample, on, multi, act
         act.current.m.openMenu(h, e.clientX, e.clientY)
       }}
       sx={{      // Windows Clash Verge 节点卡片：白底圆角、左 3px 蓝条；macOS Liquid Glass 由 .lg-host-card 接管为无卡片原生侧栏列表项
-            position: 'relative', py: macGlass ? 0.85 : 1, pl: macGlass ? 1.15 : 0.9, pr: macGlass ? 0.65 : 0.8, mb: macGlass ? 0.25 : 0.8, ml: macGlass ? 0 : 0.25, borderRadius: 2, cursor: 'pointer', borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: on ? 'primary.main' : 'transparent',
-            bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return on ? alpha(th.palette.primary.main, d ? 0.16 : 0.12) : d ? '#282a36' : '#ffffff' },
+            position: 'relative', py: macGlass ? 0.85 : 1, pl: macGlass ? 1.15 : 0.9, pr: macGlass ? 0.65 : 0.8, mb: macGlass ? 0.25 : 0.8, ml: macGlass ? 0 : 0.25, borderRadius: 2, cursor: 'pointer', borderLeft: '3px solid transparent',
+            bgcolor: (th: any) => (on ? 'transparent' : th.palette.mode === 'dark' ? '#282a36' : '#ffffff'),
             transition: 'background-color .15s',
-            '&:hover': { bgcolor: (th: any) => { const d = th.palette.mode === 'dark'; return on ? alpha(th.palette.primary.main, d ? 0.2 : 0.16) : d ? '#33364a' : '#eeeeee' } },
+            '&:hover': { bgcolor: (th: any) => (on ? 'transparent' : th.palette.mode === 'dark' ? '#33364a' : '#eeeeee') },
+            // 三层：各卡片的白底 → 滑动的蓝底 → 各卡片的内容。所以蓝底滑过别的卡片时压在白底上、垫在字下面
+            '& > *': { position: 'relative', zIndex: 2 },
+            '&:hover > [data-mark]': { bgcolor: (th: any) => alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.2 : 0.16) },
           }}>
+      {on && !macGlass && <Box data-mark aria-hidden sx={{ '&&': { position: 'absolute', zIndex: 1 }, top: 0, right: 0, bottom: 0, left: -3, boxSizing: 'border-box', borderRadius: 2, borderLeft: '3px solid', borderLeftColor: 'primary.main', pointerEvents: 'none', transition: 'background-color .15s',
+        bgcolor: (th: any) => alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.16 : 0.12) }} />}
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5,
         ...(preview && { '& .MuiIconButton-root': { p: 0.375 } }) }}>
       {multi && !h.local && (

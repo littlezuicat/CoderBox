@@ -2,7 +2,7 @@
 import { Box, type SxProps, type Theme } from '@mui/material'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 
-import { EASE, MOVE, still } from './motion'
+import { EASE, MOVE, SLIDE, still } from './motion'
 
 const spots = new Map<string, number[]>()        // memo → 上次停的位置
 
@@ -38,21 +38,29 @@ export function Glide({ children, pill, sx, ms = MOVE.exit, memo, ...rest }: { m
   )
 }
 
-/** 放在列表容器的 ref 上，直接子元素加 data-flip={唯一名字}；order 变了（换顺序、删掉一项）才动，单纯变高不动。 */
-export function useFlip<T extends HTMLElement = HTMLDivElement>(order: string) {
-  const box = useRef<T | null>(null), was = useRef({ order, top: new Map<string, number>() })
+/** 放在列表容器的 ref 上（容器要有 position: relative），直接子元素加 data-flip={唯一名字}；order 变了（换顺序、删掉一项）才动，单纯变高不动。
+ * cur：选中的是哪一项。选中项里放一个铺满的 data-mark 当底色，换选中时它从上一项滑过来；底色画在选中项自己里面，所以那一项变高、挪位置时都跟着，不用追。
+ * ms：其余的移过去用多久；axis：横着排的列表给 'x'。正被鼠标拖着的那一项（data-drag）不管。 */
+export function useFlip<T extends HTMLElement = HTMLDivElement>(order: string, { cur = '', axis = 'y', ms = MOVE.exit }: { cur?: string; axis?: 'x' | 'y'; ms?: number } = {}) {
+  const box = useRef<T | null>(null), was = useRef({ order, cur, at: new Map<string, number[]>() })
+  const scrolled = axis === 'x' && was.current.order !== order ? box.current?.scrollLeft ?? 0 : 0      // 滚到头时关掉一项，浏览器会自己往回滚一截，要在它滚之前记下来
   useLayoutEffect(() => {
-    const n = box.current, top = new Map<string, number>()
-    if (!n?.offsetParent) { was.current = { order, top }; return }
-    const move = was.current.order !== order && !still()
-    for (const c of Array.from(n.children) as HTMLElement[]) {
-      const k = c.dataset.flip
-      if (!k) continue
-      top.set(k, c.offsetTop)
-      const old = was.current.top.get(k)
-      if (move && old !== undefined && old !== c.offsetTop) c.animate([{ transform: `translateY(${old - c.offsetTop}px)` }, { transform: 'none' }], { duration: MOVE.exit, easing: EASE })
+    const n = box.current, at = new Map<string, number[]>(), w = was.current
+    was.current = { order, cur, at }
+    if (!n?.offsetParent) return
+    const items = (Array.from(n.children) as HTMLElement[]).filter((c) => c.dataset.flip)
+    for (const c of items) at.set(c.dataset.flip!, [c.offsetLeft, c.offsetTop, c.offsetWidth, c.offsetHeight])
+    if (still()) return
+    const moved = w.order !== order, dx = moved && axis === 'x' ? n.scrollLeft - scrolled : 0
+    if (moved) for (const c of items) {
+      const now = at.get(c.dataset.flip!)!, old = w.at.get(c.dataset.flip!)
+      const d = !old || c.dataset.drag ? 0 : axis === 'x' ? old[0] - now[0] + dx : old[1] - now[1]
+      if (d) c.animate([{ transform: axis === 'x' ? `translateX(${d}px)` : `translateY(${d}px)` }, { transform: 'none' }], { duration: ms, easing: EASE })
     }
-    was.current = { order, top }
+    if (!cur || !w.cur || cur === w.cur) return
+    const before = (k: string) => (moved ? w.at.get(k) || at.get(k) : at.get(k) || w.at.get(k))      // 没换顺序就用此刻的位置：中间可能有卡片变高过
+    const from = before(w.cur), to = before(cur), mark = items.find((c) => c.dataset.flip === cur)?.querySelector<HTMLElement>(':scope > [data-mark]')
+    if (from && to && mark && to[2] && to[3]) mark.animate([{ transformOrigin: '0 0', transform: `translate(${from[0] - to[0]}px, ${from[1] - to[1]}px) scale(${from[2] / to[2]}, ${from[3] / to[3]})` }, { transformOrigin: '0 0', transform: 'none' }], { duration: SLIDE, easing: EASE })
   })
   return box
 }

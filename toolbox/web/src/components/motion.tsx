@@ -5,6 +5,7 @@ import { forwardRef, useCallback, useRef, useState } from 'react'
 
 export const EASE = 'cubic-bezier(.35,.1,.15,1)'
 export const MOVE = { enter: 300, exit: 240 }            // 一大块内容展开 / 收起、面板改宽高
+export const SLIDE = 150                                 // 切主机、换标签、关标签时的滑动：这些一天点几百次，要快，别磨叽（2026-12-31 用户定的）
 export const POP = { enter: 240, exit: 160 }             // 菜单、下拉框、对话框：短一点才跟手
 
 // ---- 动画途中别让后台数据插进来：显卡、连通性这些数据一到，整页要重算几十毫秒，正在放的动画就会顿一下

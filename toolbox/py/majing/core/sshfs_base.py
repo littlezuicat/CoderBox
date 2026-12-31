@@ -63,6 +63,26 @@ def _bad_name(n):
     return not n or "/" in n or "\\" in n or n in (".", "..")
 
 
+_WIN_KEEP = re.compile(r"(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$")
+
+
+def _new_name(parent, n):
+    """要新起的名字能不能用：能用返回空，不能用返回说给人听的原因。Windows 自己不会说清楚：冒号是附加数据流，末尾的点和空格悄悄去掉，CON 报“已存在”。"""
+    if _bad_name(n):
+        return "名字不合法。"
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in n):
+        return "名字里不能有换行这类特殊字符。"
+    if not re.match(r"/?[A-Za-z]:", parent or ""):
+        return "名字太长了。" if len(n.encode("utf-8", "replace")) > 255 else ""
+    if re.search(r'[<>:"|?*]', n):
+        return "Windows 的文件名里不能有 < > : \" | ? * 这些字符。"
+    if n[-1] in ". ":
+        return "Windows 的文件名不能以点或空格结尾。"
+    if _WIN_KEEP.match(n):
+        return "“%s”是 Windows 的保留名，不能用。" % n
+    return "名字太长了。" if len(n) > 255 else ""
+
+
 def _bad_old(parent, n):
     """已经在那里的文件，要删、要改名、要打包。Linux 上解开 Windows 打的压缩包，常留下“a\\b.txt”这种名字，得让人处理得掉；Windows 上反斜杠是分隔符，不放行。"""
     return _bad_name(n.replace("\\", "") or "x" if n and not re.match(r"/?[A-Za-z]:", parent or "") else n)

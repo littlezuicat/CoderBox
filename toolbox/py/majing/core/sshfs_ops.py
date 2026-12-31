@@ -19,8 +19,9 @@ log = logging.getLogger("majing.ssh")
 
 
 def fs_mkdir(alias, parent, name):
-    if not name or "/" in name or "\\" in name or name in (".", ".."):
-        return {"ok": False, "error": "文件夹名不合法。"}
+    why = sshfs_base._new_name(parent, name)
+    if why:
+        return {"ok": False, "error": why}
 
     def go(sftp, _c):
         path = posixpath.join(parent, name)
@@ -56,16 +57,26 @@ def _cp_sftp(sftp, src, dst):
             raise OSError("复制 %s 没写完整，对方磁盘可能满了。" % posixpath.basename(src))
 
 
+def _case_only(sftp, src, dst):
+    """dst 看着已经有了，其实就是 src 自己，只是大小写不同（Windows、macOS 不分大小写）。"""
+    (d, a), (d2, b) = posixpath.split(src), posixpath.split(dst)
+    return d == d2 and a != b and a.lower() == b.lower() and b not in sftp.listdir(d)
+
+
 def fs_rename(alias, parent, old, new):
     new = (new or "").strip()
-    if sshfs_base._bad_name(new) or sshfs_base._bad_old(parent, old):
-        return {"ok": False, "error": "名字不合法。"}
+    why = "名字不合法。" if sshfs_base._bad_old(parent, old) else sshfs_base._new_name(parent, new)
+    if why:
+        return {"ok": False, "error": why}
 
     def go(sftp, c):
         dst = posixpath.join(parent, new)
-        if new != old and sshfs_base._remote_exists(sftp, dst):
-            raise ValueError("已经有同名的文件或文件夹了。")
-        sftp.rename(posixpath.join(parent, old), dst)
+        src = posixpath.join(parent, old)
+        if new != old and sshfs_base._lexists(sftp, dst):
+            if not _case_only(sftp, src, dst):
+                raise ValueError("已经有同名的文件或文件夹了。")
+            return sftp.posix_rename(src, dst)
+        sftp.rename(src, dst)
     r = sshfs_base._fs_op(alias, go)
     if not r["ok"] and r["error"].startswith("操作失败：已经有同名"):
         r["error"] = "已经有同名的文件或文件夹了。"
@@ -433,8 +444,12 @@ def fs_move_paths(alias, pairs):
     def go(sftp, c):
         out = []
         for a, b in pairs:
-            dst = sshfs_base._unique_remote(sftp, b)
-            sftp.rename(a, dst)
+            if sshfs_base._lexists(sftp, b) and _case_only(sftp, a, b):
+                dst = b
+                sftp.posix_rename(a, b)
+            else:
+                dst = sshfs_base._unique_remote(sftp, b)
+                sftp.rename(a, dst)
             out.append([a, dst])
         return {"count": len(out), "pairs": out}
     return sshfs_base._fs_op(alias, go)

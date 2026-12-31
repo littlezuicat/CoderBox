@@ -15,6 +15,9 @@ from majing.core.sshconn import _params, _run, connect
 from majing.core.sshpool import NoSftp
 
 
+GONE = "目标文件夹已经不在了。"
+
+
 class Cancelled(Exception):
     pass
 
@@ -55,7 +58,7 @@ def _upload_tar(c, ag, locals_, dest, total, emit, stop):
     tmp, count, err = "", 0, b""
     try:
         ch.settimeout(60)
-        ch.exec_command('d=$(mktemp -d %s/.mj-up.XXXXXXXX) || exit 1; echo "$d"; exec tar -xmf - --no-same-owner -C "$d"' % shlex.quote(dest))
+        ch.exec_command('[ -d %s ] || exit 97; [ -w %s ] || exit 98; d=$(mktemp -d %s/.mj-up.XXXXXXXX) || exit 1; echo "$d"; exec tar -xmf - --no-same-owner -C "$d"' % ((shlex.quote(dest),) * 3))
 
         class Out:
             def write(self, b):
@@ -92,7 +95,12 @@ def _upload_tar(c, ag, locals_, dest, total, emit, stop):
         while ch.recv_stderr_ready():
             err += ch.recv_stderr(4096)
         tmp = out.decode("utf-8", "replace").strip()
-        if ch.recv_exit_status() != 0:
+        code = ch.recv_exit_status()
+        if code != 0:
+            if code in (97, 98):
+                raise IOError(GONE if code == 97 else "目标文件夹没有写入权限。")
+            if re.search(rb"No space left|Disk quota", err) or "没有空间" in err.decode("utf-8", "replace"):
+                raise IOError("对方磁盘满了。")
             raise IOError(err.decode("utf-8", "replace").strip()[-300:] or "对方没有写完")
         r = ag.call("mv", ps=[posixpath.join(tmp, n) for n in names], d=dest)
         if not r or r[0].get("err1") or len(r[0].get("pairs", ())) != len(names):
@@ -124,6 +132,9 @@ def upload(alias, locals_, remote_dir, emit, cancelled):
         c, ag = sshfs_base._agent(alias) if small else (None, None)
         if ag:
             return _upload_tar(c, ag, locals_, posixpath.normpath(remote_dir), size, emit, stop)
+        r = sshfs_base._fs_op(alias, lambda sftp, _c: {} if sshfs_base._remote_exists(sftp, remote_dir) else {"gone": True})
+        if not r["ok"] or r.get("gone"):                             # 不查的话会顺手把整条路径建出来，文件传到一个没人看得见的地方
+            return {"ok": False, "error": r.get("error") or "上传失败：" + GONE}
         r = xfer.upload(alias, locals_, remote_dir, parallel=8, emit=emit, stop=stop)
     except (ConnectionError, NoSftp) as e:
         return {"ok": False, "error": str(e)}

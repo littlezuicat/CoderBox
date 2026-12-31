@@ -167,9 +167,9 @@ def _by_files(src, dst, plan, dest, emit, stop, made):
 
     def lay(sftp):
         jobs, taken = [], set()
-        fix = xfer._safe_name if win else str                   # 冒号在 Windows 上是“附加数据流”：10:20.log 会写成一个空的 10
         for path, name, isdir, size, rows in plan:
-            name = fix(name)
+            fix = xfer._Names() if win else str                  # 冒号在 Windows 上是“附加数据流”：10:20.log 会写成一个空的 10
+            name = xfer._safe_name(name) if win else name
             top = _free(sftp, dest, name, isdir, taken)
             if not isdir:
                 tops.add(top)
@@ -177,8 +177,8 @@ def _by_files(src, dst, plan, dest, emit, stop, made):
                 continue
             sftp.mkdir(top)
             made.append(top)
-            for rel, d, sz in rows:
-                to = posixpath.join(top, *map(fix, rel.split("/")))
+            for rel, d, sz in sorted(rows):
+                to = posixpath.join(top, fix(rel))
                 if d:
                     sftp.mkdir(to)
                 else:

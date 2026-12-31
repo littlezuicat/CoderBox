@@ -92,12 +92,6 @@ def _filetime(ts):
     return v & 0xFFFFFFFF, (v >> 32) & 0xFFFFFFFF
 
 
-def _bad(name):
-    """Windows 文件名里不允许的字符换成下划线。"""
-    out = "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in name).rstrip(" .")
-    return out or "_"
-
-
 # ------------------------------------------------------------------------------------------ COM 对象
 _REG = {}                      # 对象地址 → Python 状态（引用计数、数据）
 _LOCK = threading.Lock()
@@ -367,9 +361,10 @@ def _make_dataobject(source, on_lost):
 
     def entries():
         if "e" not in cache:
-            ents = []
+            from majing.core.xfer import _Names
+            ents, fix = [], _Names()
             for i, e in enumerate(source.list_entries()):
-                name = "\\".join(_bad(x) for x in e["rel"].split("/") if x)
+                name = fix(e["rel"].strip("/")).replace("/", "\\")
                 ents.append({"name": name, "size": e.get("size", 0), "mtime": e.get("mtime", 0), "isdir": e.get("isdir", False), "idx": i})
             cache["e"] = ents
         return cache["e"]

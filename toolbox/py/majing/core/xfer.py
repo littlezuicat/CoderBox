@@ -505,6 +505,28 @@ def _remote_tree(c, sftp, path, denied=None, links=None):
     return out
 
 
+class _Names:
+    """对方文件夹里的相对路径 → 放到 Windows 上用的相对路径。同一个文件夹里换完字符或只差大小写会撞名的（A.txt 和 a.txt）后来的加序号，
+    不然两个文件写到一处，悄悄丢一个。文件夹改了名，里面的跟着走。"""
+
+    def __init__(self):
+        self.to, self.used = {"": ""}, {}
+
+    def __call__(self, rel):
+        if rel in self.to:
+            return self.to[rel]
+        up, name = posixpath.split(rel)
+        up, name = self(up), _safe_name(name)
+        used, (base, ext) = self.used.setdefault(up, set()), posixpath.splitext(name)
+        cand, k = name, 2
+        while cand.lower() in used:
+            cand = "%s (%d)%s" % (base, k, ext)
+            k += 1
+        used.add(cand.lower())
+        out = self.to[rel] = posixpath.join(up, cand)
+        return out
+
+
 def _plan_down(c, sftp, remotes, local_dir, mode, denied=None, links=None):
     """返回 jobs（本地目录已建好）。"""
     import stat as statmod
@@ -519,16 +541,15 @@ def _plan_down(c, sftp, remotes, local_dir, mode, denied=None, links=None):
         used = taken.setdefault(ldir, set())
         base, ext = os.path.splitext(name)
         cand, k = name, 2
-        while cand in used or (rename and os.path.exists(os.path.join(ldir, cand))):
+        while cand.lower() in used or (rename and os.path.exists(os.path.join(ldir, cand))):
             cand = "%s (%d)%s" % (base, k, ext)
             k += 1
-        used.add(cand)
+        used.add(cand.lower())
         return cand
 
     jobs = []
 
-    def add_file(rpath, ldir, name, size, mtime, rename):
-        dst = os.path.join(ldir, local_name(ldir, name, rename))
+    def add_file(rpath, dst, size, mtime, rename):
         exists = os.path.isfile(dst)
         if not rename and exists and mode == "skip":
             jobs.append(Job(rpath, dst, size, mtime, skip=True))
@@ -547,21 +568,18 @@ def _plan_down(c, sftp, remotes, local_dir, mode, denied=None, links=None):
         if statmod.S_ISDIR(a.st_mode or 0):
             top = os.path.join(local_dir, local_name(local_dir, name, mode == "rename"))
             os.makedirs(top, exist_ok=True)
-            for rel, is_dir, size, mtime in _remote_tree(c, sftp, rp, denied, links):
-                parts = [_safe_name(x) for x in rel.split("/")]
-                target = os.path.join(top, *parts)
+            fix = _Names()
+            for rel, is_dir, size, mtime in sorted(_remote_tree(c, sftp, rp, denied, links)):        # 排好序：断线重来时编的序号才一样
+                target = os.path.join(top, *fix(rel).split("/"))
                 if is_dir:
                     os.makedirs(target, exist_ok=True)
                 else:
-                    ldir = os.path.dirname(target)
-                    os.makedirs(ldir, exist_ok=True)
-                    taken.setdefault(ldir, set())
-                    # 目录内的文件名已经 _safe_name 过；这里只防撞名
-                    add_file(posixpath.join(rp, rel), ldir, posixpath.basename(rel), size, mtime, rename=False)
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    add_file(posixpath.join(rp, rel), target, size, mtime, rename=False)
         elif statmod.S_IFMT(a.st_mode or 0) not in (0, statmod.S_IFREG):
             raise _Fatal("“%s”是管道或设备，不是普通文件，没法下载。" % name)          # 读它会一直等下去
         else:
-            add_file(rp, local_dir, name, a.st_size or 0, a.st_mtime or 0, rename=(mode == "rename"))
+            add_file(rp, os.path.join(local_dir, local_name(local_dir, name, mode == "rename")), a.st_size or 0, a.st_mtime or 0, rename=(mode == "rename"))
     return jobs
 
 

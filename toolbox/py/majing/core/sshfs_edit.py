@@ -297,8 +297,11 @@ def _save_result(r):
 
 
 def fs_write_text(alias, path, text, encoding="utf-8", base_rev=None):
-    """编辑器保存。编码沿用打开时识别的那个；base_rev 是打开（或上次保存）时的版本号，对不上就返回 conflict 而不是覆盖。
+    """编辑器保存、新建文件。编码沿用打开时识别的那个；base_rev 是打开（或上次保存）时的版本号，对不上就返回 conflict 而不是覆盖。
     新内容用原来的编码存不下时返回 unencodable，绝不拿问号顶替。"""
+    why = sshfs_base._new_name(*posixpath.split(path)) if base_rev == "new" else ""
+    if why:
+        return {"ok": False, "error": why}
     enc = encoding if encoding in ("utf-8", "utf-8-sig", "gb18030", "latin-1") else "utf-8"
     try:
         data = text.encode(enc)

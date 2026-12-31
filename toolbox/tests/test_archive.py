@@ -54,5 +54,34 @@ class T(unittest.TestCase):
         self.assertEqual(len(list(sshfs_ops._chunks([("x" * 900,)], 300))), 1)
 
 
+class NewNames(unittest.TestCase):
+    def test_new_name(self):
+        from majing.core.sshfs_base import _new_name
+        for n in ("a:b", "con", "NUL.txt", "点.", "x ", "a?"):
+            self.assertTrue(_new_name("/C:/x", n), n)
+            self.assertFalse(_new_name("/home/x", n), n)
+        for n in ("", "..", "a/b", "a\nb", "长" * 90):
+            self.assertTrue(_new_name("/home/x", n), n)
+        self.assertFalse(_new_name("/C:/x", "控制台 con.txt"))
+
+    def test_clash(self):
+        """换到 Windows 上会撞名的加序号，文件夹里的跟着文件夹走。"""
+        from majing.core.xfer import _Names
+        f = _Names()
+        got = [f(x) for x in ("A.txt", "Dir", "Dir/x", "a.txt", "dir", "dir/x", "q:", "q?", "aux/b")]
+        self.assertEqual(got, ["A.txt", "Dir", "Dir/x", "a (2).txt", "dir (2)", "dir (2)/x", "q_", "q_ (2)", "_aux/b"])
+        self.assertEqual(f("dir/x"), "dir (2)/x")
+
+    def test_case_only(self):
+        from majing.core.sshfs_ops import _case_only
+
+        class Sftp:
+            def __init__(self, *n): self.n = n
+            def listdir(self, _d): return self.n
+        self.assertTrue(_case_only(Sftp("B.txt"), "/d/B.txt", "/d/b.txt"))
+        self.assertFalse(_case_only(Sftp("B.txt", "b.txt"), "/d/B.txt", "/d/b.txt"))         # Linux 上是两个文件
+        self.assertFalse(_case_only(Sftp("B.txt"), "/d/B.txt", "/e/b.txt"))
+
+
 if __name__ == "__main__":
     unittest.main()

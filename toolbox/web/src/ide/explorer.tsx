@@ -378,7 +378,7 @@ const Explorer = memo(function Explorer({ alias, active, connected = true, compa
     if (d.kind === 'up') { const to = upDir.current; setInfo(`已上传 ${d.count} 个文件到 ${baseOf(to)}。`); if (to) void loadEx(to, true, true).then(() => setOpen((o) => new Set(o).add(to))); return }
     if (d.kind === 'paste') setInfo(`已粘贴 ${d.count} 项。`)
     else if (d.kind === 'clip') setInfo(copied(d.count))
-    else setInfo(`已下载 ${d.count} 个文件到 ${d.dest || '下载文件夹'}。`)
+    else setInfo(`已下载 ${d.count} 个文件到 ${d.dest || '下载文件夹'}${d.links ? `，${d.links} 个指向文件夹的链接没有下载` : ''}。`)
   })
 
   // ---- 行 / 选择

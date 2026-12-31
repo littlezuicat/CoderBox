@@ -119,14 +119,7 @@ def upload(alias, locals_, remote_dir, emit, cancelled):
                 except OSError:
                     pass
     small = size <= 4 << 20 or (n > 1 and size / n < 1 << 20)
-    stop, done = threading.Event(), threading.Event()
-
-    def watch():
-        while not done.wait(0.2):
-            if cancelled():
-                stop.set()
-                return
-    threading.Thread(target=watch, daemon=True).start()
+    stop, done = _cancel_event(cancelled)
     try:
         c, ag = sshfs_base._agent(alias) if small else (None, None)
         if ag:
@@ -212,7 +205,7 @@ class ClipSource:
                 if y == "l":
                     continue                                         # 指向文件夹的符号链接不展开（避免绕圈）
                 out.append({"rel": it["name"] + "/" + rel, "isdir": True, "size": 0, "mtime": float(mt or 0), "path": full})
-            else:
+            elif y == "f" or (y == "l" and yy == "f"):                 # 管道、设备不要：读它会一直等下去
                 sz = int(size or 0)
                 if y == "l":                                         # 符号链接：读的是它指向的文件，大小要取目标的
                     try:
@@ -232,7 +225,7 @@ class ClipSource:
                 if statmod.S_ISDIR(a.st_mode or 0):
                     out.append({"rel": r, "isdir": True, "size": 0, "mtime": a.st_mtime or 0, "path": p})
                     walk(p, r)
-                else:
+                elif statmod.S_IFMT(a.st_mode or 0) in (0, statmod.S_IFREG, statmod.S_IFLNK):
                     out.append({"rel": r, "isdir": False, "size": a.st_size or 0, "mtime": a.st_mtime or 0, "path": p})
         for it in self.items:
             if it["dir"]:
@@ -267,71 +260,33 @@ class ClipSource:
                 pass
 
 
+def _cancel_event(cancelled):
+    """把“取消了没有”的函数变成传输用的停止标记。返回 (stop, done)，done 用完要 set。"""
+    stop, done = threading.Event(), threading.Event()
+
+    def watch():
+        while not done.wait(0.2):
+            if cancelled():
+                stop.set()
+                return
+    threading.Thread(target=watch, daemon=True).start()
+    return stop, done
+
+
 def download(alias, items, local_dir, emit, cancelled):
-    """items: [{path, name, dir}]。保存到 local_dir，同名自动改名。"""
+    """items: [{path, name, dir}]。保存到 local_dir，同名自动改名，Windows 不认的字符换成 _；个别下不了的不耽误其余的。"""
+    from majing.core import xfer
+    stop, done = _cancel_event(cancelled)
     try:
-        c, _ = connect(_params(alias))
-    except ConnectionError as e:
-        return {"ok": False, "error": str(e)}
-    count = 0
-    try:
-        sftp = c.open_sftp()
-        plan = []
-        stack = []
-        chosen = set()
-
-        def child(parent, name):
-            if not name or name in (".", "..") or os.path.basename(name) != name or "\\x00" in name:
-                raise ValueError("无效的远端文件名。")
-            target = os.path.join(parent, name)
-            if os.path.dirname(os.path.abspath(target)) != os.path.abspath(parent):
-                raise ValueError("无效的远端文件路径。")
-            return target
-
-        for it in items:
-            target = child(local_dir, it["name"])
-            dest = _unique_local(target, chosen)
-            chosen.add(os.path.normcase(dest))
-            if it["dir"]:
-                stack.append((it["path"], dest))
-            else:
-                plan.append((it["path"], dest, sftp.stat(it["path"]).st_size or 0))
-        while stack:
-            rdir, ldir = stack.pop()
-            os.makedirs(ldir, exist_ok=True)
-            for a in sftp.listdir_attr(rdir):
-                rp = posixpath.join(rdir, a.filename)
-                lp = child(ldir, a.filename)
-                if statmod.S_ISDIR(a.st_mode or 0):
-                    stack.append((rp, lp))
-                else:
-                    plan.append((rp, lp, a.st_size or 0))
-        total = sum(x[2] for x in plan)
-        m = _Meter(total, emit, cancelled)
-        for rp, lp, _sz in plan:
-            m.file = posixpath.basename(rp)
-            last = [0]
-
-            def cb(done, _t, last=last):
-                m.step(done - last[0]); last[0] = done
-            os.makedirs(os.path.dirname(lp), exist_ok=True)
-            fd, tmp = tempfile.mkstemp(prefix=".coderbox-", suffix=".part", dir=os.path.dirname(lp))
-            os.close(fd)
-            try:
-                sftp.get(rp, tmp, callback=cb)
-                os.replace(tmp, lp)
-            except BaseException:
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-                raise
-            count += 1
-        emit({"sent": total, "total": total, "speed": 0, "file": ""})
-        return {"ok": True, "count": count}
-    except Cancelled:
-        return {"ok": False, "error": "已取消。", "cancelled": True}
-    except Exception as e:
+        r = xfer.download(alias, [it["path"] for it in items], local_dir, parallel=8, emit=emit, stop=stop)
+    except Exception as e:                                       # noqa: BLE001
         return {"ok": False, "error": "下载失败：%s" % e}
     finally:
-        c.close()
+        done.set()
+    if stop.is_set():
+        return {"ok": False, "error": "已取消。", "cancelled": True}
+    r["downloaded"] += r["resumed"]
+    bad = [(posixpath.basename(x["remote"]), x["error"]) for x in r["failed"]] + [(x, "没有权限") for x in r.get("denied") or []]
+    if r.get("error") or bad:
+        return {"ok": False, "count": r["downloaded"], "error": r.get("error") or "下载了 %d 个，还有 %d 个没下载下来：%s：%s" % (r["downloaded"], len(bad), *bad[0])}
+    return {"ok": True, "count": r["downloaded"], "links": len(r["links"])}

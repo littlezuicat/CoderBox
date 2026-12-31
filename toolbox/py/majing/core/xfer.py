@@ -7,12 +7,15 @@
   · 上传的写请求加大到 128KB（paramiko 默认 32KB），对方不接受时自动退回 32KB；下载用预取（并发读请求）。
 同名策略（mode）：rename（默认，同名自动加序号，不覆盖）/ overwrite（覆盖）/ skip（已有就跳过，不比大小）/ resume（传完的跳过，没传完的续传）。
 """
+import contextlib
 import logging
 import os
 import posixpath
 import queue
 import re
 import socket
+import shutil
+import tarfile
 import threading
 import time
 import unicodedata
@@ -226,6 +229,7 @@ def _run(alias, prepare, put, kind, parallel, connections, emit, stop):
                             log.info("%s %s 第 %d 次失败，重试：%s: %s", kind, job.src, attempt, type(e).__name__, e)
                             if kind == "upload" and isinstance(e, OSError) and getattr(e, "errno", None) is None and chan.wsz > SAFE_SZ and meter.sent < (8 << 20):
                                 chan.wsz = SAFE_SZ                       # 刚开始就失败：多半是对方不收大写请求，退回 32KB
+                            job.resume = job.resume or kind == "download"         # 断线重连后接着下，不从头来（接之前会比对断点前那一段）
                             chan.reset()
                             time.sleep(min(2 * attempt, 8))
                     if last is not None:
@@ -435,11 +439,14 @@ def _safe_name(n):
     return out if out not in ("", ".", "..") else "untitled"
 
 
-def _remote_tree(c, sftp, path, denied=None):
+def _remote_tree(c, sftp, path, denied=None, links=None):
     """列出 path 下的所有东西：[(相对路径, 是目录, 大小, mtime)]（不含起点自己）。先用一条 find（快几十倍，Linux/macOS），失败退回逐层 listdir。
-    符号链接会跟随（和 scp -r 一样）。denied：给个列表就把没权限进去的地方记进去（不给就悄悄跳过）。"""
+    符号链接会跟随（和 scp -r 一样）；给了 links 列表就不进指向文件夹的链接（可能指到上级或几 TB 的数据集），只把它们记下来。denied：给个列表就把没权限进去的地方记进去（不给就悄悄跳过）。"""
     import shlex
-    cmd = "LC_ALL=C find -L %s -printf '%%y\\t%%s\\t%%T@\\t%%P\\0'%s" % (shlex.quote(path), " 2>/dev/null" if denied is None else "")
+    skip = "\\( -type d -xtype l -printf 'L\\t0\\t0\\t%P\\0' -prune \\) -o " if links is not None else ""
+    if links is not None:
+        path = path.rstrip("/") + "/"                                        # 选中的本身就是链接：要进去
+    cmd = ("LC_ALL=C find -L %s " + skip.replace("%", "%%") + "-printf '%%y\\t%%s\\t%%T@\\t%%P\\0'%s") % (shlex.quote(path), " 2>/dev/null" if denied is None else "")
     try:
         _i, so, se = c.exec_command(cmd, timeout=900)
         said = []
@@ -461,7 +468,9 @@ def _remote_tree(c, sftp, path, denied=None):
                     continue
                 if not rel:
                     continue
-                if y == "d":
+                if y == "L":
+                    links.append(rel)
+                elif y == "d":
                     out.append((rel, True, 0, float(mt or 0)))
                 elif y == "f":
                     out.append((rel, False, int(size or 0), float(mt or 0)))
@@ -480,6 +489,9 @@ def _remote_tree(c, sftp, path, denied=None):
                 try:
                     a = sftp.stat(p)
                     mode = a.st_mode or 0
+                    if statmod.S_ISDIR(mode) and links is not None:
+                        links.append(r)
+                        continue
                     if statmod.S_ISDIR(mode) and (sftp.normalize(rp).rstrip("/") + "/").startswith(sftp.normalize(p).rstrip("/") + "/"):
                         continue                                             # 链接指回自己的上层：跟进去就绕圈了（find -L 也会跳过）
                 except IOError:
@@ -493,7 +505,7 @@ def _remote_tree(c, sftp, path, denied=None):
     return out
 
 
-def _plan_down(c, sftp, remotes, local_dir, mode):
+def _plan_down(c, sftp, remotes, local_dir, mode, denied=None, links=None):
     """返回 jobs（本地目录已建好）。"""
     import stat as statmod
     try:
@@ -535,7 +547,7 @@ def _plan_down(c, sftp, remotes, local_dir, mode):
         if statmod.S_ISDIR(a.st_mode or 0):
             top = os.path.join(local_dir, local_name(local_dir, name, mode == "rename"))
             os.makedirs(top, exist_ok=True)
-            for rel, is_dir, size, mtime in _remote_tree(c, sftp, rp):
+            for rel, is_dir, size, mtime in _remote_tree(c, sftp, rp, denied, links):
                 parts = [_safe_name(x) for x in rel.split("/")]
                 target = os.path.join(top, *parts)
                 if is_dir:
@@ -546,6 +558,8 @@ def _plan_down(c, sftp, remotes, local_dir, mode):
                     taken.setdefault(ldir, set())
                     # 目录内的文件名已经 _safe_name 过；这里只防撞名
                     add_file(posixpath.join(rp, rel), ldir, posixpath.basename(rel), size, mtime, rename=False)
+        elif statmod.S_IFMT(a.st_mode or 0) not in (0, statmod.S_IFREG):
+            raise _Fatal("“%s”是管道或设备，不是普通文件，没法下载。" % name)          # 读它会一直等下去
         else:
             add_file(rp, local_dir, name, a.st_size or 0, a.st_mtime or 0, rename=(mode == "rename"))
     return jobs
@@ -581,7 +595,7 @@ def _get(chan, job, meter, stop):
         fr = sftp.open(job.src, "rb")
     except IOError as e:
         if getattr(e, "errno", None) in (2, 13):
-            raise _Fatal("远端读不了 %s：%s" % (job.src, e))
+            raise _Fatal("没有权限" if e.errno == 13 else "文件已经不在了")
         raise
     with fr:
         offset = 0
@@ -599,25 +613,33 @@ def _get(chan, job, meter, stop):
         except OSError as e:
             raise _LocalError("写不了本地文件 %s：%s" % (tmp, e))
         meter.credit(offset)
+        left = job.size - offset                                     # 正在写的日志会边下边变长：只要开始时的那么多
         try:
             if offset < job.size:
                 fr.seek(offset)
                 fr.prefetch(job.size, max_concurrent_requests=chan.prefetch)
-                while True:
+                while left > 0:
                     if stop.is_set():
                         raise Cancelled()
-                    data = fr.read(READ_SZ)
+                    data = fr.read(min(READ_SZ, left))
                     if not data:
                         break
                     try:
                         fo.write(data)
                     except OSError as e:
                         raise _LocalError("写本地文件失败 %s：%s" % (tmp, e))
+                    left -= len(data)
                     meter.add(len(data), name)
+        except BaseException:
+            meter.credit(left - job.size)                            # 这次的不算，重试时会从断点重新记
+            raise
         finally:
             fo.close()
-    got = os.path.getsize(tmp)
+        got = os.path.getsize(tmp)
+        now = fr.stat().st_size if got != job.size else got
     if got != job.size:
+        if now is not None and now < job.size:
+            job.size = now                                           # 变短了（日志被清空重写）：重试时按新的大小来
         raise IOError("下载后本地大小不对：%s 是 %s 字节，应为 %s（远端文件可能在变）" % (tmp, got, job.size))
     try:
         os.replace(tmp, job.dst)
@@ -626,10 +648,62 @@ def _get(chan, job, meter, stop):
     return "resumed" if offset else "done"
 
 
+def _get_small(c, jobs, emit, stop):
+    """很多小文件：让对方打成一条流传过来（一个个下，每个要来回五六趟）。下好的标上 skip，返回个数；没成的留给后面一个个下。"""
+    todo = {posixpath.normpath(j.src).lstrip("/"): j for j in jobs if not j.skip and not j.resume and j.size < 1 << 20 and j.src.startswith("/")}
+    if len(todo) < 8 or sshhosts.detect_os(c) == "Windows":
+        return 0
+    emit, total, sent, n = emit or (lambda d: None), sum(j.size for j in jobs), 0, 0
+    t0 = last = time.time()
+    ch = None
+    try:
+        ch = c.get_transport().open_session(timeout=15)
+        ch.settimeout(60)
+        ch.exec_command("cd / && exec tar -chf - --no-recursion --null -T - 2>/dev/null")
+        rows = b"".join(b"./" + k.encode("utf-8", "surrogateescape") + b"\0" for k in todo)
+
+        def feed():
+            try:
+                ch.sendall(rows)
+                ch.shutdown_write()
+            except (OSError, EOFError):
+                pass
+        threading.Thread(target=feed, daemon=True).start()
+        with tarfile.open(fileobj=ch.makefile("rb", 1 << 17), mode="r|", encoding="utf-8", errors="surrogateescape") as t:
+            for m in t:
+                if stop.is_set():
+                    return n
+                j = todo.get(posixpath.normpath(m.name).lstrip("/"))
+                if j is None or not m.isreg():                       # 硬链接的第二份只有个记号，没有内容
+                    continue
+                with open(j.dst + PART, "wb") as f:
+                    shutil.copyfileobj(t.extractfile(m), f, 1 << 17)
+                os.replace(j.dst + PART, j.dst)
+                j.skip, n, sent = True, n + 1, sent + m.size
+                if time.time() - last > 0.25:
+                    last = time.time()
+                    emit({"sent": min(sent, total), "total": total, "speed": sent / max(last - t0, 0.001), "file": os.path.basename(j.dst)})
+    except (OSError, EOFError, tarfile.TarError, paramiko.SSHException) as e:
+        log.info("小文件打包下载中断，剩下的一个个下：%s", e)
+    finally:
+        if ch is not None:
+            ch.close()
+    return n
+
+
 def download(alias, remotes, local_dir, mode="rename", parallel=4, connections=1, emit=None, stop=None):
     """返回 {ok, downloaded, resumed, skipped, failed:[{file,remote,error}], sent_bytes, total_bytes, seconds, files, error?}。"""
     def prepare(c, sftp):
-        return _plan_down(c, sftp, remotes, local_dir, mode)
+        jobs[:] = _plan_down(c, sftp, remotes, local_dir, mode, denied, links)
+        n[0] = _get_small(c, jobs, emit, stop)
+        return jobs
+    jobs, denied, links, n, stop = [], [], [], [0], stop or threading.Event()
     r = _run(alias, prepare, _get, "download", parallel, connections, emit, stop)
-    r["downloaded"] = r.pop("done")
+    if mode != "resume":
+        for j in jobs:                                               # 取消了、没下完的：别把半截文件留在用户的下载文件夹里
+            with contextlib.suppress(OSError):
+                os.remove(j.dst + PART)
+    r["skipped"] -= n[0]
+    r["links"] = links
+    r["downloaded"], r["denied"] = r.pop("done") + n[0], [re.sub(r"^find: |: Permission denied$", "", x).strip("‘’'\"") for x in denied]
     return r

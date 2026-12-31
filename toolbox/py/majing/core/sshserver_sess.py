@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """一条连进来的 SSH 会话：文件、限速、终端和命令。"""
+import logging
 import os
 import posixpath
 import re
@@ -12,6 +13,8 @@ import threading
 import paramiko
 
 from majing.core import hosttransfer, lanbind, sharelink, sharetunnel
+
+log = logging.getLogger("majing.share")
 
 
 NOWIN = 0x08000000 if sys.platform == "win32" else 0
@@ -311,6 +314,14 @@ class _Iface(SessionIface):
         return "keyboard-interactive" if self.pickup_only else "publickey,keyboard-interactive"
 
     def check_global_request(self, kind, msg):
+        if kind == sharelink.REQ_NAME:
+            if self.lan_push or self.pickup:                 # 这两种连接没核对过是不是放行过的人
+                return False
+            try:
+                return self.srv.renamed(self.sid, msg.get_string().decode("utf-8", "replace"))
+            except Exception as e:                           # noqa: BLE001
+                log.warning("更新对方名字失败：%s", e)
+                return False
         if self.lan_push and kind == lanbind.REQ_PUSH:
             try:
                 more = msg.get_boolean()

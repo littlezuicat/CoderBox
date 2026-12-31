@@ -348,6 +348,27 @@ _DIAL_WHY = {
 }
 
 
+_SHARE_LIVE = []                          # 正连着的共享设备，改名时要告诉它们
+
+
+def _tell_name(t):
+    """告诉对方我现在叫什么，他那边的成员名单跟着改。不等回话。"""
+    from majing.core import myname
+    try:
+        t.global_request(sharelink.REQ_NAME, (myname.get(),), wait=False)
+    except Exception as e:                                   # noqa: BLE001
+        log.info("没能把名字告诉对方：%s", e)
+
+
+def tell_name_all():
+    """改名后调用：正连着的马上告诉，没连着的下次连上时会报。"""
+    with _LOCK:
+        _SHARE_LIVE[:] = live = [t for t in _SHARE_LIVE if t.is_active()]
+        live = list(live)
+    for t in live:                                           # 断了还没发现的连接上发送会卡住，各发各的
+        threading.Thread(target=_tell_name, args=(t,), daemon=True).start()
+
+
 def _handshake_share(c, sock, code, key, pinned, ask, password, timeout, via_lan=False):
     """在已建好的通道（局域网直连 TCP 或公网中转 Channel）上跑同一套端到端加密 SSH 握手与身份核对。"""
     c._transport = t = paramiko.Transport(sock)
@@ -371,6 +392,9 @@ def _handshake_share(c, sock, code, key, pinned, ask, password, timeout, via_lan
         via = "share"
     if pinned is None:
         _pin(code, sk)
+    with _LOCK:
+        _SHARE_LIVE[:] = [x for x in _SHARE_LIVE if x.is_active()] + [t]
+    _tell_name(t)
     linkwatch.watch(t, "共享设备 %s%s" % (code, "（局域网直连）" if via_lan else ""))
     return c, via, join
 

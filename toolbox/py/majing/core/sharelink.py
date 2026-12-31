@@ -25,6 +25,7 @@ import paramiko
 log = logging.getLogger("majing.share")
 
 V = 1
+REQ_NAME = "name@majing"                  # 主控连上后报一次自己现在的名字，改名时再报；旧版被控不认识，会忽略
 USER = "majing-join"                      # 加入时用的用户名；普通 ssh 客户端用的是设备 ID，不会走到这里看到一堆 JSON（paramiko 服务端读不到 submethods，只能靠用户名分）
 P = paramiko.transport.KexGroup14SHA256.P      # RFC 3526 的 2048 位安全素数
 _LBL = b"majing-share-v1"

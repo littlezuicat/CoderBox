@@ -223,7 +223,9 @@ class SystemApi:
 
     def my_name_set(self, name=""):
         """改名字；空的就随机换一个。返回现在的名字。"""
-        return myname.put(name)
+        name = myname.put(name)
+        sshhosts.tell_name_all()
+        return name
 
     def _drop_account(self):
         if noaccount.run():

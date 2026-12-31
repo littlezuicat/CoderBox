@@ -26,7 +26,7 @@ from majing.core.sshconn import (  # noqa: F401
     AuthError, BlockedError, JumpError, _JUMPING, _OS_CACHE,
     _TOFU, _connect_one, _drain, _explain, _jump_channel, _load_key, _params, _race,
     _run, _run_long, _run_stdin, _tag, _win_cmd, _trust_openssh_known_host, _winerr, check, connect,
-    detect_os, find_share_host, is_share_relay, ordered_addrs, probe_all, share_state, share_until, test)
+    detect_os, find_share_host, is_share_relay, ordered_addrs, probe_all, share_state, share_until, tell_name_all, test)
 from majing.core.sshkeys import (  # noqa: F401
     _PS, _PS_ADMIN, _SH, _SH_AKF, _install_pub, _lock_down, _my_sid, _ps_cmd, _pub_line,
     _verify_key, ensure_key, key_status, setup_key_all, setup_key_for)

@@ -451,6 +451,61 @@ class Members(Dial):
         self.dial(ask=True)
         self.assertEqual(self.asked, [])
 
+    def names(self):
+        return self.user()["name"], [v["name"] for v in self.srv.sessions.values() if v["uid"] == GUEST], sshserver._load_members()[GUEST]["name"]
+
+    def test_new_name_reaches_the_member_list(self):
+        from majing.core import myname, sshconn
+        t, _ = self.join()
+        t2 = self.enter(TWO)
+        self.srv._desk[GUEST] = {"name": "guest", "ts": time.time()}
+        with mock.patch.object(sshconn, "_SHARE_LIVE", [t]), mock.patch.object(myname, "get", lambda: "新\u202e名字"):
+            sshconn.tell_name_all()
+            self.assertTrue(self.until(lambda: self.user()["name"] == "新名字"))
+        self.assertEqual(self.names(), ("新名字", ["新名字"], "新名字"))
+        self.assertEqual(self.srv._desk[GUEST]["name"], "新名字")
+        self.assertEqual(self.srv._approved[TWO]["name"], "two")      # 只改他自己
+        self.assertTrue(self.user()["member"])
+        self.assertIsNotNone(t2.global_request(sharelink.REQ_NAME, ("二号",)))      # 只有一小时的人也改，但不会因此进成员名单
+        self.assertEqual((self.srv._approved[TWO]["name"], list(sshserver._load_members())), ("二号", [GUEST]))
+        self.assertIsNone(t.global_request(sharelink.REQ_NAME, (" ",)))
+        self.assertEqual(self.names()[0], "新名字")
+
+    def test_renamed_while_away(self):
+        """改名时没连着：下次用公钥连上就更新。走主控真正的连接代码。"""
+        from majing.core import myname, sshconn
+        t, _ = self.join()
+        t.close()
+        self.assertTrue(self.until(lambda: not self.srv.sessions))
+        a, b = socket.socketpair()
+        self.srv.serve_channel(b)
+        c = sshconn._ShareClient()
+        self.addCleanup(c.close)
+        with mock.patch.object(myname, "get", lambda: "回来了"):
+            sshconn._handshake_share(c, a, self.srv.device_code, Person.all[GUEST].key, self.srv._hostkey, False, "", 10)
+        self.assertTrue(self.until(lambda: self.srv.sessions and self.user()["name"] == "回来了"))
+        self.assertEqual(self.names(), ("回来了", ["回来了"], "回来了"))
+        self.assertIn(c.get_transport(), sshconn._SHARE_LIVE)
+
+    def test_name_from_someone_not_let_in(self):
+        t, _ = self.join()
+        with self.srv._lock:
+            sid = next(iter(self.srv.sessions))
+            self.srv._pend_meta[99] = {"uid": GUEST, "name": "guest", "auth_mode": "member"}
+        iface = sshserver.sshserver_sess._Iface(self.srv, "127.0.0.1", 99)
+        m = paramiko.Message()
+        m.add_string("冒充")
+        for kind in ("lan_push", "pickup"):                    # 发主机、领分享码的连接，拿别人的公钥问过一句也改不了别人
+            setattr(iface, kind, True)
+            self.assertFalse(iface.check_global_request(sharelink.REQ_NAME, paramiko.Message(m.asbytes())))
+            setattr(iface, kind, False)
+        self.assertFalse(self.srv.renamed(12345, "冒充"))
+        with mock.patch.object(self.srv, "renamed", side_effect=RuntimeError("坏了")), self.assertLogs("majing.share", "WARNING"):
+            self.assertFalse(iface.check_global_request(sharelink.REQ_NAME, paramiko.Message(m.asbytes())))
+        self.srv.revoke(GUEST)
+        self.assertFalse(self.srv.renamed(sid, "冒充"))
+        self.assertEqual(sshserver._load_members(), {})
+
     def test_remove(self):
         t, _ = self.join()
         self.srv._approved[GUEST]["desk"] = True

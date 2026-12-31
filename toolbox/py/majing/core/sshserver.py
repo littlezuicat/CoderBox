@@ -253,6 +253,32 @@ class ShareServer(sshserver_sess.Runner):
         self._changed()
         return {"ok": True, **self.info()}
 
+    def renamed(self, sid, name):
+        """对方改了名字，把记着的一起改掉。改谁看这条连接验证过的公钥，不看对方怎么说。"""
+        if not str(name or "").strip():
+            return False
+        name = sharelink.clean_name(name)
+        with self._lock:
+            uid = (self.sessions.get(sid) or self._pend_meta.get(sid) or {}).get("uid")
+            ent = self._grant(uid)
+            if ent is None:
+                return False
+            old = ent["name"]
+            if old == name:
+                return True
+            ent["name"] = name
+            for v in [*self.sessions.values(), *self._pend_meta.values(), *([self._desk[uid]] if uid in self._desk else [])]:
+                if v is self._desk.get(uid) or v.get("uid") == uid:
+                    v["name"] = name
+            if ent["mode"] == "member":
+                try:
+                    self._store_members()
+                except OSError as e:                           # 这次先按新名字显示；重启后对方再连会重新报
+                    log.warning("成员的新名字没能存下来：%s", e)
+            self._note("%s 改名为 %s" % (old, name))
+        self._changed()
+        return True
+
     # ------------------------------------------------------------ 谁在用桌面
     def _desk_now(self):
         """正在用远程桌面的人 {uid: name}。对方关桌面时会来说一声；没来得及说的，看他还有没有连着、桌面还有没有人用。"""

@@ -122,7 +122,7 @@ const Card = memo(function Card({ alias, name, os, editable, s, hist, now, onEdi
       sx={{ minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: '.75em', p: '.9em 1.1em .8em', borderRadius: '12px', border: 1, lineHeight: 1.4,
         borderColor: 'divider', bgcolor: (th) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff'),
         '&:hover .mj-wall-edit, &:focus-within .mj-wall-edit': { display: 'inline-flex' } }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: '.6em' }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: '.6em', height: '1.65em', flexShrink: 0 }}>
         {/* 状态点在左，系统图标在它右边（用户定的，不要压在图标上）；还认不出系统时只有点 */}
         <Box sx={{ width: '.65em', height: '.65em', borderRadius: '50%', flexShrink: 0, bgcolor: bad ? 'error.main' : s ? 'success.main' : 'text.disabled' }} />
         {os && <Box role="img" aria-label={os.name} sx={{ flexShrink: 0, color: 'text.secondary' }}><OsIcon os={os} size="1.5em" /></Box>}
@@ -131,8 +131,8 @@ const Card = memo(function Card({ alias, name, os, editable, s, hist, now, onEdi
         {editable && (
           <Tooltip title="编辑主机">
             <IconButton className="mj-wall-edit" size="small" aria-label={`编辑 ${name}`} onClick={() => onEdit(alias)}
-              sx={{ display: 'none', flexShrink: 0, p: '.18em', ml: '-.1em', color: 'text.secondary', '&:hover': { color: 'text.primary' } }}>
-              <EditOutlined sx={{ fontSize: '1.25em' }} />
+              sx={{ display: 'none', flexShrink: 0, fontSize: 'inherit', width: '1.9em', height: '1.9em', p: 0, my: '-.25em', mr: '-.2em', color: 'text.secondary', '&:hover': { color: 'text.primary' } }}>
+              <EditOutlined sx={{ fontSize: '1.15em' }} />
             </IconButton>
           </Tooltip>
         )}

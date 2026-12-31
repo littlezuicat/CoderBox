@@ -176,6 +176,7 @@ class AgentTest(unittest.TestCase):
             open(os.path.join(self.d, n), "w").close()
         r = stub.Remote(self.d)
         with mock.patch.object(sshfs_base, "_agent", lambda a: (None, None)), mock.patch.object(sshfs_base, "_lease", r.lease), \
+                mock.patch.object(sshfs_base, "detect_os", lambda _c: "Linux"), \
                 mock.patch.object(sshfs_list, "fs_list", lambda a, p: {"ok": True, "entries": sorted(os.listdir(r.real(p)))}):
             out = sshfs.fs_move_to("h", ["/s/x.tar.gz", "/s/y", "/s/gone"], "/t")
         self.assertEqual((out["ok"], out["pairs"]), (False, [["/s/x.tar.gz", "/t/x (2).tar.gz"], ["/s/y", "/t/y"]]))

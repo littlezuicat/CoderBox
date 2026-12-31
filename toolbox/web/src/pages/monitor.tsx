@@ -1,19 +1,29 @@
 // 监控页：挂在实验室的机器上当大屏看。每台一张卡片：五个圆环（CPU、GPU、显存、内存、硬盘）和一条往左走的网速曲线。
-// 一页几台按窗口大小自动算，放不下就翻页；出问题的排到最前，只红灯、字和对应的圆环。只显示，没有操作。
-import LogoutRounded from '@mui/icons-material/LogoutRounded'
+// 一页几台按窗口大小自动算，放不下就翻页；出问题的排到最前，只红灯、字和对应的圆环。顶栏可添加主机，悬停或右键卡片、在「选择主机」里可修改主机配置。
+import AddRounded from '@mui/icons-material/AddRounded'
+import DeleteOutline from '@mui/icons-material/DeleteOutline'
+import DriveFileRenameOutline from '@mui/icons-material/DriveFileRenameOutline'
+import EditOutlined from '@mui/icons-material/EditOutlined'
 import FullscreenRounded from '@mui/icons-material/FullscreenRounded'
+import LogoutRounded from '@mui/icons-material/LogoutRounded'
 import TuneRounded from '@mui/icons-material/TuneRounded'
-import { alpha, Box, ButtonBase, Checkbox, IconButton, ThemeProvider, Tooltip, useTheme, type Theme } from '@mui/material'
+import VisibilityOffOutlined from '@mui/icons-material/VisibilityOffOutlined'
+import { Alert, alpha, Box, ButtonBase, Checkbox, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, TextField, ThemeProvider, Tooltip, useTheme, type Theme } from '@mui/material'
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
-import { api } from '../bridge'
+import { api, emitLocal } from '../bridge'
 import { Bubble } from '../components/bubble'
+import { AskDialog } from '../components/common'
 import { fmtDur, gb } from '../components/gpu-board'
-import { still } from '../components/motion'
-import { useEvent, useSetting } from '../hooks'
+import { PopOut, still } from '../components/motion'
+import { notify } from '../components/notice'
+import { Reveal } from '../components/reveal'
+import { useEvent, useSetting, useStable } from '../hooks'
 import { amount, cards, DISK_BAD, fullest, GAP, HOT, pct, plan, rate, top, trouble, type WallSample } from './monitor/plan'
-import { OsIcon, type Host } from './ssh/shared'
+import { HostDialog } from './ssh/host-dialog'
+import { ReceiveHosts } from './ssh/host-transfer'
+import { DELETE_EFFECT, OsIcon, type Host } from './ssh/shared'
 
 const STEP = 3000                      // 多久要一次数
 const TURN = 15_000, HOLD = 30_000     // 多久翻一页；动过鼠标后停多久
@@ -101,17 +111,31 @@ function Body({ s, hist }: { s: WallSample; hist?: Hist }) {
   )
 }
 
-const Card = memo(function Card({ name, os, s, hist, now }: { name: string; os?: Host['os']; s?: WallSample; hist?: Hist; now: number }) {
+const Card = memo(function Card({ alias, name, os, editable, s, hist, now, onEdit, onMenu }: {
+  alias: string; name: string; os?: Host['os']; editable?: boolean; s?: WallSample; hist?: Hist; now: number
+  onEdit: (alias: string) => void; onMenu: (alias: string, left: number, top: number) => void
+}) {
   const bad = trouble(s), off = s?.state === 'error'
   return (
-    <Box sx={{ minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: '.75em', p: '.9em 1.1em .8em', borderRadius: '12px', border: 1, lineHeight: 1.4,
-      borderColor: 'divider', bgcolor: (th) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff') }}>
+    <Box
+      onContextMenu={editable ? (e) => { e.preventDefault(); onMenu(alias, e.clientX, e.clientY) } : undefined}
+      sx={{ minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: '.75em', p: '.9em 1.1em .8em', borderRadius: '12px', border: 1, lineHeight: 1.4,
+        borderColor: 'divider', bgcolor: (th) => (th.palette.mode === 'dark' ? '#282a36' : '#ffffff'),
+        '&:hover .mj-wall-edit, &:focus-within .mj-wall-edit': { display: 'inline-flex' } }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: '.6em' }}>
         {/* 状态点在左，系统图标在它右边（用户定的，不要压在图标上）；还认不出系统时只有点 */}
         <Box sx={{ width: '.65em', height: '.65em', borderRadius: '50%', flexShrink: 0, bgcolor: bad ? 'error.main' : s ? 'success.main' : 'text.disabled' }} />
         {os && <Box role="img" aria-label={os.name} sx={{ flexShrink: 0, color: 'text.secondary' }}><OsIcon os={os} size="1.5em" /></Box>}
         <Box sx={{ flex: 1, minWidth: 0, fontSize: '1.25em', fontWeight: 600, lineHeight: 1.3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</Box>
         {bad && !off && <Box sx={{ flexShrink: 0, fontWeight: 600, color: 'error.main' }}>{bad}</Box>}
+        {editable && (
+          <Tooltip title="编辑主机">
+            <IconButton className="mj-wall-edit" size="small" aria-label={`编辑 ${name}`} onClick={() => onEdit(alias)}
+              sx={{ display: 'none', flexShrink: 0, p: '.18em', ml: '-.1em', color: 'text.secondary', '&:hover': { color: 'text.primary' } }}>
+              <EditOutlined sx={{ fontSize: '1.25em' }} />
+            </IconButton>
+          </Tooltip>
+        )}
       </Box>
       {!s ? <Box sx={{ m: 'auto', color: 'text.secondary' }}>正在连接…</Box> : off ? (
         <Box sx={{ m: 'auto', textAlign: 'center', maxWidth: '100%' }}>
@@ -121,7 +145,7 @@ const Card = memo(function Card({ name, os, s, hist, now }: { name: string; os?:
       ) : <Body s={s} hist={hist} />}
     </Box>
   )
-}, (a, b) => a.name === b.name && a.os?.name === b.os?.name && a.s?.n === b.s?.n && (a.s?.state !== 'error' || a.now === b.now))
+}, (a, b) => a.alias === b.alias && a.name === b.name && a.editable === b.editable && a.os?.name === b.os?.name && a.s?.n === b.s?.n && (a.s?.state !== 'error' || a.now === b.now))
 
 const order = (a: Host, b: Host) => ((b.local ? 1 : 0) - (a.local ? 1 : 0)) || ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)) || ((b.pinned_at || 0) - (a.pinned_at || 0)) || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' })
 
@@ -135,6 +159,7 @@ type WallProps = { fs: boolean; onFs: () => void; onExit: () => void }
 export default function MonitorWall(props: WallProps) { return <ThemeProvider theme={soft}><Wall {...props} /></ThemeProvider> }
 
 function Wall({ fs, onFs, onExit }: WallProps) {
+  const dark = useTheme().palette.mode === 'dark'
   const [hosts, setHosts] = useState<Host[] | null>(null)
   const [samples, setSamples] = useState<Record<string, WallSample>>({})
   const [hidden, setHidden] = useSetting<string[]>('wall.hidden', [])
@@ -142,6 +167,12 @@ function Wall({ fs, onFs, onExit }: WallProps) {
   const [page, setPage] = useState(0)
   const [box, setBox] = useState({ w: 0, h: 0 })
   const [pick, setPick] = useState<HTMLElement | null>(null)
+  const [dlg, setDlg] = useState<null | { host: Host | null }>(null)
+  const [importCode, setImportCode] = useState<string | null>(null)
+  const [ctxMenu, setCtxMenu] = useState<{ host: Host; left: number; top: number } | null>(null)
+  const [remarkDlg, setRemarkDlg] = useState<{ host: Host; value: string; busy: boolean; err: string } | null>(null)
+  const [delDlg, setDelDlg] = useState<{ host: Host; busy: boolean } | null>(null)
+  const [tickSeq, setTickSeq] = useState(0)
   const [slots, setSlots] = useState<{ name: HTMLElement; tools: HTMLElement } | null>(null)
   const area = useRef<HTMLDivElement>(null)
 
@@ -149,15 +180,17 @@ function Wall({ fs, onFs, onExit }: WallProps) {
   const load = () => { api.ssh_hosts().then((r: any) => { if (r?.ok) setHosts((r.hosts as Host[]).filter((h) => !h.self_host).sort(order)) }).catch(() => { /* 下一分钟再读 */ }) }
   useEffect(() => { load(); const t = setInterval(load, 60_000); return () => clearInterval(t) }, [])
   useEvent('hosts:synced', load)
+  useEvent('hosts:os', (d: any) => setHosts((l) => (l ? l.map((h) => (h.alias === d.alias ? { ...h, os: d.os } : h)) : l)))
   useLayoutEffect(() => {
     const el = area.current; if (!el) return
     const f = () => setBox({ w: el.clientWidth, h: el.clientHeight })
     f(); const ro = new ResizeObserver(f); ro.observe(el); return () => ro.disconnect()
   }, [])
 
+  const others = useMemo(() => (hosts || []).filter((h) => !h.local), [hosts])
   const shown = useMemo(() => (hosts || []).filter((h) => !hidden.includes(h.alias)), [hosts, hidden])
   const names = shown.map((h) => h.alias).join('\n')
-  // 刚打开时每秒问一次，数齐了（或过了 15 秒）就按正常节奏
+  // 刚打开或新增/改过配置时每秒问一次，数齐了（或过了 15 秒）就按正常节奏
   useEffect(() => {
     if (!names) { void api.wall_tick([]); return }
     const list = names.split('\n'), t0 = Date.now()
@@ -167,6 +200,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
       if (gone) return
       const got: Record<string, WallSample> = r?.samples || {}
       if (r && !r.skipped) {
+        for (const a of Object.keys(hist.current)) if (!(a in got)) delete hist.current[a]
         for (const [a, s] of Object.entries(got)) {
           const h = hist.current[a]
           if (s.state !== 'ok' || !s.net || h?.t === s.t) continue
@@ -179,24 +213,102 @@ function Wall({ fs, onFs, onExit }: WallProps) {
     }
     void go()
     return () => { gone = true; clearTimeout(timer) }
-  }, [names])
+  }, [names, tickSeq])
   useEffect(() => () => { void api.wall_stop() }, [])
 
   const bad = (h: Host) => (trouble(samples[h.alias]) ? 1 : 0)
   const sorted = [...shown].sort((a, b) => bad(b) - bad(a))
   const p = plan(sorted.length, box.w, box.h), at = Math.min(page, p.pages - 1)
-  // 自动翻页；动过鼠标就先停一会儿，让人看清楚
+  // 自动翻页；动过鼠标或正在操作弹窗/菜单时先停一会儿，让人看清楚
   const held = useRef(0)
+  const pauseTurn = useRef(false)
+  pauseTurn.current = !!dlg || importCode !== null || !!ctxMenu || !!remarkDlg || !!delDlg || !!pick
   useEffect(() => {
     if (p.pages < 2) return
     const move = () => { held.current = Date.now() + HOLD }
-    const t = setInterval(() => { if (Date.now() > held.current) setPage((x) => (Math.min(x, p.pages - 1) + 1) % p.pages) }, TURN)
+    const t = setInterval(() => { if (!pauseTurn.current && Date.now() > held.current) setPage((x) => (Math.min(x, p.pages - 1) + 1) % p.pages) }, TURN)
     window.addEventListener('pointermove', move)
     return () => { clearInterval(t); window.removeEventListener('pointermove', move) }
   }, [p.pages])
 
+  const dropLocal = (aliases: string[]) => {
+    const gone = aliases.filter(Boolean)
+    if (!gone.length) return
+    for (const a of gone) delete hist.current[a]
+    setSamples((m) => {
+      if (!gone.some((a) => a in m)) return m
+      const next = { ...m }
+      for (const a of gone) delete next[a]
+      return next
+    })
+  }
+  const openImport = (code = '') => { setDlg(null); setImportCode(code) }
+  const onSaved = (h: Host) => {
+    const oldAlias = dlg?.host?.alias || ''
+    if (!h.alias) {
+      dropLocal([oldAlias])
+      if (oldAlias && hidden.includes(oldAlias)) setHidden(hidden.filter((x) => x !== oldAlias))
+      emitLocal('hosts:synced')
+      return
+    }
+    if (oldAlias && oldAlias !== h.alias) {
+      dropLocal([oldAlias, h.alias])
+      if (hidden.includes(oldAlias)) setHidden(hidden.map((x) => (x === oldAlias ? h.alias : x)))
+    } else if (!oldAlias) {
+      dropLocal([h.alias])
+      if (hidden.includes(h.alias)) setHidden(hidden.filter((x) => x !== h.alias))
+    } else if (samples[h.alias]?.state === 'error') {
+      dropLocal([h.alias])
+    }
+    setTickSeq((n) => n + 1)
+    emitLocal('hosts:synced')
+  }
+  const onImported = (saved: string[]) => {
+    if (!saved.length) return
+    dropLocal(saved)
+    const set = new Set(saved)
+    if (hidden.some((a) => set.has(a))) setHidden(hidden.filter((a) => !set.has(a)))
+    setTickSeq((n) => n + 1)
+    emitLocal('hosts:synced')
+  }
+  const editByAlias = useStable((alias: string) => {
+    const h = (hosts || []).find((x) => x.alias === alias && !x.local)
+    if (h) setDlg({ host: h })
+  })
+  const menuByAlias = useStable((alias: string, left: number, top: number) => {
+    const h = (hosts || []).find((x) => x.alias === alias && !x.local)
+    if (h) setCtxMenu({ host: h, left, top })
+  })
+  const submitRemark = async () => {
+    if (!remarkDlg || remarkDlg.busy) return
+    setRemarkDlg((d) => (d ? { ...d, busy: true, err: '' } : null))
+    try {
+      const r: any = await api.ssh_set_remark(remarkDlg.host.alias, remarkDlg.value.trim())
+      if (!r?.ok) { setRemarkDlg((d) => (d ? { ...d, busy: false, err: r?.error || '保存备注失败' } : null)); return }
+      setRemarkDlg(null)
+      emitLocal('hosts:synced')
+    } catch (e: any) {
+      setRemarkDlg((d) => (d ? { ...d, busy: false, err: e?.message || '保存备注失败' } : null))
+    }
+  }
+  const confirmDelete = async () => {
+    if (!delDlg || delDlg.busy) return
+    const alias = delDlg.host.alias
+    setDelDlg((d) => (d ? { ...d, busy: true } : null))
+    try {
+      await api.ssh_delete(alias)
+      dropLocal([alias])
+      if (hidden.includes(alias)) setHidden(hidden.filter((x) => x !== alias))
+      setDelDlg(null)
+      emitLocal('hosts:synced')
+    } catch (e: any) {
+      setDelDlg(null)
+      notify(`没删成功：${e?.message || e}`)
+    }
+  }
+
   const now = Math.floor(Date.now() / 1000), nBad = shown.filter(bad).length, up = shown.filter((h) => samples[h.alias]?.state === 'ok').length
-  const btn = (title: string, icon: ReactNode, onClick: (e: React.MouseEvent<HTMLElement>) => void) => <Tooltip title={title}><IconButton size="small" aria-label={title} onClick={onClick}>{icon}</IconButton></Tooltip>
+  const btn = (title: string, icon: ReactNode, onClick: (e: React.MouseEvent<HTMLElement>) => void, open = false) => <Tooltip title={open ? '' : title} placement="bottom" disableFocusListener><IconButton size="small" aria-label={title} onClick={onClick}>{icon}</IconButton></Tooltip>
   const toggle = (a: string) => setHidden(hidden.includes(a) ? hidden.filter((x) => x !== a) : [...hidden, a])
   return (
     <Box sx={{ position: 'absolute', inset: 0, zIndex: 1, display: 'flex', flexDirection: 'column', p: '10px', bgcolor: 'background.default', color: 'text.primary', fontVariantNumeric: 'tabular-nums', userSelect: 'none' }}>
@@ -209,23 +321,36 @@ function Wall({ fs, onFs, onExit }: WallProps) {
       {slots && createPortal(
         <Box role="toolbar" sx={{ display: 'flex', alignItems: 'center' }}>
           <Clock />
-          {btn('选择主机', <TuneRounded sx={{ fontSize: 19 }} />, (e) => setPick(e.currentTarget))}
+          {btn('添加主机', <AddRounded sx={{ fontSize: 21 }} />, () => { setPick(null); setDlg({ host: null }) })}
+          {btn('选择主机', <TuneRounded sx={{ fontSize: 19 }} />, (e) => setPick(e.currentTarget), !!pick)}
           {!fs && btn('全屏（F11）', <FullscreenRounded sx={{ fontSize: 21 }} />, onFs)}
           {btn('退出监控', <LogoutRounded sx={{ fontSize: 18 }} />, onExit)}
         </Box>, slots.tools)}
-      <Bubble anchor={pick} onClose={() => setPick(null)} width={240} label="选择主机">
+      <Bubble anchor={pick} onClose={() => setPick(null)} width={260} label="选择主机">
         <Box sx={{ p: 0.8, maxHeight: 'min(420px, 70vh)', overflowY: 'auto' }}>
           {(hosts || []).map((h) => (
-            <ButtonBase key={h.alias} role="checkbox" aria-checked={!hidden.includes(h.alias)} onClick={() => toggle(h.alias)}
-              sx={{ width: '100%', justifyContent: 'flex-start', gap: 0.8, height: 32, px: 0.8, borderRadius: 2, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}>
-              <Checkbox size="small" checked={!hidden.includes(h.alias)} tabIndex={-1} disableRipple sx={{ p: 0, pointerEvents: 'none' }} />
-              <Box component="span" sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.remark || h.alias}</Box>
-            </ButtonBase>
+            <Box key={h.alias} sx={{ display: 'flex', alignItems: 'center', borderRadius: 2, '&:hover': { bgcolor: 'action.hover' } }}>
+              <ButtonBase role="checkbox" aria-checked={!hidden.includes(h.alias)} onClick={() => toggle(h.alias)}
+                sx={{ flex: 1, minWidth: 0, justifyContent: 'flex-start', gap: 0.8, height: 32, px: 0.8, borderRadius: 2, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, '&:focus-visible': { bgcolor: 'action.hover' } }}>
+                <Checkbox size="small" checked={!hidden.includes(h.alias)} tabIndex={-1} disableRipple sx={{ p: 0, pointerEvents: 'none' }} />
+                <Box component="span" sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.remark || h.alias}</Box>
+              </ButtonBase>
+              {!h.local && (
+                <Tooltip title="编辑主机">
+                  <IconButton size="small" aria-label={`编辑 ${h.remark || h.alias}`} onClick={() => { setPick(null); setDlg({ host: h }) }}
+                    sx={{ mr: 0.3, color: 'text.secondary', '&:hover': { color: 'text.primary' } }}>
+                    <EditOutlined sx={{ fontSize: 16 }} />
+                  </IconButton>
+                </Tooltip>
+              )}
+            </Box>
           ))}
         </Box>
       </Bubble>
       <Box ref={area} sx={{ flex: 1, minHeight: 0, display: 'grid', gap: `${GAP}px`, gridTemplateColumns: `repeat(${p.cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${p.rows}, minmax(0, 1fr))` }} style={{ fontSize: 12 * p.scale }}>
-        {box.w > 0 && sorted.slice(at * p.per, (at + 1) * p.per).map((h) => <Card key={h.alias} name={h.remark || h.alias} os={h.os} s={samples[h.alias]} hist={hist.current[h.alias]} now={now} />)}
+        {box.w > 0 && sorted.slice(at * p.per, (at + 1) * p.per).map((h) => (
+          <Card key={h.alias} alias={h.alias} name={h.remark || h.alias} os={h.os} editable={!h.local} s={samples[h.alias]} hist={hist.current[h.alias]} now={now} onEdit={editByAlias} onMenu={menuByAlias} />
+        ))}
         {hosts && !shown.length && <Box sx={{ m: 'auto', fontSize: 14, color: 'text.secondary' }}>没有要显示的主机</Box>}
       </Box>
       {p.pages > 1 && (
@@ -236,6 +361,61 @@ function Wall({ fs, onFs, onExit }: WallProps) {
           ))}
         </Box>
       )}
+      <HostDialog open={!!dlg} host={dlg?.host || null} disconnected={!!dlg?.host && samples[dlg.host.alias]?.state === 'error'} noDesktop hosts={others} onImport={openImport} onClose={() => setDlg(null)} onSaved={onSaved} onDevice={(h) => onSaved(h)} />
+      {importCode !== null && <ReceiveHosts initialCode={importCode} onClose={() => setImportCode(null)} onImported={onImported} />}
+      <Menu
+        open={!!ctxMenu}
+        onClose={() => setCtxMenu(null)}
+        disableRestoreFocus
+        anchorReference="anchorPosition"
+        anchorPosition={ctxMenu ? { top: ctxMenu.top, left: ctxMenu.left } : undefined}
+        slots={{ transition: PopOut as any }}
+        PaperProps={{
+          className: 'mj-drop mj-mid',
+          sx: {
+            borderRadius: 2.5,
+            minWidth: 156,
+            py: 0.5,
+            boxShadow: dark ? '0 10px 30px rgba(0,0,0,0.45)' : '0 8px 26px rgba(15,23,42,0.14)',
+            '& .MuiMenuItem-root': { fontSize: 13.5, py: 0.85, px: 1.6, mx: 0.5, borderRadius: 1.5 },
+            '& .MuiListItemIcon-root': { minWidth: 30, color: 'text.secondary' },
+          },
+        }}
+      >
+        <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); setDlg({ host: h }) }}>
+          <ListItemIcon><EditOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText>编辑</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); setRemarkDlg({ host: h, value: h.remark || '', busy: false, err: '' }) }}>
+          <ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon>
+          <ListItemText>设置备注</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); if (!hidden.includes(h.alias)) toggle(h.alias) }}>
+          <ListItemIcon><VisibilityOffOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText>从监控隐藏</ListItemText>
+        </MenuItem>
+        <Divider sx={{ my: 0.5, mx: 1.2 }} />
+        <MenuItem onClick={() => { const h = ctxMenu!.host; setCtxMenu(null); setDelDlg({ host: h, busy: false }) }} sx={{ color: 'error.main', '& .MuiListItemIcon-root': { color: 'error.main' } }}>
+          <ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon>
+          <ListItemText>删除</ListItemText>
+        </MenuItem>
+      </Menu>
+      <AskDialog open={!!remarkDlg} onClose={() => !remarkDlg?.busy && setRemarkDlg(null)} title={`${remarkDlg?.host.alias || ''} 的备注`}
+        cancelDisabled={!!remarkDlg?.busy} ok={remarkDlg?.busy ? '保存中…' : '保存'} okDisabled={!!remarkDlg?.busy} onOk={() => void submitRemark()}>
+        <TextField
+          autoFocus
+          fullWidth
+          placeholder={remarkDlg?.host.alias}
+          value={remarkDlg?.value || ''}
+          onChange={(e) => setRemarkDlg((d) => (d ? { ...d, value: e.target.value, err: '' } : null))}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !remarkDlg?.busy) void submitRemark() }}
+          inputProps={{ maxLength: 80, 'aria-label': '备注' }}
+          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+        />
+        <Reveal show={!!remarkDlg?.err}><Alert severity="error" sx={{ mt: 1.2, borderRadius: 2, py: 0.25 }}>{remarkDlg?.err}</Alert></Reveal>
+      </AskDialog>
+      <AskDialog open={!!delDlg} onClose={() => !delDlg?.busy && setDelDlg(null)} title={`删除 ${delDlg?.host.alias || ''}？`} text={DELETE_EFFECT}
+        cancelDisabled={!!delDlg?.busy} ok={delDlg?.busy ? '删除中…' : '删除'} okColor="error" okDisabled={!!delDlg?.busy} onOk={() => void confirmDelete()} />
     </Box>
   )
 }

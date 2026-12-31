@@ -96,7 +96,7 @@ export function FirstHost({ onPick, onImport }: { onImport: () => void; onPick: 
 
 const groupId = (v: string) => (/^[\d\s]+$/.test(v) ? v.replace(/\s/g, '').replace(/(\d{3})(?=\d)/g, '$1 ') : v)
 
-export function HostDialog({ open, host, disconnected = false, startWay = 'device', startCode = '', hosts, onClose, onSaved, onDevice, onImport }: { onImport: (code?: string) => void; open: boolean; host: Host | null; disconnected?: boolean; startWay?: 'ssh' | 'device'; startCode?: string; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
+export function HostDialog({ open, host, disconnected = false, noDesktop = false, startWay = 'device', startCode = '', hosts, onClose, onSaved, onDevice, onImport }: { onImport: (code?: string) => void; open: boolean; host: Host | null; disconnected?: boolean; noDesktop?: boolean; startWay?: 'ssh' | 'device'; startCode?: string; hosts: Host[]; onClose: () => void; onSaved: (h: Host, note: string) => void; onDevice: (h: Host, rdesk?: any) => void }) {
   const edit = !!host
   const isToolbox = edit && isShared(host!)
   const [f, setF] = useState({ alias: '', host: '', port: '22', user: '', password: '', identity: '' })
@@ -115,7 +115,7 @@ export function HostDialog({ open, host, disconnected = false, startWay = 'devic
 
   const [way, setWay] = useState<'ssh' | 'device'>('device')        // 添加方式：对方的码境设备 ID，或 SSH 地址；贴错地方会自动换过去
   const byId = !edit && way === 'device'
-  const dev = useConnectDevice({ open: open && byId, hosts, onSsh: (t) => { setWay('ssh'); onCmd(t) }, onConnected: (h, rd) => { onDevice(h, rd); onClose() } })
+  const dev = useConnectDevice({ open: open && byId, hosts, noDesktop, onSsh: (t) => { setWay('ssh'); onCmd(t) }, onConnected: (h, rd) => { onDevice(h, rd); onClose() } })
 
   useEffect(() => {
     if (!open) return

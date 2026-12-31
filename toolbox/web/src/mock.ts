@@ -305,7 +305,8 @@ export const mock: any = {
   ssh_test: async (h: any) => { await sleep(500); return h.password === 'bad' ? { ok: false, error: '认证失败：密码或密钥不对。' } : { ok: true, via: h.password ? 'password' : 'key', os: 'Linux' } },
   ssh_save: (h: any, old?: string) => {
     const i = S.hosts.findIndex((x: any) => x.alias === (old || h.alias))
-    const n = { alias: h.alias, host: h.addrs?.[0]?.host || h.host, user: h.user, port: h.addrs?.[0]?.port || h.port || 22, identity: h.identity || '', cert: h.cert || '', has_password: !!h.password || (i >= 0 && !h.clear_password && S.hosts[i].has_password), managed: true, ...(i >= 0 ? {} : { added: true, synced: !!S.acct, os: { family: 'linux', name: 'Ubuntu 24.04' } }) }
+    const n = { alias: h.alias, host: h.addrs?.[0]?.host || h.host, user: h.user, port: h.addrs?.[0]?.port || h.port || 22, identity: h.identity || '', cert: h.cert || '', jump: h.jump || '', has_password: !!h.password || (i >= 0 && !h.clear_password && S.hosts[i].has_password), managed: true, ...(i >= 0 ? {} : { added: true, synced: !!S.acct, os: { family: 'linux', name: 'Ubuntu 24.04' } }) }
+    if (old && old !== h.alias) delete wallNow[old]
     if (i >= 0) S.hosts[i] = { ...S.hosts[i], ...n }; else { S.hosts.push(n); void mock.gpu_sample_now() }
     return { ok: true, host: n, note: '' }
   },

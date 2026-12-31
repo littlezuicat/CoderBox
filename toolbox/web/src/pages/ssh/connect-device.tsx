@@ -17,7 +17,7 @@ const MONO = 'Consolas, Menlo, Monaco, monospace'
 /** 按设备 ID 的样子三位一组。 */
 const group = (v: string) => (/^[\d\s]+$/.test(v) ? v.replace(/\s/g, '').replace(/(\d{3})(?=\d)/g, '$1 ') : v)
 
-export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: boolean; hosts: Host[]; onSsh: (cmd: string) => void; onConnected: (h: Host, rdesk?: any) => void }) {
+export function useConnectDevice({ open, hosts, noDesktop = false, onSsh, onConnected }: { open: boolean; hosts: Host[]; noDesktop?: boolean; onSsh: (cmd: string) => void; onConnected: (h: Host, rdesk?: any) => void }) {
   const [inputId, setInputId] = useState('')
   const [waitTarget, setWaitTarget] = useState('')
   const [waitPhase, setWaitPhase] = useState<'idle' | 'waiting' | 'connecting'>('idle')
@@ -99,7 +99,7 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
   const startApprovalWait = async (targetCode: string, gen: number) => {
     asked.current = true
     const existingHost = hosts.find((h) => isShared(h) && h.user === targetCode)
-    const r = await api.rdesk_connect_share(targetCode, existingHost?.alias || '', '')
+    const r = noDesktop ? await api.ssh_connect_share(targetCode, existingHost?.alias || '', '', existingHost?.alias || '') : await api.rdesk_connect_share(targetCode, existingHost?.alias || '', '')
     if (gen !== waitGenRef.current || handledRef.current) return
     if (r?.cancelled) return
     if (!r?.ok) {
@@ -141,7 +141,7 @@ export function useConnectDevice({ open, hosts, onSsh, onConnected }: { open: bo
     const pw = ctlPw.replace(/\s/g, '')
     setPwBusy(true); setPwErr('')
     const existingHost = hosts.find((h) => isShared(h) && h.user === targetCode)
-    const r = await api.rdesk_connect_share(targetCode, existingHost?.alias || '', pw)
+    const r = noDesktop ? await api.ssh_connect_share(targetCode, existingHost?.alias || '', pw, existingHost?.alias || '') : await api.rdesk_connect_share(targetCode, existingHost?.alias || '', pw)
     if (gen !== waitGenRef.current || handledRef.current) return
     setPwBusy(false)
     if (r?.cancelled) return

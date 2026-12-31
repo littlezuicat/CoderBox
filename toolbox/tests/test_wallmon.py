@@ -74,6 +74,33 @@ class WallTest(unittest.TestCase):
             self.assertEqual(self.left(), [])                                  # 没人要数了，自己退出
             self.assertEqual((w.hosts, w.samples), ({}, {}))
 
+    def test_forget_resets_backoff_and_ignores_stale(self):
+        fail = [True]
+
+        def once(h):
+            if fail[0]:
+                raise ConnectionError("超时")
+            h.wall.put(h.alias, {"state": "ok", "cpu": 12.0}, who=h)
+        for w in self.play(once):
+            for _ in range(8):
+                got = w.tick(["x"])
+                time.sleep(0.03)
+            self.assertEqual(got["x"]["state"], "error")
+            old = w.hosts["x"]
+            fail[0] = False
+            w.forget("x")
+            self.assertNotIn("x", w.samples)
+            for _ in range(10):
+                got = w.tick(["x"])
+                if got.get("x", {}).get("state") == "ok":
+                    break
+                time.sleep(0.03)
+            self.assertEqual(got.get("x", {}).get("state"), "ok")
+            w.put("x", {"state": "error", "error": "旧线程报错"}, who=old)      # 已经被替换掉的旧线程不能把新结果覆盖掉
+            self.assertEqual(w.samples["x"]["state"], "ok")
+            w.stop()
+            self.assertEqual(self.left(), [])
+
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "只在 Linux 上真跑")
 class LinuxScriptTest(unittest.TestCase):

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """共享这台电脑、连别人的电脑、用分享码分享主机。"""
-from majing.core import hosttransfer, rdesk, sshhosts
+from majing.core import hostcheck, hosttransfer, rdesk, sshhosts, wallmon
 
 
 class ShareApi:
@@ -113,6 +113,8 @@ class ShareApi:
             if r and r.get("ok"):
                 for a in {old_alias, r.get("alias")} - {None, ""}:
                     sshhosts.host_changed(a)
+                    hostcheck.forget(a)
+                    wallmon.wall.forget(a)
             return r
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": "连接失败：%s" % e}

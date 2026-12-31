@@ -182,7 +182,7 @@ class _Host:
             log.info("监控 %s 断了，重连：%s", self.alias, e)
             self.ask.set()
             return
-        self.wall.put(self.alias, {"state": "error", "error": sshhosts.err_text(e, "连不上")})
+        self.wall.put(self.alias, {"state": "error", "error": sshhosts.err_text(e, "连不上")}, who=self)
 
     def _close(self):
         ch, self.ch, self.c, self.prev, self.buf = self.ch, None, None, None, b""
@@ -256,7 +256,7 @@ class _Host:
         elif old.get("gpus") and self.miss < GPU_MISSES - 1:
             self.miss += 1
             b["gpus"] = old["gpus"]
-        self.wall.put(self.alias, {"state": "ok", "cpu": cpu, "net": net, "cores": round(self.cores or 0, 1), "mem": b.get("mem"), "gpus": b["gpus"], "disks": self.disks})
+        self.wall.put(self.alias, {"state": "ok", "cpu": cpu, "net": net, "cores": round(self.cores or 0, 1), "mem": b.get("mem"), "gpus": b["gpus"], "disks": self.disks}, who=self)
         self._disk()
 
     def _disk(self):
@@ -305,6 +305,14 @@ class Wall:
             for a in list(self.hosts):
                 self._drop(a)
 
+    def forget(self, alias):
+        """主机配置改了或删了：清掉旧通道和退避状态，下次 tick 马上用新配置重连。"""
+        with self._lock:
+            if alias in self.hosts:
+                self._drop(alias)
+            else:
+                self.samples.pop(alias, None)
+
     def _drop(self, alias):
         h = self.hosts.pop(alias)
         self.samples.pop(alias, None)
@@ -321,9 +329,10 @@ class Wall:
     def state(self, alias):
         return (self.samples.get(alias) or {}).get("state")
 
-    def put(self, alias, s):
+    def put(self, alias, s, who=None):
         with self._lock:
-            if alias not in self.hosts:
+            cur = self.hosts.get(alias)
+            if cur is None or (who is not None and cur is not who):
                 return
             self._n += 1
             s.update(n=self._n, t=int(time.time()))

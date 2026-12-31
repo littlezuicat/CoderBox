@@ -5,7 +5,7 @@ import os
 import sys
 import time
 
-from majing.core import hostcheck, lanpath, localhost, pylsetup, sshhosts
+from majing.core import hostcheck, lanpath, localhost, pylsetup, sshhosts, wallmon
 
 
 class HostsApi:
@@ -149,7 +149,16 @@ class HostsApi:
         if before is not None and login(saved.get("alias") or "") != before:
             for a in {old_alias, saved.get("alias")} - {None, ""}:
                 sshhosts.host_changed(a)
+                hostcheck.forget(a)
+                wallmon.wall.forget(a)
                 pylsetup.forget(a)
+        else:
+            if old_alias and old_alias != saved.get("alias"):
+                hostcheck.forget(old_alias)
+                wallmon.wall.forget(old_alias)
+            if saved.get("alias") and wallmon.wall.state(saved["alias"]) == "error":
+                hostcheck.forget(saved["alias"])
+                wallmon.wall.forget(saved["alias"])
         note = ""
         self._key_auto.pop(saved.get("alias") or "", None)
         if old_alias and old_alias != saved.get("alias"):
@@ -162,8 +171,12 @@ class HostsApi:
         cur = next((h for h in sshhosts.list_hosts() if h["alias"] == alias), None)
         if cur and cur.get("temp_share"):
             sshhosts.disconnect_temp_share(alias, remote=True)
+            hostcheck.forget(alias)
+            wallmon.wall.forget(alias)
             return True
         sshhosts.delete_host(alias)
+        hostcheck.forget(alias)
+        wallmon.wall.forget(alias)
         return True
 
     def ssh_delete_batch(self, aliases):

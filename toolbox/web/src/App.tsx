@@ -41,7 +41,7 @@ export default function App() {
   const mode: 'light' | 'dark' = pref === 'system' ? (sysDark ? 'dark' : 'light') : pref
   const [panel, setPanel] = useState<'' | 'tools' | 'settings'>('')
   const [upd, setUpd] = useState<{ state: string; text: string; pct?: number; version?: string; current?: string; notes?: string; mode?: string; size?: number; can_install?: boolean; url?: string; force?: boolean; force_message?: string }>({ state: 'ok', text: '最新' })
-  const [updatePrompt, setUpdatePrompt] = useState<{ version: string; current: string; notes: string; mode: string; size: number; can_install: boolean; force?: boolean; force_message?: string } | null>(null)
+  const [updatePrompt, setUpdatePrompt] = useState<{ version: string; current: string; notes: string; mode: string; size: number; can_install: boolean; force?: boolean; force_message?: string; ready?: boolean } | null>(null)
   const [updBusy, setUpdBusy] = useState(false)
   const [updErr, setUpdErr] = useState('')
   const [macRelease, setMacRelease] = useState<{ text: string; url: string; version?: string; force?: boolean; force_message?: string } | null>(null)
@@ -196,8 +196,9 @@ export default function App() {
     if (d?.state === 'busy') { setUpdBusy(true); setUpdErr('') }
     else if (d?.state === 'err') { setUpdBusy(false); setUpdErr(d?.text || '更新失败，请稍后重试') }
     else if (d?.state === 'ok') { setUpdBusy(false); setUpdErr('') }
-    // 确认窗开着时又出了更新的版本：换成新的，装的就是它
-    else if (d?.state === 'available') setUpdatePrompt((p) => (p && p.version !== d.version ? { ...p, version: String(d.version), notes: String(d.notes || ''), mode: String(d.mode || 'payload'), size: Number(d.size || 0), force: !!(p.force || d.force), force_message: String(d.force_message || p.force_message || '') } : p))
+    // 确认窗开着时又出了更新的版本、或后台下好了：换成新的，装的就是它
+    if (d?.state === 'ready') { setUpdBusy(false); setUpdErr('') }
+    if (d?.state === 'available' || d?.state === 'ready') setUpdatePrompt((p) => (p && (p.version !== d.version || !!p.ready !== (d.state === 'ready')) ? { ...p, version: String(d.version), notes: String(d.notes || ''), mode: String(d.mode || 'payload'), size: Number(d.size || 0), force: !!(p.force || d.force), force_message: String(d.force_message || p.force_message || ''), ready: d.state === 'ready' } : p))
   })
   useEvent('update:prompt', (d: any) => {
     if (!d?.version) return
@@ -211,6 +212,7 @@ export default function App() {
       can_install: d.can_install !== false,
       force: !!d.force,
       force_message: String(d.force_message || ''),
+      ready: d.state === 'ready',
     })
   })
   useEvent('update:mac-release', (d: any) => setMacRelease(d))
@@ -228,15 +230,15 @@ export default function App() {
     api.update_install().catch(() => { setUpdBusy(false); setUpdErr('发起更新失败，请稍后重试') })
   }
   const notes = String(updatePrompt?.notes || '修复已知问题。').split(/[；\n]/).map((x) => x.trim()).filter(Boolean)
-  const updMorph = useMorph(`${updBusy}${updErr}${updatePrompt?.version}${updatePrompt?.force}`)
+  const updMorph = useMorph(`${updBusy}${updErr}${updatePrompt?.version}${updatePrompt?.force}${updatePrompt?.ready}`)
   const forceUpd = !!updatePrompt?.force
   const updateDialog = (
     <AskDialog open={!!updatePrompt} className="lg-clear-dialog" paperRef={updMorph} width={410} center onClose={forceUpd ? undefined : () => { if (!updBusy) setUpdatePrompt(null) }}
       top={<Box sx={({ palette }) => ({ width: 60, height: 60, borderRadius: '50%', mx: 'auto', mb: 1.6, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(palette.primary.main, 0.12) })}><SystemUpdateAltRounded sx={{ fontSize: 28 }} /></Box>}
       title={forceUpd ? `版本过旧，请更新到 v${updatePrompt?.version}` : `新版本 v${updatePrompt?.version}`}
-      text={[updatePrompt?.current && `现在是 v${updatePrompt.current}`, updatePrompt && updatePrompt.size > 0 && `下载 ${fmtUpdSize(updatePrompt.size)}`].filter(Boolean).join(' · ')}
+      text={[updatePrompt?.current && `现在是 v${updatePrompt.current}`, updatePrompt?.ready ? '已下载，重启后生效' : updatePrompt && updatePrompt.size > 0 && `下载 ${fmtUpdSize(updatePrompt.size)}`].filter(Boolean).join(' · ')}
       closeTip={!forceUpd && updBusy ? '转到后台更新' : undefined} onCancel={forceUpd ? undefined : () => setUpdatePrompt(null)}
-      ok={updBusy ? '更新中…' : updErr ? '重试' : '立即更新'} okDisabled={updBusy || !updatePrompt?.can_install} onOk={startUpdate}>
+      ok={updBusy ? '更新中…' : updErr ? '重试' : updatePrompt?.ready ? '立即重启' : '立即更新'} okDisabled={updBusy || !updatePrompt?.can_install} onOk={startUpdate}>
       {forceUpd && (
         <Box sx={({ palette }) => ({ mb: 1.4, px: 1.6, py: 1.15, borderRadius: 2, fontSize: 13, lineHeight: 1.7, color: 'text.primary', bgcolor: alpha(palette.primary.main, palette.mode === 'dark' ? 0.16 : 0.08) })}>
           {updatePrompt?.force_message || '求求你点一下更新吧 🥺 当前版本已经太旧啦，点一下几秒钟就自动升好，升级完才能继续愉快地用新功能哦～'}
@@ -288,7 +290,7 @@ export default function App() {
     else if (upd.version) setUpdatePrompt({
       version: String(upd.version), current: String(upd.current || version || ''), notes: String(upd.notes || ''),
       mode: String(upd.mode || 'payload'), size: Number(upd.size || 0), can_install: upd.can_install !== false,
-      force: upd.force, force_message: upd.force_message,
+      force: upd.force, force_message: upd.force_message, ready: upd.state === 'ready',
     })
   }
   useEvent('ui:open', (k: string) => { if (k === 'update') openUpdate(); else if (k === 'wall') openWall(true); else if (k === 'tools' || k === 'settings') setPanel(k) })
@@ -504,12 +506,12 @@ export default function App() {
             }}
           />
           {/* 有新版本或正在更新时才出现；平时版本号和检查更新在头像菜单里 */}
-          {(upd.state === 'available' || upd.state === 'download') && upd.version ? (
+          {(upd.state === 'available' || upd.state === 'download' || upd.state === 'ready') && upd.version ? (
             <Box
               className={macGlass ? 'lg-pill-group lg-upd-pill' : undefined}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={openUpdate}
-              title={`当前 v${version} · 点击查看并更新到 v${upd.version}`}
+              title={upd.state === 'ready' ? `当前 v${version} · v${upd.version} 重启后生效` : `当前 v${version} · 点击查看并更新到 v${upd.version}`}
               sx={({ palette }) => ({
                 position: 'relative', zIndex: 1,
                 display: 'flex', alignItems: 'center', gap: 0.55, px: 1, height: macGlass ? 38 : 25, borderRadius: 999,
@@ -519,7 +521,7 @@ export default function App() {
                 ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
               })}
             >
-              <span>新版本 v{upd.version}</span>
+              <span>{upd.state === 'ready' ? `v${upd.version} 重启后生效` : `新版本 v${upd.version}`}</span>
             </Box>
           ) : upd.state === 'busy' ? (
             <Box

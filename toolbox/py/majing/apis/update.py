@@ -9,6 +9,7 @@ import time
 
 from majing import APP_VERSION
 from majing.core import updater
+from majing.settings import settings
 
 ulog = logging.getLogger("majing.update")
 
@@ -23,13 +24,19 @@ class UpdateApi:
         self._thread(self._update_install_once)
         return True
 
+    _inst_quiet = False        # 后台自动下载：进度不往界面报
+    _inst_go = False           # 后台正下着，用户点了更新：下完就重启
+    _inst_exe = False          # 放好的是整包，重启前要先换上
+    _auto_next = 0.0           # 自动下载失败后，到这个时刻才再试
+    AUTO_RETRY = 600
     UPD_POLL = 120             # 隔多久问一次线上有没有新版（秒）
     UPD_FULL = 1800            # macOS / Linux 的整包单独发布，version.json 不会变，隔这么久完整查一次
 
     def _update_loop(self):
-        """启动时查一次，之后一直盯着：发了新版，开着的工具箱两分钟左右就知道。只在顶栏版本号处提示，不弹窗、不自动下载。"""
+        """启动时查一次，之后一直盯着：发了新版，开着的工具箱两分钟左右就知道，在后台下载放好，下次启动就是新版。不弹窗、不自动重启。
+        放好之后也接着盯：一直不重启的，之后又发的新版也要跟上。"""
         time.sleep(2.5)
-        while not self._update_pending:
+        while True:
             try:
                 self._update_watch()
             except Exception:                                # noqa: BLE001
@@ -52,7 +59,10 @@ class UpdateApi:
     def _update_check_once(self, manual=False):
         """检查有没有新版本，不自动下载；查成了返回 True。用户点的检查要等到结果，不能因为后台正好也在查就没下文。"""
         if self._inst_lock.locked():                         # 正在装：把进度再报一次就行
-            self._emit("update:state", self._inst_state)
+            if manual:
+                self._inst_quiet = False
+            if not self._inst_quiet:
+                self._emit("update:state", self._inst_state)
             return False
         if not self._upd_lock.acquire(timeout=25 if manual else 0):
             ulog.info("已经有一轮检查在进行，这次忽略")
@@ -154,25 +164,71 @@ class UpdateApi:
             "force_message": force_msg,
             "text": "有新版 v%s" % info.version,
         }
-        self._emit("update:state", payload)
+        if self._update_is_ready():
+            payload.update(state="ready", text="v%s 已下载" % info.version)
+        auto = not manual and payload["state"] != "ready" and can_install and self._auto_ok(info, mode)
+        if forced or not auto:                           # 能自动装的先不提示，放好了再说
+            self._emit("update:state", payload)
         if manual or forced:
             self._emit("update:prompt", payload)         # 强制更新或用户手动检查时直接弹窗
+        if auto:
+            return self._update_auto(info, mode, payload)
+
+    def _update_is_ready(self):
+        """最新的那版已经放好，重启就生效。"""
+        pend, av = self._update_pending, self._update_available
+        return bool(pend and (not av or av[0].version == pend.version))
+
+    def _auto_ok(self, info, mode):
+        if time.monotonic() < self._auto_next:
+            return False
+        if mode == "exe":
+            return settings.get("upd_tried") != info.exe_version      # 换过一次没换成的，等用户自己点
+        return not updater.failed_before(info.version)
+
+    def _update_auto(self, info, mode, payload):
+        """后台下载、放好，不重启也不打扰。没成返回 False，过一会儿再试。"""
+        if not self._inst_lock.acquire(blocking=False):
+            return False
+        self._inst_quiet, self._inst_go, ok = True, False, False
+        try:
+            self._update_fetch(info, mode)
+            ok = True
+            ulog.info("新版本 %s 已在后台放好，下次启动生效", info.version)
+            self._emit("update:state", {**payload, "state": "ready", "text": "v%s 已下载" % info.version})
+        except Exception as e:                               # noqa: BLE001
+            ulog.exception("后台下载更新失败")
+            self._auto_next = time.monotonic() + self.AUTO_RETRY
+            if self._inst_go:
+                self._inst_quiet = False
+                self._inst("err", updater.why(e))
+            else:
+                self._emit("update:state", payload)
+        finally:
+            self._inst_quiet = False
+            self._inst_lock.release()
+        if ok and self._inst_go:
+            self._update_install_once()
+        return ok
 
     def _inst(self, state, text, pct=None):
         """报告安装进度，并记住最后一次：界面重复点了或重新打开弹窗时再报一遍。"""
         self._inst_state = {"state": state, "text": text, **({} if pct is None else {"pct": pct})}
-        self._emit("update:state", self._inst_state)
+        if not self._inst_quiet:
+            self._emit("update:state", self._inst_state)
 
     def _update_install_once(self):
         """装更新。只和“另一次安装”互斥，不受后台检查影响（原来共用一把锁：启动时的自动检查没收尾，点更新会被悄悄丢掉，界面一直停在“更新中”）。
         不管走到哪一步，最后都要给界面一个结果。"""
         if not self._inst_lock.acquire(blocking=False):
-            ulog.info("已经在更新，忽略重复的安装请求")
+            self._inst_go, self._inst_quiet = True, False    # 后台正好在下：接着报进度，下完就重启
             self._emit("update:state", self._inst_state)
-            return
+            if not self._inst_lock.acquire(blocking=False):  # 刚好这时下完了就自己接着做
+                ulog.info("已经在更新，等它做完")
+                return
         try:
             self._inst("busy", "正在准备更新…")
-            if self._update_pending or self._update_install_run():
+            if self._update_is_ready() or self._update_install_run():
                 self._update_restart()
         except Exception as e:                               # noqa: BLE001
             ulog.exception("更新失败")
@@ -194,6 +250,11 @@ class UpdateApi:
             self._inst("ok", "最新")
             return False
         ulog.info("用户确认更新至 %s（当前 %s），方式：%s", info.version, cur, mode)
+        self._update_fetch(info, mode)
+        return True
+
+    def _update_fetch(self, info, mode):
+        """下载、核对、放好，记成等重启。"""
         self._inst("busy", "正在下载更新 0%", 0)
         last = [-1]
 
@@ -205,10 +266,8 @@ class UpdateApi:
         if mode == "payload":
             updater.download_payload(info, prog)
         else:
-            f = updater.download(info, prog)
-            updater.replace(f, updater.exe_path())
-        self._update_pending = info
-        return True
+            updater.stage(info, prog)
+        self._update_pending, self._inst_exe = info, mode != "payload"
 
     QUIT_WAIT = 12
 
@@ -220,6 +279,13 @@ class UpdateApi:
             self._inst("busy", "已更新，任务结束后重启", 100)
             time.sleep(2)
         self._inst("busy", "已更新，正在重启", 100)
+        if self._inst_exe:
+            try:
+                updater.apply_staged()
+            except Exception:
+                self._update_pending = None                   # 要重新下载
+                raise
+            self._inst_exe = False
         try:
             updater.relaunch(sys.argv[1:])
         except Exception:

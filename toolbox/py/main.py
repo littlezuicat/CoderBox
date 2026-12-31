@@ -64,6 +64,34 @@ def mark_verified():
         pass
 
 
+def unmark_launching():
+    """只是来叫醒已经开着的工具箱：去掉引导程序打的“正在启动”。新版常常已经在后台放好，不去掉的话会被当成启动失败，下次就退回旧版。"""
+    d = os.environ.get("MAJING_PAYLOAD")
+    try:
+        if d:
+            os.remove(os.path.join(d, ".launching"))
+    except OSError:
+        pass
+
+
+def apply_staged_exe(args):
+    """上次在后台下好的整包，趁刚启动换上再重开。换成了返回 True；换不成照常用旧版，同一个版本不再自动试。"""
+    m = updater.staged() if sys.platform == "win32" and updater.exe_path() else None
+    if not m:
+        return False
+    log.setup()
+    lg = logging.getLogger("majing.update")
+    settings.set("upd_tried", m["version"])
+    try:
+        updater.apply_staged()
+        updater.relaunch(args, autostart="--autostart" in args)
+    except Exception:                                        # noqa: BLE001
+        lg.exception("启动时换整包失败，继续用现在的版本")
+        return False
+    lg.info("整包已换成 %s，重新打开", m["version"])
+    return True
+
+
 def run_mode(args):
     """怎么启动的：--uninstall = 卸载面板；Windows 打包版旁边没有 install.json = 安装面板；macOS/Linux 直接正常运行。
     --portable / --after-update / MAJING_PORTABLE 可以跳过安装面板（绿色运行、更新后重启、开发测试）。"""
@@ -174,7 +202,7 @@ def main():
     args = sys.argv[1:]
     mode = run_mode(args)
     after_update = any(a.startswith("--after-update=") for a in args)
-    show_after_update = mode == "app" and sys.platform == "win32" and after_update
+    show_after_update = mode == "app" and sys.platform == "win32" and after_update and "--autostart" not in args
     autostart_bg = mode == "app" and "--autostart" in args and not show_after_update
     tray_key = None
     if mode == "app" and (sys.platform in ("win32", "darwin") or sys.platform.startswith("linux")):
@@ -187,11 +215,17 @@ def main():
             deadline = time.time() + 20
             while True:
                 if tray_mod.signal_existing(tray_key):
+                    unmark_launching()
                     return
                 if tray_mod.acquire(tray_key, wait=0.3):
                     break
                 if time.time() > deadline:
+                    unmark_launching()
                     return
+    if mode == "app" and not after_update and apply_staged_exe(args):
+        unmark_launching()
+        tray_mod.release()
+        return
     if mode == "app":
         updater.after_start(args)
     log.setup()

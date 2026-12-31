@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""自动更新：启动后台查 www.zuicat.cn/toolbox/version.json，有新版就直接下载（校验大小和 SHA-256）、重新启动，不再询问。
+"""自动更新：启动后台查 www.zuicat.cn/toolbox/version.json，有新版就在后台下载、校验、放好，不打断正在用的；下次启动就是新版，也可以点版本号马上重启。
 
 两种更新：
   · 增量（日常）：version.json 里的 payload 是新的“负载包”（我们自己的 py 源码 + 界面，约 0.5 MB）。运行时 id（打包时写进 exe 的）
@@ -286,18 +286,73 @@ def download(info, progress=lambda got, total: None, cancelled=lambda: False):
     return final
 
 
+def _staged_file():
+    return os.path.join(update_dir(), "staged.json")
+
+
+def stage(info, progress=lambda got, total: None):
+    """整包先下载好放着，不马上换：正在运行的程序还会从 exe 里读没加载过的模块，换掉就读错了。重启时、下次启动时再换（apply_staged）。"""
+    f = download(info, progress)
+    with open(_staged_file() + ".tmp", "w", encoding="utf-8") as h:
+        json.dump({"file": os.path.basename(f), "version": info.exe_version, "sha256": info.sha256, "size": info.size}, h)
+    os.replace(_staged_file() + ".tmp", _staged_file())
+
+
+def staged(current=APP_VERSION):
+    """放好了还没换上的整包：{path, version, sha256}；没有、不完整或不比现在新就返回 None。"""
+    try:
+        with open(_staged_file(), encoding="utf-8") as h:
+            m = json.load(h)
+        p = os.path.join(update_dir(), os.path.basename(str(m["file"])))
+        if os.path.getsize(p) == int(m["size"]) and parse_version(str(m["version"])) > parse_version(current):
+            return {"path": p, "version": str(m["version"]), "sha256": str(m["sha256"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def apply_staged():
+    """把放好的整包换上。只试一次：不管成不成，下次启动都不会再拿这份来换。"""
+    m = staged()
+    if not m:
+        raise IOError("下载好的更新文件不见了，请重试")
+    os.remove(_staged_file())
+    sha = hashlib.sha256()
+    with open(m["path"], "rb") as f:
+        for blk in iter(lambda: f.read(1 << 20), b""):
+            sha.update(blk)
+    if sha.hexdigest() != m["sha256"]:
+        raise IOError("下载的文件校验不通过，已放弃，请重试")
+    replace(m["path"], exe_path())
+
+
+def failed_before(version):
+    """这个版本装过、但上次没启动成功（引导程序会跳过它）：不能再自动装，不然每隔一次就打不开。"""
+    d = os.path.join(payload_store(), version)
+    return os.path.exists(os.path.join(d, ".launching")) and not os.path.exists(os.path.join(d, ".verified"))
+
+
 def replace(new_file, target):
-    """把 new_file 换到 target 的位置：正在运行的 exe 不能覆盖但能改名，所以先改名成 .old 再放新的。失败时原样恢复。"""
-    old = target + ".old"
+    """把 new_file 换到 target 的位置：正在运行的 exe 不能覆盖但能改名，所以先改名成 .old 再放新的。失败时原样恢复。
+    先整个复制到旁边再改名：复制到一半断电，原来的程序还是好的。"""
+    import shutil
+    old, new = target + ".old", target + ".new"
     try:
         if os.path.exists(old):
             os.remove(old)
     except OSError:
         pass
+    try:
+        shutil.copyfile(new_file, new)
+    except Exception:
+        try:
+            os.remove(new)
+        except OSError:
+            pass
+        raise
     os.rename(target, old)
     try:
-        import shutil
-        shutil.copyfile(new_file, target)
+        _replace(new, target)
     except Exception:
         try:
             if os.path.exists(target):
@@ -317,15 +372,15 @@ def fresh_env():
     return env
 
 
-def relaunch(args):
+def relaunch(args, autostart=False):
     """启动（已经替换好的）新版本；新进程带 --after-update=旧进程号，等本进程退出后再开始干活
     （远程连接组件是单实例的，必须等旧的先退出）。调用者随后要退出程序。"""
     exe = exe_path()
     if not exe:
         raise RuntimeError("开发模式不能重启")
-    # Windows 的 --autostart 只适用于开机启动，更新重启时应显示主窗口。
+    # Windows 的 --autostart 只适用于开机启动，更新重启时应显示主窗口；开机时顺便换整包的（autostart）还是收在托盘里。
     restart_args = [a for a in args if not a.startswith("--after-update=")]
-    if sys.platform == "win32":
+    if sys.platform == "win32" and not autostart:
         restart_args = [a for a in restart_args if a != "--autostart"]
     cmd = [exe, "--after-update=%d" % os.getpid(), *restart_args]
     subprocess.Popen(cmd, cwd=os.path.dirname(exe), close_fds=True, env=fresh_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -343,6 +398,11 @@ def after_start(args):
             while time.time() - t0 < 20 and _alive(pid):
                 time.sleep(0.2)
 
+    try:
+        left = os.listdir(update_dir())                      # 只清启动前留下的：清的时候后台可能已经在下新的了
+    except OSError:
+        left = []
+
     def clean():
         exe = exe_path()
         if exe:
@@ -353,15 +413,11 @@ def after_start(args):
                     break
                 except OSError:
                     time.sleep(0.5)
-        try:
-            d = update_dir()
-            for n in os.listdir(d):
-                try:
-                    os.remove(os.path.join(d, n))
-                except OSError:
-                    pass
-        except OSError:
-            pass
+        for n in left:
+            try:
+                os.remove(os.path.join(update_dir(), n))
+            except OSError:
+                pass
     threading.Thread(target=clean, daemon=True).start()
 
 

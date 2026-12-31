@@ -210,7 +210,7 @@ def wrap_api(api):
                 except Exception:
                     lg.exception("✗ %s 抛出异常（%.0f ms）", name, (time.time() - t0) * 1000)
                     raise
-                bad = isinstance(r, dict) and r.get("ok") is False
+                bad = isinstance(r, dict) and r.get("ok") is False and r.get("error") != ""     # 空的 error 是“没找到”，不算出错
                 if bad:
                     lg.warning("← %s %.0f ms %s", name, (time.time() - t0) * 1000, _fmt(r, body))
                 elif dbg:

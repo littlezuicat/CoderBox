@@ -52,10 +52,16 @@ echo "DESK=$DESK"
 """
 _SYS_WIN = r"""
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+function Load { Get-CimInstance Win32_PerfRawData_Counters_ProcessorInformation -Filter "Name='_Total'" }
+$a = Load; $sw = [Diagnostics.Stopwatch]::StartNew()
 $o = Get-CimInstance Win32_OperatingSystem
-$c = Get-CimInstance Win32_Processor | Select-Object -First 1
+$c = @(Get-CimInstance Win32_Processor -Property Name, NumberOfLogicalProcessors)
 $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
-[pscustomobject]@{ os = $o.Caption; cpu = $c.Name; cores = $c.NumberOfLogicalProcessors; cpuUse = $c.LoadPercentage;
+$n = "$($c[0].Name)".Trim(); if ($c.Count -gt 1) { $n += " x $($c.Count)" }
+$left = 500 - $sw.ElapsedMilliseconds; if ($left -gt 0) { Start-Sleep -Milliseconds $left }
+$b = Load; $use = 0; $dt = $b.Timestamp_Sys100NS - $a.Timestamp_Sys100NS
+if ($dt -gt 0) { $use = [int][Math]::Max(0, [Math]::Min(100, 100 * (1 - ($b.PercentProcessorTime - $a.PercentProcessorTime) / $dt))) }
+[pscustomobject]@{ os = $o.Caption; cpu = $n; cores = ($c | Measure-Object NumberOfLogicalProcessors -Sum).Sum; cpuUse = $use;
   memTotal = [int64]$o.TotalVisibleMemorySize * 1024; memFree = [int64]$o.FreePhysicalMemory * 1024;
   diskTotal = [int64]$d.Size; diskFree = [int64]$d.FreeSpace;
   sysDrive = $env:SystemDrive;

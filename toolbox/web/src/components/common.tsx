@@ -57,7 +57,7 @@ export function AskDialog({ open, onClose, title, text, top, center, children, w
         {x}
       </Box>
       {c.text && <Typography variant="body2" component="div" sx={{ mt: 0.5, lineHeight: 1.75, opacity: 0.8, textAlign: center ? 'center' : 'left', textWrap: center ? 'balance' : 'wrap' }}>{c.text}</Typography>}
-      {c.children && <Box sx={{ mt: 1.8 }}>{c.children}</Box>}
+      {c.children && <Box sx={{ mt: 1.8, '&:empty': { display: 'none' } }}>{c.children}</Box>}
       <Box sx={{ display: 'grid', gridAutoFlow: 'column', gridAutoColumns: '1fr', gap: 1.2, mt: 2.2 }}>
         {cancel && <Button variant="outlined" color="inherit" disabled={cancelDisabled} onClick={close} sx={{ ...rounded, py: 0.8 }}>{cancel}</Button>}
         <Button variant="contained" color={okColor} disabled={okDisabled} onClick={onOk} sx={{ ...rounded, py: 0.8 }}>{ok}</Button>

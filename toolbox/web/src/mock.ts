@@ -286,7 +286,7 @@ export const mock: any = {
     return { ok: true, saved }
   },
   host_share_lan_undo: async () => ({ ok: true, undone: ['gpu-demo'], kept: [] }),
-  host_share_lan_peers: async () => { await sleep(220); return new URLSearchParams(location.search).get('lan') === 'none' ? { ok: true, net: false, peers: [] } : { ok: true, net: true, peers: [{ id: '482910374', name: '实验室大屏' }, { id: '619204831', name: '工作站-622' }] } },
+  host_share_lan_peers: async () => { await sleep(220); return new URLSearchParams(location.search).get('lan') === 'none' ? { ok: true, peers: [] } : { ok: true, peers: [{ id: '482910374', name: '实验室大屏' }, { id: '619204831', name: '工作站-622' }] } },
   host_share_lan_push: async (peerId: string, aliases: string[]) => { await sleep(350); return { ok: true, peer_id: peerId, peer_name: peerId === '482910374' ? '实验室大屏' : '工作站-622', saved: aliases, updated: [], same: [], failed: 0 } },
   ssh_hosts: () => ({ ok: true, hosts: S.hosts, key: S.key, auto_key: !!S.autoKey, status: windowsPreview ? Object.fromEntries(S.hosts.map(({ alias }: { alias: string }) => [alias, mockSshStatus(alias)])) : undefined, config: 'C:\\Users\\demo\\.ssh\\config' }),
   ssh_extract: async (_a: string, parent: string, names: string[], here: boolean) => { await sleep(1200); return { ok: true, count: names.length, created: here ? [] : names.map((n) => parent + '/' + n.replace(/\.(zip|tar\.gz|tgz|7z|rar)$/i, '')) } },

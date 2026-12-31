@@ -38,7 +38,7 @@ class ShareApi:
         try:
             peers = lanbind.discover_peers(my_id=self._share.device_id(), timeout=0.65)
             self._lan_peers_cache = {p["id"]: p for p in peers}
-            return {"ok": True, "net": lanbind.available(), "peers": [{"id": p["id"], "name": p["name"]} for p in peers]}
+            return {"ok": True, "peers": [{"id": p["id"], "name": p["name"]} for p in peers]}
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": str(e), "peers": []}
 

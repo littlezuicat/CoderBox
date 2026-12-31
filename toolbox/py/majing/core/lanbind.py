@@ -118,11 +118,6 @@ def same_router_peer(peer_ip, subnets=None):
     return False
 
 
-def available():
-    """这台电脑现在有没有连着能直发的小局域网（校园网那种大网段不行）。"""
-    return ALLOW_LOOPBACK or bool(_router_ifaces())
-
-
 def _router_ifaces():
     """本机符合同一路由器条件（私有小网段 prefix>=22）的网卡列表：[(ip, prefix, bcast), ...]。"""
     out = []

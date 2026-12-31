@@ -1,11 +1,11 @@
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import ComputerRounded from '@mui/icons-material/ComputerRounded'
 import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
-import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { Alert, alpha, Box, ButtonBase, Checkbox, CircularProgress, IconButton, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, alpha, Box, ButtonBase, Checkbox, CircularProgress, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api } from '../../bridge'
 import { AskDialog } from '../../components/common'
+import { Reveal } from '../../components/reveal'
 import { isShared, type Host } from './shared'
 import { findHostCode, isHostCode, pickShare, pushResult } from './host-share'
 
@@ -52,8 +52,6 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [lanPeers, setLanPeers] = useState<LanPeer[]>([])
-  const [lanScanning, setLanScanning] = useState(false)
-  const [lanNet, setLanNet] = useState(true)                    // 这台电脑有没有连着能直发的小局域网
   const scanning = useRef(false)
   const [lanBusy, setLanBusy] = useState('')
   const [lanSent, setLanSent] = useState<Record<string, { text: string; part: boolean }>>({})
@@ -62,23 +60,21 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
   const active = !!offer && status === 'active'
   const again = !!offer && !active && status !== 'claimed'
 
-  const scanLan = async (quiet = false) => {
-    if (scanning.current) return
-    scanning.current = true
-    if (!quiet) setLanScanning(true)
-    try {
-      const r: any = await api.host_share_lan_peers()
-      if (r?.ok) { setLanPeers(r.peers || []); setLanNet(r.net !== false) }
-    } catch { /* 下一轮再找 */ }
-    finally { scanning.current = false; if (!quiet) setLanScanning(false) }
-  }
-  // 窗口开着就一直找：对方可能是看到你要发，才去打开工具箱的
-  const look = !offer && !invalid && !lanBusy
-  const first = useRef(true)
+  // 窗口开着就一直找，找到了才显示：对方可能是看到你要发，才去打开工具箱的。生成了分享码也照样找、照样能发
+  const look = !invalid && !lanBusy
   useEffect(() => {
     if (!look) return
-    void scanLan(!first.current); first.current = false
-    const t = window.setInterval(() => void scanLan(true), 4000)
+    const scan = async () => {
+      if (scanning.current) return
+      scanning.current = true
+      try {
+        const r: any = await api.host_share_lan_peers()
+        if (r?.ok) setLanPeers(r.peers || [])
+      } catch { /* 下一轮再找 */ }
+      finally { scanning.current = false }
+    }
+    void scan()
+    const t = window.setInterval(() => void scan(), 4000)
     return () => clearInterval(t)
   }, [look])
 
@@ -137,11 +133,11 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
   return <AskDialog open width={400} title={!offer ? !send.length ? '分享主机' : send.length === 1 ? '分享 ' + title(send[0]) : '分享 ' + send.length + ' 台主机' : active ? '一次性分享码' : endTitle}
     text={!offer ? undefined : active ? '1 小时内有效，只能领取一次。' : endText}
     onClose={active ? undefined : close} onCancel={close} cancelDisabled={busy || !!lanBusy}
-    okDisabled={busy || !!lanBusy || ((!offer || again) && !!invalid)} onOk={() => void submit()}
+    okDisabled={busy || (!active && !!lanBusy) || ((!offer || again) && !!invalid)} onOk={() => void submit()}
     ok={!offer ? busy ? '生成中…' : '生成分享码' : again ? busy ? '生成中…' : '重新生成' : !active ? '完成'
       : <>{copied ? <CheckRounded fontSize="small" /> : <ContentCopyRounded fontSize="small" />}&nbsp;{copied ? '已复制' : '复制分享码'}</>}>
     {!offer && (send.length > 1 || skip.length > 0) && (
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.7, maxHeight: 104, overflow: 'auto', mb: 2 }}>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.7, maxHeight: 104, overflow: 'auto' }}>
         {send.length > 1 && send.map(h => <Box key={h.alias} sx={chipSx}>{title(h)}</Box>)}
         {skip.length > 0 && (
           <Tooltip title={skip.map(({ host: h, why }) => <div key={h.alias}>{title(h)}：{why}</div>)}>
@@ -150,18 +146,16 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
         )}
       </Box>
     )}
-    {!offer && !invalid && <>
-      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 28, mb: 0.6 }}>
-        <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.secondary' }}>发给局域网设备</Typography>
-        <Tooltip title="重新查找">
-          <span>
-            <IconButton size="small" aria-label="重新查找局域网设备" disabled={lanScanning || !!lanBusy} onClick={() => void scanLan()} sx={{ p: 0.5, mr: -0.5, color: 'text.secondary' }}>
-              <RefreshRounded className={lanScanning ? 'mj-spin' : undefined} sx={{ fontSize: 17 }} />
-            </IconButton>
-          </span>
-        </Tooltip>
-      </Box>
-      {lanPeers.length > 0 ? (
+    {active && <>
+      <Typography aria-label={offer!.code} sx={{ py: 1.8, bgcolor: 'action.hover', borderRadius: 2.5, userSelect: 'all', textAlign: 'center',
+        fontFamily: 'monospace', fontWeight: 700, fontSize: 'clamp(20px, 6vw, 32px)', letterSpacing: '0.13em', color: 'primary.main' }}>
+        {offer!.code.slice(0, 3)}<Box component="span" sx={{ ml: '0.45em' }}>{offer!.code.slice(3)}</Box>
+      </Typography>
+      <Box sx={{ mt: 1.1, textAlign: 'center', fontSize: 12.5, fontVariantNumeric: 'tabular-nums', color: left <= 30 ? 'warning.main' : 'text.secondary' }}>剩余 {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</Box>
+    </>}
+    <Reveal show={!invalid && lanPeers.length > 0}>
+      <Box sx={{ pt: active || (!offer && (send.length > 1 || skip.length > 0)) ? 1.8 : 0 }}>
+        <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.secondary', mb: 0.9 }}>发给局域网设备</Typography>
         <Box sx={{ display: 'grid', gap: 0.9, maxHeight: 'min(300px, 42vh)', overflow: 'auto' }}>
           {lanPeers.map((p) => {
             const sending = lanBusy === p.id, sent = lanSent[p.id]
@@ -180,19 +174,8 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
             )
           })}
         </Box>
-      ) : (
-        <Box sx={{ display: 'grid', placeItems: 'center', minHeight: 60, px: 2, borderRadius: 2.5, border: '1px dashed', borderColor: 'divider', fontSize: 13, color: 'text.secondary', textAlign: 'center' }}>
-          {!lanNet ? '当前网络不支持直接发送，请用分享码' : lanScanning ? '正在查找…' : '没有发现其他设备'}
-        </Box>
-      )}
-    </>}
-    {active && <>
-      <Typography aria-label={offer!.code} sx={{ py: 1.8, bgcolor: 'action.hover', borderRadius: 2.5, userSelect: 'all', textAlign: 'center',
-        fontFamily: 'monospace', fontWeight: 700, fontSize: 'clamp(20px, 6vw, 32px)', letterSpacing: '0.13em', color: 'primary.main' }}>
-        {offer!.code.slice(0, 3)}<Box component="span" sx={{ ml: '0.45em' }}>{offer!.code.slice(3)}</Box>
-      </Typography>
-      <Box sx={{ mt: 1.1, textAlign: 'center', fontSize: 12.5, fontVariantNumeric: 'tabular-nums', color: left <= 30 ? 'warning.main' : 'text.secondary' }}>剩余 {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</Box>
-    </>}
+      </Box>
+    </Reveal>
     <ErrorText text={error || (!offer || again ? invalid : '')} />
   </AskDialog>
 }

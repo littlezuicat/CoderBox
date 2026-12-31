@@ -126,6 +126,69 @@ class LanPushE2ETest(unittest.TestCase):
             with self.assertRaises(paramiko.ChannelException):
                 tr.open_session(timeout=3)
 
+    def test_beacon_token_and_tunnel_fallback(self):
+        key_a = paramiko.ECDSAKey.generate()
+        key_b = paramiko.ECDSAKey.generate()
+        id_a = sharetunnel.device_id(key_a)
+        id_b = sharetunnel.device_id(key_b)
+        cur_dirs = {"ssh": self.recv_ssh, "data": self.recv_data}
+        patches = [
+            mock.patch.object(sshconf, "ssh_dir", lambda: cur_dirs["ssh"]),
+            mock.patch.object(sshconf, "_data_dir", lambda: cur_dirs["data"]),
+            mock.patch.object(sharelan, "DISCOVER_PORT", self.udp_port),
+            mock.patch.object(lanbind, "ALLOW_LOOPBACK", True),
+            mock.patch.object(lanbind, "_extra_discover_targets", lambda: ["127.0.0.1"]),
+            mock.patch.object(myname, "get", lambda: "worker大屏"),
+            mock.patch.object(hostcheck, "forget"),
+            mock.patch.object(wallmon.wall, "forget"),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        lanbind.clear_seen()
+        self.addCleanup(lanbind.clear_seen)
+
+        # 口令校验：当前和上一时间片通过，错误口令拒绝
+        tok = lanbind.beacon_token()
+        self.assertTrue(lanbind.verify_beacon_token(tok))
+        self.assertFalse(lanbind.verify_beacon_token("0" * 24))
+
+        # 模拟防火墙拦截直连 TCP：通过 serve_channel（is_lan=False）走加密通道回退
+        srv_b = sshserver.ShareServer()
+        srv_b._hostkey = key_b
+        srv_b.device_code = id_b
+        srv_b.on = True
+
+        # 1) 错误口令走中转通道必须被拒绝
+        c1, s1 = socket.socketpair()
+        srv_b.serve_channel(s1)
+        try:
+            with paramiko.Transport(c1) as tr:
+                tr.start_client(timeout=4)
+                with self.assertRaises(paramiko.AuthenticationException):
+                    tr.auth_publickey(lanbind.USER_PUSH_TOKEN + ("f" * 24), key_a)
+        finally:
+            c1.close()
+
+        # 2) 携带从 TTL=1 同路由器广播拿到的正确口令：经中转通道自动保存成功
+        cur_dirs.update(ssh=self.sender_ssh, data=self.sender_data)
+        sshconf.save_host({"alias": "fw-node", "host": "192.0.2.88", "port": 2222, "user": "root", "password": "p99"})
+        payload = lanbind.hosttransfer._export(["fw-node"])
+        cur_dirs.update(ssh=self.recv_ssh, data=self.recv_data)
+
+        c2, s2 = socket.socketpair()
+        srv_b.serve_channel(s2)
+        try:
+            with paramiko.Transport(c2) as tr:
+                res = lanbind._send_over_transport(tr, id_b, lanbind.USER_PUSH_TOKEN + tok, key_a, payload)
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["saved"], ["fw-node"])
+                with self.assertRaises(paramiko.ChannelException):
+                    tr.open_session(timeout=3)
+        finally:
+            c2.close()
+        self.assertEqual(sshconf.get_password("fw-node"), "p99")
+
 
 if __name__ == "__main__":
     unittest.main()

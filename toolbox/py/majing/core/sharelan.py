@@ -233,7 +233,10 @@ class LanShareServer:
         tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            tcp.bind(("0.0.0.0", 0))
+            try:
+                tcp.bind(("0.0.0.0", DISCOVER_PORT))
+            except OSError:
+                tcp.bind(("0.0.0.0", 0))
             tcp.listen(16)
             tcp.settimeout(0.5)
             self.port = tcp.getsockname()[1]
@@ -256,9 +259,23 @@ class LanShareServer:
             t_udp = threading.Thread(target=self._discover_loop, daemon=True)
             t_udp.start()
             self._threads.append(t_udp)
+        t_bcn = threading.Thread(target=self._beacon_loop, daemon=True)
+        t_bcn.start()
+        self._threads.append(t_bcn)
         log.info("局域网共享已就绪：设备 ID %s，TCP 端口 %d，发现端口 %s",
                  self.code, self.port, DISCOVER_PORT if self._udp else "不可用")
         return True
+
+    def _beacon_loop(self):
+        """定期在同路由器小网段发一个出站 TTL=1 广播信标，让开了 ufw 拦入站的 Linux 设备也能被同路由器发现。"""
+        from majing.core import lanbind
+        while not self._stop.is_set() and self.port and self.code:
+            try:
+                lanbind.send_beacon(self.code, self.port)
+            except Exception:                                # noqa: BLE001
+                pass
+            if self._stop.wait(lanbind.BEACON_GAP):
+                break
 
     def _open_udp(self):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
@@ -322,7 +339,18 @@ class LanShareServer:
                 if self._stop.wait(0.05):
                     break
                 continue
-            if len(data) > 256:
+            if len(data) > 512:
+                continue
+            if data.startswith(b"MJLAN2B "):
+                try:
+                    bcn = json.loads(data[8:].decode("utf-8"))
+                except Exception:                            # noqa: BLE001
+                    continue
+                if isinstance(bcn, dict):
+                    cid = str(bcn.get("c") or "").strip()
+                    if cid and cid != self.code:
+                        from majing.core import lanbind
+                        lanbind.note_beacon(cid, bcn.get("n"), addr[0], bcn.get("p"), bcn.get("k"))
                 continue
             if data.startswith(b"MJLAN2Q "):
                 try:
@@ -336,7 +364,7 @@ class LanShareServer:
                     continue
                 nonce = str(req.get("n") or "")[:32]
                 rsp = lanbind.MAGIC_PEERS_R + json.dumps(
-                    {"c": self.code, "n": nonce, "p": self.port, "name": myname.get()},
+                    {"c": self.code, "n": nonce, "p": self.port, "name": myname.get(), "k": lanbind.beacon_token()},
                     ensure_ascii=False,
                     separators=(",", ":"),
                 ).encode("utf-8")

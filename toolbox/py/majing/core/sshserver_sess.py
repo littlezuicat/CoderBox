@@ -350,6 +350,19 @@ class _Iface(SessionIface):
             self.lan_push = True
             self._push_sender = cid
             return paramiko.AUTH_SUCCESSFUL
+        if username.startswith(lanbind.USER_PUSH_TOKEN):
+            if not self.srv.on:
+                return paramiko.AUTH_FAILED
+            tok = username[len(lanbind.USER_PUSH_TOKEN):]
+            try:
+                cid = sharetunnel.device_id(key)
+            except Exception:                                # noqa: BLE001
+                return paramiko.AUTH_FAILED
+            if not lanbind.verify_beacon_token(tok):
+                return paramiko.AUTH_FAILED
+            self.lan_push = True
+            self._push_sender = cid
+            return paramiko.AUTH_SUCCESSFUL
         # 验签之前就会问到这里；每条能登录成功的路都会在成功前重写 _pend_meta，拿别人的公钥来问一句不会留下别人的身份
         return paramiko.AUTH_SUCCESSFUL if self.srv.key_login(key, self.sid) else paramiko.AUTH_FAILED
 

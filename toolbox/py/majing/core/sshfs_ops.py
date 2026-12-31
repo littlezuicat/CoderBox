@@ -95,6 +95,8 @@ def _rm_many(sftp, c, paths):
         else:
             return
     elif detect_os(c) == "Windows" and (getattr(c, "tb_addr", None) or {}).get("host") != "127.0.0.1":            # 本机一个个删就很快
+        if len(paths) > 1:                                       # 几个里有一个已经不在了，不耽误删别的
+            paths = [p for p in paths if sshfs_base._lexists(sftp, p)]
         dirs = [p for p in paths if statmod.S_ISDIR(sftp.lstat(p).st_mode or 0)]             # 链接不算文件夹，走下面
         for part in _chunks([(p,) for p in dirs], 1500):
             q = ",".join("'" + sshfs_base._win_path(p).replace("'", "''") + "'" for (p,) in part)

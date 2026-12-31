@@ -13,7 +13,7 @@ import re
 import sys
 import time
 
-_SECRET = ("password", "passwd", "token", "secret", "pw")
+_SECRET = ("password", "passwd", "token", "secret", "pw", "api_key", "apikey", "cookie")
 _BODY = {"text", "data", "data_b64", "b64"}      # 文件内容、剪贴板：只记长度
 # 2.1.84 及以前按位置传的密码、剪贴板和文件内容会原样进日志，旧日志里的要抹掉
 _OLD_CALL = re.compile(r"(→ \w*(?:password|login|account|vault|token|secret|connect_share|clip_set|write_file)\w*\().*")

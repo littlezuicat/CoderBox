@@ -327,6 +327,52 @@ export const mock: any = {
   download_dir_reset: () => { S.dl = ''; return { path: 'C:\\Users\\demo\\Downloads', custom: false } },
   open_path: () => true,
   ssh_auto_key: (on: boolean) => { S.autoKey = on; return true },
+  plugin_list: () => {
+    const market = [
+      { id: 'featurize', name: 'Featurize', category: 'gpu', version: '0.1.0', description: '对接 Featurize 算力平台，自动同步运行中实例的 SSH 地址与连接配置。', builtin: true, ready: false, installed: true, status_text: '即将支持', fields: [] },
+      { id: 'autodl', name: 'AutoDL', category: 'gpu', version: '0.1.0', description: '对接 AutoDL 算力平台，开机自动同步容器 SSH 端口与密码。', builtin: false, ready: false, installed: false, status_text: '即将上线', fields: [] },
+      { id: 'aliyun-ecs', name: '阿里云 ECS', category: 'cloud', version: '0.1.0', description: '对接阿里云 ECS 云服务器，自动同步实例列表与 SSH 主机配置。', builtin: false, ready: false, installed: false, status_text: '即将上线', fields: [] },
+      { id: 'tencent-cvm', name: '腾讯云 CVM', category: 'cloud', version: '0.1.0', description: '对接腾讯云服务器与轻量应用服务器，统一同步 SSH 连接信息。', builtin: false, ready: false, installed: false, status_text: '即将上线', fields: [] },
+    ]
+    S.plugins ||= []
+    return { ok: true, market, mine: [{ ...market[0], local: false, logged_in: false, account: '', saved_fields: {}, last_sync: 0, last_error: '', instances_count: 0, running_count: 0 }, ...S.plugins] }
+  },
+  plugin_pick_file: async () => 'demo-cloud.coderland',
+  plugin_import: async (path: string) => {
+    if (!String(path || '').toLowerCase().endsWith('.coderland')) return { ok: false, error: '只支持导入 .coderland 格式的插件包。' }
+    const p = {
+      id: 'demo-cloud', name: '示例算力平台', category: 'gpu', version: '1.0.0', description: '自动同步运行中 GPU 实例的 SSH 配置并配置免密连接。',
+      builtin: false, local: true, ready: true, logged_in: false, account: '', saved_fields: {}, last_sync: 0, last_error: '', instances_count: 0, running_count: 0,
+      fields: [{ key: 'username', label: '手机号 / 账号', type: 'text', required: true, placeholder: '输入账号' }, { key: 'password', label: '密码', type: 'password', required: true, placeholder: '输入密码' }],
+    }
+    S.plugins = [...(S.plugins || []).filter((x: any) => x.id !== p.id), p]
+    emitLocal('plugins:changed', { id: p.id })
+    return { ok: true, plugin: p }
+  },
+  plugin_remove: async (id: string) => { S.plugins = (S.plugins || []).filter((x: any) => x.id !== id); emitLocal('plugins:changed', { id }); return { ok: true } },
+  plugin_login: async (id: string, creds: any) => {
+    await sleep(400)
+    const p = (S.plugins || []).find((x: any) => x.id === id)
+    if (!p) return { ok: false, error: '没有安装这个插件。' }
+    if (creds?.password === 'bad') return { ok: false, error: '账号或密码不对。' }
+    p.logged_in = true; p.account = creds?.username || 'demo'; p.saved_fields = { username: p.account }; p.last_sync = Math.floor(Date.now() / 1000); p.last_error = ''; p.instances_count = 1; p.running_count = 1
+    if (!S.hosts.some((h: any) => h.alias === 'gpu-demo')) {
+      S.hosts.push({ alias: 'gpu-demo', host: '192.0.2.10', user: 'root', port: 30013, identity: '', has_password: true, managed: true, added: true, provider: id, released_at: 0, os: { family: 'linux', name: 'Ubuntu 22.04' } })
+    }
+    emitLocal('plugins:changed', { id }); emitLocal('hosts:synced', {})
+    return { ok: true, plugin_id: id, total: 1, running: 1, added: 1, updated: 0, released: 0, changed_aliases: ['gpu-demo'], meta_changed: true }
+  },
+  plugin_logout: async (id: string) => {
+    const p = (S.plugins || []).find((x: any) => x.id === id)
+    if (p) { p.logged_in = false; p.account = ''; p.running_count = 0; p.instances_count = 0 }
+    emitLocal('plugins:changed', { id }); return { ok: true }
+  },
+  plugin_sync: async (id = '') => {
+    await sleep(350)
+    const list = (S.plugins || []).filter((x: any) => x.logged_in && (!id || x.id === id))
+    for (const p of list) p.last_sync = Math.floor(Date.now() / 1000)
+    emitLocal('plugins:changed', { id }); return { ok: true, results: list.map((p: any) => ({ ok: true, plugin_id: p.id })) }
+  },
   // 虚拟文件系统（所有主机共用一份，浏览器里调界面用）
   ssh_ls: (alias: string, path: string) => {
     const defaultFolder = windowsPreview && alias === previewExperiment.host ? previewExperiment.folder : '/home/demo'

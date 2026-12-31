@@ -1,4 +1,5 @@
 // 小工具：头像菜单里打开的大弹窗。顶上一排切换，各页保活（切走、关掉弹窗都不影响正在跑的转换）
+import ExtensionOutlined from '@mui/icons-material/ExtensionOutlined'
 import PublicOutlined from '@mui/icons-material/PublicOutlined'
 import SlideshowOutlined from '@mui/icons-material/SlideshowOutlined'
 import SwapHorizRounded from '@mui/icons-material/SwapHorizRounded'
@@ -13,13 +14,15 @@ import { PanelDialog } from '../components/panel-dialog'
 import { useEvent, useSetting } from '../hooks'
 import ConvertPage from './convert'
 import OnlinePage from './online'
+import PluginsPage from './plugins'
 import PptPage from './ppt'
 
-export type ToolKey = 'ppt' | 'convert' | 'online'
+export type ToolKey = 'ppt' | 'convert' | 'online' | 'plugins'
 const TABS: { key: ToolKey; label: string; icon: ReactNode; info?: string; Page: React.ComponentType<any> }[] = [
   { key: 'ppt', label: 'PPT 定图', icon: <SlideshowOutlined />, info: '把每页变成高清图片装回 PPT，换电脑也不会乱版。', Page: memo(PptPage) },
   { key: 'convert', label: '格式转换', icon: <SwapHorizRounded />, Page: memo(ConvertPage) },
   { key: 'online', label: '网页工具', icon: <PublicOutlined />, Page: memo(OnlinePage) },
+  { key: 'plugins', label: '插件', icon: <ExtensionOutlined />, Page: memo(PluginsPage) },
 ]
 const isTool = (v: unknown): v is ToolKey => TABS.some((t) => t.key === v)
 
@@ -39,6 +42,7 @@ export function ToolsDialog({ open, onClose }: { open: boolean; onClose: () => v
 
   // 弹窗开着时拖进来的文件：按类型换到对应的那一页
   useEvent('files:tools', async (paths: string[]) => {
+    if (paths.some((p) => p.toLowerCase().endsWith('.coderland'))) { pick('plugins'); emitLocal('files:plugins', paths); return }
     for (const [kind, k] of [['ppt', 'ppt'], ['media', 'convert']] as const) {
       if ((await api.file_info(paths, kind)).length) { pick(k); emitLocal(`files:${k}`, paths); return }
     }

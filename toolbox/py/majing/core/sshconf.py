@@ -300,10 +300,11 @@ def _load_host_meta():
                 "pinned": d.get("pinned") if isinstance(d.get("pinned"), dict) else {},
                 "envs": d.get("envs") if isinstance(d.get("envs"), dict) else {},
                 "certs": d.get("certs") if isinstance(d.get("certs"), dict) else {},
+                "providers": d.get("providers") if isinstance(d.get("providers"), dict) else {},
             }
     except Exception:                                        # noqa: BLE001
         pass
-    return {"remarks": {}, "pinned": {}, "envs": {}, "certs": {}}
+    return {"remarks": {}, "pinned": {}, "envs": {}, "certs": {}, "providers": {}}
 
 
 def _save_host_meta(d):
@@ -315,8 +316,29 @@ def _save_host_meta(d):
             "pinned": d.get("pinned") or {},
             "envs": d.get("envs") or {},
             "certs": d.get("certs") or {},
+            "providers": d.get("providers") or {},
         }, f, ensure_ascii=False)
     _patient(lambda: os.replace(tmp, p))
+
+
+def provider_meta():
+    """返回由插件同步的主机元信息：{alias: {provider, instance_id, released_at}}。"""
+    with _LOCK:
+        return dict(_load_host_meta().get("providers") or {})
+
+
+def set_provider_meta(alias, meta):
+    """设置或清除某台主机的插件同步元信息。"""
+    alias = (alias or "").strip()
+    if not alias:
+        return
+    with _LOCK:
+        m = _load_host_meta()
+        if meta:
+            m["providers"][alias] = dict(meta)
+        else:
+            m["providers"].pop(alias, None)
+        _save_host_meta(m)
 
 
 def _is_ssh_cert_file(path):
@@ -373,6 +395,7 @@ def list_hosts():
     remarks_map = hmeta["remarks"]
     pinned_map = hmeta["pinned"]
     certs_map = hmeta["certs"]
+    providers_map = hmeta["providers"]
     hosts = []
     for s, e, pats in _blocks(lines):
         if len(pats) != 1 or any(c in pats[0] for c in "*?!") or _hidden(pats[0]):
@@ -388,6 +411,7 @@ def list_hosts():
         if jump.lower() == "none":
             jump = ""
         pin_ts = int(pinned_map.get(alias) or 0)
+        pinfo = providers_map.get(alias) if isinstance(providers_map.get(alias), dict) else {}
         hosts.append({
             "alias": alias, "host": host, "user": f.get("user", ""), "port": port, "jump": jump,
             "addrs": [{**a, "internal": is_internal(a["host"])} for a in addrs],
@@ -397,6 +421,8 @@ def list_hosts():
             "remark": str(remarks_map.get(alias) or ""),
             "pinned": pin_ts > 0,
             "pinned_at": pin_ts,
+            "provider": str(pinfo.get("provider") or ""),
+            "released_at": int(pinfo.get("released_at") or 0),
         })
     return hosts
 
@@ -618,6 +644,9 @@ def save_host(h, old_alias=None):
                 hm_changed = True
             if old in hm["certs"]:
                 hm["certs"][alias] = hm["certs"].pop(old)
+                hm_changed = True
+            if old in hm["providers"]:
+                hm["providers"][alias] = hm["providers"].pop(old)
                 hm_changed = True
         if has_cert_field:
             if cert and not cert_in_cfg:

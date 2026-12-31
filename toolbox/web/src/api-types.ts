@@ -65,6 +65,20 @@ export interface Api {
   pick_files(kind?: string): Promise<any>
   /** 选择 SSH 私钥或公钥/证书文件，默认打开 ~/.ssh 目录。 */
   pick_ssh_file(kind?: string, current?: string): Promise<any>
+  /** 导入 .coderland 插件包到本机插件目录。 */
+  plugin_import(path: any): Promise<any>
+  /** 返回插件市场和我的插件列表（不含密码/令牌）。 */
+  plugin_list(): Promise<any>
+  /** 登录插件并立即同步实例（凭据加密保存在本机，不进日志）。 */
+  plugin_login(plugin_id: any, creds: any): Promise<any>
+  /** 退出插件登录（清除已保存凭据，保留已同步主机）。 */
+  plugin_logout(plugin_id: any): Promise<any>
+  /** 选择要导入的 .coderland 插件包。 */
+  plugin_pick_file(): Promise<any>
+  /** 卸载本机导入的插件（已同步的主机记录保留）。 */
+  plugin_remove(plugin_id: any): Promise<any>
+  /** 手动同步一个或全部已登录的插件。 */
+  plugin_sync(plugin_id?: string): Promise<any>
   ppt_detect(): Promise<any>
   ppt_start(files: any, opts: any): Promise<any>
   ppt_stop(): Promise<any>

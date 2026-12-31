@@ -15,6 +15,7 @@ from majing.apis.files import RemoteFilesApi
 from majing.apis.hosts import HostsApi
 from majing.apis.macwin import MacWindowApi
 from majing.apis.monitor import MonitorApi
+from majing.apis.plugins import PluginsApi
 from majing.apis.share import ShareApi
 from majing.apis.system import SystemApi
 from majing.apis.tools import ToolsApi
@@ -25,7 +26,7 @@ from majing.core import gpumon, pyls, pylsetup, rdesk, sshagent, sshhosts, sshpo
 
 
 class Api(SystemApi, ChromeApi, MacWindowApi, WindowApi, ToolsApi,
-          HostsApi, MonitorApi, RemoteFilesApi, VscodeApi, ShareApi,
+          HostsApi, MonitorApi, PluginsApi, RemoteFilesApi, VscodeApi, ShareApi,
           DesktopApi, DesktopWindowApi, UpdateApi):
     def __init__(self):
         self._window = None
@@ -102,6 +103,7 @@ class Api(SystemApi, ChromeApi, MacWindowApi, WindowApi, ToolsApi,
         self._thread(rdesk.start_local_rpc)          # 本机 Session-1 回环桥（支持经 Windows OpenSSH 直接拉起远程桌面）
         self._thread(self._auto_tun_bypass)          # 启动后台静默自动绕过代理 TUN（无需用户点按钮）
         self._thread(self._warmup_rdesk)             # 首次启动后后台预解压内置远程桌面，缩短首次远控等待
+        self._thread(self._plugin_sync_loop)         # 定时同步已登录的算力平台插件
 
     def _auto_tun_bypass(self):
         time.sleep(3)

@@ -20,7 +20,7 @@ import { PopOut, still } from '../components/motion'
 import { notify } from '../components/notice'
 import { Reveal } from '../components/reveal'
 import { useEvent, useSetting, useStable } from '../hooks'
-import { amount, cards, DISK_BAD, fullest, GAP, HOT, pct, plan, rate, top, trouble, type WallSample } from './monitor/plan'
+import { amount, cards, DISK_BAD, fullest, GAP, HOT, pct, plan, rate, releasedHidden, top, trouble, type WallSample } from './monitor/plan'
 import { HostDialog } from './ssh/host-dialog'
 import { ReceiveHosts } from './ssh/host-transfer'
 import { DELETE_EFFECT, OsIcon, type Host } from './ssh/shared'
@@ -111,8 +111,8 @@ function Body({ s, hist }: { s: WallSample; hist?: Hist }) {
   )
 }
 
-const Card = memo(function Card({ alias, name, os, editable, s, hist, now, onEdit, onMenu }: {
-  alias: string; name: string; os?: Host['os']; editable?: boolean; s?: WallSample; hist?: Hist; now: number
+const Card = memo(function Card({ alias, name, os, editable, releasedAt, s, hist, now, onEdit, onMenu }: {
+  alias: string; name: string; os?: Host['os']; editable?: boolean; releasedAt?: number; s?: WallSample; hist?: Hist; now: number
   onEdit: (alias: string) => void; onMenu: (alias: string, left: number, top: number) => void
 }) {
   const bad = trouble(s), off = s?.state === 'error'
@@ -140,12 +140,12 @@ const Card = memo(function Card({ alias, name, os, editable, s, hist, now, onEdi
       {!s ? <Box sx={{ m: 'auto', color: 'text.secondary' }}>正在连接…</Box> : off ? (
         <Box sx={{ m: 'auto', textAlign: 'center', maxWidth: '100%' }}>
           <Box sx={{ fontSize: '1.8em', fontWeight: 600 }}>{trouble(s)}</Box>
-          <Box sx={{ mt: '.2em', color: 'error.main', fontWeight: 600 }}>已断开 {fmtDur(Math.max(0, now - (s.since || now)))}</Box>
+          <Box sx={{ mt: '.2em', color: 'error.main', fontWeight: 600 }}>已断开 {fmtDur(Math.max(0, now - (s.since || releasedAt || now)))}</Box>
         </Box>
       ) : <Body s={s} hist={hist} />}
     </Box>
   )
-}, (a, b) => a.alias === b.alias && a.name === b.name && a.editable === b.editable && a.os?.name === b.os?.name && a.s?.n === b.s?.n && (a.s?.state !== 'error' || a.now === b.now))
+}, (a, b) => a.alias === b.alias && a.name === b.name && a.editable === b.editable && a.releasedAt === b.releasedAt && a.os?.name === b.os?.name && a.s?.n === b.s?.n && (a.s?.state !== 'error' || a.now === b.now))
 
 const order = (a: Host, b: Host) => ((b.local ? 1 : 0) - (a.local ? 1 : 0)) || ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)) || ((b.pinned_at || 0) - (a.pinned_at || 0)) || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' })
 
@@ -187,8 +187,9 @@ function Wall({ fs, onFs, onExit }: WallProps) {
     f(); const ro = new ResizeObserver(f); ro.observe(el); return () => ro.disconnect()
   }, [])
 
+  const now = Math.floor(Date.now() / 1000)
   const others = useMemo(() => (hosts || []).filter((h) => !h.local), [hosts])
-  const shown = useMemo(() => (hosts || []).filter((h) => !hidden.includes(h.alias)), [hosts, hidden])
+  const shown = (hosts || []).filter((h) => !hidden.includes(h.alias) && !releasedHidden(h.released_at, now))
   const names = shown.map((h) => h.alias).join('\n')
   // 刚打开或新增/改过配置时每秒问一次，数齐了（或过了 15 秒）就按正常节奏
   useEffect(() => {
@@ -307,7 +308,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
     }
   }
 
-  const now = Math.floor(Date.now() / 1000), nBad = shown.filter(bad).length, up = shown.filter((h) => samples[h.alias]?.state === 'ok').length
+  const nBad = shown.filter(bad).length, up = shown.filter((h) => samples[h.alias]?.state === 'ok').length
   const btn = (title: string, icon: ReactNode, onClick: (e: React.MouseEvent<HTMLElement>) => void, open = false) => <Tooltip title={open ? '' : title} placement="bottom" disableFocusListener><IconButton size="small" aria-label={title} onClick={onClick}>{icon}</IconButton></Tooltip>
   const toggle = (a: string) => setHidden(hidden.includes(a) ? hidden.filter((x) => x !== a) : [...hidden, a])
   return (
@@ -328,28 +329,32 @@ function Wall({ fs, onFs, onExit }: WallProps) {
         </Box>, slots.tools)}
       <Bubble anchor={pick} onClose={() => setPick(null)} width={260} label="选择主机">
         <Box sx={{ p: 0.8, maxHeight: 'min(420px, 70vh)', overflowY: 'auto' }}>
-          {(hosts || []).map((h) => (
-            <Box key={h.alias} sx={{ display: 'flex', alignItems: 'center', borderRadius: 2, '&:hover': { bgcolor: 'action.hover' } }}>
-              <ButtonBase role="checkbox" aria-checked={!hidden.includes(h.alias)} onClick={() => toggle(h.alias)}
-                sx={{ flex: 1, minWidth: 0, justifyContent: 'flex-start', gap: 0.8, height: 32, px: 0.8, borderRadius: 2, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, '&:focus-visible': { bgcolor: 'action.hover' } }}>
-                <Checkbox size="small" checked={!hidden.includes(h.alias)} tabIndex={-1} disableRipple sx={{ p: 0, pointerEvents: 'none' }} />
-                <Box component="span" sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.remark || h.alias}</Box>
-              </ButtonBase>
-              {!h.local && (
-                <Tooltip title="编辑主机">
-                  <IconButton size="small" aria-label={`编辑 ${h.remark || h.alias}`} onClick={() => { setPick(null); setDlg({ host: h }) }}
-                    sx={{ mr: 0.3, color: 'text.secondary', '&:hover': { color: 'text.primary' } }}>
-                    <EditOutlined sx={{ fontSize: 16 }} />
-                  </IconButton>
-                </Tooltip>
-              )}
-            </Box>
-          ))}
+          {(hosts || []).map((h) => {
+            const autoOff = releasedHidden(h.released_at, now)
+            return (
+              <Box key={h.alias} sx={{ display: 'flex', alignItems: 'center', borderRadius: 2, '&:hover': { bgcolor: 'action.hover' } }}>
+                <ButtonBase role="checkbox" aria-checked={!autoOff && !hidden.includes(h.alias)} disabled={autoOff} onClick={() => toggle(h.alias)}
+                  sx={{ flex: 1, minWidth: 0, justifyContent: 'flex-start', gap: 0.8, height: 32, px: 0.8, borderRadius: 2, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, opacity: autoOff ? 0.55 : 1, '&:focus-visible': { bgcolor: 'action.hover' } }}>
+                  <Checkbox size="small" checked={!autoOff && !hidden.includes(h.alias)} tabIndex={-1} disableRipple sx={{ p: 0, pointerEvents: 'none' }} />
+                  <Box component="span" sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.remark || h.alias}</Box>
+                  {autoOff && <Box component="span" sx={{ ml: 'auto', flexShrink: 0, fontSize: 11.5, fontWeight: 500, color: 'text.secondary' }}>已释放</Box>}
+                </ButtonBase>
+                {!h.local && (
+                  <Tooltip title="编辑主机">
+                    <IconButton size="small" aria-label={`编辑 ${h.remark || h.alias}`} onClick={() => { setPick(null); setDlg({ host: h }) }}
+                      sx={{ mr: 0.3, color: 'text.secondary', '&:hover': { color: 'text.primary' } }}>
+                      <EditOutlined sx={{ fontSize: 16 }} />
+                    </IconButton>
+                  </Tooltip>
+                )}
+              </Box>
+            )
+          })}
         </Box>
       </Bubble>
       <Box ref={area} sx={{ flex: 1, minHeight: 0, display: 'grid', gap: `${GAP}px`, gridTemplateColumns: `repeat(${p.cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${p.rows}, minmax(0, 1fr))` }} style={{ fontSize: 12 * p.scale }}>
         {box.w > 0 && sorted.slice(at * p.per, (at + 1) * p.per).map((h) => (
-          <Card key={h.alias} alias={h.alias} name={h.remark || h.alias} os={h.os} editable={!h.local} s={samples[h.alias]} hist={hist.current[h.alias]} now={now} onEdit={editByAlias} onMenu={menuByAlias} />
+          <Card key={h.alias} alias={h.alias} name={h.remark || h.alias} os={h.os} editable={!h.local} releasedAt={h.released_at} s={samples[h.alias]} hist={hist.current[h.alias]} now={now} onEdit={editByAlias} onMenu={menuByAlias} />
         ))}
         {hosts && !shown.length && <Box sx={{ m: 'auto', fontSize: 14, color: 'text.secondary' }}>没有要显示的主机</Box>}
       </Box>

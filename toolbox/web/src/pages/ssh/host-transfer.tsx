@@ -4,11 +4,11 @@ import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
 import LockOutlined from '@mui/icons-material/LockOutlined'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import { Alert, Box, ButtonBase, Checkbox, CircularProgress, IconButton, TextField, Tooltip, Typography } from '@mui/material'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, isReal } from '../../bridge'
 import { AskDialog } from '../../components/common'
 import { isShared, type Host } from './shared'
-import { findHostCode, isHostCode, needsJump, pickShare } from './host-share'
+import { findHostCode, isHostCode, needsJump, pickShare, pushResult } from './host-share'
 
 type Row = Pick<Host, 'alias' | 'user' | 'remark' | 'has_password' | 'addrs'> & { source?: string; same?: string }
 type Offer = { id: string; code: string; seconds: number }
@@ -55,29 +55,41 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
   const [busy, setBusy] = useState(false)
   const [lanPeers, setLanPeers] = useState<LanPeer[]>([])
   const [lanScanning, setLanScanning] = useState(false)
+  const [lanNet, setLanNet] = useState(true)                    // 这台电脑有没有连着能直发的小局域网
+  const scanning = useRef(false)
   const [lanBusy, setLanBusy] = useState('')
-  const [lanSent, setLanSent] = useState<Record<string, boolean>>({})
+  const [lanSent, setLanSent] = useState<Record<string, { text: string; part: boolean }>>({})
   const { send, skip } = pickShare(hosts, aliases, isShared)
   const invalid = aliases.some(a => !hosts.some(h => h.alias === a)) ? '所选主机已变动，请重新选择。' : !send.length ? '选中的主机都不能分享。' : ''
   const active = !!offer && status === 'active'
   const again = !!offer && !active && status !== 'claimed'
 
-  const scanLan = async () => {
-    setLanScanning(true)
+  const scanLan = async (quiet = false) => {
+    if (scanning.current) return
+    scanning.current = true
+    if (!quiet) setLanScanning(true)
     try {
       const r: any = await api.host_share_lan_peers()
-      if (r?.ok) setLanPeers(r.peers || [])
-    } catch { /* */ }
-    finally { setLanScanning(false) }
+      if (r?.ok) { setLanPeers(r.peers || []); setLanNet(r.net !== false) }
+    } catch { /* 下一轮再找 */ }
+    finally { scanning.current = false; if (!quiet) setLanScanning(false) }
   }
-  useEffect(() => { if (!offer && !invalid) void scanLan() }, [])
+  // 窗口开着就一直找：对方可能是看到你要发，才去打开工具箱的
+  const look = !offer && !invalid && !lanBusy
+  const first = useRef(true)
+  useEffect(() => {
+    if (!look) return
+    void scanLan(!first.current); first.current = false
+    const t = window.setInterval(() => void scanLan(true), 4000)
+    return () => clearInterval(t)
+  }, [look])
 
   const pushToLan = async (peer: LanPeer) => {
     if (busy || lanBusy || invalid) return
     setError(''); setLanBusy(peer.id)
     try {
       const r: any = await api.host_share_lan_push(peer.id, send.map(h => h.alias))
-      if (r?.ok) setLanSent(m => ({ ...m, [peer.id]: true }))
+      if (r?.ok) setLanSent(m => ({ ...m, [peer.id]: { text: pushResult(r), part: r.failed > 0 } }))
       else setError(r?.error || `发送给 ${peer.name} 失败。`)
     } catch { setError(`发送给 ${peer.name} 失败，请重试。`) }
     finally { setLanBusy('') }
@@ -160,17 +172,17 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
         {lanPeers.length > 0 ? (
           <ListBox>
             {lanPeers.map((p) => {
-              const sending = lanBusy === p.id, sent = !!lanSent[p.id]
+              const sending = lanBusy === p.id, sent = lanSent[p.id]
               return (
                 <ButtonBase key={p.id} disabled={busy || !!lanBusy} onClick={() => void pushToLan(p)}
                   sx={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: 1.1, px: 1.4, py: 1, fontFamily: 'inherit', '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}>
-                  <ComputerRounded sx={{ fontSize: 19, color: sent ? 'success.main' : 'primary.main', flexShrink: 0 }} />
+                  <ComputerRounded sx={{ fontSize: 19, color: sent && !sent.part ? 'success.main' : 'primary.main', flexShrink: 0 }} />
                   <Box sx={{ flex: 1, minWidth: 0 }}>
                     <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600 }}>{p.name}</Typography>
                     <Typography sx={{ fontSize: 11.5, color: 'text.secondary', fontFamily: 'Consolas, Menlo, Monaco, monospace' }}>{groupId(p.id)}</Typography>
                   </Box>
                   {sending ? <CircularProgress size={15} thickness={5} />
-                    : sent ? <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.3, fontSize: 12.5, fontWeight: 600, color: 'success.main', flexShrink: 0 }}><CheckRounded sx={{ fontSize: 15 }} />已发送</Box>
+                    : sent ? <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.3, fontSize: 12.5, fontWeight: 600, color: sent.part ? 'warning.main' : 'success.main', flexShrink: 0 }}>{!sent.part && <CheckRounded sx={{ fontSize: 15 }} />}{sent.text}</Box>
                     : <Typography sx={{ fontSize: 12.5, fontWeight: 700, color: 'primary.main', flexShrink: 0 }}>发送</Typography>}
                 </ButtonBase>
               )
@@ -178,7 +190,7 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
           </ListBox>
         ) : (
           <Typography sx={{ fontSize: 12.5, color: 'text.disabled', py: 0.4 }}>
-            {lanScanning ? '正在查找同一路由器下的设备…' : '同一路由器下未发现其他设备'}
+            {!lanNet ? '当前网络不支持直接发送，请用分享码' : lanScanning ? '正在查找同一路由器下的设备…' : '同一路由器下未发现其他设备'}
           </Typography>
         )}
       </Box>

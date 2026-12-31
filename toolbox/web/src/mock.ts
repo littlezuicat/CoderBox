@@ -285,8 +285,9 @@ export const mock: any = {
     for (const alias of saved) if (!S.hosts.some((h: any) => h.alias === alias)) S.hosts.push({ alias, host: alias === 'nas-2' ? '192.168.1.20' : 'node.example.org', user: 'demo', port: 22, identity: '', has_password: true, managed: true })
     return { ok: true, saved }
   },
-  host_share_lan_peers: async () => { await sleep(220); return { ok: true, peers: [{ id: '482910374', name: '实验室大屏' }, { id: '619204831', name: '工作站-622' }] } },
-  host_share_lan_push: async (peerId: string, aliases: string[]) => { await sleep(350); return { ok: true, peer_id: peerId, peer_name: peerId === '482910374' ? '实验室大屏' : '工作站-622', saved: aliases, updated: [] } },
+  host_share_lan_undo: async () => ({ ok: true, undone: ['gpu-demo'], kept: [] }),
+  host_share_lan_peers: async () => { await sleep(220); return new URLSearchParams(location.search).get('lan') === 'none' ? { ok: true, net: false, peers: [] } : { ok: true, net: true, peers: [{ id: '482910374', name: '实验室大屏' }, { id: '619204831', name: '工作站-622' }] } },
+  host_share_lan_push: async (peerId: string, aliases: string[]) => { await sleep(350); return { ok: true, peer_id: peerId, peer_name: peerId === '482910374' ? '实验室大屏' : '工作站-622', saved: aliases, updated: [], same: [], failed: 0 } },
   ssh_hosts: () => ({ ok: true, hosts: S.hosts, key: S.key, auto_key: !!S.autoKey, status: windowsPreview ? Object.fromEntries(S.hosts.map(({ alias }: { alias: string }) => [alias, mockSshStatus(alias)])) : undefined, config: 'C:\\Users\\demo\\.ssh\\config' }),
   ssh_extract: async (_a: string, parent: string, names: string[], here: boolean) => { await sleep(1200); return { ok: true, count: names.length, created: here ? [] : names.map((n) => parent + '/' + n.replace(/\.(zip|tar\.gz|tgz|7z|rar)$/i, '')) } },
   ssh_archive: async (_a: string, parent: string, names: string[], kind: string) => { await sleep(1200); VFS.set(vfsNorm(parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')), { dir: false, size: 12345 }); return { ok: true, count: names.length, created: [parent + '/' + (names.length === 1 ? names[0].replace(/\.[^.]+$/, '') : '压缩包') + (kind === 'zip' ? '.zip' : '.tar.gz')] } },

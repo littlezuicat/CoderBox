@@ -37,6 +37,7 @@ BEACON_GAP = 4.0             # 出站信标间隔（秒）
 BEACON_TTL = 25.0            # 收到信标后在内存保留多久（秒）
 TOKEN_STEP = 60              # 局域网口令轮换周期（秒）
 MIN_PREFIX = 22              # 仅允许同一路由器小网段（/22~/30），拒绝 /16、/17 校园网等大网段
+SEND_TIMEOUT = 30            # 发送最多等对方多久（秒），对方那边也是 30 秒断开
 ALLOW_LOOPBACK = False       # 仅自动化测试可设为 True
 
 _BEACON_SECRET = secrets.token_bytes(32)
@@ -115,6 +116,11 @@ def same_router_peer(peer_ip, subnets=None):
         if paddr in net:
             return True
     return False
+
+
+def available():
+    """这台电脑现在有没有连着能直发的小局域网（校园网那种大网段不行）。"""
+    return ALLOW_LOOPBACK or bool(_router_ifaces())
 
 
 def _router_ifaces():
@@ -341,6 +347,7 @@ def discover_peers(my_id="", timeout=0.65):
                         "port": port,
                         "token": str(rsp.get("k") or "")[:32],
                     }
+                    note_beacon(cid, rsp.get("name"), src_ip, port, rsp.get("k"))        # 下次少收到一个回话，也不会从列表里闪没
         finally:
             for s in raw_socks:
                 try:
@@ -350,8 +357,72 @@ def discover_peers(my_id="", timeout=0.65):
     return sorted(found.values(), key=lambda x: (x["name"], x["id"]))
 
 
+_RECV_MAX = 20               # 一分钟最多收多少次，防止有人不停地往列表里塞
+_RECV_LOCK = threading.Lock()
+_RECV_AT = []
+UNDO_TTL = 600               # 收到后多久内能撤销（秒）
+_UNDO = {}                   # 撤销号 -> {"until", "items"}，只在内存里
+
+
+def _too_many():
+    now = time.monotonic()
+    with _RECV_LOCK:
+        _RECV_AT[:] = [t for t in _RECV_AT if now - t < 60]
+        if len(_RECV_AT) >= _RECV_MAX:
+            return True
+        _RECV_AT.append(now)
+        return False
+
+
+def _keep_undo(items):
+    now, tok = time.monotonic(), secrets.token_hex(8)
+    with _RECV_LOCK:
+        for k in [k for k, v in _UNDO.items() if now > v["until"]]:
+            _UNDO.pop(k)
+        _UNDO[tok] = {"until": now + UNDO_TTL, "items": items}
+    return tok
+
+
+def _touched(alias):
+    """主机的地址或密码变了：旧连接和旧的检测结果都不能再用。"""
+    from majing.core import hostcheck, sshhosts, wallmon
+    sshhosts.host_changed(alias)
+    hostcheck.forget(alias)
+    wallmon.wall.forget(alias)
+
+
+def _ends(h):
+    return h.get("user") or "", sorted((a["host"].lower(), int(a["port"])) for a in h.get("addrs") or [])
+
+
+def _save_row(row, by_endpoint):
+    """存一台，返回 (saved / updated / same, 别名, 撤销时要用的)。"""
+    keys = [(row["user"], a["host"].lower(), int(a["port"])) for a in row["addrs"]]
+    match = next((by_endpoint[k] for k in keys if k in by_endpoint), None)
+    if not match:
+        planned = hosttransfer._plan([row])[0]
+        sshconf.save_host(planned)
+        for k in keys:
+            by_endpoint[k] = planned
+        return "saved", planned["alias"], {"alias": planned["alias"], "new": (_ends(planned), row["password"])}
+    al, old_pw = match["alias"], sshconf.get_password(match["alias"])
+    upd = {"alias": al, "user": match["user"], "addrs": match["addrs"], "identity": match.get("identity") or ""}
+    undo = {"alias": al}
+    if row["password"] and row["password"] != old_pw:
+        upd["password"], undo["pw"] = row["password"], (old_pw, row["password"])
+    if row["remark"] and not match.get("remark"):
+        upd["remark"] = undo["remark"] = row["remark"]
+    if len(undo) == 1:
+        return "same", al, None
+    sshconf.save_host(upd, old_alias=al)
+    return "updated", al, undo
+
+
 def receive_push(sender_id, sender_name, raw_bytes, on_received=None):
-    """自动接收并保存同路由器设备丢过来的主机（免确认），已有同 (user, host, port) 主机则原地更新密码/备注。"""
+    """自动接收并保存同路由器设备丢过来的主机（免确认），已有同 (user, host, port) 主机则原地更新密码/备注。
+    一台存不上不影响别的；存了什么都记着，十分钟内能撤销。"""
+    if _too_many():
+        return {"ok": False, "error": "对方一分钟内收到的太多了，稍后再发。"}
     try:
         rows = hosttransfer._clean(json.loads(raw_bytes.decode("utf-8")))
     except hosttransfer.TransferError as e:
@@ -359,52 +430,72 @@ def receive_push(sender_id, sender_name, raw_bytes, on_received=None):
     except Exception:                                        # noqa: BLE001
         return {"ok": False, "error": "收到的数据格式有误。"}
 
-    saved, updated = [], []
+    out, failed, undo = {"saved": [], "updated": [], "same": []}, 0, []
     with sshconf._LOCK:
-        existing = sshconf.list_hosts()
         by_endpoint = {}
-        for h in existing:
+        for h in sshconf.list_hosts():
             if h.get("temp_share"):
                 continue
             for a in h.get("addrs") or []:
                 by_endpoint.setdefault((a.get("user", h.get("user", "")), a["host"].lower(), int(a["port"])), h)
-
         for row in rows:
-            match = None
-            for a in row["addrs"]:
-                match = by_endpoint.get((row["user"], a["host"].lower(), int(a["port"])))
-                if match:
-                    break
-            if match:
-                al = match["alias"]
-                upd = {
-                    "alias": al,
-                    "user": match["user"],
-                    "addrs": match["addrs"],
-                    "identity": match.get("identity") or "",
-                }
-                if row.get("password"):
-                    upd["password"] = row["password"]
-                if row.get("remark") and not match.get("remark"):
-                    upd["remark"] = row["remark"]
-                sshconf.save_host(upd, old_alias=al)
-                updated.append(al)
-            else:
-                planned = hosttransfer._plan([row])[0]
-                sshconf.save_host(planned)
-                saved.append(planned["alias"])
-                for a in planned["addrs"]:
-                    by_endpoint[(planned["user"], a["host"].lower(), int(a["port"]))] = planned
-
+            try:
+                kind, al, back = _save_row(row, by_endpoint)
+            except Exception as e:                           # noqa: BLE001
+                failed += 1
+                log.warning("局域网收到的主机有一台没存上：%s", type(e).__name__)
+                continue
+            out[kind].append(al)
+            if back:
+                undo.append(back)
+    saved, updated = out["saved"], out["updated"]
     for al in saved + updated:
-        from majing.core import hostcheck, sshhosts, wallmon
-        sshhosts.host_changed(al)
-        hostcheck.forget(al)
-        wallmon.wall.forget(al)
-    peer = {"id": str(sender_id or ""), "name": clean_name(sender_name)}
-    if (saved or updated) and on_received:
-        on_received(peer, saved, updated)
-    return {"ok": True, "saved": saved, "updated": updated}
+        _touched(al)
+    if undo and on_received:
+        try:
+            on_received({"id": str(sender_id or ""), "name": clean_name(sender_name), "undo": _keep_undo(undo)}, saved, updated)
+        except Exception as e:                               # noqa: BLE001  主机已经存好了，提示出错不能让对方以为没发成
+            log.warning("局域网收到主机后的提示出错：%s", type(e).__name__)
+    if failed == len(rows):
+        return {"ok": False, "error": "对方没能存上这些主机。"}
+    return {"ok": True, **out, "failed": failed}
+
+
+def undo_push(token):
+    """撤销一次接收：新增的删掉，改过的密码和备注还原。之后自己又改过的不动。返回撤销了几台、留下几台。"""
+    from majing.core import sshhosts
+    with _RECV_LOCK:
+        rec = _UNDO.pop(str(token or ""), None)
+    if not rec or time.monotonic() > rec["until"]:
+        raise LanPushError("已经超过 10 分钟或撤销过了，请手动修改。")
+    done, kept = [], []
+    with sshconf._LOCK:
+        for it in rec["items"]:
+            al = it["alias"]
+            h = next((x for x in sshconf.list_hosts() if x["alias"] == al), None)
+            if not h:
+                continue
+            if "new" in it:
+                if (_ends(h), sshconf.get_password(al)) != it["new"]:
+                    kept.append(al)
+                    continue
+                sshhosts.delete_host(al)
+            else:
+                hit = False
+                if "pw" in it and sshconf.get_password(al) == it["pw"][1]:
+                    base = {"alias": al, "user": h["user"], "addrs": h["addrs"], "identity": h.get("identity") or ""}
+                    sshconf.save_host({**base, **({"password": it["pw"][0]} if it["pw"][0] else {"clear_password": True})}, old_alias=al)
+                    hit = True
+                if "remark" in it and h.get("remark") == it["remark"]:
+                    sshconf.set_remark(al, "")
+                    hit = True
+                if not hit:
+                    kept.append(al)
+                    continue
+            done.append(al)
+    for al in done:
+        _touched(al)
+    return {"ok": True, "undone": done, "kept": kept}
 
 
 def _send_over_transport(tr, peer_id, auth_user, my_hostkey, data):
@@ -417,15 +508,21 @@ def _send_over_transport(tr, peer_id, auth_user, my_hostkey, data):
     off = 0
     res = None
     sender_name = myname.get().encode("utf-8")
-    while off < len(data):
-        chunk = data[off:off + hosttransfer.CHUNK]
-        off += len(chunk)
-        more = off < len(data)
-        reply = tr.global_request(REQ_PUSH, data=(more, sender_name, chunk), wait=True)
-        if reply is None:
-            raise LanPushError("发送中断，请重试。")
-        if not more:
-            res = json.loads(reply.get_string().decode("utf-8"))
+    timer = threading.Timer(SEND_TIMEOUT, tr.close)          # global_request 自己没有超时，对方卡住就会一直等
+    timer.daemon = True
+    timer.start()
+    try:
+        while off < len(data):
+            chunk = data[off:off + hosttransfer.CHUNK]
+            off += len(chunk)
+            more = off < len(data)
+            reply = tr.global_request(REQ_PUSH, data=(more, sender_name, chunk), wait=True)
+            if reply is None:
+                raise LanPushError("发送中断，请重试。")
+            if not more:
+                res = json.loads(reply.get_string().decode("utf-8"))
+    finally:
+        timer.cancel()
     return res
 
 
@@ -450,8 +547,29 @@ def _push_via_tunnel(peer_id, token, my_hostkey, data):
             return _send_over_transport(inner, peer_id, USER_PUSH_TOKEN + token, my_hostkey, data)
 
 
+def _seen(peer_id):
+    """刚从广播里听到的这台：界面上的列表可能是几分钟前的，口令一分钟一换，地址也会变。"""
+    with _SEEN_LOCK:
+        rec = _SEEN.get(peer_id)
+        rec = dict(rec) if rec and time.time() - rec["ts"] <= BEACON_TTL else None
+    return rec if rec and same_router_peer(rec["ip"]) else None
+
+
+def _deliver(target, peer_id, my_hostkey, data):
+    """直连优先，对方防火墙拦了就凭口令走加密通道。"""
+    try:
+        return _push_direct(target, peer_id, my_hostkey, data)
+    except LanPushError:
+        raise
+    except (OSError, EOFError, paramiko.SSHException):
+        if not target.get("token"):
+            raise
+    log.info("局域网直连 %s 不通，改凭同路由器信标口令走加密通道发送", peer_id)
+    return _push_via_tunnel(peer_id, target["token"], my_hostkey, data)
+
+
 def push_hosts(peer_id, aliases, my_hostkey, my_id="", peer_hint=None):
-    """直接把选中的主机丢给同一路由器下的指定设备（直连优先，入站被防火墙拦时凭 TTL=1 信标口令走加密通道）。"""
+    """直接把选中的主机丢给同一路由器下的指定设备。没发成就重新找一次这台设备再试：对方可能刚重启换了端口，或口令过期了。"""
     peer_id = _norm_id(peer_id)
     if peer_id == str(my_id or ""):
         raise LanPushError("不能发送给本机自己。")
@@ -460,51 +578,31 @@ def push_hosts(peer_id, aliases, my_hostkey, my_id="", peer_hint=None):
     except hosttransfer.TransferError as e:
         raise LanPushError(str(e)) from None
 
-    target = None
-    if isinstance(peer_hint, dict) and peer_hint.get("ip") and peer_hint.get("port"):
-        if same_router_peer(peer_hint["ip"]):
-            target = {
-                "id": peer_id,
-                "name": clean_name(peer_hint.get("name")),
-                "ip": str(peer_hint["ip"]),
-                "port": int(peer_hint["port"]),
-                "token": str(peer_hint.get("token") or ""),
-            }
-    if target is None:
-        peers = discover_peers(my_id=my_id, timeout=0.9)
-        target = next((p for p in peers if p["id"] == peer_id), None)
-    if target is None:
-        raise LanPushError("同一路由器下未找到这台设备，请确认两台电脑在线且连着同一个路由器。")
+    def look():
+        return next((p for p in discover_peers(my_id=my_id, timeout=0.9) if p["id"] == peer_id), None)
 
-    res = None
-    direct_err = None
+    hint = peer_hint if isinstance(peer_hint, dict) and peer_hint.get("port") and same_router_peer(peer_hint.get("ip")) else None
+    target = _seen(peer_id) or hint or look()
+    if target is None:
+        raise LanPushError("没找到这台设备，请确认它开着工具箱，并且和这台电脑连着同一个路由器。")
+    name = clean_name(target.get("name"))
     try:
-        res = _push_direct(target, peer_id, my_hostkey, data)
+        res = _deliver(target, peer_id, my_hostkey, data)
     except LanPushError:
         raise
     except (OSError, EOFError, paramiko.SSHException) as e:
-        direct_err = e
-
-    if res is None:
-        tok = target.get("token") or ""
-        if not tok:
-            raise LanPushError("连接「%s」失败，请确认对方防火墙未拦截或已更新到最新版。" % target["name"]) from direct_err
+        log.info("第一次没发到 %s（%s），重新查找后再试", peer_id, type(e).__name__)
+        target = look()
+        if target is None:
+            raise LanPushError("「%s」不在线了。" % name) from None
         try:
-            log.info("局域网直连 %s 被拦截，改凭同路由器信标口令走加密通道发送", peer_id)
-            res = _push_via_tunnel(peer_id, tok, my_hostkey, data)
+            res = _deliver(target, peer_id, my_hostkey, data)
         except LanPushError:
             raise
-        except paramiko.AuthenticationException:
-            raise LanPushError("同路由器口令已过期，请刷新设备列表后再试。") from None
         except (OSError, EOFError, paramiko.SSHException):
-            raise LanPushError("连接「%s」失败，请确认对方在线且在同一路由器下。" % target["name"]) from None
+            raise LanPushError("连不上「%s」，可能被它的防火墙拦住了，可以改用分享码。" % name) from None
 
     if not isinstance(res, dict) or not res.get("ok"):
-        raise LanPushError(str((res or {}).get("error") or "对方保存主机失败。"))
-    return {
-        "ok": True,
-        "peer_id": peer_id,
-        "peer_name": target["name"],
-        "saved": res.get("saved") or [],
-        "updated": res.get("updated") or [],
-    }
+        raise LanPushError(str((res if isinstance(res, dict) else {}).get("error") or "对方保存主机失败。"))
+    return {"ok": True, "peer_id": peer_id, "peer_name": name, "failed": int(res.get("failed") or 0),
+            **{k: res.get(k) or [] for k in ("saved", "updated", "same")}}

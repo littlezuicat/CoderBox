@@ -293,8 +293,14 @@ export default function App() {
   }
   useEvent('ui:open', (k: string) => { if (k === 'update') openUpdate(); else if (k === 'wall') openWall(true); else if (k === 'tools' || k === 'settings') setPanel(k) })
   useEvent('lan:received', (d: any) => {
-    const n = (d?.saved?.length || 0) + (d?.updated?.length || 0)
-    if (n) notify(`已收到来自 ${d?.from || '局域网设备'} 的 ${n} 台主机`, 'success')
+    const add = d?.saved?.length || 0, upd = d?.updated?.length || 0
+    if (!add && !upd) return
+    const undo = async () => {
+      const r: any = await api.host_share_lan_undo(d.undo).catch(() => null)
+      if (!r?.ok) notify(r?.error || '撤销失败，请重试。')
+      else if (r.kept?.length) notify(`${r.kept.join('、')} 之后又改过，没有撤销。`, 'warning')
+    }
+    notify(`${d.from || '局域网设备'} 发来主机：${[add && `新增 ${add} 台`, upd && `更新 ${upd} 台`].filter(Boolean).join('，')}`, 'success', d.undo ? { label: '撤销', run: () => void undo() } : undefined)
   })
   const closePanel = useCallback(() => setPanel(''), [])
 

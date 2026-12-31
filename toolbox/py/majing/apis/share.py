@@ -38,7 +38,7 @@ class ShareApi:
         try:
             peers = lanbind.discover_peers(my_id=self._share.device_id(), timeout=0.65)
             self._lan_peers_cache = {p["id"]: p for p in peers}
-            return {"ok": True, "peers": [{"id": p["id"], "name": p["name"]} for p in peers]}
+            return {"ok": True, "net": lanbind.available(), "peers": [{"id": p["id"], "name": p["name"]} for p in peers]}
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": str(e), "peers": []}
 
@@ -53,9 +53,20 @@ class ShareApi:
         except Exception:
             return {"ok": False, "error": "发送失败，请确认两台电脑连着同一个路由器。"}
 
+    def host_share_lan_undo(self, ticket):
+        """撤销刚收到的那批主机：新增的删掉，改过的密码还原。"""
+        try:
+            r = lanbind.undo_push(ticket)
+        except lanbind.LanPushError as e:
+            return {"ok": False, "error": str(e)}
+        except Exception:                                    # noqa: BLE001
+            return {"ok": False, "error": "撤销失败，请检查本机 SSH 配置。"}
+        self._emit("hosts:synced", {})
+        return r
+
     def _on_lan_hosts(self, peer, saved, updated):
         self._emit("hosts:synced", {})
-        self._emit("lan:received", {"from": peer.get("name") or "局域网设备", "saved": saved, "updated": updated})
+        self._emit("lan:received", {"from": peer.get("name") or "局域网设备", "saved": saved, "updated": updated, "undo": peer.get("undo") or ""})
         for alias in list(saved) + list(updated):
             self._thread(self._plugin_connect_host, alias)
 

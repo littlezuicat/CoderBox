@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
 """局域网一键分享主机：同路由器网段校验（拒绝校园网 /17 和跨路由）、免绑定发现、加密直发自动保存、禁止开 shell。"""
+import json
 import os
 import socket
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -125,6 +128,111 @@ class LanPushE2ETest(unittest.TestCase):
             tr.auth_publickey(lanbind.USER_PUSH, key_a)
             with self.assertRaises(paramiko.ChannelException):
                 tr.open_session(timeout=3)
+
+    def _recv(self):
+        """这台电脑当接收方：临时的 ssh 配置和数据目录。"""
+        for p in (mock.patch.object(sshconf, "ssh_dir", lambda: self.recv_ssh), mock.patch.object(sshconf, "_data_dir", lambda: self.recv_data),
+                  mock.patch.object(hostcheck, "forget"), mock.patch.object(wallmon.wall, "forget"), mock.patch.object(lanbind, "_RECV_AT", [])):
+            p.start()
+            self.addCleanup(p.stop)
+        self.got = []
+
+    def _push(self, *rows):
+        raw = json.dumps([{"alias": a, "user": "root", "addrs": [{"host": h, "port": 22}], "password": pw, "remark": rm} for a, h, pw, rm in rows]).encode()
+        return lanbind.receive_push("123456789", "同事", raw, on_received=lambda peer, s, u: self.got.append(peer))
+
+    def test_undo_puts_everything_back(self):
+        self._recv()
+        sshconf.save_host({"alias": "mine", "host": "192.0.2.1", "user": "root", "password": "works"})
+        sshconf.save_host({"alias": "nopw", "host": "192.0.2.2", "user": "root"})
+        r = self._push(("x", "192.0.2.1", "stale", "别人的备注"), ("y", "192.0.2.2", "p2", ""), ("z", "192.0.2.3", "p3", ""))
+        self.assertEqual((r["saved"], r["updated"], r["same"], r["failed"]), (["z"], ["mine", "nopw"], [], 0))
+        self.assertEqual(sshconf.get_password("mine"), "stale")
+        u = lanbind.undo_push(self.got[0]["undo"])
+        self.assertEqual((sorted(u["undone"]), u["kept"]), (["mine", "nopw", "z"], []))
+        hosts = {h["alias"]: h for h in sshconf.list_hosts()}
+        self.assertEqual(sorted(hosts), ["mine", "nopw"])
+        self.assertEqual((sshconf.get_password("mine"), hosts["mine"]["remark"], sshconf.get_password("nopw")), ("works", "", ""))
+        with self.assertRaises(lanbind.LanPushError):          # 只能撤一次
+            lanbind.undo_push(self.got[0]["undo"])
+
+    def test_undo_leaves_what_the_user_changed(self):
+        self._recv()
+        sshconf.save_host({"alias": "mine", "host": "192.0.2.1", "user": "root", "password": "old"})
+        self._push(("x", "192.0.2.1", "sent", ""), ("z", "192.0.2.3", "p3", ""))
+        sshconf.save_host({"alias": "mine", "host": "192.0.2.1", "user": "root", "password": "typed"}, old_alias="mine")
+        sshconf.save_host({"alias": "z", "host": "192.0.2.9", "user": "root"}, old_alias="z")
+        self.assertEqual(sorted(lanbind.undo_push(self.got[0]["undo"])["kept"]), ["mine", "z"])
+        self.assertEqual(sshconf.get_password("mine"), "typed")
+        self.assertEqual(len(sshconf.list_hosts()), 2)
+
+    def test_same_again_changes_nothing(self):
+        self._recv()
+        self._push(("z", "192.0.2.3", "p3", "备注"))
+        r = self._push(("z", "192.0.2.3", "p3", "备注"))
+        self.assertEqual((r["ok"], r["saved"], r["updated"], r["same"]), (True, [], [], ["z"]))
+        self.assertEqual(len(self.got), 1, "没有变化就不用提示")
+
+    def test_one_bad_host_does_not_stop_the_rest(self):
+        self._recv()
+        real = sshconf.save_host
+
+        def save(h, old_alias=None):
+            if h["alias"] == "bad":
+                raise OSError("占用")
+            return real(h, old_alias)
+        with mock.patch.object(sshconf, "save_host", save):
+            r = self._push(("a", "192.0.2.1", "", ""), ("bad", "192.0.2.2", "", ""), ("c", "192.0.2.3", "", ""))
+            self.assertEqual((r["ok"], r["saved"], r["failed"]), (True, ["a", "c"], 1))
+            self.assertFalse(self._push(("bad", "192.0.2.2", "", ""))["ok"])
+        self.assertEqual(len(self.got), 1)
+
+    def test_flood_is_stopped(self):
+        self._recv()
+        for i in range(lanbind._RECV_MAX):
+            self.assertTrue(self._push(("h%d" % i, "192.0.2.3", "", ""))["ok"])
+        self.assertFalse(self._push(("more", "192.0.2.4", "", ""))["ok"])
+        self.assertEqual(len(sshconf.list_hosts()), 1)
+
+    def test_stale_target_is_looked_up_again(self):
+        """列表是几分钟前的：对方重启换了端口、口令也过期了，自动重新找到再发。"""
+        lanbind.clear_seen()
+        self.addCleanup(lanbind.clear_seen)
+        old = {"id": "123456789", "name": "对方", "ip": "127.0.0.1", "port": 1, "token": "old"}
+        tried = []
+
+        def direct(t, *_a):
+            tried.append(t["port"])
+            if t["port"] == 1:
+                raise ConnectionRefusedError()
+            return {"ok": True, "saved": ["a"], "updated": []}      # 旧版对方不带 same / failed
+        with mock.patch.object(lanbind, "ALLOW_LOOPBACK", True), mock.patch.object(lanbind.hosttransfer, "_export", return_value=b"[]"), \
+                mock.patch.object(lanbind, "_push_direct", direct), mock.patch.object(lanbind, "_push_via_tunnel", side_effect=paramiko.AuthenticationException()), \
+                mock.patch.object(lanbind, "discover_peers", return_value=[{**old, "port": 2}]) as look:
+            r = lanbind.push_hosts("123456789", ["a"], None, peer_hint=old)
+            self.assertEqual((tried, r["saved"], r["same"], r["failed"]), ([1, 2], ["a"], [], 0))
+            look.return_value = []
+            with self.assertRaisesRegex(lanbind.LanPushError, "不在线"):
+                lanbind.push_hosts("123456789", ["a"], None, peer_hint=old)
+
+    def test_silent_peer_times_out(self):
+        class Tr:
+            def __init__(self):
+                self.shut = threading.Event()
+
+            def __getattr__(self, k):
+                return lambda *a, **kw: None
+
+            def close(self):
+                self.shut.set()
+
+            def global_request(self, *a, **kw):
+                self.shut.wait(10)
+        with mock.patch.object(lanbind, "SEND_TIMEOUT", 0.2), mock.patch.object(sharetunnel, "device_id", return_value="123456789"):
+            t0 = time.monotonic()
+            with self.assertRaisesRegex(lanbind.LanPushError, "中断"):
+                lanbind._send_over_transport(Tr(), "123456789", "u", None, b"x")
+            self.assertLess(time.monotonic() - t0, 5)
 
     def test_beacon_token_and_tunnel_fallback(self):
         key_a = paramiko.ECDSAKey.generate()

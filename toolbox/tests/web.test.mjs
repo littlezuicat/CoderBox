@@ -18,7 +18,8 @@ assert.equal(parseShareTarget(' 482 910 374 '), '482910374')
 for (const bad of ['zhangsan', 'coderland -ssh zhangsan', '012345678', '10.0.0.5', '']) assert.equal(parseShareTarget(bad), null, bad)
 
 // 分享主机：认分享码、挑出能分享的
-const { findHostCode, pickShare, needsJump } = await load('src/pages/ssh/host-share.ts')
+const { findHostCode, pickShare, needsJump, pushResult } = await load('src/pages/ssh/host-share.ts')
+assert.deepEqual([{ saved: ['a', 'b'], updated: ['c'], failed: 1 }, { saved: ['a'] }, { same: ['a'] }, {}].map(pushResult), ['新增 2 台，更新 1 台，1 台没存上', '新增 1 台', '对方已有', '已发送'])
 for (const ok of ['K7M2R8', ' k7m2r8\n', 'K7M 2R8', 'k7m-2r8', '分享码：K7M2R8，一小时内有效', '分享码：k7m-2r8', '分享码 K7M 2R8 快用', '用 K7M2R8 导入 K7M2R8']) assert.equal(findHostCode(ok), 'K7M2R8', ok)
 for (const bad of ['', '234567', 'ABCDEF', 'K7M2R', 'K7M2R88', 'K7M2R8Q5', 'K7M2R8 A2B3C4', 'ssh root@10.0.0.8']) assert.equal(findHostCode(bad), '', bad)
 {

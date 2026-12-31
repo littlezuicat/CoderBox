@@ -42,6 +42,8 @@ export interface Api {
   host_share_lan_peers(): Promise<any>
   /** 直接把选中的主机丢给同一路由器下的局域网设备（对方免确认自动接收）。 */
   host_share_lan_push(peer_id: any, aliases: any): Promise<any>
+  /** 撤销刚收到的那批主机：新增的删掉，改过的密码还原。 */
+  host_share_lan_undo(ticket: any): Promise<any>
   host_share_preview(code: any): Promise<any>
   host_share_status(ticket: any): Promise<any>
   installer_exit(): Promise<any>

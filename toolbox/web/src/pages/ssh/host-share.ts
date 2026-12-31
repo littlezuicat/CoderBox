@@ -15,6 +15,13 @@ export function findHostCode(text: string) {
   return found.size === 1 ? [...found][0] : ''
 }
 
+/** 发给局域网设备后，对方那边的结果，一句话。 */
+export function pushResult(r: { saved?: string[]; updated?: string[]; same?: string[]; failed?: number }) {
+  const n = (l?: string[]) => l?.length || 0
+  const parts = [n(r.saved) && `新增 ${n(r.saved)} 台`, n(r.updated) && `更新 ${n(r.updated)} 台`, r.failed && `${r.failed} 台没存上`].filter(Boolean)
+  return parts.join('，') || (n(r.same) ? '对方已有' : '已发送')
+}
+
 const hops = (via?: string) => (via || '').split(',').map(p => p.trim().replace(/^.*@/, '').split(':')[0].toLowerCase()).filter(x => x && x !== 'none')
 
 /** 选中的主机分成能分享的和不能分享的（附原因）。跳板的判断与 hosttransfer._targets 一致：多选整条链时只发末端目标。 */

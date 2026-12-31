@@ -17,6 +17,7 @@ import { Bubble } from '../components/bubble'
 import { AskDialog } from '../components/common'
 import { fmtDur, gb } from '../components/gpu-board'
 import { PopOut, still } from '../components/motion'
+import { useMyName } from '../components/my-name'
 import { notify } from '../components/notice'
 import { Reveal } from '../components/reveal'
 import { useEvent, useSetting, useStable } from '../hooks'
@@ -153,6 +154,19 @@ function Clock() {
   const [t, setT] = useState(() => new Date())
   useEffect(() => { const i = setInterval(() => setT(new Date()), 1000); return () => clearInterval(i) }, [])
   return <Box sx={{ mr: 1, fontSize: 13, fontWeight: 600, color: 'text.secondary', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{t.getFullYear()}年{t.getMonth() + 1}月{t.getDate()}日&ensp;{t.toLocaleTimeString('zh-CN', { hour12: false })}</Box>
+}
+
+/** 这台电脑的名字和设备 ID：看大屏的人要连这台，照着报就行。 */
+function Me() {
+  const [name] = useMyName()
+  const [id, setId] = useState('')
+  useEffect(() => { api.share_device_id().then((r: any) => setId(r?.id || '')).catch(() => { /* 没拿到就只显示名字 */ }) }, [])
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2, mr: 2, minWidth: 0, fontSize: 13, fontWeight: 600, color: 'text.secondary', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+      <Box component="span" sx={{ maxWidth: '8em', overflow: 'hidden', textOverflow: 'ellipsis', color: 'text.primary' }}>{name}</Box>
+      {id && <span>ID&ensp;{id.replace(/(\d{3})(?=\d)/g, '$1 ')}</span>}
+    </Box>
+  )
 }
 
 type WallProps = { fs: boolean; onFs: () => void; onExit: () => void }
@@ -321,6 +335,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
         </Box>, slots.name)}
       {slots && createPortal(
         <Box role="toolbar" sx={{ display: 'flex', alignItems: 'center' }}>
+          {box.w >= 1060 && <Me />}
           <Clock />
           {btn('添加主机', <AddRounded sx={{ fontSize: 21 }} />, () => { setPick(null); setDlg({ host: null }) })}
           {btn('选择主机', <TuneRounded sx={{ fontSize: 19 }} />, (e) => setPick(e.currentTarget), !!pick)}

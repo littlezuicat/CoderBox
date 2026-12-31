@@ -2,6 +2,7 @@
 """远程文件各部分共用的底子：借通道跑一个操作、小助手、重名和名字检查。
 只能被 sshfs_* 引用，不能反过来引用它们（tests/test_import_cycles.py 会查）。"""
 import posixpath
+import re
 import stat as statmod
 
 import paramiko
@@ -61,6 +62,11 @@ def _bad_name(n):
     return not n or "/" in n or "\\" in n or n in (".", "..")
 
 
+def _bad_old(parent, n):
+    """已经在那里的文件，要删、要改名、要打包。Linux 上解开 Windows 打的压缩包，常留下“a\\b.txt”这种名字，得让人处理得掉；Windows 上反斜杠是分隔符，不放行。"""
+    return _bad_name(n.replace("\\", "") or "x" if n and not re.match(r"/?[A-Za-z]:", parent or "") else n)
+
+
 def _rm_rf(sftp, p):
     st = sftp.lstat(p)
     if statmod.S_ISDIR(st.st_mode or 0):
@@ -69,6 +75,13 @@ def _rm_rf(sftp, p):
         sftp.rmdir(p)
     else:
         sftp.remove(p)
+
+
+def _quiet_rm(sftp, p):
+    try:
+        sftp.remove(p)
+    except Exception:                                             # noqa: BLE001
+        pass
 
 
 def _remote_exists(sftp, p):

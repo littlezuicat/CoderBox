@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """压缩包：解压、看里面有什么、打包下载。"""
 import base64
+import os
 import posixpath
 import re
 import stat as statmod
@@ -114,7 +115,7 @@ def fs_extract(alias, parent, names, here=False):
     def go(sftp, c):
         created = []
         for n in names:
-            if sshfs_base._bad_name(n):
+            if sshfs_base._bad_old(parent, n):
                 raise ValueError("名字不合法：%s" % n)
             kind, stem = _arc_kind(n)
             if not kind:
@@ -128,6 +129,9 @@ def fs_extract(alias, parent, names, here=False):
             else:
                 cmd = "sh -c " + _q(_extract_script(kind, arc, dest, here))
             code, out, err = _run_long(c, cmd)
+            if code != 0 and kind == "zip" and detect_os(c) == "Windows":       # tar 认不出包里带表情的名字，会跳过它们
+                q = lambda s: "'" + s.replace("'", "''") + "'"   # noqa: E731
+                code, out, err = _run_long(c, _win_ps(_NET_UNZIP % (q(_win_path(arc)), q(_win_path(dest)))))
             if code != 0:
                 if not here:
                     try:
@@ -149,9 +153,51 @@ def _q(s):
 def _win_tar(cwd, *args):
     """Windows 主机没有 sh，用系统自带的 tar.exe（Win10 起都有，zip / tar / 7z 都认）。默认 shell 可能是 cmd 也可能是 PowerShell，编码后两边都能跑。"""
     q = lambda s: "'" + s.replace("'", "''") + "'"               # noqa: E731
-    ps = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;Set-Location -LiteralPath %s;& \"$env:SystemRoot\\System32\\tar.exe\" %s;exit $LASTEXITCODE" % (
-        q(re.sub(r"^/([A-Za-z]:)$", r"\1/", cwd).lstrip("/") if re.match(r"^/[A-Za-z]:", cwd) else cwd), " ".join(q(a) for a in args))
+    return _win_ps("Set-Location -LiteralPath %s;& \"$env:SystemRoot\\System32\\tar.exe\" %s;exit $LASTEXITCODE" % (q(_win_path(cwd)), " ".join(q(a) for a in args)))
+
+
+def _win_path(p):
+    return re.sub(r"^/([A-Za-z]:)$", r"\1/", p).lstrip("/") if re.match(r"^/[A-Za-z]:", p) else p
+
+
+def _win_ps(ps):
+    ps = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + ps
     return "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.b64encode(ps.encode("utf-16-le")).decode()
+
+
+# Windows 自带的 tar.exe 碰到系统代码页里没有的字（中文系统上的表情、韩文）会直接崩（0xC0000005），一个文件就连累整个包。
+# 崩了就换系统自带的 .NET 来做。名单放在临时文件里：命令行最长 8191 字，一次选几百个文件就超了。
+WIN_CRASH, WIN_CMD_MAX = (3221225477, -1073741819), 8000
+_NET = "$ErrorActionPreference='Stop';trap{[Console]::Error.WriteLine($_.Exception.Message);exit 1};Add-Type -A System.IO.Compression;[void][Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem');"
+_NET_ZIP = _NET + r"""
+$cwd=%s;$names=[IO.File]::ReadAllLines(%s);$root=[IO.Path]::GetFullPath($cwd).TrimEnd('\')+'\'
+$fs=[IO.File]::Open([IO.Path]::Combine($cwd,%s),'CreateNew');$z=New-Object IO.Compression.ZipArchive($fs,[IO.Compression.ZipArchiveMode]::Create,$false,[Text.Encoding]::UTF8)
+function Put($p){ $r=$p.Substring($root.Length).Replace('\','/'); $a=[IO.File]::GetAttributes($p)
+ if($a -band 16){ [void]$z.CreateEntry($r+'/'); if(-not($a -band 1024)){ foreach($x in [IO.Directory]::GetFileSystemEntries($p)){ Put $x } } }
+ else { $e=$z.CreateEntry($r); $t=[IO.File]::GetLastWriteTime($p); if($t.Year -ge 1980 -and $t.Year -lt 2108){$e.LastWriteTime=$t}
+  $i=New-Object IO.FileStream($p,'Open','Read','ReadWrite,Delete'); $o=$e.Open(); try{$i.CopyTo($o,1048576)}finally{$o.Close();$i.Close()} } }
+try{ foreach($n in $names){ if($n){ Put ($root+$n) } } } finally { $z.Dispose();$fs.Close() }"""
+_NET_UNZIP = _NET + r"""
+$z=[IO.Compression.ZipFile]::Open(%s,'Read',[Text.Encoding]::Default);$root=[IO.Path]::GetFullPath(%s).TrimEnd('\')+'\'
+foreach($e in $z.Entries){ $p=[IO.Path]::GetFullPath($root+$e.FullName.Replace('/','\')); if(-not $p.StartsWith($root,'OrdinalIgnoreCase')){continue}
+ if($e.FullName -match '[\/]$'){[void][IO.Directory]::CreateDirectory($p);continue}
+ if([IO.File]::Exists($p)){continue}
+ [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($p)); [IO.Compression.ZipFileExtensions]::ExtractToFile($e,$p) }"""
+
+
+def _win_zip(c, sftp, parent, rel, names):
+    """用 .NET 压成 zip。返回 (退出码, 输出, 报错)。"""
+    q = lambda s: "'" + s.replace("'", "''") + "'"               # noqa: E731
+    lst = posixpath.join(sftp.normalize("."), ".mjzip-%s.txt" % os.urandom(6).hex())
+    try:
+        with sftp.open(lst, "wb") as f:
+            f.write("\n".join(names).encode("utf-8"))
+        return _run_long(c, _win_ps(_NET_ZIP % (q(_win_path(parent)), q(_win_path(lst)), q(rel))))
+    finally:
+        try:
+            sftp.remove(lst)
+        except Exception:                                         # noqa: BLE001
+            pass
 
 
 # ---- 压缩包里有什么（只列目录，不解压）
@@ -216,7 +262,7 @@ def fs_archive(alias, parent, names, kind="zip"):
     """把 parent 里的 names 压缩成一个包放在同一个文件夹里（重名自动加序号）。kind: zip | tgz。返回 created=[包路径]。"""
     def go(sftp, c):
         for n in names:
-            if sshfs_base._bad_name(n):
+            if sshfs_base._bad_old(parent, n):
                 raise ValueError("名字不合法：%s" % n)
         if len(names) == 1:
             stem = names[0]
@@ -239,12 +285,15 @@ def fs_archive(alias, parent, names, kind="zip"):
                    "else echo '服务器上没有 python3 或 zip，没法压缩' >&2; exit 127; fi") % (_q(parent), _q(_PY_ZIP), _q(rel), args, _q(rel), args, _q(rel), args)
         else:
             cmd = "cd %s && tar -czf %s -- %s" % (_q(parent), _q(rel), args)
-        code, o, e = _run_long(c, cmd if win else "sh -c " + _q(cmd))
+        long = win and len(cmd) > WIN_CMD_MAX
+        code, o, e = (1, "", "选的文件太多，请压成 zip。") if long else _run_long(c, cmd if win else "sh -c " + _q(cmd))
+        if kind == "zip" and win and (long or code in WIN_CRASH):
+            sshfs_base._quiet_rm(sftp, out)
+            code, o, e = _win_zip(c, sftp, parent, rel, names)
+        elif code in WIN_CRASH:
+            e = "有文件名带表情等特殊字符，Windows 压不成 tar.gz，请压成 zip。"
         if code != 0:
-            try:
-                sftp.remove(out)                              # 清掉压到一半的半成品
-            except Exception:                                 # noqa: BLE001
-                pass
+            sshfs_base._quiet_rm(sftp, out)                   # 清掉压到一半的半成品
             raise ValueError("压缩失败：%s" % ((e or o).strip()[-300:] or "退出码 %s" % code))
         return {"count": len(names), "created": [out]}
     return sshfs_base._fs_op(alias, go)

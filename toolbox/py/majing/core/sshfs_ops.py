@@ -58,7 +58,7 @@ def _cp_sftp(sftp, src, dst):
 
 def fs_rename(alias, parent, old, new):
     new = (new or "").strip()
-    if sshfs_base._bad_name(new) or sshfs_base._bad_name(old):
+    if sshfs_base._bad_name(new) or sshfs_base._bad_old(parent, old):
         return {"ok": False, "error": "名字不合法。"}
 
     def go(sftp, c):
@@ -75,7 +75,7 @@ def fs_rename(alias, parent, old, new):
 def fs_delete(alias, parent, names):
     def go(sftp, c):
         for n in names:
-            if sshfs_base._bad_name(n):
+            if sshfs_base._bad_old(parent, n):
                 raise ValueError("名字不合法：%s" % n)
             sshfs_base._rm_rf(sftp, posixpath.join(parent, n))
         return {"count": len(names)}
@@ -143,7 +143,7 @@ def fs_trash(alias, parent, names):
 
     def go(sftp, c):
         for n in names:
-            if sshfs_base._bad_name(n):
+            if sshfs_base._bad_old(parent, n):
                 raise ValueError("名字不合法：%s" % n)
         if localhost.is_local(alias) and localhost.WIN:
             return localhost.trash(parent, names, TRASH_LIMIT, _TRASH_WALK_MAX)
@@ -267,7 +267,7 @@ def fs_copy(alias, src_dir, names, dest):
         d = sftp.normalize(dest)
         created = []
         for n in names:
-            if sshfs_base._bad_name(n):
+            if sshfs_base._bad_old(src_dir, n):
                 raise ValueError("名字不合法：%s" % n)
             src = posixpath.join(src_dir, n)
             if d == src.rstrip("/") or d.startswith(src.rstrip("/") + "/"):

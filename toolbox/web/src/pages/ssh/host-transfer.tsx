@@ -1,14 +1,13 @@
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import ComputerRounded from '@mui/icons-material/ComputerRounded'
 import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
-import LockOutlined from '@mui/icons-material/LockOutlined'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
-import { Alert, Box, ButtonBase, Checkbox, CircularProgress, IconButton, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, alpha, Box, ButtonBase, Checkbox, CircularProgress, IconButton, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { api, isReal } from '../../bridge'
+import { api } from '../../bridge'
 import { AskDialog } from '../../components/common'
 import { isShared, type Host } from './shared'
-import { findHostCode, isHostCode, needsJump, pickShare, pushResult } from './host-share'
+import { findHostCode, isHostCode, pickShare, pushResult } from './host-share'
 
 type Row = Pick<Host, 'alias' | 'user' | 'remark' | 'has_password' | 'addrs'> & { source?: string; same?: string }
 type Offer = { id: string; code: string; seconds: number }
@@ -36,9 +35,8 @@ const ENDED: Record<string, [string, string?]> = {
 const ListBox = ({ children }: { children: ReactNode }) => (
   <Box sx={{ maxHeight: '35vh', overflow: 'auto', border: 1, borderColor: 'divider', borderRadius: 2, '& > * + *': { borderTop: 1, borderColor: 'divider' } }}>{children}</Box>
 )
-const Tag = ({ warn, children }: { warn?: boolean; children: ReactNode }) => (
-  <Typography sx={{ flexShrink: 0, fontSize: 12, color: warn ? 'warning.main' : 'text.secondary' }}>{children}</Typography>
-)
+const title = (h: Pick<Host, 'alias' | 'remark'>) => h.remark || h.alias
+const chipSx = { px: 1.1, py: 0.35, borderRadius: 1.5, bgcolor: 'action.hover', fontSize: 13, fontWeight: 600, lineHeight: 1.6, overflowWrap: 'anywhere' } as const
 const nameSx = { flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, overflowWrap: 'anywhere' } as const
 
 function ErrorText({ text }: { text: string }) {
@@ -136,74 +134,64 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
 
   const [endTitle, endText] = ENDED[status] || ENDED.expired
   // 分享码还有效时只能点叉关，免得误点一下就看不到码了
-  return <AskDialog open width={448} title={!offer ? '分享 ' + send.length + ' 台主机？' : active ? '一次性分享码' : endTitle}
-    text={!offer ? '包含已保存的密码，不含私钥和跳板机。领取后无法撤回。' : active ? '1 小时内有效，只能领取一次。' : endText}
+  return <AskDialog open width={400} title={!offer ? !send.length ? '分享主机' : send.length === 1 ? '分享 ' + title(send[0]) : '分享 ' + send.length + ' 台主机' : active ? '一次性分享码' : endTitle}
+    text={!offer ? undefined : active ? '1 小时内有效，只能领取一次。' : endText}
     onClose={active ? undefined : close} onCancel={close} cancelDisabled={busy || !!lanBusy}
     okDisabled={busy || !!lanBusy || ((!offer || again) && !!invalid)} onOk={() => void submit()}
     ok={!offer ? busy ? '生成中…' : '生成分享码' : again ? busy ? '生成中…' : '重新生成' : !active ? '完成'
       : <>{copied ? <CheckRounded fontSize="small" /> : <ContentCopyRounded fontSize="small" />}&nbsp;{copied ? '已复制' : '复制分享码'}</>}>
-    {!offer && (send.length + skip.length > 0) && <ListBox>
-      {send.map(h => (
-        <Box key={h.alias} sx={{ display: 'flex', alignItems: 'center', gap: 1.2, px: 1.5, py: 1.15 }}>
-          <Typography sx={nameSx}>{h.alias}{h.remark && ' · ' + h.remark}</Typography>
-          {needsJump(h) && <Tag warn>要经跳板机</Tag>}
-          <Tag warn={!h.has_password}>{h.has_password ? '含密码' : '未存密码'}</Tag>
-        </Box>
-      ))}
-      {skip.map(({ host: h, why }) => (
-        <Box key={h.alias} sx={{ display: 'flex', alignItems: 'center', gap: 1.2, px: 1.5, py: 1.15 }}>
-          <Typography sx={{ ...nameSx, color: 'text.disabled' }}>{h.alias}{h.remark && ' · ' + h.remark}</Typography>
-          <Tag>{why}</Tag>
-        </Box>
-      ))}
-    </ListBox>}
-    {!offer && !invalid && (
-      <Box sx={{ mt: 1.6 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', mb: 0.6 }}>
-          <Typography sx={{ fontSize: 12.5, fontWeight: 700, color: 'text.secondary' }}>局域网设备</Typography>
-          <Tooltip title="重新查找">
-            <span>
-              <IconButton size="small" aria-label="重新查找局域网设备" disabled={lanScanning || !!lanBusy} onClick={() => void scanLan()} sx={{ ml: 0.3, p: 0.35, color: 'text.secondary' }}>
-                <RefreshRounded className={lanScanning ? 'mj-spin' : undefined} sx={{ fontSize: 15 }} />
-              </IconButton>
-            </span>
+    {!offer && (send.length > 1 || skip.length > 0) && (
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.7, maxHeight: 104, overflow: 'auto', mb: 2 }}>
+        {send.length > 1 && send.map(h => <Box key={h.alias} sx={chipSx}>{title(h)}</Box>)}
+        {skip.length > 0 && (
+          <Tooltip title={skip.map(({ host: h, why }) => <div key={h.alias}>{title(h)}：{why}</div>)}>
+            <Box sx={{ ...chipSx, bgcolor: 'transparent', color: 'text.secondary', fontWeight: 500 }}>{skip.length} 台不能分享</Box>
           </Tooltip>
-        </Box>
-        {lanPeers.length > 0 ? (
-          <ListBox>
-            {lanPeers.map((p) => {
-              const sending = lanBusy === p.id, sent = lanSent[p.id]
-              return (
-                <ButtonBase key={p.id} disabled={busy || !!lanBusy} onClick={() => void pushToLan(p)}
-                  sx={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: 1.1, px: 1.4, py: 1, fontFamily: 'inherit', '&:hover, &:focus-visible': { bgcolor: 'action.hover' } }}>
-                  <ComputerRounded sx={{ fontSize: 19, color: sent && !sent.part ? 'success.main' : 'primary.main', flexShrink: 0 }} />
-                  <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600 }}>{p.name}</Typography>
-                    <Typography sx={{ fontSize: 11.5, color: 'text.secondary', fontFamily: 'Consolas, Menlo, Monaco, monospace' }}>{groupId(p.id)}</Typography>
-                  </Box>
-                  {sending ? <CircularProgress size={15} thickness={5} />
-                    : sent ? <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.3, fontSize: 12.5, fontWeight: 600, color: sent.part ? 'warning.main' : 'success.main', flexShrink: 0 }}>{!sent.part && <CheckRounded sx={{ fontSize: 15 }} />}{sent.text}</Box>
-                    : <Typography sx={{ fontSize: 12.5, fontWeight: 700, color: 'primary.main', flexShrink: 0 }}>发送</Typography>}
-                </ButtonBase>
-              )
-            })}
-          </ListBox>
-        ) : (
-          <Typography sx={{ fontSize: 12.5, color: 'text.disabled', py: 0.4 }}>
-            {!lanNet ? '当前网络不支持直接发送，请用分享码' : lanScanning ? '正在查找同一路由器下的设备…' : '同一路由器下未发现其他设备'}
-          </Typography>
         )}
       </Box>
     )}
+    {!offer && !invalid && <>
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 28, mb: 0.6 }}>
+        <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.secondary' }}>发给局域网设备</Typography>
+        <Tooltip title="重新查找">
+          <span>
+            <IconButton size="small" aria-label="重新查找局域网设备" disabled={lanScanning || !!lanBusy} onClick={() => void scanLan()} sx={{ p: 0.5, mr: -0.5, color: 'text.secondary' }}>
+              <RefreshRounded className={lanScanning ? 'mj-spin' : undefined} sx={{ fontSize: 17 }} />
+            </IconButton>
+          </span>
+        </Tooltip>
+      </Box>
+      {lanPeers.length > 0 ? (
+        <Box sx={{ display: 'grid', gap: 0.9, maxHeight: 'min(300px, 42vh)', overflow: 'auto' }}>
+          {lanPeers.map((p) => {
+            const sending = lanBusy === p.id, sent = lanSent[p.id]
+            return (
+              <ButtonBase key={p.id} aria-label={'发给 ' + p.name} disabled={busy || !!lanBusy} onClick={() => void pushToLan(p)}
+                sx={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: 1.3, px: 1.4, py: 1.1, borderRadius: 2.5, border: 1, borderColor: 'divider', fontFamily: 'inherit', '&:hover, &:focus-visible': { borderColor: 'primary.main' } }}>
+                <Box sx={(th) => ({ width: 36, height: 36, borderRadius: '50%', flexShrink: 0, display: 'grid', placeItems: 'center', color: 'primary.main', bgcolor: alpha(th.palette.primary.main, th.palette.mode === 'dark' ? 0.22 : 0.1) })}><ComputerRounded sx={{ fontSize: 19 }} /></Box>
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography noWrap sx={{ fontSize: 14, fontWeight: 700, lineHeight: 1.45 }}>{p.name}</Typography>
+                  <Typography sx={{ fontSize: 12, lineHeight: 1.4, color: 'text.secondary', fontVariantNumeric: 'tabular-nums' }}>{groupId(p.id)}</Typography>
+                </Box>
+                {sending ? <CircularProgress size={17} thickness={5} sx={{ mr: 1 }} />
+                  : sent ? <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4, fontSize: 13, fontWeight: 600, color: sent.part ? 'warning.main' : 'success.main', flexShrink: 0 }}>{!sent.part && <CheckRounded sx={{ fontSize: 16 }} />}{sent.text}</Box>
+                  : <Typography sx={{ fontSize: 13, fontWeight: 700, color: 'primary.main', flexShrink: 0, mr: 0.4 }}>发送</Typography>}
+              </ButtonBase>
+            )
+          })}
+        </Box>
+      ) : (
+        <Box sx={{ display: 'grid', placeItems: 'center', minHeight: 60, px: 2, borderRadius: 2.5, border: '1px dashed', borderColor: 'divider', fontSize: 13, color: 'text.secondary', textAlign: 'center' }}>
+          {!lanNet ? '当前网络不支持直接发送，请用分享码' : lanScanning ? '正在查找…' : '没有发现其他设备'}
+        </Box>
+      )}
+    </>}
     {active && <>
-      <Typography aria-label={offer!.code} sx={{ py: 1.6, bgcolor: 'action.hover', borderRadius: 2, userSelect: 'all', textAlign: 'center',
+      <Typography aria-label={offer!.code} sx={{ py: 1.8, bgcolor: 'action.hover', borderRadius: 2.5, userSelect: 'all', textAlign: 'center',
         fontFamily: 'monospace', fontWeight: 700, fontSize: 'clamp(20px, 6vw, 32px)', letterSpacing: '0.13em', color: 'primary.main' }}>
         {offer!.code.slice(0, 3)}<Box component="span" sx={{ ml: '0.45em' }}>{offer!.code.slice(3)}</Box>
       </Typography>
-      <Box sx={{ display: 'flex', gap: 0.6, alignItems: 'center', mt: 1.2, color: 'text.secondary', fontSize: 12.5 }}>
-        <LockOutlined sx={{ fontSize: 15 }} />{isReal() ? '端到端加密 · ' + (send.some(h => h.has_password) ? '含已保存的密码' : '不含密码') : '演示数据 · 分享码仅供预览'}
-        <Box sx={{ ml: 'auto', fontVariantNumeric: 'tabular-nums', color: left <= 30 ? 'warning.main' : undefined }}>剩余 {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</Box>
-      </Box>
+      <Box sx={{ mt: 1.1, textAlign: 'center', fontSize: 12.5, fontVariantNumeric: 'tabular-nums', color: left <= 30 ? 'warning.main' : 'text.secondary' }}>剩余 {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</Box>
     </>}
     <ErrorText text={error || (!offer || again ? invalid : '')} />
   </AskDialog>
@@ -244,8 +232,8 @@ export function ReceiveHosts({ initialCode, onClose, onImported }: { initialCode
     finally { setBusy(false) }
   }
   // 预览时点到窗口外面不关：分享码已经用掉，关了只能让对方重新生成
-  return <AskDialog open width={448} title={preview ? '导入 ' + chosen.length + ' 台主机？' : '用分享码导入'}
-    text={preview ? '只导入可信来源。密码会存在本机，不覆盖已有主机。' : '领取后分享码立即失效，输错 3 次也会失效。'}
+  return <AskDialog open width={400} title={preview ? '导入 ' + chosen.length + ' 台主机？' : '用分享码导入'}
+    text={preview ? '只导入可信来源，不覆盖已有主机。' : '领取后分享码立即失效，输错 3 次也会失效。'}
     onClose={preview ? undefined : close} onCancel={close} cancelDisabled={busy} okDisabled={busy || (preview ? !chosen.length : !valid)} onOk={() => void submit()}
     ok={preview ? busy ? '导入中…' : '导入主机' : busy ? '领取中…' : '领取并预览'}>
     {preview ? <ListBox>
@@ -257,7 +245,6 @@ export function ReceiveHosts({ initialCode, onClose, onImported }: { initialCode
             <Box sx={{ flex: 1, minWidth: 0, opacity: on ? 1 : 0.6, overflowWrap: 'anywhere' }}>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2, minHeight: 24 }}>
                 <Typography sx={nameSx}>{src(h) !== h.alias ? src(h) + ' → ' : ''}{h.alias}{h.remark && ' · ' + h.remark}</Typography>
-                <Tag warn={!h.has_password}>{h.has_password ? '含密码' : '未存密码'}</Tag>
               </Box>
               <Typography component="div" sx={{ fontSize: 12.5, color: 'text.secondary', mt: 0.2 }}>
                 {h.addrs?.map((a) => <div key={a.host + ':' + a.port}>{h.user && h.user + '@'}{a.host}:{a.port}</div>)}

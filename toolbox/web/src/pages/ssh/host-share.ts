@@ -47,6 +47,3 @@ export function pickShare(hosts: Host[], aliases: string[], isDevice: (h: Host) 
   }
   return { send, skip }
 }
-
-/** 每个地址都要经跳板才能连：地址自己的设置优先，没有就按主机的。 */
-export const needsJump = (h: Host) => (h.addrs?.length ? h.addrs : [{ via: undefined }]).every(a => hops(a.via ?? h.jump).length > 0)

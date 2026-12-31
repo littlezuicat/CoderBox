@@ -222,12 +222,7 @@ def fs_trash(alias, parent, names):
         for n in names:
             src = posixpath.join(parent, n)
             dst = sshfs_base._unique_remote(sftp, posixpath.join(files, n))
-            try:
-                sftp.rename(src, dst)
-            except IOError:                                 # 跨磁盘/分区 rename 不了：用对方的 mv
-                code, _, err = _run_long(c, "mv -- %s %s" % (shlex.quote(src), shlex.quote(dst)))
-                if code != 0:
-                    raise IOError("无法移到垃圾目录：%s" % (err or "").strip()[:120])
+            _mv(sftp, c, src, dst)
             try:
                 if info:
                     with sftp.open(posixpath.join(info, posixpath.basename(dst) + ".trashinfo"), "w") as f:
@@ -261,7 +256,7 @@ def fs_restore(alias, pairs):
             out, left = [pairs[i][0] for i in done], [x for i, x in enumerate(pairs) if i not in done]
         for orig, trashed in left:
             dst = sshfs_base._unique_remote(sftp, orig)
-            sftp.rename(trashed, dst)
+            _mv(sftp, c, trashed, dst)
             if localhost.is_local(alias) and localhost.in_bin(trashed):
                 localhost.forget(trashed)
                 out.append(dst)
@@ -276,6 +271,36 @@ def fs_restore(alias, pairs):
             out.append(dst)
         return {"count": len(out)}
     return sshfs_base._fs_op(alias, go)
+
+
+# 先整个复制过去，成了才删原来的；没复制完就把半成品清掉、原来的不动。用 .NET 删：碰到目录联接只删它自己，不会把指向的那边删空
+_WIN_FAR = r"""$ErrorActionPreference='Stop';$s=%s;$d=%s
+function Wipe($p){if((Get-Item -LiteralPath $p -Force).PSIsContainer){[IO.Directory]::Delete($p,$true)}else{Remove-Item -LiteralPath $p -Force}}
+try{Copy-Item -LiteralPath $s -Destination $d -Recurse -Force}catch{[Console]::Error.WriteLine($_.Exception.Message);if(Test-Path -LiteralPath $d){Wipe $d};exit 3}
+try{Wipe $s}catch{[Console]::Error.WriteLine($_.Exception.Message);exit 4}"""
+
+
+def _mv(sftp, c, src, dst):
+    """改名；换了磁盘改不了名的，让对方自己搬。dst 是已经挑好的、还没人用的名字。"""
+    try:
+        return sftp.rename(src, dst)
+    except (FileNotFoundError, PermissionError):
+        raise
+    except IOError:
+        if not sshfs_base._lexists(sftp, src) or sshfs_base._lexists(sftp, dst):
+            raise
+        if detect_os(c) == "Windows":
+            if src[:3].lower() == dst[:3].lower():               # 同一个盘还改不了名：文件正被占用
+                raise ValueError("“%s”正被别的程序占用，或者没有权限。" % posixpath.basename(src)) from None
+            q = lambda s: "'" + sshfs_base._win_path(s).replace("'", "''") + "'"          # noqa: E731
+            cmd = sshfs_base._win_ps(_WIN_FAR % (q(src), q(dst)))
+        else:
+            cmd = "mv -- %s %s" % (shlex.quote(src), shlex.quote(dst))
+    code, _, err = _run_long(c, cmd)
+    if code == 4:
+        raise ValueError("“%s”已经复制过去了，但原来的没删干净：%s" % (posixpath.basename(src), err.strip()[-120:]))
+    if code != 0:
+        raise ValueError("对方磁盘满了。" if _FULL.search(err) else "移动“%s”失败：%s" % (posixpath.basename(src), err.strip()[-120:]))
 
 
 def _tops(paths):
@@ -326,7 +351,8 @@ def fs_move_to(alias, paths, dest):
                 if localhost.is_local(alias):
                     localhost.move(src, dst)
                 else:
-                    sftp.rename(src, dst)
+                    sshfs_base._in_drive(c, [src])
+                    _mv(sftp, c, src, dst)
                 pairs.append([src, dst])
     out = sshfs_base._fs_op(alias, go)
     dirs = {}
@@ -451,7 +477,7 @@ def fs_move_paths(alias, pairs):
                 sftp.posix_rename(a, b)
             else:
                 dst = sshfs_base._unique_remote(sftp, b)
-                sftp.rename(a, dst)
+                _mv(sftp, c, a, dst)
             out.append([a, dst])
         return {"count": len(out), "pairs": out}
     return sshfs_base._fs_op(alias, go)

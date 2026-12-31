@@ -98,5 +98,29 @@ class InDrive(unittest.TestCase):
             sshfs_base._in_drive(None, ["/tmp/x"])
 
 
+class MoveFar(unittest.TestCase):
+    """改名失败时：换了盘让对方自己搬，同一个盘就说被占用。"""
+    def go(self, os_, src, dst, code=0, err=""):
+        from unittest import mock
+        sftp, ran = mock.Mock(), []
+        sftp.rename.side_effect = IOError("Failure")
+        with mock.patch.object(sshfs_ops, "detect_os", lambda _c: os_), mock.patch.object(sshfs_base, "_lexists", lambda _s, p: p == src), \
+                mock.patch.object(sshfs_ops, "_run_long", lambda _c, cmd: (ran.append(cmd), (code, "", err))[1]):
+            try:
+                sshfs_ops._mv(sftp, None, src, dst)
+            except ValueError as e:
+                return ran, str(e)
+        return ran, ""
+
+    def test_it(self):
+        self.assertEqual(self.go("Linux", "/a/x y", "/b/x"), (["mv -- '/a/x y' /b/x"], ""))
+        ran, e = self.go("Windows", "/D:/x", "/C:/x")
+        self.assertTrue(ran[0].startswith("powershell") and not e)
+        ran, e = self.go("Windows", "/D:/x", "/d:/y")
+        self.assertTrue(not ran and "占用" in e)
+        self.assertIn("没删干净", self.go("Windows", "/D:/x", "/C:/x", 4)[1])
+        self.assertIn("磁盘满", self.go("Linux", "/a/x", "/b/x", 1, "No space left on device")[1])
+
+
 if __name__ == "__main__":
     unittest.main()

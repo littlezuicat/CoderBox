@@ -1,10 +1,11 @@
 import CheckRounded from '@mui/icons-material/CheckRounded'
 import ComputerRounded from '@mui/icons-material/ComputerRounded'
 import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
-import { Alert, alpha, Box, ButtonBase, Checkbox, CircularProgress, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, alpha, Box, ButtonBase, Checkbox, CircularProgress, keyframes, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api } from '../../bridge'
 import { AskDialog } from '../../components/common'
+import { EASE, MOVE } from '../../components/motion'
 import { Reveal } from '../../components/reveal'
 import { isShared, type Host } from './shared'
 import { findHostCode, isHostCode, pickShare, pushResult } from './host-share'
@@ -37,6 +38,10 @@ const ListBox = ({ children }: { children: ReactNode }) => (
 )
 const title = (h: Pick<Host, 'alias' | 'remark'>) => h.remark || h.alias
 const chipSx = { px: 1.1, py: 0.35, borderRadius: 1.5, bgcolor: 'action.hover', fontSize: 13, fontWeight: 600, lineHeight: 1.6, overflowWrap: 'anywhere' } as const
+// 分享码从中间弹出来：只放大底板，字只淡入（跟着放大会发糊）
+const popPlate = keyframes({ from: { transform: 'scale(.35, .3)', opacity: 0 }, '40%': { opacity: 1 }, '72%': { transform: 'scale(1.02, 1.05)' }, to: { transform: 'none', opacity: 1 } })
+const popText = keyframes({ from: { opacity: 0 }, '45%': { opacity: 0 }, to: { opacity: 1 } })
+const calm = { '@media (prefers-reduced-motion: reduce)': { animation: 'none', transition: 'none' } } as const
 const nameSx = { flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, overflowWrap: 'anywhere' } as const
 
 function ErrorText({ text }: { text: string }) {
@@ -128,15 +133,18 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
     finally { setBusy(false) }
   }
 
+  const chips = !offer && (send.length > 1 || skip.length > 0), lan = !invalid && lanPeers.length > 0
+  const note = !!offer && !active && !!(ENDED[status] || ENDED.expired)[1]
+  const slide = (what: string) => ({ transition: `${what} ${MOVE.enter}ms ${EASE}`, ...calm })        // 间距和内容的展开同一个节奏，下面的不会跳一下
   const [endTitle, endText] = ENDED[status] || ENDED.expired
   // 分享码还有效时只能点叉关，免得误点一下就看不到码了
   return <AskDialog open width={400} title={!offer ? !send.length ? '分享主机' : send.length === 1 ? '分享 ' + title(send[0]) : '分享 ' + send.length + ' 台主机' : active ? '一次性分享码' : endTitle}
-    text={!offer ? undefined : active ? '1 小时内有效，只能领取一次。' : endText}
     onClose={active ? undefined : close} onCancel={close} cancelDisabled={busy || !!lanBusy}
     okDisabled={busy || (!active && !!lanBusy) || ((!offer || again) && !!invalid)} onOk={() => void submit()}
     ok={!offer ? busy ? '生成中…' : '生成分享码' : again ? busy ? '生成中…' : '重新生成' : !active ? '完成'
       : <>{copied ? <CheckRounded fontSize="small" /> : <ContentCopyRounded fontSize="small" />}&nbsp;{copied ? '已复制' : '复制分享码'}</>}>
-    {!offer && (send.length > 1 || skip.length > 0) && (
+    <Box sx={{ mt: chips || active || lan || note || error ? 0 : -1.8, ...slide('margin-top') }}>
+    <Reveal show={chips}>
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.7, maxHeight: 104, overflow: 'auto' }}>
         {send.length > 1 && send.map(h => <Box key={h.alias} sx={chipSx}>{title(h)}</Box>)}
         {skip.length > 0 && (
@@ -145,16 +153,20 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
           </Tooltip>
         )}
       </Box>
-    )}
-    {active && <>
-      <Typography aria-label={offer!.code} sx={{ py: 1.8, bgcolor: 'action.hover', borderRadius: 2.5, userSelect: 'all', textAlign: 'center',
-        fontFamily: 'monospace', fontWeight: 700, fontSize: 'clamp(20px, 6vw, 32px)', letterSpacing: '0.13em', color: 'primary.main' }}>
-        {offer!.code.slice(0, 3)}<Box component="span" sx={{ ml: '0.45em' }}>{offer!.code.slice(3)}</Box>
-      </Typography>
-      <Box sx={{ mt: 1.1, textAlign: 'center', fontSize: 12.5, fontVariantNumeric: 'tabular-nums', color: left <= 30 ? 'warning.main' : 'text.secondary' }}>剩余 {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</Box>
-    </>}
-    <Reveal show={!invalid && lanPeers.length > 0}>
-      <Box sx={{ pt: active || (!offer && (send.length > 1 || skip.length > 0)) ? 1.8 : 0 }}>
+    </Reveal>
+    <Reveal show={note}><Typography variant="body2" sx={{ opacity: 0.8 }}>{endText}</Typography></Reveal>
+    <Reveal show={active}>
+      <Box sx={{ position: 'relative', py: 1.8 }}>
+        <Box sx={{ position: 'absolute', inset: 0, borderRadius: 2.5, bgcolor: 'action.hover', animation: `${popPlate} 380ms cubic-bezier(.3,.7,.25,1) both`, ...calm }} />
+        <Typography aria-label={offer?.code} sx={{ position: 'relative', userSelect: 'all', textAlign: 'center', animation: `${popText} 340ms ease-out both`, ...calm,
+          fontFamily: 'monospace', fontWeight: 700, fontSize: 'clamp(20px, 6vw, 32px)', letterSpacing: '0.13em', color: 'primary.main' }}>
+          {offer?.code.slice(0, 3)}<Box component="span" sx={{ ml: '0.45em' }}>{offer?.code.slice(3)}</Box>
+        </Typography>
+      </Box>
+      <Box sx={{ mt: 1.1, textAlign: 'center', fontSize: 12.5, fontVariantNumeric: 'tabular-nums', color: left <= 30 ? 'warning.main' : 'text.secondary' }}>只能领取一次，剩余 {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</Box>
+    </Reveal>
+    <Reveal show={lan}>
+      <Box sx={{ pt: active || chips || note ? 1.8 : 0, ...slide('padding-top') }}>
         <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.secondary', mb: 0.9 }}>发给局域网设备</Typography>
         <Box sx={{ display: 'grid', gap: 0.9, maxHeight: 'min(300px, 42vh)', overflow: 'auto' }}>
           {lanPeers.map((p) => {
@@ -177,6 +189,7 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
       </Box>
     </Reveal>
     <ErrorText text={error || (!offer || again ? invalid : '')} />
+    </Box>
   </AskDialog>
 }
 

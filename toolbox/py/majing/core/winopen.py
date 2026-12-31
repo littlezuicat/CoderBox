@@ -16,6 +16,7 @@
       2) `ShellExecuteW(None, None, path, None, cwd, SW_SHOWNORMAL)`（动词传 None 走系统默认关联，兼容无 open 动词的情况）
       3) 若仍是文件且打开失败，降级为 `reveal(path)` 让用户至少能直接看到文件
 """
+import contextlib
 import logging
 import os
 import subprocess
@@ -217,6 +218,30 @@ def repair_path(env=None):
             out.append(p.strip())
     env["PATH"] = ";".join(out)
     return True
+
+
+_DLL_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def own_dlls():
+    """在这里面启动的外部程序只用它自己的 DLL。打包后的程序把自己的解压目录设成了 DLL 搜索目录，子进程会继承，而且排在系统目录和 PATH 前面：
+    终端里 conda 的 Python 会加载到工具箱自带的 libssl、sqlite3，版本对不上就报错。只包住“启动”那一下。"""
+    if sys.platform != "win32":
+        yield
+        return
+    import ctypes
+    k = ctypes.WinDLL("kernel32")
+    with _DLL_LOCK:
+        old = ctypes.create_unicode_buffer(1024)
+        n = k.GetDllDirectoryW(1024, old)
+        if n:
+            k.SetDllDirectoryW(None)
+        try:
+            yield
+        finally:
+            if n:
+                k.SetDllDirectoryW(old)
 
 
 def clean_env():

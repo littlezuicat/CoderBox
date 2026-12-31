@@ -236,7 +236,7 @@ def _run_line(sh, exe, cwd, path):
     rel = path[len(cwd.rstrip("/")) + 1:]
     if sh in ("cmd", "powershell"):
         win = re.sub(r"^/([A-Za-z]:)", r"\1", cwd if not re.match(r"^/[A-Za-z]:$", cwd) else cwd + "/").replace("/", "\\")
-        rel = rel.replace("/", "\\")
+        rel = (".\\" if rel[:1] == "-" else "") + rel.replace("/", "\\")
         if sh == "cmd":
             return 'cd /d "%s" && "%s" "%s"' % (win, exe, rel)
         q = lambda s: "'" + s.replace("'", "''") + "'"            # noqa: E731

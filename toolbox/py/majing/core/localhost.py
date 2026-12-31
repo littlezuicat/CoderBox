@@ -55,12 +55,7 @@ def status():
     return {"ok": True, "via": "key", "ms": 0, "internal": True, "addr": dict(ADDR)}
 
 
-class _Runner(sshserver.Runner):
-    def _win_env(self):
-        return winopen.clean_env()
-
-
-_RUN = _Runner()
+_RUN = sshserver.Runner()
 
 
 class _Iface(sshserver.SessionIface):

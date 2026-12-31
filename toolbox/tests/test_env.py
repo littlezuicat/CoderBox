@@ -105,6 +105,7 @@ class PickTest(unittest.TestCase):
         self.assertEqual(line("bash", "/p", "/d", "/d/-x.py"), "cd /d && /p ./-x.py")
         self.assertEqual(line("bash", "/p", "/", "/x.py"), "cd / && /p x.py")
         self.assertEqual(line("cmd", "C:\\mc\\python.exe", "/D:/my proj", "/D:/my proj/a/b.py"), 'cd /d "D:\\my proj" && "C:\\mc\\python.exe" "a\\b.py"')
+        self.assertEqual(line("cmd", "p", "/D:/a", "/D:/a/-x.py"), 'cd /d "D:\\a" && "p" ".\\-x.py"')
         self.assertEqual(line("cmd", "p", "/D:", "/D:/b.py"), 'cd /d "D:\\" && "p" "b.py"')
         self.assertEqual(line("powershell", "p", "/D:/o'k", "/D:/o'k/b.py"), "cd 'D:\\o''k'; & 'p' 'b.py'")
 

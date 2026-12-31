@@ -12,7 +12,7 @@ import sys
 import threading
 import paramiko
 
-from majing.core import hosttransfer, lanbind, sharelink, sharetunnel
+from majing.core import hosttransfer, lanbind, sharelink, sharetunnel, winopen
 
 log = logging.getLogger("majing.share")
 
@@ -451,7 +451,7 @@ class Runner:
         pass
 
     def _win_env(self):
-        return None                 # None = 原样继承
+        return winopen.clean_env()
 
     def _resize(self, ch, w, h):
         p = self._ptys.get(id(ch))
@@ -489,7 +489,9 @@ class Runner:
         from winpty import PtyProcess          # ConPTY：和本机终端一样的完整终端（方向键、vim 等都正常）
         import codecs
         dec = codecs.getincrementaldecoder("utf-8")("replace")          # 一个汉字可能分在两个包里到
-        proc = PtyProcess.spawn("cmd.exe", dimensions=(h, w), cwd=os.path.expanduser("~"), env=self._win_env())
+        env = self._win_env()
+        with winopen.own_dlls():
+            proc = PtyProcess.spawn("cmd.exe", dimensions=(h, w), cwd=os.path.expanduser("~"), env=env)
         self._ptys[id(ch)] = {"proc": proc}
 
         def pump():
@@ -593,7 +595,7 @@ class Runner:
 
     def _run_cmd(self, ch, cmd, uid):
         recode = sys.platform == "win32" and not cmd.strip().lower().startswith(("scp ", "scp.exe", "rsync", "sftp-server"))   # scp/rsync 走二进制协议，不能转码
-        pop_env = self._win_env()
+        pop_env = self._win_env() if sys.platform == "win32" else None
         if sys.platform == "win32":
             argv = "cmd.exe /C " + cmd          # 和 Windows 自带 OpenSSH 服务端一样：原样交给 cmd
         else:
@@ -601,8 +603,9 @@ class Runner:
             argv = [shell, "-c", cmd]
             pop_env = self._posix_env()
         try:
-            p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN, cwd=os.path.expanduser("~"), env=pop_env,
-                                 start_new_session=sys.platform != "win32")
+            with winopen.own_dlls():
+                p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN, cwd=os.path.expanduser("~"), env=pop_env,
+                                     start_new_session=sys.platform != "win32")
         except OSError as e:
             ch.send_stderr(("无法运行：%s\n" % e).encode())
             ch.send_exit_status(127)

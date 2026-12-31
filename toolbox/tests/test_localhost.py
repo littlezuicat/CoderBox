@@ -261,5 +261,23 @@ class Windows(Base):
         self.assertIn("正则", r["error"])
 
 
+@unittest.skipUnless(sys.platform == "win32", "只有 Windows 有 DLL 搜索目录")
+class OwnDllsTest(unittest.TestCase):
+    def test_child_does_not_inherit(self):
+        """打包后的程序设的 DLL 搜索目录不能传给终端里的程序，启动完自己的要还原。"""
+        import ctypes
+        import subprocess
+        from majing.core import winopen
+        k = ctypes.WinDLL("kernel32")
+        ask = "import ctypes;print(ctypes.WinDLL('kernel32').GetDllDirectoryW(0,None))"
+        run = lambda: int(subprocess.run([sys.executable, "-c", ask], capture_output=True, text=True).stdout)          # noqa: E731
+        self.addCleanup(k.SetDllDirectoryW, None)
+        k.SetDllDirectoryW("C:\\Windows\\Fonts")
+        self.assertGreater(run(), 1)
+        with winopen.own_dlls():
+            self.assertLessEqual(run(), 1)
+        self.assertGreater(k.GetDllDirectoryW(0, None), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -236,7 +236,7 @@ export default function App() {
     <AskDialog open={!!updatePrompt} className="lg-clear-dialog" paperRef={updMorph} width={410} center onClose={forceUpd ? undefined : () => { if (!updBusy) setUpdatePrompt(null) }}
       top={<Box sx={({ palette }) => ({ width: 60, height: 60, borderRadius: '50%', mx: 'auto', mb: 1.6, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', bgcolor: alpha(palette.primary.main, 0.12) })}><SystemUpdateAltRounded sx={{ fontSize: 28 }} /></Box>}
       title={forceUpd ? `版本过旧，请更新到 v${updatePrompt?.version}` : `新版本 v${updatePrompt?.version}`}
-      text={[updatePrompt?.current && `现在是 v${updatePrompt.current}`, updatePrompt?.ready ? '已下载，重启后生效' : updatePrompt && updatePrompt.size > 0 && `下载 ${fmtUpdSize(updatePrompt.size)}`].filter(Boolean).join(' · ')}
+      text={[updatePrompt?.current && `现在是 v${updatePrompt.current}`, updatePrompt && !updatePrompt.ready && updatePrompt.size > 0 && `下载 ${fmtUpdSize(updatePrompt.size)}`].filter(Boolean).join(' · ')}
       closeTip={!forceUpd && updBusy ? '转到后台更新' : undefined} onCancel={forceUpd ? undefined : () => setUpdatePrompt(null)}
       ok={updBusy ? '更新中…' : updErr ? '重试' : updatePrompt?.ready ? '立即重启' : '立即更新'} okDisabled={updBusy || !updatePrompt?.can_install} onOk={startUpdate}>
       {forceUpd && (
@@ -511,7 +511,7 @@ export default function App() {
               className={macGlass ? 'lg-pill-group lg-upd-pill' : undefined}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={openUpdate}
-              title={upd.state === 'ready' ? `当前 v${version} · v${upd.version} 重启后生效` : `当前 v${version} · 点击查看并更新到 v${upd.version}`}
+              title={`当前 v${version} · 点击查看并更新到 v${upd.version}`}
               sx={({ palette }) => ({
                 position: 'relative', zIndex: 1,
                 display: 'flex', alignItems: 'center', gap: 0.55, px: 1, height: macGlass ? 38 : 25, borderRadius: 999,
@@ -521,7 +521,7 @@ export default function App() {
                 ...(nativeDrag ? { WebkitAppRegion: 'no-drag' } : {}),
               })}
             >
-              <span>{upd.state === 'ready' ? `v${upd.version} 重启后生效` : `新版本 v${upd.version}`}</span>
+              <span>新版本 v{upd.version}</span>
             </Box>
           ) : upd.state === 'busy' ? (
             <Box

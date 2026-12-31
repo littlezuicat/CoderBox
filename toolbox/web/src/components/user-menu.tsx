@@ -73,7 +73,7 @@ export function UserMenu({ macGlass = false, compact, sharing, people, onShare }
           <Row icon={<AppsRounded />} text="小工具" onClick={go(() => emitLocal('ui:open', 'tools'))} />
           <Row icon={<SettingsOutlined />} text="设置" onClick={go(() => emitLocal('ui:open', 'settings'))} />
           <Box sx={{ height: '1px', bgcolor: 'divider', mx: 1.1, my: 0.5 }} />
-          <Row icon={<SyncRounded className={check === '检查中…' ? 'mj-spin' : undefined} />} text={fresh ? upd.state === 'ready' ? '重启更新' : '更新' : '检查更新'} onClick={update}
+          <Row icon={<SyncRounded className={check === '检查中…' ? 'mj-spin' : undefined} />} text={fresh ? '更新' : '检查更新'} onClick={update}
             side={fresh ? `v${upd.version}` : check || (version && `v${version}`)} sideColor={fresh ? 'primary.main' : check === '检查失败' ? 'error.main' : 'text.secondary'} />
         </Box>
       </Bubble>

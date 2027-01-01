@@ -268,7 +268,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
         </Box>
       </Box>
       <Box ref={right} sx={{ flex: 1, minWidth: 0, display: 'flex', position: 'relative', bgcolor: macGlass ? 'transparent' : 'background.paper' }}>
-      <Splitter dir="v" className={macGlass ? 'lg-splitter-pane' : undefined} quiet={!macGlass} onDragStart={() => setHostDragging(true)} onDragEnd={hostDragEnd} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
+      <Splitter dir="v" className={macGlass ? 'lg-splitter-pane' : undefined} flush={macGlass ? undefined : 'left'} onDragStart={() => setHostDragging(true)} onDragEnd={hostDragEnd} onDragTotal={(_t, _stop, abs) => hostDrag(abs)} />
       <Box className={macGlass ? 'lg-content-frame' : undefined} sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
         {zoomHud !== null && (
           <Box sx={{

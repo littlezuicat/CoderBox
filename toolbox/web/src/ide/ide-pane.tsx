@@ -134,7 +134,7 @@ export default function IdePane({ alias, active, connected, dark, info, preview 
         </Box>
         {searching > 0 && <Box sx={{ height: '100%', zoom }}><SearchPanel alias={alias} dark={dark} focusKey={searching} onOpen={openAt} onClose={() => setSearching(0)} /></Box>}
       </Box>
-      <Splitter dir="v" onDragTotal={(_t, _stop, abs) => exDrag(abs)} onDragEnd={exDragEnd} />
+      <Splitter dir="v" flush="right" onDragTotal={(_t, _stop, abs) => exDrag(abs)} onDragEnd={exDragEnd} />
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' }}>
         <Box sx={{ flex: 1, minHeight: 80, position: 'relative', bgcolor: (th) => (th.palette.mode === 'light' ? '#ffffff' : 'transparent') }}>
           <ErrorBoundary name="编辑器"><Suspense fallback={<Box sx={{ p: 3, display: 'flex', gap: 1, alignItems: 'center', color: 'text.secondary' }}><CircularProgress size={16} />正在加载编辑器…</Box>}>

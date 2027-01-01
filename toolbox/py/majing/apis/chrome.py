@@ -540,7 +540,8 @@ class ChromeApi:
         if getattr(self, "_theme_watch", None):
             return
         try:
-            from Microsoft.Win32 import SystemEvents
+            # 故意不写成 from 导入：那样会进负载包的模块清单，运行时 id 一变，所有人要重下 95 MB 整包
+            SystemEvents = __import__("Microsoft.Win32", fromlist=["SystemEvents"]).SystemEvents
 
             def on_changed(_sender, _e):
                 hwnd = self._hwnd()

@@ -33,6 +33,25 @@ import { buildTheme } from './theme'
 const Hosts = memo(SshPage)
 const Settings = memo(SettingsPage)
 
+// 网页被弹窗遮罩压暗后剩下的亮度（1 = 没压暗）。按遮罩当前的真实不透明度判断；弹窗里再弹确认框时两层叠加
+function backdropKeep() {
+  let keep = 1
+  for (const b of document.querySelectorAll('.MuiBackdrop-root:not(.MuiBackdrop-invisible)')) {
+    const cs = getComputedStyle(b)
+    if (parseFloat(cs.opacity) <= 0.5) continue
+    const m = cs.backgroundColor.match(/rgba?\(([^)]+)\)/)
+    const a = m ? parseFloat(m[1].split(',')[3] ?? '1') : 0
+    if (a > 0) keep *= 1 - Math.min(1, a)
+  }
+  return Math.round(keep * 100) / 100
+}
+
+// 元素在客户区里的位置（物理像素 [左,上,右,下]）
+function physicalRect(el: Element) {
+  const r = el.getBoundingClientRect(), k = window.devicePixelRatio || 1
+  return [Math.round(r.left * k), Math.round(r.top * k), Math.round(r.right * k), Math.round(r.bottom * k)]
+}
+
 export default function App() {
   const [ready, setReady] = useState(false)
   // 设置读回来之前先用 index.html 定好的深浅色（地址里的 ?t=）。写死浅色的话，深色用户开屏时网页会先白一下，和原生画的右上角、拖动区对不上
@@ -157,15 +176,7 @@ export default function App() {
     // 按遮罩当前的真实不透明度判断（关闭时 MUI 会让遮罩留在 DOM 里一小会儿，只是 opacity 变 0），所以 style/class 变化也要看；下一帧合并一次。
     // 传给后端的是网页被压暗后剩下的亮度：弹窗里再弹确认框时两层遮罩叠加（50% × 50% = 25%），原生那块也要跟着压到同样暗，不然右上角发白
     const check = () => {
-      let keep = 1
-      for (const b of document.querySelectorAll('.MuiBackdrop-root:not(.MuiBackdrop-invisible)')) {
-        const cs = getComputedStyle(b)
-        if (parseFloat(cs.opacity) <= 0.5) continue
-        const m = cs.backgroundColor.match(/rgba?\(([^)]+)\)/)
-        const a = m ? parseFloat(m[1].split(',')[3] ?? '1') : 0
-        if (a > 0) keep *= 1 - Math.min(1, a)
-      }
-      keep = Math.round(keep * 100) / 100
+      const keep = backdropKeep()
       if (keep !== dim) { dim = keep; api.win_dim(keep < 1 ? keep : false) }
     }
     let raf = 0
@@ -368,12 +379,16 @@ export default function App() {
   useEffect(() => { if (ready && appMode === 'app' && !isRdeskWin && isReal() && platform === 'win32') Promise.resolve(api.win_native_drag()).then((ok: any) => setNativeDrag(!!ok)).catch(() => { /* */ }) }, [ready, appMode, platform, isRdeskWin])
   // 顶栏空白处（主机名和右边图标之间）：把它的位置告诉后端，后端把这块从网页控件上挖掉，让 Windows 当真正的标题栏处理（拖动、贴边、顶端布局条、双击最大化）
   const blankRef = useRef<HTMLDivElement>(null)
+  // 睡眠唤醒、切回来、从托盘叫回时后端发 chrome:resync：把网页现在的样子报一次，原生那几块记的旧状态以这里为准
+  useEvent('chrome:resync', () => {
+    const el = blankRef.current
+    if (cap && el) void api.win_resync(backdropKeep(), physicalRect(el), !!document.getElementById('splash'))
+  })
   useEffect(() => {
     if (!cap) return
     const send = () => {
       const el = blankRef.current; if (!el) return
-      const r = el.getBoundingClientRect(), k = window.devicePixelRatio || 1
-      api.win_blank([Math.round(r.left * k), Math.round(r.top * k), Math.round(r.right * k), Math.round(r.bottom * k)])
+      api.win_blank(physicalRect(el))
     }
     send()
     const ro = new ResizeObserver(send)

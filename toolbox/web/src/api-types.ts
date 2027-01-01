@@ -245,6 +245,8 @@ export interface Api {
   win_glass_rects(rects: any): Promise<any>
   /** 打开 WebView2 的“非客户区区域”支持：网页里 CSS 标成 app-region: drag 的地方交给系统当标题栏。 */
   win_native_drag(): Promise<any>
+  /** 网页现在的状态：keep = 被遮罩压暗后剩下的亮度（1 = 没压暗），blank = 顶栏空白处 [左,上,右,下]，splash = 开屏动画还在不在。和后台记的不一样就以网页为准。 */
+  win_resync(keep: any, blank: any, splash: any): Promise<any>
   /** 开屏动画盖着页面的程度：True / 1 = 完全盖着，False / 0 = 已撤掉，中间的数 = 淡出过程中的不透明度。原生顶栏那几块（空白拖动区、右上角三个按钮）按它在开屏底色和顶栏底色之间取色。 */
   win_splash(on: any): Promise<any>
   win_zoomed(): Promise<any>

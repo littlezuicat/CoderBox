@@ -218,6 +218,13 @@ class ChromeApi:
                     prm.rgrc[0].top = top                                                   # Win10：顶部彻底归零，杜绝 DWM 回退画系统标题栏
                     return 0
                 return r
+            if msg == 0x0018 and not wp or msg == 0x0005 and wp == 1:                       # 窗口藏起来 / 最小化：按钮的悬停、按下底色清掉，不然叫回来时还亮着
+                self._cap_hover = self._cap_press = 0
+            # 唤醒、切回来、从托盘叫回来：WM_ACTIVATE（激活）/ WM_SHOWWINDOW / WM_DISPLAYCHANGE / WM_POWERBROADCAST（睡眠恢复）
+            if msg == 0x0006 and wp & 0xFFFF or msg == 0x0018 and wp or msg == 0x007E or msg == 0x0218 and wp in (0x07, 0x12):
+                r = u.CallWindowProcW(old, h, msg, wp, lp)
+                self._chrome_resync(h)
+                return r
             if msg == 0x0024:                                                              # WM_GETMINMAXINFO：系统最大化时占满“工作区”，不盖任务栏
                 r = u.CallWindowProcW(old, h, msg, wp, lp)
                 try:
@@ -489,6 +496,61 @@ class ChromeApi:
         except Exception:                                  # noqa: BLE001
             pass
 
+    def _chrome_resync(self, hwnd):
+        """原生顶栏那几块的颜色、挖洞位置是记在后台的状态，久置唤醒后可能和网页对不上：整套重新涂一遍，再让网页把它现在的状态报一次（win_resync）。"""
+        try:
+            self._apply_dwm(hwnd)
+            self._set_form_back()
+            self._apply_caption_hole(hwnd)
+            self._paint_caption(hwnd)
+            self._thread(lambda: self._emit("chrome:resync", {}))      # 不能在界面线程里直接调网页，会卡死
+        except Exception:                                  # noqa: BLE001
+            logging.getLogger("majing.api").warning("顶栏重新上色失败", exc_info=True)
+
+    def win_resync(self, keep, blank, splash):
+        """网页现在的状态：keep = 被遮罩压暗后剩下的亮度（1 = 没压暗），blank = 顶栏空白处 [左,上,右,下]，splash = 开屏动画还在不在。和后台记的不一样就以网页为准。"""
+        if sys.platform != "win32":
+            return False
+        level = min(1.0, max(0.0, float(keep)))
+        rect = tuple(int(v) for v in blank) if blank else None
+        stale = []
+        if abs(self._cap_keep() - (level if level < 0.995 else 1.0)) > 0.01:
+            stale.append("压暗 %.2f → %.2f" % (self._cap_keep(), level))
+        if rect != getattr(self, "_blank", None):
+            stale.append("空白区 %s → %s" % (getattr(self, "_blank", None), rect))
+        if not splash and getattr(self, "_cap_splash", 0):
+            stale.append("开屏色没撤")
+            self._cap_splash = 0.0
+        if not stale:
+            return True
+        logging.getLogger("majing.api").info("顶栏状态和网页对不上，已校正：%s", "；".join(stale))
+        self._cap_dim, self._cap_level, self._blank = level < 0.995, level, rect
+        hwnd = self._hwnd()
+        if hwnd and getattr(self, "_nc_on", False):
+            self._set_form_back()
+            self._apply_caption_color(hwnd)
+            self._apply_border_color(hwnd)
+            self._apply_caption_hole(hwnd)
+            self._paint_caption(hwnd)
+        return True
+
+    def _watch_system_theme(self):
+        """界面库（pywebview）在系统偏好变化时（唤醒、解锁也会触发）按**系统**深浅色重设窗口属性，工具箱是深色、系统是浅色时就被盖掉。
+        在它之后订阅同一个事件，把工具箱自己的设置放回去。"""
+        if getattr(self, "_theme_watch", None):
+            return
+        try:
+            from Microsoft.Win32 import SystemEvents
+
+            def on_changed(_sender, _e):
+                hwnd = self._hwnd()
+                if hwnd and getattr(self, "_nc_on", False):
+                    self._run_on_ui(lambda: self._chrome_resync(hwnd))
+            SystemEvents.UserPreferenceChanged += on_changed
+            self._theme_watch = on_changed
+        except Exception:                                  # noqa: BLE001
+            logging.getLogger("majing.api").warning("监听系统偏好变化失败", exc_info=True)
+
     def win_splash(self, on):
         """开屏动画盖着页面的程度：True / 1 = 完全盖着，False / 0 = 已撤掉，中间的数 = 淡出过程中的不透明度。原生顶栏那几块（空白拖动区、右上角三个按钮）按它在开屏底色和顶栏底色之间取色。"""
         if sys.platform != "win32":
@@ -581,6 +643,7 @@ class ChromeApi:
                 if not on:
                     return False
                 self._set_form_back()
+                self._watch_system_theme()
                 w = self._apply_caption_hole(hwnd)
                 self._paint_caption(hwnd)
                 return {"w": 138, "h": 46} if w else False
@@ -590,6 +653,26 @@ class ChromeApi:
             import logging
             logging.getLogger("majing.api").warning("win_borderless 失败: %r", e)
             return False
+
+    def _apply_dwm(self, hwnd):
+        """按工具箱自己的深浅色设置窗口属性（不看系统主题）。"""
+        import ctypes
+        if sys.platform != "win32":
+            return
+        dark = getattr(self, "_cap_dark", False)
+
+        def put(attr, val):
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(ctypes.c_int(val)), 4)
+
+        def rgb(r, g, b):
+            return r | (g << 8) | (b << 16)
+        bg = rgb(0x28, 0x2A, 0x36) if dark else rgb(0xF5, 0xF5, 0xF5)
+        put(20, 1 if dark else 0)                     # 深色标题栏按钮
+        put(35, rgb(*self._cap_bg()) if getattr(self, "_nc_on", False) else bg)       # 标题栏底色（弹窗压暗时一起压暗）
+        put(36, rgb(255, 255, 255) if dark else rgb(0, 0, 0))   # 标题文字
+        # 窗口边框色：DWM 会把它以“相加”的方式再叠到客户区最外一列像素上（暗色下 #5A5E72 + 页面底色 = 一条亮白线），
+        # 所以暗色用黑：外圈是一条深色细边（和桌面区分开），里面那一列相加后正好等于页面底色，看不出线。浅色相加会饱和成白，和 #F5F5F5 差别很小，保持灰边。
+        put(34, self._border_rgb())
 
     def set_titlebar(self, mode):
         """Win11：把系统标题栏染成和页面同色；macOS：切换原生 NSWindow 深浅色外观（'system' 清除显式锁定以真正跟随系统）。"""
@@ -633,18 +716,7 @@ class ChromeApi:
                 self._set_form_back()
                 self._paint_caption(hwnd)
 
-            def put(attr, val):
-                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(ctypes.c_int(val)), 4)
-
-            def rgb(r, g, b):
-                return r | (g << 8) | (b << 16)
-            bg = rgb(0x28, 0x2A, 0x36) if dark else rgb(0xF5, 0xF5, 0xF5)
-            put(20, 1 if dark else 0)                     # 深色标题栏按钮
-            put(35, rgb(*self._cap_bg()) if getattr(self, "_nc_on", False) else bg)       # 标题栏底色（弹窗压暗时一起压暗）
-            put(36, rgb(255, 255, 255) if dark else rgb(0, 0, 0))   # 标题文字
-            # 窗口边框色：DWM 会把它以“相加”的方式再叠到客户区最外一列像素上（暗色下 #5A5E72 + 页面底色 = 一条亮白线），
-            # 所以暗色用黑：外圈是一条深色细边（和桌面区分开），里面那一列相加后正好等于页面底色，看不出线。浅色相加会饱和成白，和 #F5F5F5 差别很小，保持灰边。
-            put(34, self._border_rgb())
+            self._apply_dwm(hwnd)
             return True
         except Exception:
             return False

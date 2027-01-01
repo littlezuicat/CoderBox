@@ -481,7 +481,9 @@ export default function App() {
             'html[data-rail] & .full, html[data-rail] & .mark': { display: 'none !important' },
             'html:not([data-rail]) & .mark': { display: 'none !important' },
           } : {
-            position: 'absolute', left: 0, top: 0, zIndex: 2, width: 'var(--mj-left, 180px)', height: 47, boxSizing: 'border-box', pl: 1.5, pr: 0.6, display: 'flex', alignItems: 'center', overflow: 'hidden', userSelect: 'none', bgcolor: wall ? 'transparent' : 'background.default',
+            position: 'absolute', left: 0, top: 0, zIndex: 2, height: 47, boxSizing: 'border-box',
+            // 右边这 1px 是主机列表旁的竖线接到顶栏里的那一段，正好和分隔条上的线同一列
+            width: wall ? 'var(--mj-left, 180px)' : 'calc(var(--mj-left, 180px) + 1px)', borderRight: wall ? 0 : 1, borderColor: 'divider', pl: 1.5, pr: 0.6, display: 'flex', alignItems: 'center', overflow: 'hidden', userSelect: 'none', bgcolor: wall ? 'transparent' : 'background.default',
             'html[data-rail] &': { pl: '10px', pr: 0 }, 'html[data-rail] & .full, html:not([data-rail]) & .mark': { display: 'none !important' },
             ...(nativeDrag ? { WebkitAppRegion: 'drag', '& > *': { WebkitAppRegion: 'no-drag' } } : {}),
           }}>

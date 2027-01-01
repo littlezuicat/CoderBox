@@ -237,7 +237,7 @@ export default function SshPage({ active, initialHost = '', initialFile, macGlas
     quiet()
     // 顶栏左上角那一块和主机名跟着一起动
     if (!macGlass) {
-      document.getElementById('mj-corner')?.animate([{ width: `${hostListOpen ? railW : hostW}px` }, { width: `${hostListOpen ? hostW : railW}px` }], how)
+      document.getElementById('mj-corner')?.animate([{ width: `${(hostListOpen ? railW : hostW) + 1}px` }, { width: `${(hostListOpen ? hostW : railW) + 1}px` }], how)
     }
     document.getElementById('mj-bar-host')?.animate([{ transform: `translateX(${hostListOpen ? -dx : dx}px)` }, { transform: 'none' }], how)
     if (!hostListOpen) { const a = n.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], how); return () => a.cancel() }

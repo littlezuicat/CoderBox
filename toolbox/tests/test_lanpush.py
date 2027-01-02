@@ -122,6 +122,23 @@ class LanPushE2ETest(unittest.TestCase):
             self.assertEqual(len(sshconf.list_hosts()), 1)
             self.assertEqual(sshconf.get_password("gpu-box"), "pw-second")
 
+            # 同一个备注、端口不同是另一台机器：先问，什么都不写；确认后两边都用“原名-端口”，旧的不动
+            cur_dirs.update(ssh=self.sender_ssh, data=self.sender_data)
+            sshconf.save_host({"alias": "gpu-box2", "host": "192.0.2.50", "port": 30014, "user": "root", "password": "pw-other", "remark": "4090机"})
+            cur_dirs.update(ssh=self.recv_ssh, data=self.recv_data)
+            ask = lanbind.push_hosts(id_b, ["gpu-box2"], key_a, my_id=id_a, peer_hint=peers[0])
+            self.assertFalse(ask["ok"])
+            self.assertEqual(ask["clash"], [{"alias": "gpu-box2", "name": "4090机", "to": "4090机-30014"}])
+            self.assertEqual(len(sshconf.list_hosts()), 1)
+            with mock.patch.object(lanbind.sshconf, "set_remark", wraps=None) as renamed:
+                sent = lanbind.push_hosts(id_b, ["gpu-box2"], key_a, my_id=id_a, peer_hint=peers[0], rename={"gpu-box2": "4090机-30014"})
+            self.assertEqual(sent["saved"], ["gpu-box2"])
+            renamed.assert_any_call("gpu-box2", "4090机-30014")          # 发送方本机也跟着改
+            b_hosts = {h["alias"]: h for h in sshconf.list_hosts()}
+            self.assertEqual((b_hosts["gpu-box"]["remark"], b_hosts["gpu-box"]["port"]), ("4090机", 30013))
+            self.assertEqual(b_hosts["gpu-box2"]["port"], 30014)
+            self.assertEqual(sshconf.get_password("gpu-box"), "pw-second")
+
         # 4. 安全边界：用 USER_PUSH 登录后禁止打开任何 session/shell 通道
         with socket.create_connection(("127.0.0.1", srv_b.lan.port), timeout=4) as sock, paramiko.Transport(sock) as tr:
             tr.start_client(timeout=4)
@@ -231,7 +248,7 @@ class LanPushE2ETest(unittest.TestCase):
         with mock.patch.object(lanbind, "SEND_TIMEOUT", 0.2), mock.patch.object(sharetunnel, "device_id", return_value="123456789"):
             t0 = time.monotonic()
             with self.assertRaisesRegex(lanbind.LanPushError, "中断"):
-                lanbind._send_over_transport(Tr(), "123456789", "u", None, b"x")
+                lanbind._send_over_transport(Tr(), "123456789", "u", None, b"[]")
             self.assertLess(time.monotonic() - t0, 5)
 
     def test_beacon_token_and_tunnel_fallback(self):

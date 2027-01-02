@@ -30,6 +30,7 @@ log = logging.getLogger("majing.lanpush")
 USER_PUSH = "majing-lan-push-v1"
 USER_PUSH_TOKEN = "majing-lan-push-v2:"
 REQ_PUSH = "lan-push-v1@majing"
+REQ_CHECK = "lan-check-v1@majing"    # 发之前问一声：有没有同名但不是同一台的
 MAGIC_PEERS_Q = b"MJLAN2Q "
 MAGIC_PEERS_R = b"MJLAN2R "
 MAGIC_BEACON = b"MJLAN2B "
@@ -61,6 +62,52 @@ _NET_DENY = (
 
 class LanPushError(Exception):
     pass
+
+
+class LanNameClash(LanPushError):
+    def __init__(self, items):
+        super().__init__("对方已经有同名的主机。")
+        self.items = items
+
+
+def check_names(raw_bytes):
+    """发送方问这些要发的主机哪些在本机重名、却不是同一台（用户名、地址、端口对不上），回建议的新名字“原名-端口”。
+    只回重名的那几个，不带本机的任何主机信息。"""
+    try:
+        rows = json.loads(raw_bytes.decode("utf-8"))
+        if not isinstance(rows, list) or len(rows) > 64:
+            return {"ok": False}
+        hosts = [h for h in sshconf.list_hosts() if not h.get("temp_share")]
+        ends = {(a.get("user", h.get("user", "")), a["host"].lower(), int(a["port"])) for h in hosts for a in h.get("addrs") or []}
+        taken = {(h.get("remark") or h["alias"]).lower() for h in hosts}
+        clash = {}
+        for row in rows:
+            name = str(row["name"])[:80]
+            if any((row["user"], str(a["host"]).lower(), int(a["port"])) in ends for a in row["addrs"]):
+                continue
+            if name.lower() in taken:
+                base = name = "%s-%d" % (name[:70], int(row["addrs"][0]["port"]))
+                i = 1
+                while name.lower() in taken:
+                    i += 1
+                    name = "%s-%d" % (base, i)
+                clash[str(row["alias"])[:64]] = name
+            taken.add(name.lower())
+        return {"ok": True, "clash": clash}
+    except Exception:                                        # noqa: BLE001
+        return {"ok": False}
+
+
+def _ask_names(tr, data):
+    asks = [{"alias": r["alias"], "name": r["remark"] or r["alias"], "user": r["user"], "addrs": r["addrs"]} for r in json.loads(data.decode("utf-8"))]
+    clash = {}
+    for i in range(0, len(asks), 64):
+        reply = tr.global_request(REQ_CHECK, data=(json.dumps(asks[i:i + 64], ensure_ascii=False),), wait=True)
+        if reply is None:                                    # 旧版对方不认识这一问，照旧直接发
+            return
+        clash.update(json.loads(reply.get_string().decode("utf-8")).get("clash") or {})
+    if clash:
+        raise LanNameClash([{"alias": a["alias"], "name": a["name"], "to": str(clash[a["alias"]])[:80]} for a in asks if a["alias"] in clash])
 
 
 def clean_name(v):
@@ -507,6 +554,7 @@ def _send_over_transport(tr, peer_id, auth_user, my_hostkey, data):
     timer.daemon = True
     timer.start()
     try:
+        _ask_names(tr, data)
         while off < len(data):
             chunk = data[off:off + hosttransfer.CHUNK]
             off += len(chunk)
@@ -563,13 +611,19 @@ def _deliver(target, peer_id, my_hostkey, data):
     return _push_via_tunnel(peer_id, target["token"], my_hostkey, data)
 
 
-def push_hosts(peer_id, aliases, my_hostkey, my_id="", peer_hint=None):
+def push_hosts(peer_id, aliases, my_hostkey, my_id="", peer_hint=None, rename=None):
     """直接把选中的主机丢给同一路由器下的指定设备。没发成就重新找一次这台设备再试：对方可能刚重启换了端口，或口令过期了。"""
     peer_id = _norm_id(peer_id)
     if peer_id == str(my_id or ""):
         raise LanPushError("不能发送给本机自己。")
     try:
         data = hosttransfer._export(aliases)
+        rename = {str(a): str(n).strip()[:80] for a, n in (rename or {}).items() if str(n).strip()}
+        if rename:                                           # 对方有同名的：发过去的用新名字，发成了本机也跟着改
+            rows = json.loads(data.decode("utf-8"))
+            rename = {r["alias"]: rename[r["alias"]] for r in rows if r["alias"] in rename}
+            rows = [{**r, "remark": rename.get(r["alias"], r["remark"])} for r in rows]
+            data = json.dumps(hosttransfer._clean(rows), ensure_ascii=False).encode("utf-8")
     except hosttransfer.TransferError as e:
         raise LanPushError(str(e)) from None
 
@@ -582,22 +636,27 @@ def push_hosts(peer_id, aliases, my_hostkey, my_id="", peer_hint=None):
         raise LanPushError("没找到这台设备，请确认它开着工具箱，并且和这台电脑连着同一个路由器。")
     name = clean_name(target.get("name"))
     try:
-        res = _deliver(target, peer_id, my_hostkey, data)
-    except LanPushError:
-        raise
-    except (OSError, EOFError, paramiko.SSHException) as e:
-        log.info("第一次没发到 %s（%s），重新查找后再试", peer_id, type(e).__name__)
-        target = look()
-        if target is None:
-            raise LanPushError("「%s」不在线了。" % name) from None
         try:
             res = _deliver(target, peer_id, my_hostkey, data)
         except LanPushError:
             raise
-        except (OSError, EOFError, paramiko.SSHException):
-            raise LanPushError("连不上「%s」，可能被它的防火墙拦住了，可以改用分享码。" % name) from None
+        except (OSError, EOFError, paramiko.SSHException) as e:
+            log.info("第一次没发到 %s（%s），重新查找后再试", peer_id, type(e).__name__)
+            target = look()
+            if target is None:
+                raise LanPushError("「%s」不在线了。" % name) from None
+            try:
+                res = _deliver(target, peer_id, my_hostkey, data)
+            except LanPushError:
+                raise
+            except (OSError, EOFError, paramiko.SSHException):
+                raise LanPushError("连不上「%s」，可能被它的防火墙拦住了，可以改用分享码。" % name) from None
+    except LanNameClash as e:                                # 什么都还没发，让人看过新名字再说
+        return {"ok": False, "peer_id": peer_id, "peer_name": name, "clash": e.items}
 
     if not isinstance(res, dict) or not res.get("ok"):
         raise LanPushError(str((res if isinstance(res, dict) else {}).get("error") or "对方保存主机失败。"))
+    for al, new in (rename or {}).items():
+        sshconf.set_remark(al, new)
     return {"ok": True, "peer_id": peer_id, "peer_name": name, "failed": int(res.get("failed") or 0),
             **{k: res.get(k) or [] for k in ("saved", "updated", "same")}}

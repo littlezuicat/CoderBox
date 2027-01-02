@@ -42,12 +42,12 @@ class ShareApi:
         except Exception as e:                               # noqa: BLE001
             return {"ok": False, "error": str(e), "peers": []}
 
-    def host_share_lan_push(self, peer_id, aliases, rename=None):
+    def host_share_lan_push(self, peer_id, aliases):
         """直接把选中的主机丢给同一路由器下的局域网设备（对方免确认自动接收）。"""
         try:
             hk = self._share._hostkey or sshserver_keys._host_key()
             hint = (getattr(self, "_lan_peers_cache", None) or {}).get(str(peer_id or "").strip())
-            return lanbind.push_hosts(peer_id, aliases, hk, my_id=self._share.device_id(), peer_hint=hint, rename=rename if isinstance(rename, dict) else None)
+            return lanbind.push_hosts(peer_id, aliases, hk, my_id=self._share.device_id(), peer_hint=hint)
         except lanbind.LanPushError as e:
             return {"ok": False, "error": str(e)}
         except Exception:

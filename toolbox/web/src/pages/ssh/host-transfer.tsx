@@ -3,7 +3,7 @@ import ComputerRounded from '@mui/icons-material/ComputerRounded'
 import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
 import { Alert, alpha, Box, ButtonBase, Checkbox, CircularProgress, keyframes, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { api, emitLocal } from '../../bridge'
+import { api } from '../../bridge'
 import { AskDialog } from '../../components/common'
 import { EASE, MOVE } from '../../components/motion'
 import { Reveal } from '../../components/reveal'
@@ -59,7 +59,6 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
   const [lanPeers, setLanPeers] = useState<LanPeer[]>([])
   const scanning = useRef(false)
   const [lanBusy, setLanBusy] = useState('')
-  const [clash, setClash] = useState<{ peer: LanPeer; items: { alias: string; name: string; to: string }[] } | null>(null)
   const [lanSent, setLanSent] = useState<Record<string, { text: string; part: boolean }>>({})
   const { send, skip } = pickShare(hosts, aliases, isShared)
   const invalid = aliases.some(a => !hosts.some(h => h.alias === a)) ? '所选主机已变动，请重新选择。' : !send.length ? '选中的主机都不能分享。' : ''
@@ -84,13 +83,12 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
     return () => clearInterval(t)
   }, [look])
 
-  const pushToLan = async (peer: LanPeer, rename?: Record<string, string>) => {
+  const pushToLan = async (peer: LanPeer) => {
     if (busy || lanBusy || invalid) return
     setError(''); setLanBusy(peer.id)
     try {
-      const r: any = await api.host_share_lan_push(peer.id, send.map(h => h.alias), rename)
-      if (r?.ok) { setLanSent(m => ({ ...m, [peer.id]: { text: pushResult(r), part: r.failed > 0 } })); if (rename) emitLocal('hosts:synced') }
-      else if (r?.clash?.length) setClash({ peer, items: r.clash })
+      const r: any = await api.host_share_lan_push(peer.id, send.map(h => h.alias))
+      if (r?.ok) setLanSent(m => ({ ...m, [peer.id]: { text: pushResult(r), part: r.failed > 0 } }))
       else setError(r?.error || `发送给 ${peer.name} 失败。`)
     } catch { setError(`发送给 ${peer.name} 失败，请重试。`) }
     finally { setLanBusy('') }
@@ -140,14 +138,7 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
   const slide = (what: string) => ({ transition: `${what} ${MOVE.enter}ms ${EASE}`, ...calm })        // 间距和内容的展开同一个节奏，下面的不会跳一下
   const [endTitle, endText] = ENDED[status] || ENDED.expired
   // 分享码还有效时只能点叉关，免得误点一下就看不到码了
-  return <>
-  <AskDialog open={!!clash} width={400} title={`${clash?.peer.name || '对方'} 上已经有同名主机`} ok="两边改名并发送" onClose={() => setClash(null)}
-    onOk={() => { const c = clash!; setClash(null); void pushToLan(c.peer, Object.fromEntries(c.items.map(i => [i.alias, i.to]))) }}>
-    <Box sx={{ display: 'grid', gap: 0.7, maxHeight: 'min(260px, 40vh)', overflow: 'auto' }}>
-      {clash?.items.map(i => <Box key={i.alias} sx={chipSx}>{i.name} → {i.to}</Box>)}
-    </Box>
-  </AskDialog>
-  <AskDialog open width={400} title={!offer ? !send.length ? '分享主机' : send.length === 1 ? '分享 ' + title(send[0]) : '分享 ' + send.length + ' 台主机' : active ? '一次性分享码' : endTitle}
+  return <AskDialog open width={400} title={!offer ? !send.length ? '分享主机' : send.length === 1 ? '分享 ' + title(send[0]) : '分享 ' + send.length + ' 台主机' : active ? '一次性分享码' : endTitle}
     onClose={active ? undefined : close} onCancel={close} cancelDisabled={busy || !!lanBusy}
     okDisabled={busy || (!active && !!lanBusy) || ((!offer || again) && !!invalid)} onOk={() => void submit()}
     ok={!offer ? busy ? '生成中…' : '生成分享码' : again ? busy ? '生成中…' : '重新生成' : !active ? '完成'
@@ -200,7 +191,6 @@ export function SendHosts({ hosts, aliases, onClose }: { hosts: Host[]; aliases:
     <ErrorText text={error || (!offer || again ? invalid : '')} />
     </Box>
   </AskDialog>
-  </>
 }
 
 export function ReceiveHosts({ initialCode, onClose, onImported }: { initialCode: string; onClose: () => void; onImported: (saved: string[]) => void }) {

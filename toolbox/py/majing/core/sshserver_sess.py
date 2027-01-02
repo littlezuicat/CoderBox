@@ -331,9 +331,6 @@ class _Iface(SessionIface):
             except Exception as e:                           # noqa: BLE001
                 log.warning("更新对方名字失败：%s", e)
                 return False
-        if self.lan_push and kind == lanbind.REQ_CHECK:
-            import json
-            return (json.dumps(lanbind.check_names(msg.get_string()), ensure_ascii=False).encode("utf-8"),)
         if self.lan_push and kind == lanbind.REQ_PUSH:
             try:
                 more = msg.get_boolean()

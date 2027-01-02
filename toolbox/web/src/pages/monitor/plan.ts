@@ -52,10 +52,25 @@ export function fullest(disks?: Disk[]) {
 export const DISK_BAD = 90, HOT = 85
 export const RELEASE_HIDE_SEC = 12 * 3600                            // 插件同步的主机释放满 12 小时后不再在大屏显示（主机记录保留）
 export const releasedHidden = (releasedAt: number | undefined, now: number) => !!releasedAt && now - releasedAt >= RELEASE_HIDE_SEC
+export const GONE_AFTER = 60                                         // 连不上满这么久才算掉线，免得网络抖一下就从大屏上消失又回来
+/** 登录被拒：机器是通的，不算掉线 */
+const refused = (s: WallSample) => /^(认证失败|这个主机还没有密码)/.test(s.error || '')
+/** 按最新的采样更新“哪几台掉线了”（掉线的不在大屏上显示）；没变化返回 null。还没采到的保持原样。 */
+export function offline(down: string[], aliases: string[], samples: Record<string, WallSample>, now: number) {
+  const set = new Set(down)
+  let changed = false
+  for (const a of aliases) {
+    const s = samples[a]
+    if (!s) continue
+    if (s.state === 'ok' || refused(s)) changed = set.delete(a) || changed
+    else if (!set.has(a) && now - (s.since || now) >= GONE_AFTER) { set.add(a); changed = true }
+  }
+  return changed ? [...set] : null
+}
 /** 这台有什么要留意的；没有就是空串。 */
 export function trouble(s?: WallSample) {
   if (!s) return ''
-  if (s.state === 'error') return /^(认证失败|这个主机还没有密码)/.test(s.error || '') ? '登录不上' : '连不上'          // 具体报错里有地址，大屏上谁都看得到，不写
+  if (s.state === 'error') return refused(s) ? '登录不上' : '连不上'          // 具体报错里有地址，大屏上谁都看得到，不写
   const hot = Math.max(0, ...(s.gpus || []).map((g) => g.temp)), d = fullest(s.disks)
   return [d && !d.nominal && pct(d) > DISK_BAD && '硬盘快满', hot > HOT && `显卡 ${hot}°C`].filter(Boolean).join(' · ')
 }

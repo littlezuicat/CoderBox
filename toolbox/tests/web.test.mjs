@@ -106,4 +106,15 @@ const nv = (...l) => w.cards(l.map((x) => 'NVIDIA ' + x))
 assert.deepEqual([nv('GeForce RTX 4090', 'GeForce RTX 4090'), nv('GeForce GTX 1080 Ti'), nv(...Array(8).fill('A100-SXM4-80GB')), nv('A100 80GB PCIe'), nv('H100 80GB HBM3'), nv('RTX A5000'), nv('RTX 6000 Ada Generation'),
   nv('GeForce RTX 5050 Laptop GPU'), nv('TITAN RTX'), w.cards(['Tesla V100-SXM2-32GB', 'Tesla T4']), nv('GeForce RTX 4090', 'GeForce RTX 3090', 'GeForce RTX 4090'), nv('RTX PRO 6000 Blackwell Workstation Edition')],
   ['2×4090', '1080 Ti', '8×A100', 'A100', 'H100', 'A5000', '6000 Ada', '5050', 'TITAN RTX', 'V100+T4', '2×4090+3090', 'PRO 6000'])
+// ---- 大屏掉线：连不上满一分钟才拿掉，登录被拒不算，连回来就放回去
+{
+  const lost = { n: 1, t: 1000, state: 'error', error: '连接超时', since: 1000 }, ok = { n: 2, t: 1100, state: 'ok' }
+  assert.equal(w.offline([], ['a'], { a: lost }, 1059), null)
+  assert.deepEqual(w.offline([], ['a', 'b'], { a: lost, b: ok }, 1060), ['a'])
+  assert.equal(w.offline(['a'], ['a'], { a: lost }, 2000), null)
+  assert.equal(w.offline(['a'], ['a'], {}, 2000), null)
+  assert.deepEqual(w.offline(['a'], ['a'], { a: ok }, 2000), [])
+  assert.equal(w.offline([], ['a'], { a: { ...lost, error: '认证失败：密码或密钥不对。' } }, 5000), null)
+  assert.equal(w.trouble({ ...lost, error: '认证失败' }), '登录不上')
+}
 console.log('全部通过')

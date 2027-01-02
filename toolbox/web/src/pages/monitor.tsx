@@ -22,7 +22,7 @@ import { useMyName } from '../components/my-name'
 import { notify } from '../components/notice'
 import { Reveal } from '../components/reveal'
 import { useEvent, useSetting, useStable } from '../hooks'
-import { amount, cards, DISK_BAD, fullest, GAP, HOT, pct, plan, rate, releasedHidden, top, trouble, type WallSample } from './monitor/plan'
+import { amount, cards, DISK_BAD, fullest, GAP, HOT, pct, plan, rate, releasedHidden, top, trouble, type WallSample, offline } from './monitor/plan'
 import { HostDialog } from './ssh/host-dialog'
 import { ReceiveHosts } from './ssh/host-transfer'
 import { DELETE_EFFECT, OsIcon, type Host } from './ssh/shared'
@@ -179,6 +179,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
   const [hosts, setHosts] = useState<Host[] | null>(null)
   const [samples, setSamples] = useState<Record<string, WallSample>>({})
   const [hidden, setHidden] = useSetting<string[]>('wall.hidden', [])
+  const [down, setDown] = useSetting<string[]>('wall.down', [])               // 掉线了、暂时不在大屏上显示的
   const hist = useRef<Record<string, Hist>>({})
   const [page, setPage] = useState(0)
   const [box, setBox] = useState({ w: 0, h: 0 })
@@ -232,9 +233,15 @@ function Wall({ fs, onFs, onExit }: WallProps) {
     return () => { gone = true; clearTimeout(timer) }
   }, [names, tickSeq])
   useEffect(() => () => { void api.wall_stop() }, [])
+  // 掉线的仍在 names 里照常重试，只是不画卡片，连上了自己回来
+  useEffect(() => {
+    const next = offline(down, shown.filter((h) => !h.local).map((h) => h.alias), samples, Math.floor(Date.now() / 1000))
+    if (next) setDown(next)
+  }, [samples])
+  const live = shown.filter((h) => h.local || !down.includes(h.alias))
 
   const bad = (h: Host) => (trouble(samples[h.alias]) ? 1 : 0)
-  const sorted = [...shown].sort((a, b) => bad(b) - bad(a))
+  const sorted = [...live].sort((a, b) => bad(b) - bad(a))
   const p = plan(sorted.length, box.w, box.h), at = Math.min(page, p.pages - 1)
   // 自动翻页；动过鼠标或正在操作弹窗/菜单时先停一会儿，让人看清楚
   const held = useRef(0)
@@ -252,6 +259,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
     const gone = aliases.filter(Boolean)
     if (!gone.length) return
     for (const a of gone) delete hist.current[a]
+    if (gone.some((a) => down.includes(a))) setDown(down.filter((a) => !gone.includes(a)))
     setSamples((m) => {
       if (!gone.some((a) => a in m)) return m
       const next = { ...m }
@@ -324,7 +332,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
     }
   }
 
-  const nBad = shown.filter(bad).length, up = shown.filter((h) => samples[h.alias]?.state === 'ok').length
+  const nBad = live.filter(bad).length, up = shown.filter((h) => samples[h.alias]?.state === 'ok').length
   const btn = (title: string, icon: ReactNode, onClick: (e: React.MouseEvent<HTMLElement>) => void, open = false) => <Tooltip title={open ? '' : title} placement="bottom" disableFocusListener><IconButton size="small" aria-label={title} onClick={onClick}>{icon}</IconButton></Tooltip>
   const toggle = (a: string) => setHidden(hidden.includes(a) ? hidden.filter((x) => x !== a) : [...hidden, a])
   return (
@@ -354,7 +362,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
                   sx={{ flex: 1, minWidth: 0, justifyContent: 'flex-start', gap: 0.8, height: 32, px: 0.8, borderRadius: 2, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, opacity: autoOff ? 0.55 : 1, '&:focus-visible': { bgcolor: 'action.hover' } }}>
                   <Checkbox size="small" checked={!autoOff && !hidden.includes(h.alias)} tabIndex={-1} disableRipple sx={{ p: 0, pointerEvents: 'none' }} />
                   <Box component="span" sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.remark || h.alias}</Box>
-                  {autoOff && <Box component="span" sx={{ ml: 'auto', flexShrink: 0, fontSize: 11.5, fontWeight: 500, color: 'text.secondary' }}>已释放</Box>}
+                  {(autoOff || down.includes(h.alias)) && <Box component="span" sx={{ ml: 'auto', flexShrink: 0, fontSize: 11.5, fontWeight: 500, color: 'text.secondary' }}>{autoOff ? '已释放' : '掉线'}</Box>}
                 </ButtonBase>
                 {!h.local && (
                   <Tooltip title="编辑主机">
@@ -373,7 +381,7 @@ function Wall({ fs, onFs, onExit }: WallProps) {
         {box.w > 0 && sorted.slice(at * p.per, (at + 1) * p.per).map((h) => (
           <Card key={h.alias} alias={h.alias} name={h.remark || h.alias} os={h.os} editable={!h.local} releasedAt={h.released_at} s={samples[h.alias]} hist={hist.current[h.alias]} now={now} onEdit={editByAlias} onMenu={menuByAlias} />
         ))}
-        {hosts && !shown.length && <Box sx={{ m: 'auto', fontSize: 14, color: 'text.secondary' }}>没有要显示的主机</Box>}
+        {hosts && !live.length && <Box sx={{ m: 'auto', fontSize: 14, color: 'text.secondary' }}>{shown.length ? '都掉线了' : '没有要显示的主机'}</Box>}
       </Box>
       {p.pages > 1 && (
         <Box sx={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 10, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '6px' }}>
